@@ -5,6 +5,37 @@ running it, its settings, sign-in, private Google Sheets, storage, cleanup, back
 
 ## Quick start
 
+### Docker
+
+```sh
+docker run --rm -p 127.0.0.1:8080:8080 -v querycast-data:/data -e QUERYCAST_AUTH=none ghcr.io/querycast/querycast
+```
+
+Open http://127.0.0.1:8080. This trial disables sign-in, so keep the port bound to loopback. The `querycast-data`
+volume keeps reports between runs. For bind mounts, give UID 10001 write access to the data directory.
+
+For a permanent installation, pin a release tag such as `ghcr.io/querycast/querycast:v0.1.0` so that upgrades happen
+when you choose, and replace `-e QUERYCAST_AUTH=none` with `-e QUERYCAST_BASE_URL=https://reports.example.com` using
+your own origin. Sign-in is on by default in the image. See [Signing in](#signing-in), and set up
+[backups](#backups-and-restoring). The image is Linux x64 only; on arm64, use the executable.
+
+### Executable
+
+Download the executable for your platform and `SHA256SUMS` from the
+[latest release](https://github.com/querycast/querycast/releases/latest). Compare the digest for your file with its
+entry using `sha256sum` on Linux, `shasum -a 256` on macOS or `Get-FileHash` in PowerShell. These checksums detect
+corruption but do not authenticate the publisher. On Linux or macOS, make it executable, then run it:
+
+```sh
+chmod +x querycast-linux-x64
+./querycast-linux-x64
+```
+
+Open http://127.0.0.1:8080. Without settings, the executable listens only on this machine, has no sign-in and keeps
+its data in `./querycast-data`.
+
+### From source
+
 Install Bun and Node.js 24, then run the following in a POSIX shell.
 
 ```sh
@@ -13,30 +44,17 @@ bun run build
 bun run server --data-dir "$(mktemp -d)"
 ```
 
-Open http://127.0.0.1:8080. This starts a temporary SQLite library without sign-in. For a permanent installation,
-choose a persistent data directory, configure [sign-in](#signing-in) before exposing the server, and set up
-[backups](#backups-and-restoring). Google credentials are optional.
-
-### Docker
-
-The Dockerfile packages the Linux x64 executable. Build it from a checkout with Bun and Node.js 24 installed:
+This starts a temporary SQLite library without sign-in. To build the Docker image yourself, compile the Linux
+executable into the repository root first:
 
 ```sh
-bun install --frozen-lockfile
 scripts/build-release.sh bun-linux-x64 querycast-linux-x64
 docker build -t querycast:local .
-docker run --rm -p 127.0.0.1:8080:8080 -v querycast-data:/data -e QUERYCAST_AUTH=none querycast:local
 ```
-
-This trial disables sign-in, so keep the port bound to loopback. The `querycast-data` volume keeps reports between
-runs. For bind mounts, give UID 10001 write access to the data directory. Sign-in is on by default in the image: for
-a real installation, replace `-e QUERYCAST_AUTH=none` with `-e QUERYCAST_BASE_URL=https://reports.example.com` using
-your own origin. See [Signing in](#signing-in).
 
 ## Running the server
 
-Without settings, the server listens only on this machine, has no sign-in and keeps its data in
-`./querycast-data`. Run `querycast --help` for current options. Flags take precedence over environment variables.
+Run `querycast --help` for current options. Flags take precedence over environment variables.
 
 | Flag | Environment | Default |
 | --- | --- | --- |
@@ -139,7 +157,7 @@ reports.example.com {
 
 Bind the server to the proxy's side only (`QUERYCAST_HOST=127.0.0.1` when the proxy runs on the same machine). The server trusts the `X-Forwarded-For` the proxy adds for sign-in rate limits, so anyone who can reach it directly can set their own and skip them.
 
-Release binaries are unsigned. If you prefer to build from source, follow the [quick start](#quick-start).
+Release binaries are unsigned. If you prefer to build from source, follow the [quick start](#from-source).
 The server serves license information at `/LICENSE.txt` and `/third-party-licenses.txt`. Official binaries
 also include Bun runtime notices and relinking instructions at `/bun-notices.txt`.
 
@@ -273,7 +291,7 @@ Give it the same settings as the server (`--data-dir`, `QUERYCAST_DATABASE_URL`,
 With Docker, mount your data volume and a host backup directory writable by UID 10001.
 
 ```bash
-docker run --rm -e QUERYCAST_AUTH=none -v querycast-data:/data -v "$PWD/backup:/backup" querycast:local backup /backup --data-dir /data
+docker run --rm -e QUERYCAST_AUTH=none -v querycast-data:/data -v "$PWD/backup:/backup" ghcr.io/querycast/querycast:v0.1.0 backup /backup --data-dir /data
 ```
 
 To restore, stop the server and run `querycast restore` with the settings of the server you are restoring to:
@@ -299,11 +317,12 @@ Keep backups as private as the server: the database holds every share link, so a
 
 ## Upgrading
 
-1. Read the release notes for every version between yours and the new one.
+1. Read the [release notes](https://github.com/querycast/querycast/releases) for every version between yours and
+   the new one.
 2. [Take a backup](#backups-and-restoring) with the version you run now, and keep it until you are happy with the
    upgrade. It is how you go back.
 3. Stop the server. With several instances on one Postgres database, stop all of them.
-4. Replace the executable or image, and run `querycast migrate` with the same settings as the server.
+4. Replace the executable, or change the image tag, and run `querycast migrate` with the same settings as the server.
    It prints each change it makes to the database, or `Database is already up to date.` Starting the server would
    make the same changes, but without saying so.
 5. Start the server.
