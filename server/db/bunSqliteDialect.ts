@@ -98,16 +98,22 @@ class BunSqliteConnection implements DatabaseConnection {
 
   async executeQuery<R>(compiled: CompiledQuery): Promise<QueryResult<R>> {
     const statement = this.db.prepare(compiled.sql);
-    const params = compiled.parameters as never[];
-    if (statement.columnNames.length > 0) {
-      return { rows: statement.all(...params) as R[] };
+    try {
+      const params = compiled.parameters as never[];
+      if (statement.columnNames.length > 0) {
+        return { rows: statement.all(...params) as R[] };
+      }
+      const result = statement.run(...params);
+      return {
+        rows: [],
+        numAffectedRows: BigInt(result.changes),
+        insertId: BigInt(result.lastInsertRowid),
+      };
+    } finally {
+      // bun:sqlite's close() uses sqlite3_close_v2, which keeps file handles open until every statement is finalized
+      // (causing EBUSY on Windows when a directory is removed right after close).
+      statement.finalize();
     }
-    const result = statement.run(...params);
-    return {
-      rows: [],
-      numAffectedRows: BigInt(result.changes),
-      insertId: BigInt(result.lastInsertRowid),
-    };
   }
 
   // eslint-disable-next-line require-yield -- Kysely's interface needs a generator; streaming is unsupported

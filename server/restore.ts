@@ -94,7 +94,7 @@ export async function runRestore(
     // VACUUM INTO reads a write-ahead log left beside the file too, and never writes to the backup.
     const backup = new BunDatabase(sourcePath, { readonly: true });
     try {
-      backup.prepare("VACUUM INTO ?").run(copyPath);
+      backup.run("VACUUM INTO ?", [copyPath]);
     } finally {
       backup.close();
     }

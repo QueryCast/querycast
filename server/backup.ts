@@ -122,7 +122,7 @@ async function backupSqliteDatabase(sourcePath: string, destPath: string): Promi
   const db = new BunDatabase(sourcePath, { readwrite: true, create: false });
   try {
     db.run(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
-    db.prepare("VACUUM INTO ?").run(tempPath);
+    db.run("VACUUM INTO ?", [tempPath]);
   } catch (err) {
     await rm(tempPath, { force: true }).catch(() => undefined);
     throw err;
