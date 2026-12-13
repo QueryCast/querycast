@@ -1,0 +1,279 @@
+/**
+ * So every query runs on SQLite and Postgres: ids are text, timestamps ISO-8601 strings, booleans 0/1 integers, and
+ * nothing queries inside the report JSON. See docs/internals/04_server.md.
+ */
+
+import type { Kysely } from "kysely";
+
+export const DEFAULT_WORKSPACE_ID = "00000000-0000-7000-8000-000000000000";
+
+export interface WorkspacesTable {
+  id: string;
+  name: string;
+  created_at: string;
+}
+
+export interface ReportsTable {
+  id: string;
+  workspace_id: string;
+  name: string;
+  owner: string | null;
+  rev: number;
+  /** `null` for the implicit user and rows from before migration 007. */
+  updated_by?: string | null;
+  created_at: string;
+  updated_at: string;
+  json: string;
+  /** Set by the operator: links and grants stop opening it, and only its workspace's members still can. */
+  taken_down_at?: string | null;
+}
+
+export interface ReportFilesTable {
+  workspace_id: string;
+  report_id: string;
+  file_id: string;
+  name: string;
+  type: string;
+  size: number;
+  sha256: string;
+  created_at: string;
+  created_by?: string | null;
+}
+
+export type BlobKind = "snapshot" | "image" | "file";
+
+export interface BlobsTable {
+  workspace_id: string;
+  sha256: string;
+  size: number;
+  kind: BlobKind;
+  created_at: string;
+}
+
+export interface ReportVersionsTable {
+  id: string;
+  workspace_id: string;
+  report_id: string;
+  rev: number;
+  /** `edit`: at most one per 10 minutes while editing; `close`: when the editor closes; `restore`: an older version restored. */
+  kind: "edit" | "close" | "restore";
+  created_at: string;
+  json: string;
+  /** Who saved this content: the report's `updated_by` when it was copied. `null` for the implicit user and older rows. */
+  updated_by?: string | null;
+}
+
+/**
+ * gc deletes only blobs with no row here and no `report_files` row. Owner ids are not foreign keys: a report's refs and
+ * its versions' are deleted with it in code.
+ */
+export interface BlobRefsTable {
+  workspace_id: string;
+  owner_kind: "report" | "version";
+  owner_id: string;
+  sha256: string;
+}
+
+/**
+ * Better Auth's table, as are `auth_sessions`, `auth_accounts` (how each user signs in), `auth_verifications` and
+ * `auth_rate_limits`: only Better Auth writes them. Memberships tie users to workspaces.
+ */
+export interface UsersTable {
+  id: string;
+  name: string;
+  email: string;
+}
+
+export type MembershipRole = "owner" | "editor";
+
+export interface MembershipsTable {
+  workspace_id: string;
+  user_id: string;
+  role: MembershipRole;
+  created_at: string;
+}
+
+export type ShareLinkRole = "view" | "edit";
+
+/**
+ * Lookups go by `token_hash`. `token` is kept so the owner can copy the link again; it is `null` for links created
+ * before it was kept, until they are reset.
+ */
+export interface ShareLinksTable {
+  id: string;
+  workspace_id: string;
+  report_id: string;
+  label: string;
+  role: ShareLinkRole;
+  token_hash: string;
+  token: string | null;
+  expires_at: string | null;
+  created_by: string | null;
+  created_at: string;
+}
+
+/** Not membership: the grantee can save and upload, but not rename, delete, duplicate in place or manage links. */
+export interface ReportGrantsTable {
+  report_id: string;
+  user_id: string;
+  /** Revoking or resetting this link removes the grant. */
+  link_id: string;
+  created_at: string;
+}
+
+export type GoogleCredentialStatus = "active" | "broken";
+
+/**
+ * `user_id` is `server` for the one connection a `none` server shares, so no foreign key to `users`. Only
+ * `server/google/credentials.ts` reads `ciphertext`.
+ */
+export interface GoogleCredentialsTable {
+  user_id: string;
+  /** Part of the ciphertext's associated data. */
+  google_sub: string;
+  google_email: string;
+  ciphertext: string;
+  /** Bumped on every stored token or scope expansion; failure updates apply only to the revision they used. */
+  revision: number;
+  status: GoogleCredentialStatus;
+  /** Sorted, space-separated. */
+  scopes: string;
+  connected_at: string;
+  last_used_at: string | null;
+}
+
+/** A different Google account waiting for the owner to confirm it replaces theirs. Its associated data marks it pending. */
+export interface GooglePendingCredentialsTable {
+  user_id: string;
+  google_sub: string;
+  google_email: string;
+  ciphertext: string;
+  scopes: string;
+  created_at: string;
+}
+
+export type SheetBindingStatus = "active" | "broken";
+
+/** A refresh trusts nothing in the report JSON. `snapshot_hash` is the data snapshot; the JSON's reference is advisory. */
+export interface SheetBindingsTable {
+  id: string;
+  workspace_id: string;
+  report_id: string;
+  data_source_id: string;
+  credential_user_id: string;
+  file_id: string;
+  /** The tab's sheet id (never its title) and zero-based, end-exclusive grid indices; `null` = to the edge of the tab. */
+  sheet_id: number;
+  start_row_index: number | null;
+  end_row_index: number | null;
+  start_column_index: number | null;
+  end_column_index: number | null;
+  /** Bumped whenever the file, range or credential changes: a refresh publishes only onto the revision it read. */
+  revision: number;
+  /** `null` = manual only. */
+  freshness_seconds: number | null;
+  snapshot_hash: string | null;
+  row_count: number | null;
+  /** The snapshot's "as of" time: the last successful read, changed or not. */
+  last_checked_at: string | null;
+  lock_token: string | null;
+  lock_until: string | null;
+  refresh_requested_at: string | null;
+  backoff_until: string | null;
+  status: SheetBindingStatus;
+  broken_reason: string | null;
+  failure_count: number;
+  last_failure_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** The authoritative table path. Freshness `0` = live, no cache; `maximumBytesBilled` `null` = no limit. */
+export interface BigQueryBindingsTable {
+  report_id: string;
+  data_source_id: string;
+  credential_owner: string;
+  project_id: string;
+  dataset_id: string;
+  table_id: string;
+  billing_project_id: string | null;
+  location: string | null;
+  max_bytes_billed: number | null;
+  freshness_seconds: number;
+  revision: number;
+  last_synced_at: string | null;
+  last_error_reason: string | null;
+  last_error_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BigQueryQueryCacheTable {
+  report_id: string;
+  data_source_id: string;
+  binding_revision: number;
+  sql_hash: string;
+  result_json: string;
+  bytes_processed: number | null;
+  created_at: string;
+  expires_at: string;
+}
+
+/** A Postgres server someone connected. Host, user and password are sealed in `secret`; nothing else names them. */
+export interface PostgresConnectionsTable {
+  id: string;
+  /** The user id, or `server` with `none`: like Google credentials, a connection belongs to a person. */
+  owner: string;
+  secret: string;
+  created_at: string;
+  updated_at: string;
+}
+
+/** The authoritative table. `credential_owner` is the connection's owner, kept here for the edit-access checks. */
+export interface PostgresBindingsTable {
+  report_id: string;
+  data_source_id: string;
+  connection_id: string;
+  credential_owner: string;
+  schema_name: string;
+  table_name: string;
+  freshness_seconds: number;
+  revision: number;
+  last_synced_at: string | null;
+  last_error_reason: string | null;
+  last_error_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type PostgresQueryCacheTable = BigQueryQueryCacheTable;
+
+export interface Schema {
+  workspaces: WorkspacesTable;
+  reports: ReportsTable;
+  report_files: ReportFilesTable;
+  blobs: BlobsTable;
+  report_versions: ReportVersionsTable;
+  blob_refs: BlobRefsTable;
+  users: UsersTable;
+  memberships: MembershipsTable;
+  share_links: ShareLinksTable;
+  report_grants: ReportGrantsTable;
+  google_credentials: GoogleCredentialsTable;
+  google_pending_credentials: GooglePendingCredentialsTable;
+  sheet_bindings: SheetBindingsTable;
+  bigquery_bindings: BigQueryBindingsTable;
+  bigquery_query_cache: BigQueryQueryCacheTable;
+  postgres_connections: PostgresConnectionsTable;
+  postgres_bindings: PostgresBindingsTable;
+  postgres_query_cache: PostgresQueryCacheTable;
+  suspensions: SuspensionsTable;
+}
+
+/** Not a foreign key, so suspending never touches Better Auth's `users`. */
+export interface SuspensionsTable {
+  user_id: string;
+  created_at: string;
+}
+
+export type Db = Kysely<Schema>;

@@ -1,0 +1,17 @@
+name: Feature request
+description: Suggest a change to QueryCast.
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Give a concrete example using fictional data. Leave out private links and credentials.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What would a good result look like?
+      description: If you have a workaround, tell us where it falls short.
+    validations:
+      required: true

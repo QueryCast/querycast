@@ -1,0 +1,848 @@
+import type {
+  Aggregation,
+  CalendarSettings,
+  DimensionRef,
+  Field,
+  FilterClause,
+  FilterCondition,
+  Granularity,
+  MetricRef,
+  QuerySpec,
+  SavedFilter,
+  ScalarValue,
+  SortSpec,
+} from "../document/types";
+
+import { supportsBreakdown } from "../widgets/meta";
+import type { PeriodOffset } from "./calendar";
+import { duckdbDialect, fieldDateKind, type DateComparison, type DateKind, type SqlDialect } from "./dialect";
+import { compileFormula, isCalculatedField } from "./formula";
+import type { ParameterBinding } from "./parameters";
+import type { SavedFilterPredicate } from "./savedFilters";
+import { escapeLike } from "./sqlValues";
+
+export { quoteIdent, sqlLiteral } from "./sqlValues";
+
+export type FilterPredicate = FilterClause | SavedFilterPredicate;
+
+export type SqlSource = {
+  table: string;
+  fields: Field[];
+  calendar?: Partial<CalendarSettings>;
+  parameters?: readonly ParameterBinding[];
+  /** Absent = DuckDB. */
+  dialect?: SqlDialect;
+};
+
+export function dialectOf(source: Pick<SqlSource, "dialect">): SqlDialect {
+  return source.dialect ?? duckdbDialect;
+}
+
+const VALID_GRANULARITIES: ReadonlySet<Granularity> = new Set([
+  "year",
+  "quarter",
+  "month",
+  "week",
+  "day",
+  "fiscalYear",
+  "fiscalQuarter",
+  "fiscalPeriod",
+]);
+
+const VALID_AGGREGATIONS: ReadonlySet<Aggregation> = new Set([
+  "sum",
+  "avg",
+  "min",
+  "max",
+  "count",
+  "count_distinct",
+]);
+
+function findField(fieldId: string, source: SqlSource): Field {
+  const field = source.fields.find((f) => f.id === fieldId);
+  if (!field) {
+    throw new Error(`Unknown field "${fieldId}" in source "${source.table}"`);
+  }
+  return field;
+}
+
+function fieldExpr(field: Field, source: SqlSource): { sql: string; aggregated: boolean } {
+  if (!isCalculatedField(field)) return { sql: dialectOf(source).quoteIdent(field.id), aggregated: false };
+  const { sql, aggregated } = compileFormula(field.formula, source.fields, {
+    fieldId: field.id,
+    parameters: source.parameters,
+    ...(source.dialect && { dialect: source.dialect }),
+  });
+  return { sql, aggregated };
+}
+
+function dimensionDateKind(dim: DimensionRef, field: Field): DateKind {
+  return dim.granularity !== undefined ? "DATE" : fieldDateKind(field);
+}
+
+function tableRef(source: SqlSource): string {
+  return dialectOf(source).tableRef(source.table);
+}
+
+export function dimensionExpr(dim: DimensionRef, source: SqlSource): string {
+  const field = findField(dim.fieldId, source);
+  const { sql: col, aggregated } = fieldExpr(field, source);
+  if (aggregated) {
+    throw new Error(`Aggregated field "${field.name}" can only be used as a metric`);
+  }
+
+  if (field.type === "date" && dim.granularity !== undefined) {
+    if (!VALID_GRANULARITIES.has(dim.granularity)) {
+      throw new Error(`Invalid date granularity: "${String(dim.granularity)}"`);
+    }
+    return dialectOf(source).dateBucket(dim.granularity, col, source.calendar, fieldDateKind(field));
+  }
+
+  return col;
+}
+
+type Reaggregation = { agg: "sum" | "avg" | "min" | "max" | "count"; col: string };
+
+/**
+ * Sum, min, max and counts rebuild from per-group partial results directly, avg from a sum and a count. Not
+ * count_distinct or an aggregated calculated field (median, ratios...).
+ */
+function reaggregation(m: MetricRef, source: SqlSource): Reaggregation | null {
+  if (m.fieldId === "*") return { agg: "count", col: "*" };
+  const { sql: col, aggregated } = fieldExpr(findField(m.fieldId, source), source);
+  if (aggregated || m.agg === undefined || m.agg === "count_distinct" || !VALID_AGGREGATIONS.has(m.agg)) return null;
+  return { agg: m.agg, col };
+}
+
+export function metricExpr(m: MetricRef, source: SqlSource): string {
+  if (m.fieldId === "*") {
+    if (m.agg !== "count") {
+      throw new Error(`Wildcard field "*" is only valid with "count" aggregation, got "${String(m.agg)}"`);
+    }
+    return "COUNT(*)";
+  }
+
+  const field = findField(m.fieldId, source);
+  const { sql: col, aggregated } = fieldExpr(field, source);
+  // An aggregated field already carries its aggregation, so a metric slot refers to it as-is.
+  if (aggregated) return col;
+
+  if (m.agg === undefined || !VALID_AGGREGATIONS.has(m.agg)) {
+    throw new Error(`Invalid aggregation: "${String(m.agg)}"`);
+  }
+
+  switch (m.agg) {
+    case "sum":
+      return `SUM(${col})`;
+    case "avg":
+      return `AVG(${col})`;
+    case "min":
+      return `MIN(${col})`;
+    case "max":
+      return `MAX(${col})`;
+    case "count":
+      return `COUNT(${col})`;
+    case "count_distinct":
+      return `COUNT(DISTINCT ${col})`;
+  }
+}
+
+/** `<=` with a date-only value includes the whole day. */
+function dateBoundExpr(
+  expr: string,
+  op: DateComparison,
+  value: string | number,
+  bound: "from" | "to",
+  fieldId: string,
+  kind: DateKind,
+  source: SqlSource,
+): string {
+  if (typeof value !== "string" || value.length === 0) {
+    throw new Error(
+      `Date range filter "${bound}" for field "${fieldId}" must be a non-empty ISO date string`,
+    );
+  }
+  return dialectOf(source).dateCompare(expr, op, value, kind);
+}
+
+function inExpr(expr: string, values: readonly ScalarValue[], source: SqlSource): string {
+  if (values.length === 0) {
+    return "FALSE";
+  }
+
+  const dialect = dialectOf(source);
+  let hasNull = false;
+  const seenLiterals = new Set<string>();
+  const nonNullLiterals: string[] = [];
+
+  for (const v of values) {
+    if (v === null) {
+      hasNull = true;
+    } else {
+      const lit = dialect.literal(v);
+      if (!seenLiterals.has(lit)) {
+        seenLiterals.add(lit);
+        nonNullLiterals.push(lit);
+      }
+    }
+  }
+
+  if (nonNullLiterals.length === 0) {
+    return `${expr} IS NULL`;
+  }
+  // The same selection in any click order writes the same SQL, so the database's result cache can serve it.
+  if (dialect.canonicalInLists) nonNullLiterals.sort();
+
+  const inPart = `${expr} IN (${nonNullLiterals.join(", ")})`;
+  if (hasNull) {
+    return `(${inPart} OR ${expr} IS NULL)`;
+  }
+  return inPart;
+}
+
+function startsWithPredicate(expr: string, text: string, source: SqlSource): string {
+  return dialectOf(source).likeInsensitive(expr, `${escapeLike(text)}%`);
+}
+
+/** Case-insensitive, `text` taken literally. */
+export function containsExpr(expr: string, text: string, source: Pick<SqlSource, "dialect">): string {
+  return dialectOf(source).likeInsensitive(expr, `%${escapeLike(text)}%`);
+}
+
+function conditionExpr(cond: FilterCondition, filterName: string, source: SqlSource): string {
+  const field = source.fields.find((f) => f.id === cond.fieldId);
+  if (!field) {
+    throw new Error(`Filter “${filterName}” uses a field that no longer exists`);
+  }
+  const { sql: expr, aggregated } = fieldExpr(field, source);
+  if (aggregated) {
+    throw new Error(`Filter “${filterName}” uses an aggregated field`);
+  }
+  const dialect = dialectOf(source);
+  const kind = fieldDateKind(field);
+
+  switch (cond.op) {
+    case "equals":
+      return inExpr(expr, cond.values ?? [], source);
+    case "contains": {
+      if (typeof cond.value !== "string") {
+        throw new Error(`Filter “${filterName}” condition "contains" requires a text value`);
+      }
+      return containsExpr(expr, cond.value, source);
+    }
+    case "startsWith": {
+      if (typeof cond.value !== "string") {
+        throw new Error(`Filter “${filterName}” condition "startsWith" requires a text value`);
+      }
+      return startsWithPredicate(expr, cond.value, source);
+    }
+    case "regex": {
+      if (typeof cond.value !== "string") {
+        throw new Error(`Filter “${filterName}” condition "regex" requires a text pattern`);
+      }
+      return dialect.regexMatch(expr, cond.value);
+    }
+    case "isNull":
+      return `${expr} IS NULL`;
+    case "gt":
+    case "gte":
+    case "lt":
+    case "lte": {
+      if (cond.value === undefined) {
+        throw new Error(`Filter “${filterName}” condition "${cond.op}" requires a value`);
+      }
+      if (field.type === "date") {
+        if (cond.op === "lte") return dateBoundExpr(expr, "<=", cond.value, "to", field.id, kind, source);
+        const opSql = cond.op === "gt" ? ">" : cond.op === "gte" ? ">=" : "<";
+        const bound = cond.op === "lt" ? "to" : "from";
+        return dateBoundExpr(expr, opSql, cond.value, bound, field.id, kind, source);
+      }
+      const opSql = cond.op === "gt" ? ">" : cond.op === "gte" ? ">=" : cond.op === "lt" ? "<" : "<=";
+      return `${expr} ${opSql} ${dialect.literal(cond.value)}`;
+    }
+    case "between": {
+      if (cond.value === undefined || cond.to === undefined) {
+        throw new Error(`Filter “${filterName}” condition "between" requires both value and to`);
+      }
+      if (field.type === "date") {
+        const lo = dateBoundExpr(expr, ">=", cond.value, "from", field.id, kind, source);
+        const hi = dateBoundExpr(expr, "<=", cond.to, "to", field.id, kind, source);
+        return `(${lo} AND ${hi})`;
+      }
+      return `(${expr} >= ${dialect.literal(cond.value)} AND ${expr} <= ${dialect.literal(cond.to)})`;
+    }
+  }
+
+  throw new Error(`Unknown filter condition operator: "${String((cond as { op: unknown }).op)}"`);
+}
+
+function savedFilterExpr(filter: SavedFilter, source: SqlSource): string {
+  if (filter.conditions.length === 0) return "TRUE";
+  const joiner = filter.match === "any" ? " OR " : " AND ";
+  const body = filter.conditions.map((c) => conditionExpr(c, filter.name, source)).join(joiner);
+  const coalesced = `COALESCE((${body}), FALSE)`;
+  return filter.mode === "exclude" ? `NOT ${coalesced}` : coalesced;
+}
+
+export function filterExpr(clause: FilterPredicate, source: SqlSource): string {
+  if (clause.kind === "saved") {
+    return savedFilterExpr(clause.filter, source);
+  }
+
+  const field = findField(clause.dimension.fieldId, source);
+  const expr = dimensionExpr(clause.dimension, source);
+
+  if (clause.kind === "in") {
+    return inExpr(expr, clause.values, source);
+  }
+
+  if (clause.kind === "contains") {
+    return clause.text === "" ? "TRUE" : containsExpr(expr, clause.text, source);
+  }
+
+  if (clause.kind === "range") {
+    const parts: string[] = [];
+    const dialect = dialectOf(source);
+
+    if (field.type === "date") {
+      const kind = dimensionDateKind(clause.dimension, field);
+      if (clause.from !== undefined) {
+        parts.push(dateBoundExpr(expr, ">=", clause.from, "from", field.id, kind, source));
+      }
+      if (clause.to !== undefined) {
+        parts.push(dateBoundExpr(expr, "<=", clause.to, "to", field.id, kind, source));
+      }
+    } else {
+      if (clause.from !== undefined) {
+        parts.push(`${expr} >= ${dialect.literal(clause.from)}`);
+      }
+      if (clause.to !== undefined) {
+        parts.push(`${expr} <= ${dialect.literal(clause.to)}`);
+      }
+    }
+
+    if (parts.length === 0) {
+      return "TRUE";
+    }
+    return parts.join(" AND ");
+  }
+
+  throw new Error(`Unknown filter clause kind: "${String((clause as { kind: unknown }).kind)}"`);
+}
+
+export function buildWhereClause(filters: readonly FilterPredicate[], source: SqlSource): string | null {
+  if (filters.length === 0) {
+    return null;
+  }
+  const predicates: string[] = [];
+  for (const clause of filters) {
+    const pred = filterExpr(clause, source);
+    if (pred !== "TRUE") {
+      predicates.push(pred);
+    }
+  }
+  if (predicates.length === 0) {
+    return null;
+  }
+  return `WHERE ${predicates.join(" AND ")}`;
+}
+
+export function validateLimit(limit: number, what = "LIMIT"): number {
+  if (!Number.isSafeInteger(limit) || limit < 0) {
+    throw new Error(`${what} must be a non-negative integer, got: ${String(limit)}`);
+  }
+  return limit;
+}
+
+type OrderBy = { clause: string; /** The output aliases the ORDER BY sorts on. */ aliases: ReadonlySet<string> };
+
+function buildOrderByClause(
+  spec: QuerySpec,
+  source: SqlSource,
+  validAliases: ReadonlySet<string>,
+): OrderBy | null {
+  const seenCols = new Set<string>();
+  const validSorts: SortSpec[] = [];
+
+  for (const s of spec.sort) {
+    if (
+      validAliases.has(s.column) &&
+      (s.dir === "asc" || s.dir === "desc") &&
+      !seenCols.has(s.column)
+    ) {
+      seenCols.add(s.column);
+      validSorts.push(s);
+    }
+  }
+
+  if (validSorts.length > 0) {
+    const terms = validSorts.map((s) => `${s.column} ${s.dir.toUpperCase()} NULLS LAST`);
+    return { clause: `ORDER BY ${terms.join(", ")}`, aliases: seenCols };
+  }
+
+  if (spec.dimensions.length === 0) {
+    return null;
+  }
+
+  const firstDim = spec.dimensions[0]!;
+  const firstDimField = findField(firstDim.fieldId, source);
+
+  if (firstDimField.type === "date") {
+    return { clause: "ORDER BY d0 ASC NULLS LAST", aliases: new Set(["d0"]) };
+  }
+
+  if (spec.metrics.length > 0) {
+    return { clause: "ORDER BY m0 DESC NULLS LAST", aliases: new Set(["m0"]) };
+  }
+
+  return { clause: "ORDER BY d0 ASC NULLS LAST", aliases: new Set(["d0"]) };
+}
+
+/**
+ * A page window replaces the spec's own row limit, and then every dimension breaks ties in the chosen sort so rows
+ * cannot reorder between pages.
+ */
+function orderAndWindowParts(spec: QuerySpec, order: OrderBy | null, page: QueryPage | undefined): string[] {
+  const parts: string[] = [];
+  let clause = order?.clause;
+  if (order && page) {
+    const tiebreakers = spec.dimensions.map((_, i) => `d${i}`).filter((alias) => !order.aliases.has(alias));
+    if (tiebreakers.length > 0) {
+      clause += `, ${tiebreakers.map((alias) => `${alias} ASC NULLS LAST`).join(", ")}`;
+    }
+  }
+  if (clause) parts.push(clause);
+  if (page) {
+    parts.push(`LIMIT ${validateLimit(page.limit)} OFFSET ${validateLimit(page.offset)}`);
+  } else if (spec.limit !== undefined) {
+    parts.push(`LIMIT ${validateLimit(spec.limit)}`);
+  }
+  return parts;
+}
+
+export function buildQuery(
+  spec: QuerySpec,
+  source: SqlSource,
+  extraFilters: readonly FilterPredicate[] = [],
+  page?: QueryPage,
+): string | null {
+  if (spec.dimensions.length === 0 && spec.metrics.length === 0) {
+    return null;
+  }
+
+  const selectItems: string[] = [];
+  const groupByExprs: string[] = [];
+  const seenGroupBy = new Set<string>();
+  const validAliases = new Set<string>();
+
+  for (let i = 0; i < spec.dimensions.length; i++) {
+    const dim = spec.dimensions[i]!;
+    const expr = dimensionExpr(dim, source);
+    const alias = `d${i}`;
+    selectItems.push(`${expr} AS ${alias}`);
+    validAliases.add(alias);
+    if (!seenGroupBy.has(expr)) {
+      seenGroupBy.add(expr);
+      groupByExprs.push(expr);
+    }
+  }
+
+  for (let i = 0; i < spec.metrics.length; i++) {
+    const metric = spec.metrics[i]!;
+    const expr = metricExpr(metric, source);
+    const alias = `m${i}`;
+    selectItems.push(`${expr} AS ${alias}`);
+    validAliases.add(alias);
+  }
+  if (page) selectItems.push(`${rowCountExpr(spec)} AS ${ROW_COUNT_COLUMN}`);
+
+  const parts: string[] = [
+    `SELECT ${selectItems.join(", ")}`,
+    `FROM ${tableRef(source)}`,
+  ];
+
+  const allFilters: readonly FilterPredicate[] =
+    extraFilters.length > 0 ? [...spec.filters, ...extraFilters] : spec.filters;
+  const whereClause = buildWhereClause(allFilters, source);
+  if (whereClause) {
+    parts.push(whereClause);
+  }
+
+  if (groupByExprs.length > 0) {
+    parts.push(`GROUP BY ${groupByExprs.join(", ")}`);
+  }
+
+  parts.push(...orderAndWindowParts(spec, buildOrderByClause(spec, source, validAliases), page));
+
+  return parts.join(" ");
+}
+
+export type QueryPage = { limit: number; offset: number };
+
+/**
+ * A paged query also returns, on every row, how many rows all pages hold (what `buildRowCountQuery` counts), so a
+ * pager needs no second scan. The caller removes this column; only an empty page leaves it to the count query.
+ */
+export const ROW_COUNT_COLUMN = "__rows";
+
+function rowCountExpr(spec: QuerySpec): string {
+  return spec.limit === undefined ? "COUNT(*) OVER ()" : `LEAST(COUNT(*) OVER (), ${validateLimit(spec.limit)})`;
+}
+
+export function buildRowCountQuery(spec: QuerySpec, source: SqlSource, extraFilters: readonly FilterPredicate[] = []): string | null {
+  const inner = buildQuery({ ...spec, metrics: spec.dimensions.length > 0 ? [] : spec.metrics, sort: [], limit: undefined }, source, extraFilters);
+  if (inner === null) return null;
+  const count = spec.limit === undefined ? "COUNT(*)" : `LEAST(COUNT(*), ${validateLimit(spec.limit)})`;
+  return `SELECT ${count} AS n FROM (${inner})`;
+}
+
+export type TableDateAlignment = {
+  fieldId: string;
+  offset: PeriodOffset;
+};
+
+function tableJoinCondition(
+  dim: DimensionRef,
+  alias: string,
+  alignment: TableDateAlignment | undefined,
+  source: SqlSource,
+): string {
+  if (!alignment || dim.fieldId !== alignment.fieldId) {
+    return `__cur.${alias} IS NOT DISTINCT FROM __prev.${alias}`;
+  }
+  const { offset } = alignment;
+  const g = dim.granularity;
+  const dialect = dialectOf(source);
+  const kind = dimensionDateKind(dim, findField(dim.fieldId, source));
+  const prevShifted = (n: number, unit: "DAY" | "MONTH") => dialect.addInterval(`__prev.${alias}`, n, unit, kind);
+  if ("days" in offset && offset.days < 0) {
+    const n = validateLimit(-offset.days);
+    if (g === undefined || g === "day" || (g === "week" && n % 7 === 0)) {
+      return `__cur.${alias} IS NOT DISTINCT FROM ${prevShifted(n, "DAY")}`;
+    }
+  } else if ("months" in offset && offset.months < 0) {
+    const n = validateLimit(-offset.months);
+    const quarters = g === "quarter" || g === "fiscalQuarter";
+    const years = g === "year" || g === "fiscalYear";
+    if (g === "month" || g === "fiscalPeriod" || (quarters && n % 3 === 0) || (years && n % 12 === 0)) {
+      return `__cur.${alias} IS NOT DISTINCT FROM ${prevShifted(n, "MONTH")}`;
+    }
+    if (g === undefined || g === "day") {
+      return `((__cur.${alias} IS NULL AND __prev.${alias} IS NULL) OR (__cur.${alias} = ${prevShifted(n, "MONTH")} AND EXTRACT(DAY FROM __cur.${alias}) = EXTRACT(DAY FROM __prev.${alias})))`;
+    }
+  }
+  return `__cur.${alias} IS NOT DISTINCT FROM __prev.${alias}`;
+}
+
+/** Joined in SQL so sorting by comparison columns, row limits and pages operate on the full result. */
+export function buildTableComparisonQuery(
+  spec: QuerySpec,
+  source: SqlSource,
+  curExtraFilters: readonly FilterPredicate[],
+  prevExtraFilters: readonly FilterPredicate[],
+  dateAlignment?: TableDateAlignment,
+  page?: QueryPage,
+): string | null {
+  if (spec.dimensions.length === 0 && spec.metrics.length === 0) {
+    return null;
+  }
+  if (spec.metrics.length === 0) {
+    return buildQuery(spec, source, curExtraFilters, page);
+  }
+
+  const dialect = dialectOf(source);
+  const cteSelect: string[] = [];
+  const groupByExprs: string[] = [];
+  const seenGroupBy = new Set<string>();
+  const outerSelect: string[] = [];
+  const validAliases = new Set<string>();
+  const joinConditions: string[] = [];
+
+  for (let i = 0; i < spec.dimensions.length; i++) {
+    const dim = spec.dimensions[i]!;
+    const expr = dimensionExpr(dim, source);
+    const alias = `d${i}`;
+    cteSelect.push(`${expr} AS ${alias}`);
+    outerSelect.push(`__cur.${alias} AS ${alias}`);
+    validAliases.add(alias);
+    joinConditions.push(tableJoinCondition(dim, alias, dateAlignment, source));
+    if (!seenGroupBy.has(expr)) {
+      seenGroupBy.add(expr);
+      groupByExprs.push(expr);
+    }
+  }
+
+  for (let i = 0; i < spec.metrics.length; i++) {
+    const metric = spec.metrics[i]!;
+    const expr = metricExpr(metric, source);
+    const alias = `m${i}`;
+    const prevAlias = `${alias}_prev`;
+    const deltaAlias = `${alias}_delta`;
+    const pctAlias = `${alias}_pct`;
+    const curVal = `CAST(__cur.${alias} AS ${dialect.types.double})`;
+    const prevVal = `CAST(__prev.${alias} AS ${dialect.types.double})`;
+
+    cteSelect.push(`${expr} AS ${alias}`);
+    outerSelect.push(
+      `__cur.${alias} AS ${alias}`,
+      `__prev.${alias} AS ${prevAlias}`,
+      `(${curVal} - ${prevVal}) AS ${deltaAlias}`,
+      `CASE WHEN __cur.${alias} IS NULL OR __prev.${alias} IS NULL OR __prev.${alias} = 0 THEN NULL ELSE (${curVal} - ${prevVal}) / ABS(${prevVal}) END AS ${pctAlias}`,
+    );
+    validAliases.add(alias);
+    validAliases.add(prevAlias);
+    validAliases.add(deltaAlias);
+    validAliases.add(pctAlias);
+  }
+
+  const table = tableRef(source);
+  const groupBy = groupByExprs.length > 0 ? ` GROUP BY ${groupByExprs.join(", ")}` : "";
+  const buildCte = (extra: readonly FilterPredicate[], countRows = false) => {
+    const where = buildWhereClause(extra.length > 0 ? [...spec.filters, ...extra] : spec.filters, source);
+    // The current period's rows are the table's rows (the previous period only joins onto them).
+    const select = countRows ? [...cteSelect, `COUNT(*) OVER () AS ${ROW_COUNT_COLUMN}`] : cteSelect;
+    return `SELECT ${select.join(", ")} FROM ${table}${where ? ` ${where}` : ""}${groupBy}`;
+  };
+  if (page) {
+    const count = `__cur.${ROW_COUNT_COLUMN}`;
+    outerSelect.push(`${spec.limit === undefined ? count : `LEAST(${count}, ${validateLimit(spec.limit)})`} AS ${ROW_COUNT_COLUMN}`);
+  }
+
+  const parts: string[] = [
+    `WITH __cur AS (${buildCte(curExtraFilters, page !== undefined)}), __prev AS (${buildCte(prevExtraFilters)})`,
+    `SELECT ${outerSelect.join(", ")}`,
+    joinConditions.length === 0
+      ? "FROM __cur CROSS JOIN __prev"
+      : `FROM __cur LEFT JOIN __prev ON ${joinConditions.join(" AND ")}`,
+  ];
+
+  parts.push(...orderAndWindowParts(spec, buildOrderByClause(spec, source, validAliases), page));
+
+  return parts.join(" ");
+}
+
+export const PIE_OTHER_COLUMN = "other";
+
+/**
+ * The `maxSlices` largest positive slices plus at most one "Other" row (`d0` NULL, `other` TRUE) summing the rest, so a
+ * column with thousands of values returns `maxSlices + 1` rows.
+ */
+export function buildPieQuery(
+  spec: QuerySpec,
+  source: SqlSource,
+  extraFilters: readonly FilterPredicate[],
+  maxSlices: number,
+): string | null {
+  if (spec.dimensions.length !== 1 || spec.metrics.length !== 1) return buildQuery({ ...spec, limit: undefined }, source, extraFilters);
+  const grouped = buildQuery({ ...spec, sort: [], limit: undefined }, source, extraFilters);
+  if (grouped === null) return null;
+  const n = validateLimit(maxSlices);
+  const order = buildOrderByClause(spec, source, new Set(["d0", "m0"]));
+  const orderTerms = order ? order.clause.replace(/^ORDER BY /, ", ") : "";
+  return [
+    `WITH pie_g AS (${grouped}),`,
+    "pie_r AS (SELECT d0 AS __d0, m0 AS __m0, ROW_NUMBER() OVER (ORDER BY m0 DESC, d0 ASC NULLS LAST) AS __rk FROM pie_g WHERE m0 > 0)",
+    `SELECT CASE WHEN __rk <= ${n} THEN __d0 END AS d0, SUM(__m0) AS m0, __rk > ${n} AS ${PIE_OTHER_COLUMN}`,
+    "FROM pie_r GROUP BY 1, 3",
+    `ORDER BY ${PIE_OTHER_COLUMN} ASC${orderTerms}`,
+  ].join(" ");
+}
+
+export const DEFAULT_BREAKDOWN_LIMIT = 10;
+
+export function hasBreakdown(widgetType: string, spec: QuerySpec): boolean {
+  return supportsBreakdown(widgetType) && spec.dimensions.length >= 2 && spec.metrics.length > 0;
+}
+
+/**
+ * A category's order is its aggregate over all its rows, so "top 10 months" keeps all their breakdown values.
+ * `rankingFilters` ranks breakdown values over another period, so a comparison shows the current period's values.
+ * When every metric re-aggregates (`reaggregation`), the table is scanned once per period; otherwise once per part.
+ */
+export function buildBreakdownQuery(
+  spec: QuerySpec,
+  source: SqlSource,
+  extraFilters: readonly FilterPredicate[] = [],
+  rankingFilters?: readonly FilterPredicate[],
+): string | null {
+  const [dim0, dim1] = spec.dimensions;
+  if (!dim0 || !dim1 || spec.metrics.length === 0) return buildQuery(spec, source, extraFilters);
+
+  const dialect = dialectOf(source);
+  const e0 = dimensionExpr(dim0, source);
+  const e1 = dimensionExpr(dim1, source);
+  const metricExprs = spec.metrics.map((m) => metricExpr(m, source));
+  const table = tableRef(source);
+  const where = buildWhereClause(extraFilters.length > 0 ? [...spec.filters, ...extraFilters] : spec.filters, source) ?? "";
+  // Ranking over another period needs that period's own categories and rows.
+  const rankWhere =
+    rankingFilters === undefined ? where : (buildWhereClause([...spec.filters, ...rankingFilters], source) ?? "");
+  const topN = validateLimit(spec.breakdownLimit ?? DEFAULT_BREAKDOWN_LIMIT);
+
+  const sortTerms: string[] = [];
+  const seen = new Set<string>();
+  for (const s of spec.sort) {
+    if (seen.has(s.column) || (s.dir !== "asc" && s.dir !== "desc")) continue;
+    const m = /^m(\d+)$/.exec(s.column);
+    const col = s.column === "d0" ? "__d0" : m && Number(m[1]) < spec.metrics.length ? `__c${m[1]}` : null;
+    if (!col) continue;
+    seen.add(s.column);
+    sortTerms.push(`${col} ${s.dir.toUpperCase()} NULLS LAST`);
+  }
+  if (sortTerms.length === 0) {
+    sortTerms.push(findField(dim0.fieldId, source).type === "date" ? "__d0 ASC NULLS LAST" : "__c0 DESC NULLS LAST");
+  }
+  sortTerms.push("__d0 ASC NULLS LAST");
+  const keepCats = spec.limit !== undefined ? `__crk <= ${validateLimit(spec.limit)}` : undefined;
+  const ranked = (selectCats: string) => {
+    const select = `SELECT __d0, ROW_NUMBER() OVER (ORDER BY ${sortTerms.join(", ")}) AS __crk FROM (${selectCats})`;
+    return keepCats === undefined ? select : dialect.qualify(select, keepCats);
+  };
+  const others = Boolean(spec.breakdownOthers);
+  const rankCats = rankingFilters === undefined ? "bd_cats" : "bd_rank_cats";
+
+  const reaggregations = spec.metrics.map((m) => reaggregation(m, source));
+  if (reaggregations.every((r) => r !== null)) {
+    // bd_g: one row per (category, breakdown value) with each metric's value and, for avg, its sum and count.
+    const groupCols = [`${e0} AS __d0`, `${e1} AS __d1`, ...metricExprs.map((expr, i) => `${expr} AS __m${i}`)];
+    reaggregations.forEach((r, i) => {
+      if (r.agg === "avg") groupCols.push(`SUM(${r.col}) AS __s${i}`, `COUNT(${r.col}) AS __n${i}`);
+    });
+    const grouped = (name: string, whereSql: string) =>
+      dialect.materializedCte(name, `SELECT ${groupCols.join(", ")} FROM ${table} ${whereSql} GROUP BY ${e0}, ${e1}`);
+    const combine = (i: number, g: string) => {
+      switch (reaggregations[i]!.agg) {
+        case "sum":
+          return `SUM(${g}.__m${i})`;
+        case "min":
+          return `MIN(${g}.__m${i})`;
+        case "max":
+          return `MAX(${g}.__m${i})`;
+        case "count":
+          return `CAST(SUM(${g}.__m${i}) AS ${dialect.types.bigint})`;
+        case "avg":
+          return `SUM(${g}.__s${i}) / NULLIF(SUM(${g}.__n${i}), 0)`;
+      }
+    };
+    const cats = (name: string, g: string) =>
+      dialect.materializedCte(name, ranked(`SELECT __d0, ${spec.metrics.map((_, i) => `${combine(i, g)} AS __c${i}`).join(", ")} FROM ${g} GROUP BY __d0`));
+    const rankG = rankingFilters === undefined ? "bd_g" : "bd_rg";
+    const ctes =
+      rankingFilters === undefined
+        ? [grouped("bd_g", where), cats("bd_cats", "bd_g")]
+        : [grouped("bd_g", where), grouped("bd_rg", rankWhere), cats("bd_cats", "bd_g"), cats("bd_rank_cats", "bd_rg")];
+    ctes.push(
+      dialect.materializedCte(
+        "bd_top",
+        dialect.qualify(
+          `SELECT __d1, ROW_NUMBER() OVER (ORDER BY __v DESC NULLS LAST, __d1 ASC NULLS LAST) AS __brk ` +
+            `FROM (SELECT ${rankG}.__d1 AS __d1, ${combine(0, rankG)} AS __v FROM ${rankG} ` +
+            `JOIN ${rankCats} ON ${rankG}.__d0 IS NOT DISTINCT FROM ${rankCats}.__d0 GROUP BY ${rankG}.__d1)`,
+          `__brk <= ${topN}`,
+        ),
+      ),
+    );
+    // A shown breakdown value is a single bd_g row, so it keeps the value aggregated from its raw rows; Others combines.
+    const values = metricExprs.map((_, i) =>
+      others
+        ? `CASE WHEN bd_top.__brk IS NULL THEN ${combine(i, "bd_g")} ELSE ANY_VALUE(bd_g.__m${i}) END AS m${i}`
+        : `ANY_VALUE(bd_g.__m${i}) AS m${i}`,
+    );
+    return (
+      `WITH ${ctes.join(", ")} SELECT bd_cats.__d0 AS d0, bd_top.__d1 AS d1, ${values.join(", ")}` +
+      (others ? ", bd_top.__brk IS NULL AS other" : "") +
+      ` FROM bd_g JOIN bd_cats ON bd_g.__d0 IS NOT DISTINCT FROM bd_cats.__d0 ` +
+      `${others ? "LEFT JOIN" : "JOIN"} bd_top ON bd_g.__d1 IS NOT DISTINCT FROM bd_top.__d1 ` +
+      "GROUP BY bd_cats.__d0, bd_cats.__crk, bd_top.__d1, bd_top.__brk ORDER BY bd_cats.__crk, bd_top.__brk NULLS LAST"
+    );
+  }
+
+  const categoryCols = metricExprs.map((expr, i) => `${expr} AS __c${i}`).join(", ");
+  const catsCte = (name: string, whereSql: string) =>
+    dialect.materializedCte(name, ranked(`SELECT ${e0} AS __d0, ${categoryCols} FROM ${table} ${whereSql} GROUP BY ${e0}`));
+  const joinCats = `JOIN bd_cats ON ${e0} IS NOT DISTINCT FROM bd_cats.__d0`;
+  const joinRankCats = `JOIN ${rankCats} ON ${e0} IS NOT DISTINCT FROM ${rankCats}.__d0`;
+  const cats = catsCte("bd_cats", where) + (rankingFilters === undefined ? "" : `, ${catsCte("bd_rank_cats", rankWhere)}`);
+  const top = dialect.materializedCte(
+    "bd_top",
+    dialect.qualify(
+      `SELECT __d1, ROW_NUMBER() OVER (ORDER BY __v DESC NULLS LAST, __d1 ASC NULLS LAST) AS __brk ` +
+        `FROM (SELECT ${e1} AS __d1, ${metricExprs[0]} AS __v FROM ${table} ${joinRankCats} ${rankWhere} GROUP BY ${e1})`,
+      `__brk <= ${topN}`,
+    ),
+  );
+
+  const metricCols = metricExprs.map((expr, i) => `${expr} AS m${i}`).join(", ");
+  const select =
+    `SELECT bd_cats.__d0 AS d0, bd_top.__d1 AS d1, ${metricCols}` + (others ? ", bd_top.__brk IS NULL AS other" : "");
+  const joinTop = `${others ? "LEFT JOIN" : "JOIN"} bd_top ON ${e1} IS NOT DISTINCT FROM bd_top.__d1`;
+  return (
+    `WITH ${cats}, ${top} ${select} FROM ${table} ${joinCats} ${joinTop} ${where} ` +
+    "GROUP BY bd_cats.__d0, bd_cats.__crk, bd_top.__d1, bd_top.__brk ORDER BY bd_cats.__crk, bd_top.__brk NULLS LAST"
+  );
+}
+
+export function buildDistinctValuesQuery(
+  dim: DimensionRef,
+  source: SqlSource,
+  filters: readonly FilterPredicate[] = [],
+  limit = 500,
+): string {
+  const expr = dimensionExpr(dim, source);
+  const validLimit = validateLimit(limit);
+
+  const parts: string[] = [
+    `SELECT ${expr} AS value, COUNT(*) AS count`,
+    `FROM ${tableRef(source)}`,
+  ];
+
+  const whereClause = buildWhereClause(filters, source);
+  if (whereClause) {
+    parts.push(whereClause);
+  }
+
+  parts.push(`GROUP BY ${expr}`);
+  parts.push("ORDER BY count DESC, value ASC NULLS LAST");
+  parts.push(`LIMIT ${validLimit}`);
+
+  return parts.join(" ");
+}
+
+export function buildRangeQuery(
+  dim: DimensionRef,
+  source: SqlSource,
+  filters: readonly FilterPredicate[] = [],
+): string {
+  const expr = dimensionExpr(dim, source);
+
+  const parts: string[] = [
+    `SELECT MIN(${expr}) AS min, MAX(${expr}) AS max`,
+    `FROM ${tableRef(source)}`,
+  ];
+
+  const whereClause = buildWhereClause(filters, source);
+  if (whereClause) {
+    parts.push(whereClause);
+  }
+
+  return parts.join(" ");
+}
+
+/** cyrb53: non-cryptographic. */
+export function hashString(s: string): string {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 =
+    Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^
+    Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 =
+    Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^
+    Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  const hash53 = 4294967296 * (2097151 & h2) + (h1 >>> 0);
+  return hash53.toString(36);
+}

@@ -1,0 +1,186 @@
+import { describe, expect, it } from "vitest";
+import type { QuerySpec } from "../../document/types";
+import { pivotTable } from "./pivot";
+
+const TAIL = ["__kind", "__rn", "__cn", "__total_rows", "__total_cols"];
+const m = (n: number) => Array.from({ length: n }, (_, i) => ({ fieldId: "v", agg: "sum" as const, ...(i > 0 && { agg: "avg" as const }) }));
+const q = (dims: number, columns: number, metrics = 1): Pick<QuerySpec, "dimensions" | "metrics" | "pivotColumns"> => ({
+  dimensions: Array.from({ length: dims }, (_, i) => ({ fieldId: `f${i}` })),
+  ...(columns > 0 && { pivotColumns: columns }),
+  metrics: m(metrics),
+});
+const cols = (dims: number, metrics: number) => [
+  ...Array.from({ length: dims }, (_, i) => `d${i}`),
+  ...Array.from({ length: metrics }, (_, i) => `m${i}`),
+  ...TAIL,
+];
+
+describe("pivotTable", () => {
+  it("lays out one row and one column dimension with totals, ordered by the query's positions", () => {
+    // Rows arrive out of order; __rn / __cn decide.
+    const result = {
+      columns: cols(2, 2),
+      rows: [
+        ["West", 2024, 5, 2.5, "cell", 2, 2, 3, 2],
+        ["East", 2023, 10, 5, "cell", 1, 1, 3, 2],
+        ["East", 2024, 20, 10, "cell", 1, 2, 3, 2],
+        ["West", null, 1, 1, "row", 2, null, 3, null],
+        ["East", null, 30, 7.5, "row", 1, null, 3, null],
+        [null, 2023, 10, 5, "col", null, 1, null, 2],
+        [null, 2024, 25, 4, "col", null, 2, null, 2],
+        [null, null, 99, 3.3, "all", null, null, null, null],
+      ],
+    };
+    const t = pivotTable(result, q(2, 1, 2));
+    expect(t.rowHeaders).toEqual([["East"], ["West"]]);
+    expect(t.columnHeaders).toEqual([[2023], [2024]]);
+    expect(t.cells).toEqual([
+      [[10, 5], [20, 10]],
+      // West has no 2023 cell.
+      [[null, null], [5, 2.5]],
+    ]);
+    expect(t.rowTotals).toEqual([[30, 7.5], [1, 1]]);
+    expect(t.columnTotals).toEqual([[10, 5], [25, 4]]);
+    // Totals are passed through, never summed from cells (99, not 35).
+    expect(t.grandTotal).toEqual([99, 3.3]);
+    expect(t.totalRowCount).toBe(3);
+    expect(t.truncatedRows).toBe(true);
+    expect(t.truncatedColumns).toBe(false);
+  });
+
+  it("keeps rows and columns that have totals but no cells", () => {
+    const result = {
+      columns: cols(2, 1),
+      rows: [
+        ["A", "x", 1, "cell", 1, 1, 2, 2],
+        ["A", null, 1, "row", 1, null, 2, null],
+        ["B", null, 4, "row", 2, null, 2, null],
+        [null, "x", 1, "col", null, 1, null, 2],
+        [null, "y", 4, "col", null, 2, null, 2],
+      ],
+    };
+    const t = pivotTable(result, q(2, 1));
+    expect(t.rowHeaders).toEqual([["A"], ["B"]]);
+    expect(t.columnHeaders).toEqual([["x"], ["y"]]);
+    expect(t.cells).toEqual([[[1], [null]], [[null], [null]]]);
+    // No `all` row: the grand total is absent (a totals switch is off).
+    expect(t.grandTotal).toBeNull();
+  });
+
+  it("has null totals when the result has no row or column totals", () => {
+    const result = { columns: cols(2, 1), rows: [["A", "x", 1, "cell", 1, 1, 1, 1]] };
+    const t = pivotTable(result, q(2, 1));
+    expect(t.rowTotals).toBeNull();
+    expect(t.columnTotals).toBeNull();
+    expect(t.grandTotal).toBeNull();
+    expect(t.cells).toEqual([[[1]]]);
+  });
+
+  it("treats NULL dimension values as real values, distinct from each other's positions", () => {
+    const result = {
+      columns: cols(2, 1),
+      rows: [
+        [null, null, 3, "cell", 2, 2, 2, 2],
+        ["A", null, 2, "cell", 1, 2, 2, 2],
+        [null, "x", 1, "cell", 2, 1, 2, 2],
+        // Row-total and column-total rows carry NULL in the positions they do not group by.
+        [null, null, 4, "row", 2, null, 2, null],
+        ["A", null, 2, "row", 1, null, 2, null],
+        [null, null, 5, "col", null, 2, null, 2],
+        [null, "x", 1, "col", null, 1, null, 2],
+      ],
+    };
+    const t = pivotTable(result, q(2, 1));
+    expect(t.rowHeaders).toEqual([["A"], [null]]);
+    expect(t.columnHeaders).toEqual([["x"], [null]]);
+    expect(t.cells).toEqual([
+      [[null], [2]],
+      [[1], [3]],
+    ]);
+    expect(t.rowTotals).toEqual([[2], [4]]);
+    expect(t.columnTotals).toEqual([[1], [5]]);
+  });
+
+  it("is rows x metrics without column dimensions, with the grand total as the Total row", () => {
+    const result = {
+      columns: cols(1, 2),
+      rows: [
+        ["b", 2, 2, "row", 2, null, 2, null],
+        ["a", 3, 1.5, "row", 1, null, 2, null],
+        [null, 5, 1.66, "all", null, null, null, null],
+      ],
+    };
+    const t = pivotTable(result, q(1, 0, 2));
+    expect(t.rowHeaders).toEqual([["a"], ["b"]]);
+    expect(t.columnHeaders).toEqual([[]]);
+    expect(t.cells).toEqual([[[3, 1.5]], [[2, 2]]]);
+    expect(t.columnTotals).toEqual([[5, 1.66]]);
+    expect(t.rowTotals).toBeNull();
+    expect(t.grandTotal).toBeNull();
+    expect(t.truncatedRows).toBe(false);
+    expect(t.truncatedColumns).toBe(false);
+
+    const withoutTotal = pivotTable({ ...result, rows: result.rows.slice(0, 2) }, q(1, 0, 2));
+    expect(withoutTotal.columnTotals).toBeNull();
+  });
+
+  it("is one row without row dimensions", () => {
+    const result = {
+      columns: cols(1, 1),
+      rows: [
+        ["x", 1, "col", null, 1, null, 3],
+        ["y", 4, "col", null, 2, null, 3],
+        [null, 9, "all", null, null, null, null],
+      ],
+    };
+    const t = pivotTable(result, q(1, 1));
+    expect(t.rowHeaders).toEqual([[]]);
+    expect(t.columnHeaders).toEqual([["x"], ["y"]]);
+    expect(t.cells).toEqual([[[1], [4]]]);
+    expect(t.rowTotals).toEqual([[9]]);
+    expect(t.columnTotals).toBeNull();
+    expect(t.truncatedColumns).toBe(true);
+  });
+
+  it("nests two column dimensions and two row dimensions", () => {
+    const result = {
+      columns: cols(4, 1),
+      rows: [
+        ["EU", "FR", 2023, "Q1", 1, "cell", 1, 1, 3, 3],
+        ["EU", "FR", 2023, "Q2", 2, "cell", 1, 2, 3, 3],
+        ["EU", "DE", 2024, "Q1", 3, "cell", 2, 3, 3, 3],
+        ["US", "NY", 2023, "Q2", 4, "cell", 3, 2, 3, 3],
+        [null, null, 2023, "Q1", 1, "col", null, 1, null, 3],
+        [null, null, 2023, "Q2", 6, "col", null, 2, null, 3],
+        [null, null, 2024, "Q1", 3, "col", null, 3, null, 3],
+      ],
+    };
+    const t = pivotTable(result, q(4, 2));
+    expect(t.rowHeaders).toEqual([["EU", "FR"], ["EU", "DE"], ["US", "NY"]]);
+    expect(t.columnHeaders).toEqual([[2023, "Q1"], [2023, "Q2"], [2024, "Q1"]]);
+    expect(t.cells[0]).toEqual([[1], [2], [null]]);
+    expect(t.cells[2]).toEqual([[null], [4], [null]]);
+    expect(t.columnTotals).toEqual([[1], [6], [3]]);
+    expect(t.rowTotals).toBeNull();
+  });
+
+  it("is empty when nothing matched", () => {
+    const t = pivotTable({ columns: cols(2, 1), rows: [[null, null, null, "all", null, null, null, null]] }, q(2, 1));
+    expect(t.rowHeaders).toEqual([]);
+    expect(t.cells).toEqual([]);
+    const flat = pivotTable({ columns: cols(1, 1), rows: [[null, 0, "all", null, null, null, null]] }, q(1, 0));
+    expect(flat.rowHeaders).toEqual([]);
+  });
+
+  it("reads a plain grouped result (no __kind) as cells in arrival order", () => {
+    const t = pivotTable({ columns: ["d0", "d1", "m0"], rows: [["b", "x", 1], ["a", "y", 2], ["b", "y", 3]] }, q(2, 1));
+    expect(t.rowHeaders).toEqual([["b"], ["a"]]);
+    expect(t.columnHeaders).toEqual([["x"], ["y"]]);
+    expect(t.cells).toEqual([[[1], [3]], [[null], [2]]]);
+  });
+
+  it("clamps pivotColumns to the dimensions and converts numeric strings", () => {
+    const t = pivotTable({ columns: cols(1, 1), rows: [["x", "12.5", "col", null, 1, null, 1]] }, { ...q(1, 0), pivotColumns: 4 });
+    expect(t.cells).toEqual([[[12.5]]]);
+  });
+});

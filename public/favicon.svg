@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <style>
+    .q-body { fill: #151C2A; }
+    .q-slice { fill: #4F39F6; }
+    @media (prefers-color-scheme: dark) {
+      .q-body { fill: #F5F7FA; }
+      .q-slice { fill: #7C86FF; }
+    }
+  </style>
+  <path class="q-slice" transform="translate(3 -2)" d="M43.253 6.477A27 27 0 0 1 56.953 28.400L43.405 28.400A13.5 13.5 0 0 0 37.314 18.653Z"/>
+  <path class="q-body" d="M56.953 31.600A27 27 0 0 1 52.644 44.705L63 58H46L43.500 53.383A27 27 0 0 1 31.600 56.953L31.600 43.405A13.5 13.5 0 0 0 43.405 31.600Z"/>
+  <path class="q-body" d="M28.400 56.953A27 27 0 1 1 40.377 5.074L34.438 17.250A13.5 13.5 0 1 0 28.400 43.405Z"/>
+</svg>

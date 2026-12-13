@@ -1,0 +1,68 @@
+# Auth and sharing
+
+## Sign-in is Better Auth
+
+`QUERYCAST_AUTH` is `none` (one implicit user, the server binds to localhost) or `accounts`. With `accounts`, Better
+Auth (`server/auth.ts`) runs every sign-in method under `/api/auth/*` and keeps an `HttpOnly`, `SameSite=Lax` session
+cookie. QueryCast keeps everything after sign-in: workspaces, memberships, share links, grants and `authorise()`.
+
+- **Our migrations own its tables.** `users` is both Better Auth's user table and ours; the `auth_*` tables are its own.
+  We never run its migrator. `server/auth.test.ts` fails when its expected schema drifts from ours after an upgrade.
+- **No sign-up.** Password accounts exist only through `querycast user add`, which prints a link where the owner sets
+  the password (`querycast user reset-password` prints a new one and ends that user's sessions). A password-only server
+  needs no allow-list, because only the operator makes accounts.
+- **Identity providers** (Google, Microsoft, any OIDC issuer) can create accounts, so a server with any of them refuses
+  to start without an allow-list. A user is created only with an email the provider marks as verified, and a sign-in
+  never links to an existing account with the same email by a different method (`account_not_linked`): otherwise
+  whoever controls a provider account for that address takes over the QueryCast one. Provider tokens are not stored;
+  Google data access is a separate credential ([06_google-credentials.md](06_google-credentials.md)).
+- **Rate limits live in the database**, so they hold across instances. They key on the client address from
+  `clientKey()`, which trusts the last `X-Forwarded-For` entry when `QUERYCAST_BASE_URL` is set: a server reached
+  directly at that URL, with no proxy in front, lets clients choose their own key.
+- **Sessions last 7 days and are never extended.** QueryCast never sees the provider again after sign-in, so a fixed
+  lifetime is what ends access for someone turned off there. Over HTTPS the session cookie is `__Host-` prefixed, so
+  another subdomain of the same site can't plant its own session in the browser.
+- **The compiled binary reports `NODE_ENV=development`**, so every Better Auth default that depends on it (secure
+  cookies, telemetry) is set explicitly.
+
+Share link tokens travel in a request header, not a cookie, so a view link works inside a cross-origin iframe. Signed-in
+editing does not, because the session cookie is `SameSite=Lax`. View link pages are also the only ones another site may
+frame; every other page sends `frame-ancestors 'self'`.
+
+## Without sign-in
+
+With `none`, whoever reaches the server can read and change every report, and any web page open in the same browser
+reaches it too. So the server answers only requests addressed to `localhost`, an IP address or the base URL's host,
+which refuses a page whose own domain was re-pointed at the machine (DNS rebinding), and it refuses writes whose `Origin`
+is another site's.
+
+## Workspaces
+
+Everything on the server belongs to a workspace. Tables looked up by workspace carry `workspace_id`; rows that hang off a
+report (grants, live-source bindings and their cache) take the report's workspace, and users, Google credentials and
+PostgreSQL connections belong to a person across workspaces. A server with shared workspaces has one default workspace. Personal workspaces (hosted) give each user their own on
+first sign-in.
+A user reaches a workspace through a membership with a role (owner or editor).
+
+## One authorisation function
+
+`server/access.ts` decides what a **principal** (implicit user, signed-in user or share link) may do with a
+resource. Every report, file and blob route asks it through `server/routes/guard.ts`, and `server/access.test.ts` fails for
+a route that doesn't.
+
+- A report the principal can't see answers exactly like a report that doesn't exist, so access never reveals that a report
+  exists. A principal who can see it but not perform the action gets 403.
+- A share link is a secret token stored only as its SHA-256 hash. View links need no account. Edit links require sign-in
+  and create a **grant**: edit access to that one report and the bytes it and its saved versions reference (version
+  previews need them, and restoring one would reference them again), nothing else in the workspace, and none of the
+  owner's powers.
+- A grant lets an account outside the allow-list sign in, but only while the edit link it came through is in force.
+  Removing the person or revoking or resetting the link removes it.
+- A report that was taken down, or whose owner is suspended, is **removed**: its links answer 410 `removed` and its grants
+  stop working, but its rows stay so the operator can undo it. Only workspace members still see it. `server/abuse.ts`
+  holds the check; share-link lookup, `authorise` and the shared-with-me list each apply it.
+
+## Deleting an account
+
+With personal workspaces, deleting an account removes its workspace, reports, share links and grants. Its stored files go
+at the next gc once they are old enough.

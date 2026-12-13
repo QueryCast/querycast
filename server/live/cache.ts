@@ -1,0 +1,110 @@
+import { createHash } from "node:crypto";
+import type { QueryResult } from "../../src/query/result";
+import type { Db } from "../db/schema";
+
+/** Each live source's result cache and the binding table its rows hang off. */
+export type LiveCacheTables =
+  | { cache: "bigquery_query_cache"; bindings: "bigquery_bindings" }
+  | { cache: "postgres_query_cache"; bindings: "postgres_bindings" };
+
+/** A result over this size is never cached: it would cost more to store and read back than to run again. */
+export const LIVE_MAX_CACHE_BYTES = 1_048_576;
+
+export function hashLiveSql(sql: string): string {
+  return createHash("sha256").update(sql).digest("hex");
+}
+
+// Both cache tables have the same columns; Kysely can't type a query over a table chosen at run time.
+const cacheOf = (tables: LiveCacheTables) => tables.cache as "bigquery_query_cache";
+const bindingsOf = (tables: LiveCacheTables) => tables.bindings as "bigquery_bindings";
+
+/** A row cached under a longer freshness than the one set since is not served past the new one. */
+export async function getCachedLiveResult(
+  db: Db,
+  tables: LiveCacheTables,
+  key: { reportId: string; dataSourceId: string; bindingRevision: number; sqlHash: string; freshnessSeconds: number },
+  now: Date,
+): Promise<QueryResult | null> {
+  const freshFrom = new Date(now.getTime() - key.freshnessSeconds * 1000).toISOString();
+  const row = await db
+    .selectFrom(cacheOf(tables))
+    .select("result_json")
+    .where("report_id", "=", key.reportId)
+    .where("data_source_id", "=", key.dataSourceId)
+    .where("binding_revision", "=", key.bindingRevision)
+    .where("sql_hash", "=", key.sqlHash)
+    .where("expires_at", ">", now.toISOString())
+    .where("created_at", ">", freshFrom)
+    .executeTakeFirst();
+  if (!row) return null;
+  try {
+    return JSON.parse(row.result_json) as QueryResult;
+  } catch {
+    return null;
+  }
+}
+
+/** Expired rows are also pruned as each binding writes; this catches bindings nobody queries any more. */
+export async function pruneExpiredLiveCaches(db: Db, now: Date): Promise<void> {
+  const at = now.toISOString();
+  await db.deleteFrom("bigquery_query_cache").where("expires_at", "<=", at).execute();
+  await db.deleteFrom("postgres_query_cache").where("expires_at", "<=", at).execute();
+}
+
+/** Written only while the binding is still at `bindingRevision`, so a statement that outlived a rebind caches nothing. */
+export async function putCachedLiveResult(
+  db: Db,
+  tables: LiveCacheTables,
+  entry: {
+    reportId: string;
+    dataSourceId: string;
+    bindingRevision: number;
+    sqlHash: string;
+    result: QueryResult;
+    bytesProcessed: number | null;
+    freshnessSeconds: number;
+  },
+  now: Date,
+): Promise<boolean> {
+  if (entry.freshnessSeconds <= 0) return false;
+  const json = JSON.stringify(entry.result);
+  if (Buffer.byteLength(json, "utf8") > LIVE_MAX_CACHE_BYTES) return false;
+
+  const createdAt = now.toISOString();
+  const expiresAt = new Date(now.getTime() + entry.freshnessSeconds * 1000).toISOString();
+  const binding = await db
+    .selectFrom(bindingsOf(tables))
+    .select("revision")
+    .where("report_id", "=", entry.reportId)
+    .where("data_source_id", "=", entry.dataSourceId)
+    .executeTakeFirst();
+  if (!binding || Number(binding.revision) !== entry.bindingRevision) return false;
+  await db
+    .deleteFrom(cacheOf(tables))
+    .where("report_id", "=", entry.reportId)
+    .where("data_source_id", "=", entry.dataSourceId)
+    .where("expires_at", "<=", createdAt)
+    .execute();
+  await db
+    .insertInto(cacheOf(tables))
+    .values({
+      report_id: entry.reportId,
+      data_source_id: entry.dataSourceId,
+      binding_revision: entry.bindingRevision,
+      sql_hash: entry.sqlHash,
+      result_json: json,
+      bytes_processed: entry.bytesProcessed,
+      created_at: createdAt,
+      expires_at: expiresAt,
+    })
+    .onConflict((oc) =>
+      oc.columns(["report_id", "data_source_id", "binding_revision", "sql_hash"]).doUpdateSet({
+        result_json: json,
+        bytes_processed: entry.bytesProcessed,
+        created_at: createdAt,
+        expires_at: expiresAt,
+      }),
+    )
+    .execute();
+  return true;
+}

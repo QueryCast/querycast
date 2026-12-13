@@ -1,0 +1,330 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createEmptyReport } from "../document/factory";
+import { createMemoryStore } from "../persistence/kvStore";
+import { createLocalFileRepository, type FileRecord } from "../persistence/localFiles";
+import { createLocalReportRepository, type StoredReportRecord } from "../persistence/localReports";
+import type { ReportRepository, SaveResult } from "../persistence/repositories";
+import { createUnsavedBuffer, type UnsavedRecord } from "../persistence/unsavedBuffer";
+import { createReportSession, type SaveStatus } from "./session";
+
+function setup() {
+  const files = createLocalFileRepository(createMemoryStore<FileRecord>());
+  const real = createLocalReportRepository({ store: createMemoryStore<StoredReportRecord>(), files });
+  const net = { down: false, saveCalls: 0 };
+  const reports: ReportRepository = {
+    ...real,
+    async get(id) {
+      if (net.down) throw new Error("Opening the report failed: Failed to fetch");
+      return real.get(id);
+    },
+    async save(id, report, baseRev): Promise<SaveResult> {
+      net.saveCalls++;
+      if (net.down) return { ok: false, reason: "error", error: "Failed to fetch" };
+      return real.save(id, report, baseRev);
+    },
+  };
+  const buffer = createUnsavedBuffer(createMemoryStore<UnsavedRecord>());
+  const session = createReportSession({ reports, files, buffer: () => buffer, retryDelayMs: () => 1000 });
+  const statuses: SaveStatus[] = [];
+  session.subscribeStatus((s) => statuses.push(s));
+  return { real, reports, buffer, session, net, statuses };
+}
+
+async function opened(env: ReturnType<typeof setup>, name = "R") {
+  const stored = await env.real.create(createEmptyReport(name));
+  env.session.activate(stored);
+  return stored;
+}
+
+beforeEach(() => vi.useFakeTimers());
+afterEach(() => vi.useRealTimers());
+
+describe("save status", () => {
+  it("goes saving then saved on a good save", async () => {
+    const env = setup();
+    const stored = await opened(env);
+    const done = env.session.save({ ...stored.report, name: "a" });
+    expect(env.session.status()).toBe("saving");
+    expect(await done).toEqual({ ok: true });
+    expect(env.session.status()).toBe("saved");
+    expect(env.statuses).toEqual(["saving", "saved"]);
+  });
+
+  it("goes offline when the server cannot be reached, and keeps the change on this device", async () => {
+    const env = setup();
+    const stored = await opened(env);
+    env.net.down = true;
+    const result = await env.session.save({ ...stored.report, name: "while offline" });
+    expect(result).toMatchObject({ ok: false, reason: "error" });
+    expect(env.session.status()).toBe("offline");
+    const kept = await env.buffer.get(stored.id);
+    expect(kept?.report.name).toBe("while offline");
+    expect(kept?.baseRev).toBe(stored.rev);
+  });
+
+  it("clears the buffer once the server has the change", async () => {
+    const env = setup();
+    const stored = await opened(env);
+    await env.session.save({ ...stored.report, name: "a" });
+    expect(await env.buffer.get(stored.id)).toBeUndefined();
+  });
+});
+
+describe("replay", () => {
+  it("retries by itself and, when the server is back, saves the latest edit and goes back to saved", async () => {
+    const env = setup();
+    const stored = await opened(env);
+    env.net.down = true;
+    await env.session.save({ ...stored.report, name: "one" });
+    await env.session.save({ ...stored.report, name: "two" });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(env.session.status()).toBe("offline");
+
+    env.net.down = false;
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(env.session.status()).toBe("saved");
+    expect((await env.real.get(stored.id))?.name).toBe("two");
+    expect(await env.buffer.get(stored.id)).toBeUndefined();
+  });
+
+  it("stops retrying once the report is saved", async () => {
+    const env = setup();
+    const stored = await opened(env);
+    env.net.down = true;
+    await env.session.save({ ...stored.report, name: "x" });
+    env.net.down = false;
+    await vi.advanceTimersByTimeAsync(1500);
+    const calls = env.net.saveCalls;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(env.net.saveCalls).toBe(calls);
+  });
+
+  it("a normal save after an outage carries the new edit and clears the buffer", async () => {
+    const env = setup();
+    const stored = await opened(env);
+    env.net.down = true;
+    await env.session.save({ ...stored.report, name: "one" });
+    env.net.down = false;
+    expect(await env.session.save({ ...stored.report, name: "two" })).toEqual({ ok: true });
+    expect((await env.real.get(stored.id))?.name).toBe("two");
+    expect(await env.buffer.get(stored.id)).toBeUndefined();
+    expect(env.session.status()).toBe("saved");
+  });
+
+  it("recovers a buffered edit after a reload and replays it against the rev it was made on", async () => {
+    const env = setup();
+    const stored = await opened(env);
+    env.net.down = true;
+    await env.session.save({ ...stored.report, name: "lost on reload?" });
+
+    env.net.down = false;
+    const again = await env.real.get(stored.id);
+    const fresh = createReportSession({ reports: env.reports, files: createLocalFileRepository(createMemoryStore<FileRecord>()), buffer: () => env.buffer });
+    expect(again?.name).toBe(stored.name);
+    const recovered = await fresh.recover(again!);
+    expect(recovered?.report.name).toBe("lost on reload?");
+    expect(recovered?.rev).toBe(stored.rev);
+    fresh.activate(recovered);
+    expect(await fresh.replay()).toEqual({ ok: true });
+    expect((await env.real.get(stored.id))?.name).toBe("lost on reload?");
+    expect(await env.buffer.get(stored.id)).toBeUndefined();
+  });
+
+  it("opens the buffered copy when the server cannot be reached, shows offline, and sends it when the server returns", async () => {
+    const env = setup();
+    const stored = await opened(env);
+    env.net.down = true;
+    await env.session.save({ ...stored.report, name: "written offline" });
+
+    env.session.activate(null);
+    const fresh = createReportSession({ reports: env.reports, files: createLocalFileRepository(createMemoryStore<FileRecord>()), buffer: () => env.buffer, retryDelayMs: () => 1000 });
+    await expect(env.reports.get(stored.id)).rejects.toThrow();
+    const recovered = await fresh.recoverOffline(stored.id);
+    expect(recovered).toMatchObject({ id: stored.id, name: "written offline", rev: stored.rev });
+    expect(recovered?.report.name).toBe("written offline");
+    fresh.activate(recovered);
+    expect(await fresh.replay()).toMatchObject({ ok: false, reason: "error" });
+    expect(fresh.status()).toBe("offline");
+
+    env.net.down = false;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(fresh.status()).toBe("saved");
+    expect((await env.real.get(stored.id))?.name).toBe("written offline");
+    expect(await env.buffer.get(stored.id)).toBeUndefined();
+  });
+
+  it("has no offline copy of a report nothing was buffered for", async () => {
+    const env = setup();
+    const stored = await opened(env);
+    expect(await env.session.recoverOffline(stored.id)).toBeNull();
+  });
+
+  it("recover returns null when nothing is buffered", async () => {
+    const env = setup();
+    const stored = await opened(env);
+    expect(await env.session.recover(stored)).toBeNull();
+    expect(await env.session.replay()).toBeNull();
+  });
+});
+
+describe("conflicts are reported, never swallowed or overwritten", () => {
+  it("replay returns the repository's conflict result and keeps the buffered change", async () => {
+    const env = setup();
+    const stored = await opened(env);
+    env.net.down = true;
+    await env.session.save({ ...stored.report, name: "mine" });
+    await env.real.save(stored.id, { ...stored.report, name: "theirs" }, stored.rev);
+    env.net.down = false;
+
+    const result = await env.session.replay();
+    expect(result).toMatchObject({ ok: false, reason: "conflict", currentRev: stored.rev + 1 });
+    expect((await env.real.get(stored.id))?.name).toBe("theirs");
+    expect((await env.buffer.get(stored.id))?.report.name).toBe("mine");
+    expect(env.session.status()).toBe("error");
+  });
+
+  it("a conflicting save returns reason and currentRev too", async () => {
+    const env = setup();
+    const stored = await opened(env);
+    await env.real.save(stored.id, { ...stored.report, name: "theirs" }, stored.rev);
+    const result = await env.session.save({ ...stored.report, name: "mine" });
+    expect(result).toMatchObject({ ok: false, reason: "conflict", currentRev: stored.rev + 1 });
+  });
+
+  it("does not retry on a conflict", async () => {
+    const env = setup();
+    const stored = await opened(env);
+    await env.real.save(stored.id, { ...stored.report, name: "theirs" }, stored.rev);
+    await env.session.save({ ...stored.report, name: "mine" });
+    const calls = env.net.saveCalls;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(env.net.saveCalls).toBe(calls);
+  });
+
+  it("treats a save whose reply was lost as saved: the server already holds exactly that document", async () => {
+    const env = setup();
+    const stored = await opened(env);
+    const edited = { ...stored.report, name: "reached the server" };
+    await env.real.save(stored.id, edited, stored.rev);
+    await env.buffer.put(stored.id, edited, stored.rev);
+
+    expect(await env.session.replay()).toEqual({ ok: true });
+    expect(env.session.status()).toBe("saved");
+    expect(await env.buffer.get(stored.id)).toBeUndefined();
+    expect(await env.session.save({ ...edited, name: "next" })).toEqual({ ok: true });
+  });
+});
+
+describe("without a buffer (the static app)", () => {
+  it("saves exactly as before and does not retry", async () => {
+    const files = createLocalFileRepository(createMemoryStore<FileRecord>());
+    const real = createLocalReportRepository({ store: createMemoryStore<StoredReportRecord>(), files });
+    const session = createReportSession({ reports: real, files });
+    const stored = await real.create(createEmptyReport("L"));
+    session.activate(stored);
+    expect(await session.save({ ...stored.report, name: "x" })).toEqual({ ok: true });
+    expect(await session.replay()).toBeNull();
+  });
+
+  it("reports a failed write as an error, not as offline (nothing is kept to retry)", async () => {
+    const files = createLocalFileRepository(createMemoryStore<FileRecord>());
+    const real = createLocalReportRepository({ store: createMemoryStore<StoredReportRecord>(), files });
+    const reports: ReportRepository = { ...real, save: async () => ({ ok: false, reason: "error", error: "Browser storage is full" }) };
+    const session = createReportSession({ reports, files });
+    const stored = await real.create(createEmptyReport("L"));
+    session.activate(stored);
+    expect(await session.save({ ...stored.report, name: "x" })).toMatchObject({ ok: false, reason: "error" });
+    expect(session.status()).toBe("error");
+    const calls = vi.getTimerCount();
+    expect(calls).toBe(0);
+  });
+});
+
+describe("quick reload & unreferenced-file cleanup protection", () => {
+  const parquet = () => new File(["PAR1"], "sales.parquet", { type: "application/vnd.apache.parquet" });
+  const withSource = (report: ReturnType<typeof createEmptyReport>, dsId: string) => ({
+    ...report,
+    dataSources: [{ id: dsId, name: "Sales", kind: "csv" as const, fileName: "sales.csv", fields: [] }],
+  });
+
+  it("buffers the document referencing a new file before registering the file", async () => {
+    const files = createLocalFileRepository(createMemoryStore<FileRecord>());
+    const real = createLocalReportRepository({ store: createMemoryStore<StoredReportRecord>(), files });
+    const buffer = createUnsavedBuffer(createMemoryStore<UnsavedRecord>());
+    const events: string[] = [];
+    const trackedBuffer = {
+      ...buffer,
+      async put(reportId: string, report: ReturnType<typeof createEmptyReport>, baseRev: number) {
+        events.push("buffer.put");
+        return buffer.put(reportId, report, baseRev);
+      },
+    };
+    const trackedFiles = {
+      ...files,
+      async put(reportId: string, fileId: string, file: File) {
+        events.push("files.put");
+        return files.put(reportId, fileId, file);
+      },
+    };
+    const session = createReportSession({ reports: real, files: trackedFiles, buffer: () => trackedBuffer });
+    const stored = await real.create(createEmptyReport("Fresh"));
+    session.activate(stored);
+
+    const updated = withSource(stored.report, "ds_new");
+    await session.cacheFile(updated, "ds_new", parquet());
+
+    expect(events).toEqual(["buffer.put", "files.put"]);
+    expect((await buffer.get(stored.id))?.report.dataSources.map((d) => d.id)).toEqual(["ds_new"]);
+  });
+
+  it("pruneFiles never deletes a file referenced by a pending buffered save", async () => {
+    const files = createLocalFileRepository(createMemoryStore<FileRecord>());
+    const real = createLocalReportRepository({ store: createMemoryStore<StoredReportRecord>(), files });
+    const buffer = createUnsavedBuffer(createMemoryStore<UnsavedRecord>());
+    const session = createReportSession({ reports: real, files, buffer: () => buffer });
+    const stored = await real.create(createEmptyReport("Pending"));
+    session.activate(stored);
+
+    const pendingReport = withSource(stored.report, "ds_pending");
+    await buffer.put(stored.id, pendingReport, stored.rev);
+    await files.put(stored.id, "ds_pending", parquet());
+    await files.put(stored.id, "ds_orphan", parquet());
+
+    await session.pruneFiles(() => stored.report);
+    expect(await files.list(stored.id)).toEqual(["ds_pending"]);
+  });
+
+  it("flushOnUnload buffers immediately and triggers a keepalive save without waiting for queued work", async () => {
+    const files = createLocalFileRepository(createMemoryStore<FileRecord>());
+    const real = createLocalReportRepository({ store: createMemoryStore<StoredReportRecord>(), files });
+    const buffer = createUnsavedBuffer(createMemoryStore<UnsavedRecord>());
+    let releaseFilePut!: () => void;
+    const blockingFiles = {
+      ...files,
+      put: () => new Promise<void>((resolve) => (releaseFilePut = resolve)),
+    };
+    const keepaliveCalls: boolean[] = [];
+    const reports: ReportRepository = {
+      ...real,
+      async save(id, report, baseRev, options) {
+        keepaliveCalls.push(Boolean(options?.keepalive));
+        return real.save(id, report, baseRev, options);
+      },
+    };
+    const session = createReportSession({ reports, files: blockingFiles, buffer: () => buffer });
+    const stored = await real.create(createEmptyReport("Unload"));
+    session.activate(stored);
+
+    const upload = session.cacheFile(stored.report, "ds_slow", parquet());
+    const edited = withSource(stored.report, "ds_unload");
+    session.flushOnUnload(edited);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect((await buffer.get(stored.id))?.report.dataSources.map((d) => d.id)).toEqual(["ds_unload"]);
+    expect(keepaliveCalls).toEqual([true]);
+
+    releaseFilePut();
+    await upload;
+  });
+});

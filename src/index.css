@@ -1,0 +1,171 @@
+/* Declared first so UI SDK's runtime styles (hiding closed parts) lose to every utility. */
+@layer ui-sdk;
+
+@import "tailwindcss";
+
+@theme {
+  /* Shared by the semantic tokens and editor surfaces still using Tailwind utilities. */
+  --color-zinc-50: #f5f7fa;
+  --color-zinc-100: #edf0f5;
+  --color-zinc-200: #e0e5ed;
+  --color-zinc-300: #c4cbd7;
+  --color-zinc-400: #80899a;
+  --color-zinc-500: #596579;
+  --color-zinc-600: #45526a;
+  --color-zinc-700: #344155;
+  --color-zinc-800: #222c40;
+  --color-zinc-900: #151c2a;
+
+  --color-emerald-50: #eaf8ef;
+  --color-emerald-700: #137447;
+  --color-amber-50: #fff5dc;
+  --color-amber-800: #994c06;
+  --color-red-50: #fff0f2;
+  --color-red-700: #bd253c;
+  --color-info-subtle: #edf5ff;
+  --color-info: #2156af;
+
+  --font-sans: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+/*
+ * Editor-chrome tokens, used by src/components/ui. Report surfaces read the `--qc-*` variables (themeVars.ts) and the
+ * `report-*` variants instead; pointing these at `--qc-*` would leak a report's theme into the editor.
+ */
+@layer base {
+  :root {
+    --background: var(--color-white);
+    --foreground: var(--color-zinc-900);
+    --canvas: var(--color-zinc-50);
+    --muted: var(--color-zinc-100);
+    --muted-foreground: var(--color-zinc-500);
+    --subtle-foreground: var(--color-zinc-400);
+    --disabled-foreground: var(--color-zinc-300);
+    --ghost-foreground: var(--color-zinc-600);
+    --control-foreground: var(--color-zinc-800);
+    --invalid-border: var(--color-red-400);
+    --secondary: var(--color-white);
+    --secondary-hover: var(--color-zinc-50);
+    --secondary-foreground: var(--color-zinc-700);
+    --popover: var(--color-white);
+    --popover-foreground: var(--color-zinc-900);
+    --border: var(--color-zinc-200);
+    --border-strong: var(--color-zinc-300);
+    --border-subtle: var(--color-zinc-100);
+    --input: var(--color-zinc-400);
+    --primary-subtle: var(--color-indigo-50);
+    --primary-soft: var(--color-indigo-100);
+    --primary-disabled: var(--color-indigo-300);
+    --primary-border: var(--color-indigo-400);
+    --primary-hover: var(--color-indigo-700);
+    --primary-pressed: var(--color-indigo-800);
+    --primary: var(--color-indigo-600);
+    --primary-strong: var(--color-indigo-700);
+    --primary-foreground: var(--color-white);
+    --destructive-subtle: var(--color-red-50);
+    --destructive-soft: var(--color-red-100);
+    --destructive-border: var(--color-red-200);
+    --destructive-disabled: var(--color-red-300);
+    --destructive-hover: var(--color-red-500);
+    --destructive: var(--color-red-600);
+    --destructive-strong: var(--color-red-700);
+    --destructive-foreground: var(--color-white);
+    --ring: var(--color-indigo-500);
+  }
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-canvas: var(--canvas);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-subtle-foreground: var(--subtle-foreground);
+  --color-disabled-foreground: var(--disabled-foreground);
+  --color-ghost-foreground: var(--ghost-foreground);
+  --color-control-foreground: var(--control-foreground);
+  --color-invalid-border: var(--invalid-border);
+  --color-secondary: var(--secondary);
+  --color-secondary-hover: var(--secondary-hover);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-border-subtle: var(--border-subtle);
+  --color-input: var(--input);
+  --color-primary-subtle: var(--primary-subtle);
+  --color-primary-soft: var(--primary-soft);
+  --color-primary-disabled: var(--primary-disabled);
+  --color-primary-border: var(--primary-border);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-pressed: var(--primary-pressed);
+  --color-primary: var(--primary);
+  --color-primary-strong: var(--primary-strong);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-destructive-subtle: var(--destructive-subtle);
+  --color-destructive-soft: var(--destructive-soft);
+  --color-destructive-border: var(--destructive-border);
+  --color-destructive-disabled: var(--destructive-disabled);
+  --color-destructive-hover: var(--destructive-hover);
+  --color-destructive: var(--destructive);
+  --color-destructive-strong: var(--destructive-strong);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-ring: var(--ring);
+}
+
+/*
+ * Everything that is not a utility lives in the base layer. Unlayered rules beat every layered one, so an unlayered
+ * `button { color: inherit }` would override Tailwind's `text-white` on buttons (Tailwind's preflight already
+ * resets font / color on form controls; only the cursor rules are ours).
+ */
+@layer base {
+  html, body, #root { height: 100%; }
+  body {
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.45;
+    color: var(--foreground);
+    background: var(--canvas);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  button { cursor: pointer; }
+  button:disabled { cursor: default; }
+  :focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+}
+::selection { background: var(--primary-soft); color: var(--primary-strong); }
+
+/*
+ * Google Picker places its dialog with absolute top/left worked out once from the document, which lands it off-centre
+ * (or partly off-screen) in this full-height app. Centre it in the viewport instead; its size is set to fit the
+ * viewport when it is built (pickerSize in src/data/googleDrive.ts).
+ */
+.picker-dialog {
+  position: fixed !important;
+  top: 50% !important;
+  left: 50% !important;
+  transform: translate(-50%, -50%);
+}
+
+/* Scroll shadows (pure CSS): a soft shadow on an edge only while there is more content in that direction. */
+.qc-scroll-shadow {
+  background-color: #fff;
+  background-image:
+    linear-gradient(#fff 30%, rgb(255 255 255 / 0)),
+    linear-gradient(rgb(255 255 255 / 0), #fff 70%),
+    radial-gradient(farthest-side at 50% 0, rgb(24 24 27 / 0.14), rgb(24 24 27 / 0)),
+    radial-gradient(farthest-side at 50% 100%, rgb(24 24 27 / 0.14), rgb(24 24 27 / 0));
+  background-position: top, bottom, top, bottom;
+  background-size: 100% 28px, 100% 28px, 100% 9px, 100% 9px;
+  background-repeat: no-repeat;
+  background-attachment: local, local, scroll, scroll;
+}
+
+/* A panel row lifted by its drag grip (useSortable). */
+[data-sort-dragging] {
+  background: #fff;
+  border-radius: 6px;
+  box-shadow: 0 0 0 4px #fff, 0 6px 16px -4px rgb(24 24 27 / 0.25);
+  cursor: grabbing;
+}

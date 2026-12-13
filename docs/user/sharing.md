@@ -1,0 +1,69 @@
+# Sharing
+
+Sharing needs a server with sign-in turned on (`QUERYCAST_AUTH=accounts`; see [Self-hosting](self-hosting.md#signing-in)).
+In the static app, send a report as a file instead: **Export** → **Report with data**, which the other person opens with
+**Import**.
+
+## Workspaces
+
+On a server, reports belong to a workspace:
+
+- **Shared workspace** (the usual self-hosted setup): everyone who can sign in edits the same library of reports, and
+  any of them can share, rename or delete a report.
+- **Personal workspaces** (hosted servers): each person has a library of their own that nobody else sees. Share links
+  are the only way to let someone else in.
+
+Whichever you use, share links reach people outside the workspace, one report at a time.
+
+## Share links
+
+**Share** in the top bar opens the share dialog. A report can have several share links, each with a label, so you can
+cut one audience off without affecting the others.
+
+![The share dialog with a view link and an edit link](images/share-dialog.webp)
+
+- A **view link** opens the report read-only, with no sign-in. Viewers can use controls, cross-filter, drill and switch
+  optional metrics, but can't change the report.
+- An **edit link** asks people to sign in, then opens the report in the editor. They can edit it and add data, but not
+  rename, delete or share it. Each person who joins is listed under the link, where you can **Remove** them.
+
+Give each link a **Label** (such as "Board pack") and, if you like, an **Expires** date, after which it stops working.
+**Reset link** replaces a link's address, so the old one stops working; **Revoke** removes it. Revoking or resetting an
+edit link also removes the people who joined through it.
+
+Anyone with a link can see and download all of the report's data, including rows no chart shows: a CSV's or sheet's
+rows reach every viewer's browser. Share a report built on only the data you mean to share.
+
+## Links with filters
+
+Every control except a parameter control has a **URL name** (in its panel), and a link can set controls when it opens:
+`?region=EMEA` sets the control named `region` to EMEA. The address bar follows along as you change controls, so it
+always holds the current selection.
+
+**Copy link with current filters**, in view mode and next to each view link in the share dialog, copies a link that opens
+with the controls as you have set them now. Values a click selected (cross-filters) and drill-downs aren't included.
+
+What you can put in a link depends on the control:
+
+| Control | Example |
+| --- | --- |
+| Dropdown | `?region=EMEA` |
+| Multi-select, fixed-size list | `?region=EMEA,APAC` |
+| Date range | `?date=last28`, `?date=thisQuarter`, `?date=2025-01-01..2025-03-31` or `?date=2025-01-01..` |
+| Slider | `?units=10..50` |
+| Input box | `?product=desk` |
+| Checkbox | `?returned=true` |
+
+A link only presets what the viewer sees. It never limits what they can see: they can change any control afterwards.
+
+## Copies
+
+- **Duplicate**, in the library, copies a report in place as "*name* (copy)".
+- **Save a copy** puts a report someone shared with you through an edit link into your own library as "Copy of *name*",
+  with its data. It is yours from then on: it keeps its data whatever happens to the original. Find it in the editor's
+  top bar, or in the **⋯** menu of the report under **Shared with me**.
+
+## When two people edit at once
+
+If someone else (or you, in another tab) saves a report after you opened it, your next save stops and asks what to do:
+**Save as copy** keeps your version as a new report, and **Reload** discards your changes and loads the latest version.

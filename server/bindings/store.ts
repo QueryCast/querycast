@@ -1,0 +1,584 @@
+/**
+ * Bindings are found through a report the requester is authorised for, never from ids a request names on its own, and a
+ * refresh trusts nothing in the report JSON. A bound source's data snapshot is the binding's `snapshot_hash`; the report
+ * JSON's reference is advisory, kept so export and duplicate carry the last data.
+ */
+
+import { parseReport, serializeReport } from "../../src/document/serialize";
+import { sheetDataCredentials } from "../../src/document/sheets";
+import type { DataSource, Report } from "../../src/document/types";
+import { normalizeA1Range, parseA1Range } from "../../src/data/sheetValues";
+import { BROKEN_REASONS, CREDENTIAL_BROKEN_REASONS, DEFAULT_FRESHNESS_SECONDS, isBrokenReason, type BrokenReason } from "../../src/data/refreshRules";
+import { writeRefs } from "../blobs/refs";
+import type { GridRange } from "../google/google";
+import type { Db, SheetBindingsTable, SheetBindingStatus } from "../db/schema";
+import { uuidv7 } from "../ids";
+
+export type Binding = {
+  id: string;
+  workspaceId: string;
+  reportId: string;
+  dataSourceId: string;
+  credentialUserId: string;
+  fileId: string;
+  range: GridRange;
+  revision: number;
+  freshnessSeconds: number | null;
+  snapshotHash: string | null;
+  rowCount: number | null;
+  lastCheckedAt: string | null;
+  lockToken: string | null;
+  lockUntil: string | null;
+  refreshRequestedAt: string | null;
+  backoffUntil: string | null;
+  status: SheetBindingStatus;
+  brokenReason: string | null;
+  failureCount: number;
+  lastFailureAt: string | null;
+};
+
+export { DEFAULT_FRESHNESS_SECONDS, FRESHNESS_CHOICES, isFreshnessChoice } from "../../src/data/refreshRules";
+
+/** Locks, backoff and cooldowns are the refresher's to decide, not this. */
+export function refreshDue(binding: Binding, at: Date): boolean {
+  if (binding.freshnessSeconds === null || binding.status !== "active") return false;
+  const retry = retryAfter(binding);
+  if (retry && Date.parse(retry) > at.getTime()) return false;
+  if (!binding.lastCheckedAt || !binding.snapshotHash) return true;
+  return Date.parse(binding.lastCheckedAt) + binding.freshnessSeconds * 1000 <= at.getTime();
+}
+
+export const FAILURE_BACKOFF_SECONDS = 15 * 60;
+
+/**
+ * min(freshness, 15 min), doubling with each failure up to the freshness interval. Manual only (`null`) has no view
+ * retries and its Refresh now is never held back by this, so the 15 minute base is only nominal there.
+ */
+export function failureBackoffSeconds(freshnessSeconds: number | null, failureCount: number): number {
+  const cap = freshnessSeconds ?? FAILURE_BACKOFF_SECONDS;
+  const base = Math.min(cap, FAILURE_BACKOFF_SECONDS);
+  return Math.min(cap, base * 2 ** Math.max(0, Math.min(failureCount, 32) - 1));
+}
+
+/** The doubling backoff from the last failure, or Google's `Retry-After` if later. A broken binding never retries. */
+export function retryAfter(binding: Pick<Binding, "status" | "failureCount" | "lastFailureAt" | "freshnessSeconds" | "backoffUntil">): string | null {
+  if (binding.status !== "active" || binding.failureCount <= 0 || !binding.lastFailureAt) return null;
+  const backoff = Date.parse(binding.lastFailureAt) + failureBackoffSeconds(binding.freshnessSeconds, binding.failureCount) * 1000;
+  const google = binding.backoffUntil ? Date.parse(binding.backoffUntil) : 0;
+  return new Date(Math.max(backoff, google)).toISOString();
+}
+
+const num = (value: number | null) => (value === null ? undefined : Number(value));
+
+export function bindingOf(row: SheetBindingsTable): Binding {
+  const range: GridRange = { sheetId: Number(row.sheet_id) };
+  const indices = {
+    startRowIndex: num(row.start_row_index),
+    endRowIndex: num(row.end_row_index),
+    startColumnIndex: num(row.start_column_index),
+    endColumnIndex: num(row.end_column_index),
+  };
+  for (const [key, value] of Object.entries(indices)) if (value !== undefined) range[key as keyof typeof indices] = value;
+  return {
+    id: row.id,
+    workspaceId: row.workspace_id,
+    reportId: row.report_id,
+    dataSourceId: row.data_source_id,
+    credentialUserId: row.credential_user_id,
+    fileId: row.file_id,
+    range,
+    revision: Number(row.revision),
+    freshnessSeconds: row.freshness_seconds === null ? null : Number(row.freshness_seconds),
+    snapshotHash: row.snapshot_hash,
+    rowCount: row.row_count === null ? null : Number(row.row_count),
+    lastCheckedAt: row.last_checked_at,
+    lockToken: row.lock_token,
+    lockUntil: row.lock_until,
+    refreshRequestedAt: row.refresh_requested_at,
+    backoffUntil: row.backoff_until,
+    status: row.status,
+    brokenReason: row.broken_reason,
+    failureCount: Number(row.failure_count ?? 0),
+    lastFailureAt: row.last_failure_at,
+  };
+}
+
+export async function bindingsOfReport(db: Db, reportId: string): Promise<Binding[]> {
+  const rows = await db.selectFrom("sheet_bindings").selectAll().where("report_id", "=", reportId).orderBy("created_at").execute();
+  return rows.map(bindingOf);
+}
+
+export function dataSourceIdsOf(json: string): Set<string> {
+  try {
+    const sources = (JSON.parse(json) as { dataSources?: unknown }).dataSources;
+    return new Set(Array.isArray(sources) ? sources.map((ds) => (ds as { id?: unknown })?.id).filter((id): id is string => typeof id === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+
+/** A binding whose source is gone from the report never refreshes on anyone's credential again. */
+export async function liveBindingsOfReport(db: Db, reportId: string): Promise<Binding[]> {
+  const report = await db.selectFrom("reports").select("json").where("id", "=", reportId).executeTakeFirst();
+  if (!report) return [];
+  const ids = dataSourceIdsOf(report.json);
+  return (await bindingsOfReport(db, reportId)).filter((binding) => ids.has(binding.dataSourceId));
+}
+
+/**
+ * Run in the save's transaction. Only sources the replaced revision held and the saved one dropped count as removed: a
+ * binding for a source just added in another browser, whose save has not landed yet, is in neither, and a co-editor's
+ * save in that gap must not delete it. A restore (`restoredAt`) leaves them to gc's grace instead, so restoring back
+ * finds the sources still bound; meanwhile they refresh nothing.
+ */
+export async function dropRemovedSourceBindings(trx: Db, reportId: string, previousJson: string, json: string, restoredAt?: string): Promise<number> {
+  const kept = dataSourceIdsOf(json);
+  const removed = [...dataSourceIdsOf(previousJson)].filter((id) => !kept.has(id));
+  if (removed.length === 0) return 0;
+  if (restoredAt !== undefined) {
+    for (const table of ["sheet_bindings", "bigquery_bindings", "postgres_bindings"] as const) {
+      await trx.updateTable(table).set({ updated_at: restoredAt }).where("report_id", "=", reportId).where("data_source_id", "in", removed).execute();
+    }
+    return 0;
+  }
+  const delSheets = trx.deleteFrom("sheet_bindings").where("report_id", "=", reportId).where("data_source_id", "in", removed);
+  const delBq = trx.deleteFrom("bigquery_bindings").where("report_id", "=", reportId).where("data_source_id", "in", removed);
+  const delPg = trx.deleteFrom("postgres_bindings").where("report_id", "=", reportId).where("data_source_id", "in", removed);
+  return (
+    Number((await delSheets.executeTakeFirst()).numDeletedRows) +
+    Number((await delBq.executeTakeFirst()).numDeletedRows) +
+    Number((await delPg.executeTakeFirst()).numDeletedRows)
+  );
+}
+
+export async function bindingFor(db: Db, reportId: string, dataSourceId: string): Promise<Binding | null> {
+  const row = await db
+    .selectFrom("sheet_bindings")
+    .selectAll()
+    .where("report_id", "=", reportId)
+    .where("data_source_id", "=", dataSourceId)
+    .executeTakeFirst();
+  return row ? bindingOf(row) : null;
+}
+
+export type BindingTarget = {
+  workspaceId: string;
+  reportId: string;
+  dataSourceId: string;
+  /** Always the signed-in user's own credential owner. */
+  credentialUserId: string;
+  fileId: string;
+  range: GridRange;
+};
+
+/** The revision bumps, so a refresh that read the old binding cannot publish. */
+export async function upsertBinding(db: Db, target: BindingTarget, now: Date): Promise<Binding> {
+  const at = now.toISOString();
+  const where = {
+    credential_user_id: target.credentialUserId,
+    file_id: target.fileId,
+    sheet_id: target.range.sheetId,
+    start_row_index: target.range.startRowIndex ?? null,
+    end_row_index: target.range.endRowIndex ?? null,
+    start_column_index: target.range.startColumnIndex ?? null,
+    end_column_index: target.range.endColumnIndex ?? null,
+    lock_token: null,
+    lock_until: null,
+    backoff_until: null,
+    status: "active" as const,
+    broken_reason: null,
+    failure_count: 0,
+    last_failure_at: null,
+    updated_at: at,
+  };
+  const existing = await bindingFor(db, target.reportId, target.dataSourceId);
+  if (existing) {
+    await db
+      .updateTable("sheet_bindings")
+      .set({ ...where, revision: existing.revision + 1 })
+      .where("id", "=", existing.id)
+      .execute();
+  } else {
+    await db
+      .insertInto("sheet_bindings")
+      .values({
+        id: uuidv7(),
+        workspace_id: target.workspaceId,
+        report_id: target.reportId,
+        data_source_id: target.dataSourceId,
+        ...where,
+        revision: 1,
+        freshness_seconds: DEFAULT_FRESHNESS_SECONDS,
+        snapshot_hash: null,
+        row_count: null,
+        last_checked_at: null,
+        refresh_requested_at: null,
+        created_at: at,
+      })
+      .execute();
+  }
+  return (await bindingFor(db, target.reportId, target.dataSourceId))!;
+}
+
+/** Not a re-bind: the revision stays, so a refresh that is running still publishes. */
+export async function setFreshness(db: Db, bindingId: string, freshnessSeconds: number | null, now: Date): Promise<boolean> {
+  const result = await db
+    .updateTable("sheet_bindings")
+    .set({ freshness_seconds: freshnessSeconds, updated_at: now.toISOString() })
+    .where("id", "=", bindingId)
+    .executeTakeFirst();
+  return Number(result.numUpdatedRows) > 0;
+}
+
+export { CREDENTIAL_BROKEN_REASONS, type BrokenReason, type CredentialBrokenReason } from "../../src/data/refreshRules";
+
+export function brokenReasonOf(binding: { status: string; brokenReason: string | null }, credentialBroken: boolean): BrokenReason | null {
+  if (binding.status === "broken") return isBrokenReason(binding.brokenReason) ? binding.brokenReason : "credential_broken";
+  return credentialBroken ? "credential_broken" : null;
+}
+
+/** Sheet reasons stay: they need a re-pick. */
+export async function clearCredentialBreaks(db: Db, credentialUserId: string, now: Date): Promise<number> {
+  const at = now.toISOString();
+  const sheets = await db
+    .updateTable("sheet_bindings")
+    .set({ status: "active", broken_reason: null, failure_count: 0, backoff_until: null, updated_at: at })
+    .where("credential_user_id", "=", credentialUserId)
+    .where("status", "=", "broken")
+    .where("broken_reason", "in", [...CREDENTIAL_BROKEN_REASONS])
+    .executeTakeFirst();
+  const bigquery = await db
+    .updateTable("bigquery_bindings")
+    .set({ last_error_reason: null, last_error_at: null, updated_at: at })
+    .where("credential_owner", "=", credentialUserId)
+    .where("last_error_reason", "in", [...CREDENTIAL_BROKEN_REASONS])
+    .executeTakeFirst();
+  return Number(sheets.numUpdatedRows) + Number(bigquery.numUpdatedRows);
+}
+
+export async function countBindingsForCredential(db: Db, credentialUserId: string): Promise<number> {
+  return (await liveBindingsOfCredential(db, credentialUserId)).length;
+}
+
+async function liveBindingsOfCredential(db: Db, credentialUserId: string, options: { brokenOnly?: boolean } = {}) {
+  let sheetQuery = db
+    .selectFrom("sheet_bindings")
+    .innerJoin("reports", "reports.id", "sheet_bindings.report_id")
+    .select(["sheet_bindings.report_id as reportId", "sheet_bindings.data_source_id as dataSourceId", "reports.json as json"])
+    .where("sheet_bindings.credential_user_id", "=", credentialUserId);
+  if (options.brokenOnly) sheetQuery = sheetQuery.where("sheet_bindings.status", "=", "broken");
+
+  let bqQuery = db
+    .selectFrom("bigquery_bindings")
+    .innerJoin("reports", "reports.id", "bigquery_bindings.report_id")
+    .select(["bigquery_bindings.report_id as reportId", "bigquery_bindings.data_source_id as dataSourceId", "reports.json as json"])
+    .where("bigquery_bindings.credential_owner", "=", credentialUserId);
+  if (options.brokenOnly) bqQuery = bqQuery.where("bigquery_bindings.last_error_reason", "in", [...BROKEN_REASONS]);
+
+  const [sheetRows, bqRows] = await Promise.all([sheetQuery.execute(), bqQuery.execute()]);
+  const sources = new Map<string, Set<string>>();
+  return [...sheetRows, ...bqRows].filter((row) => {
+    if (!sources.has(row.reportId)) sources.set(row.reportId, dataSourceIdsOf(row.json));
+    return sources.get(row.reportId)!.has(row.dataSourceId);
+  });
+}
+
+/** A binding whose save is merely late is younger than `before` (the gc grace), so it stays. */
+export async function dropOrphanBindings(db: Db, before: Date): Promise<number> {
+  const cutoff = before.toISOString();
+  const sheetRows = await db
+    .selectFrom("sheet_bindings")
+    .innerJoin("reports", "reports.id", "sheet_bindings.report_id")
+    .select(["sheet_bindings.id as id", "sheet_bindings.data_source_id as dataSourceId", "reports.json as json"])
+    .where("sheet_bindings.updated_at", "<", cutoff)
+    .execute();
+  const sheetOrphans = sheetRows.filter((row) => !dataSourceIdsOf(row.json).has(row.dataSourceId)).map((row) => row.id);
+  let deleted = 0;
+  if (sheetOrphans.length > 0) {
+    // Still untouched: a rebind or save since the read keeps it.
+    const del = db.deleteFrom("sheet_bindings").where("id", "in", sheetOrphans).where("updated_at", "<", cutoff);
+    deleted += Number((await del.executeTakeFirst()).numDeletedRows);
+  }
+
+  for (const table of ["bigquery_bindings", "postgres_bindings"] as const) {
+    const liveRows = await db
+      .selectFrom(table)
+      .innerJoin("reports", "reports.id", `${table}.report_id`)
+      .select([`${table}.report_id as reportId`, `${table}.data_source_id as dataSourceId`, "reports.json as json"])
+      .where(`${table}.updated_at`, "<", cutoff)
+      .execute();
+    for (const orphan of liveRows.filter((row) => !dataSourceIdsOf(row.json).has(row.dataSourceId))) {
+      const del = await db
+        .deleteFrom(table)
+        .where("report_id", "=", orphan.reportId)
+        .where("data_source_id", "=", orphan.dataSourceId)
+        .where("updated_at", "<", cutoff)
+        .executeTakeFirst();
+      deleted += Number(del.numDeletedRows);
+    }
+  }
+  return deleted;
+}
+
+/**
+ * The new account can't read what the old one bound until it is rebound. Run it in the transaction that stores the new
+ * credential.
+ */
+export async function breakBindingsForReplacedAccount(db: Db, credentialUserId: string, now: Date): Promise<number> {
+  const at = now.toISOString();
+  const sheets = await db
+    .updateTable("sheet_bindings")
+    .set({ status: "broken", broken_reason: "account_replaced", last_failure_at: at, backoff_until: null, updated_at: at })
+    .where("credential_user_id", "=", credentialUserId)
+    .executeTakeFirst();
+  const bigquery = await db
+    .updateTable("bigquery_bindings")
+    .set({ last_error_reason: "account_replaced", last_error_at: at, updated_at: at })
+    .where("credential_owner", "=", credentialUserId)
+    .executeTakeFirst();
+  return Number(sheets.numUpdatedRows) + Number(bigquery.numUpdatedRows);
+}
+
+async function credentialIsBroken(db: Db, credentialUserId: string): Promise<boolean> {
+  const row = await db.selectFrom("google_credentials").select("status").where("user_id", "=", credentialUserId).executeTakeFirst();
+  return Boolean(row && row.status !== "active");
+}
+
+/** Only bindings on that credential count, so nobody else's broken sources ever show. */
+export async function brokenSourceCounts(db: Db, credentialUserId: string): Promise<Map<string, number>> {
+  const counts = new Map<string, number>();
+  const brokenOnly = !(await credentialIsBroken(db, credentialUserId));
+  for (const row of await liveBindingsOfCredential(db, credentialUserId, { brokenOnly })) counts.set(row.reportId, (counts.get(row.reportId) ?? 0) + 1);
+  return counts;
+}
+
+export type BrokenSource = {
+  reportId: string;
+  reportName: string;
+  dataSourceId: string;
+  sourceName: string;
+  reason: BrokenReason;
+  kind?: "bigquery";
+};
+
+/** Only that credential's own bindings, never a co-editor's. */
+export async function brokenSourcesOf(db: Db, credentialUserId: string): Promise<BrokenSource[]> {
+  const credentialBroken = await credentialIsBroken(db, credentialUserId);
+  let sheetQuery = db
+    .selectFrom("sheet_bindings")
+    .innerJoin("reports", "reports.id", "sheet_bindings.report_id")
+    .select([
+      "sheet_bindings.report_id as reportId",
+      "sheet_bindings.data_source_id as dataSourceId",
+      "sheet_bindings.status as status",
+      "sheet_bindings.broken_reason as brokenReason",
+      "reports.name as reportName",
+      "reports.json as json",
+      "reports.updated_at as updatedAt",
+    ])
+    .where("sheet_bindings.credential_user_id", "=", credentialUserId);
+  if (!credentialBroken) sheetQuery = sheetQuery.where("sheet_bindings.status", "=", "broken");
+
+  let bqQuery = db
+    .selectFrom("bigquery_bindings")
+    .innerJoin("reports", "reports.id", "bigquery_bindings.report_id")
+    .select([
+      "bigquery_bindings.report_id as reportId",
+      "bigquery_bindings.data_source_id as dataSourceId",
+      "bigquery_bindings.last_error_reason as brokenReason",
+      "reports.name as reportName",
+      "reports.json as json",
+      "reports.updated_at as updatedAt",
+    ])
+    .where("bigquery_bindings.credential_owner", "=", credentialUserId);
+  if (!credentialBroken) bqQuery = bqQuery.where("bigquery_bindings.last_error_reason", "in", [...BROKEN_REASONS]);
+
+  const [sheetRows, bqRows] = await Promise.all([sheetQuery.execute(), bqQuery.execute()]);
+  const combined = [
+    ...sheetRows.map((row) => ({ ...row, kind: undefined })),
+    ...bqRows.map((row) => ({
+      ...row,
+      status: isBrokenReason(row.brokenReason) ? "broken" : "active",
+      kind: "bigquery" as const,
+    })),
+  ];
+  combined.sort((a, b) => (a.updatedAt > b.updatedAt ? -1 : a.updatedAt < b.updatedAt ? 1 : a.reportId < b.reportId ? -1 : a.reportId > b.reportId ? 1 : 0));
+
+  const sourcesOf = new Map<string, DataSource[]>();
+  const listed: (BrokenSource & { order: number })[] = [];
+  for (const row of combined) {
+    if (!sourcesOf.has(row.reportId)) {
+      const parsed = parseReport(row.json);
+      sourcesOf.set(row.reportId, parsed.ok ? parsed.report.dataSources : []);
+    }
+    const sources = sourcesOf.get(row.reportId)!;
+    const index = sources.findIndex((ds) => ds.id === row.dataSourceId);
+    if (index === -1) continue;
+    const reason = brokenReasonOf(row, credentialBroken) ?? "credential_broken";
+    listed.push({
+      reportId: row.reportId,
+      reportName: row.reportName,
+      dataSourceId: row.dataSourceId,
+      sourceName: sources[index]!.name,
+      reason,
+      ...(row.kind && { kind: row.kind }),
+      order: index,
+    });
+  }
+  const reportOrder = [...new Set(listed.map((s) => s.reportId))];
+  listed.sort((a, b) => reportOrder.indexOf(a.reportId) - reportOrder.indexOf(b.reportId) || a.order - b.order);
+  return listed.map(({ order: _order, ...source }) => source);
+}
+
+/** Its lock goes with it, so no running refresh publishes. */
+export async function deleteBinding(db: Db, reportId: string, dataSourceId: string): Promise<boolean> {
+  const result = await db.deleteFrom("sheet_bindings").where("report_id", "=", reportId).where("data_source_id", "=", dataSourceId).executeTakeFirst();
+  return Number(result.numDeletedRows) > 0;
+}
+
+/** Same semantics as the browser's `applyBoundSources`. */
+export function withBindingSnapshots(report: Report, bindings: readonly Binding[]): Report {
+  const bySource = new Map<string, Binding>();
+  for (const binding of bindings) {
+    if (binding.snapshotHash && binding.lastCheckedAt) bySource.set(binding.dataSourceId, binding);
+  }
+  if (bySource.size === 0 || !report.dataSources.some((ds) => bySource.has(ds.id))) return report;
+  return {
+    ...report,
+    dataSources: report.dataSources.map((ds) => {
+      const binding = bySource.get(ds.id);
+      if (!binding || !binding.snapshotHash || !binding.lastCheckedAt) return ds;
+      const typed = ds.snapshot?.hash === binding.snapshotHash ? ds.snapshot.typed : undefined;
+      const rowCount = binding.rowCount ?? ds.rowCount ?? 0;
+      return {
+        ...ds,
+        rowCount,
+        snapshot: { hash: binding.snapshotHash, rowCount, createdAt: binding.lastCheckedAt, ...(typed && { typed }) },
+      };
+    }),
+  };
+}
+
+/** So deleting the binding keeps the last snapshot openable and safe from gc. */
+export async function preserveBindingSnapshots(trx: Db, bindings: readonly Binding[]): Promise<void> {
+  const byReport = new Map<string, Binding[]>();
+  for (const binding of bindings) {
+    if (!binding.snapshotHash || !binding.lastCheckedAt) continue;
+    const list = byReport.get(binding.reportId) ?? [];
+    list.push(binding);
+    byReport.set(binding.reportId, list);
+  }
+  for (const [reportId, reportBindings] of byReport) {
+    const row = await trx.selectFrom("reports").select(["workspace_id", "json"]).where("id", "=", reportId).executeTakeFirst();
+    if (!row) continue;
+    const parsed = parseReport(row.json);
+    if (!parsed.ok) continue;
+    const next = withBindingSnapshots(parsed.report, reportBindings);
+    const nextJson = serializeReport(next);
+    if (nextJson !== row.json) {
+      await trx.updateTable("reports").set({ json: nextJson }).where("id", "=", reportId).execute();
+    }
+    await writeRefs(trx, row.workspace_id, reportId, { kind: "report", id: reportId }, nextJson);
+  }
+}
+
+export async function deleteBindingsForCredential(trx: Db, credentialUserId: string, opts: { workspaceId?: string } = {}): Promise<number> {
+  let deleted = 0;
+  let select = trx.selectFrom("sheet_bindings").selectAll().where("credential_user_id", "=", credentialUserId);
+  if (opts.workspaceId !== undefined) select = select.where("workspace_id", "=", opts.workspaceId);
+  const rows = await select.execute();
+  if (rows.length > 0) {
+    await preserveBindingSnapshots(trx, rows.map(bindingOf));
+    let del = trx.deleteFrom("sheet_bindings").where("credential_user_id", "=", credentialUserId);
+    if (opts.workspaceId !== undefined) del = del.where("workspace_id", "=", opts.workspaceId);
+    deleted += Number((await del.executeTakeFirst()).numDeletedRows);
+  }
+  let delBq = trx.deleteFrom("bigquery_bindings").where("credential_owner", "=", credentialUserId);
+  if (opts.workspaceId !== undefined) {
+    delBq = delBq.where("report_id", "in", trx.selectFrom("reports").select("id").where("workspace_id", "=", opts.workspaceId));
+  }
+  deleted += Number((await delBq.executeTakeFirst()).numDeletedRows);
+  return deleted;
+}
+
+export async function deleteBindingsForReportUser(trx: Db, reportId: string, credentialUserId: string): Promise<number> {
+  let deleted = 0;
+  const rows = await trx
+    .selectFrom("sheet_bindings")
+    .selectAll()
+    .where("report_id", "=", reportId)
+    .where("credential_user_id", "=", credentialUserId)
+    .execute();
+  if (rows.length > 0) {
+    await preserveBindingSnapshots(trx, rows.map(bindingOf));
+    const result = await trx
+      .deleteFrom("sheet_bindings")
+      .where("report_id", "=", reportId)
+      .where("credential_user_id", "=", credentialUserId)
+      .executeTakeFirst();
+    deleted += Number(result.numDeletedRows);
+  }
+  for (const table of ["bigquery_bindings", "postgres_bindings"] as const) {
+    const result = await trx.deleteFrom(table).where("report_id", "=", reportId).where("credential_owner", "=", credentialUserId).executeTakeFirst();
+    deleted += Number(result.numDeletedRows);
+  }
+  return deleted;
+}
+
+function normalizedRange(value: string | undefined): string {
+  const raw = value?.trim() ?? "";
+  if (!raw) return "";
+  try {
+    return normalizeA1Range(raw) ?? "";
+  } catch {
+    return raw.toUpperCase();
+  }
+}
+
+function rangeMatchesBinding(rangeText: string | undefined, bindingRange: GridRange): boolean {
+  const raw = rangeText?.trim() ?? "";
+  let parsed: Omit<GridRange, "sheetId"> = {};
+  if (raw) {
+    try {
+      parsed = parseA1Range(raw);
+    } catch {
+      return false;
+    }
+  }
+  return (
+    parsed.startRowIndex === bindingRange.startRowIndex &&
+    parsed.endRowIndex === bindingRange.endRowIndex &&
+    parsed.startColumnIndex === bindingRange.startColumnIndex &&
+    parsed.endColumnIndex === bindingRange.endColumnIndex
+  );
+}
+
+function sourceChangedBoundTarget(currentDs: DataSource | undefined, incomingDs: DataSource | undefined, binding: Binding): boolean {
+  if (!incomingDs) return false;
+  if (currentDs?.sheet) {
+    const next = incomingDs.sheet;
+    if (!next) return true;
+    const prev = currentDs.sheet;
+    return (
+      next.id !== prev.id ||
+      (next.gid ?? "") !== (prev.gid ?? "") ||
+      normalizedRange(next.range) !== normalizedRange(prev.range) ||
+      Boolean(next.private) !== Boolean(prev.private) ||
+      Boolean(next.published) !== Boolean(prev.published) ||
+      sheetDataCredentials(next) !== sheetDataCredentials(prev)
+    );
+  }
+  const next = incomingDs.sheet;
+  if (!next || !next.private || next.published || sheetDataCredentials(next) !== "owner") return true;
+  if (next.id !== binding.fileId) return true;
+  if (next.gid !== undefined && Number(next.gid) !== binding.range.sheetId) return true;
+  return !rangeMatchesBinding(next.range, binding.range);
+}
+
+/** A raw report PUT must not repoint a source bound to someone else's credential at another sheet, tab or range. */
+export function foreignRebindAttempt(currentReport: Report | null, incomingReport: Report, foreignBindings: readonly Binding[]): boolean {
+  if (foreignBindings.length === 0) return false;
+  const currentById = new Map((currentReport?.dataSources ?? []).map((ds) => [ds.id, ds]));
+  const incomingById = new Map(incomingReport.dataSources.map((ds) => [ds.id, ds]));
+  return foreignBindings.some((binding) => sourceChangedBoundTarget(currentById.get(binding.dataSourceId), incomingById.get(binding.dataSourceId), binding));
+}

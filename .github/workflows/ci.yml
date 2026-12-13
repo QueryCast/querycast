@@ -1,0 +1,120 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    # converted_to_draft starts a run that skips everything and cancels the one in progress.
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+  workflow_dispatch:
+
+# Draft PRs run nothing, to save Actions minutes; marking one ready runs these jobs. Playwright e2e is in e2e.yml.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  typecheck-and-unit:
+    name: Typecheck, lint & unit tests
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun run lint
+      - run: bun run test
+
+  server-sqlite:
+    name: Server tests (SQLite)
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run test:server
+
+  server-postgres:
+    name: Server tests (Postgres)
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: querycast
+          POSTGRES_PASSWORD: querycast
+          POSTGRES_DB: querycast_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U querycast -d querycast_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - name: Run database migrations
+        env:
+          DATABASE_URL: postgres://querycast:querycast@127.0.0.1:5432/querycast_test
+        run: bun server/main.ts migrate
+      - name: Run server tests on Postgres
+        env:
+          TEST_DATABASE_URL: postgres://querycast:querycast@127.0.0.1:5432/querycast_test
+        run: bun run test:server
+
+  blob-store-s3:
+    name: Blob store tests (S3, MinIO)
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    services:
+      minio:
+        # MinIO no longer publishes images (minio/minio is gone from Docker Hub). Bitnami's archived image runs
+        # `minio server` without a command, which a service container cannot pass.
+        image: bitnamilegacy/minio:2025.7.23-debian-12-r5@sha256:6dabb4a2088c9a79908de3bc05f4586c23ad2182c8908e7e3acbf61c1467fb20
+        env:
+          MINIO_ROOT_USER: querycast
+          MINIO_ROOT_PASSWORD: querycast-secret
+        ports:
+          - 9000:9000
+    env:
+      TEST_S3_ENDPOINT: http://127.0.0.1:9000
+      TEST_S3_BUCKET: querycast-test
+      TEST_S3_ACCESS_KEY_ID: querycast
+      TEST_S3_SECRET_ACCESS_KEY: querycast-secret
+      TEST_S3_REQUIRED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - name: Wait for MinIO
+        run: |
+          for i in $(seq 1 60); do
+            curl -sf "$TEST_S3_ENDPOINT/minio/health/live" && exit 0
+            sleep 1
+          done
+          echo "MinIO did not start" >&2
+          exit 1
+      - name: Create the test bucket
+        run: curl -sSf --aws-sigv4 "aws:amz:us-east-1:s3" --user "$TEST_S3_ACCESS_KEY_ID:$TEST_S3_SECRET_ACCESS_KEY" -X PUT "$TEST_S3_ENDPOINT/$TEST_S3_BUCKET"
+      - name: Run the blob store tests against MinIO (and local disk)
+        run: bun test ./server/blobs/localBlobStore.test.ts ./server/blobs/s3BlobStore.test.ts ./server/blobs/s3Server.test.ts ./server/blobs/sigv4.test.ts

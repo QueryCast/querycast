@@ -1,0 +1,177 @@
+/** Self-host and hosted run this same app; configuration in `AppDeps` decides the difference. */
+
+import { createAuthorise, workspaceOf, type Authorise, type Principal } from "./access";
+import { admitsEmail, AUTH_BASE_PATH, authRoutes, type Auth } from "./auth";
+import { Hono, type Context, type MiddlewareHandler } from "hono";
+import { bodyLimit } from "hono/body-limit";
+import type { BlobStore } from "./blobs/blobStore";
+import type { Database } from "./db";
+import type { Logger } from "./log";
+import { blobRoutes } from "./routes/blobs";
+import { assetRoutes, type AssetSource } from "./routes/assets";
+import { configRoutes } from "./routes/config";
+import { healthRoutes } from "./routes/health";
+import { linkRoutes } from "./routes/links";
+import { googleRoutes, googleConnectEnabled, type GoogleConnectDeps } from "./routes/google";
+import { bindingRoutes } from "./routes/bindings";
+import { bigqueryRoutes } from "./routes/bigquery";
+import { liveRoutes } from "./routes/live";
+import { postgresRoutes, type PostgresDeps } from "./routes/postgres";
+import { createRefresher, type Refresher } from "./bindings/refresh";
+import { createCredentials } from "./google/credentials";
+import { createAccessTokenCache } from "./google/tokenCache";
+import type { ServerExtensions } from "./extensions";
+import { meRoutes } from "./routes/me";
+import { reportRoutes } from "./routes/reports";
+import type { Settings } from "./settings";
+
+/** Facts about the connection that a `Request` does not carry. */
+export type AppEnv = {
+  clientAddress?: string;
+};
+
+/** Unset on routes that need no sign-in (`/healthz`, `/api/config`, signed `/blobs/*` links). */
+export type AppVariables = {
+  principal?: Principal;
+  workspaceId?: string;
+};
+
+export type AppBindings = { Bindings: AppEnv; Variables: AppVariables };
+
+export type AppDeps = {
+  db: Database["db"];
+  settings: Pick<Settings, "auth" | "maxSnapshotMb"> &
+    Partial<
+      Pick<
+        Settings,
+        | "googleClientId"
+        | "googleClientSecret"
+        | "googleApiKey"
+        | "baseUrl"
+        | "maxShareLinksPerReport"
+        | "maxRefreshMb"
+        | "bigqueryViewLinkPerMin"
+        | "bigqueryViewLinkPerHour"
+        | "bigqueryBindingPerMin"
+        | "bigqueryBindingPerHour"
+        | "bigqueryBindingMaxInFlight"
+        | "bigqueryViewLinkMaxInFlight"
+        | "passwordSignIn"
+        | "googleSignIn"
+        | "microsoftClientId"
+        | "oidcIssuer"
+        | "allowedEmails"
+        | "allowedDomains"
+        | "workspaces"
+        | "abuseEmail"
+      >
+    >;
+  /** Present with `accounts`. */
+  auth?: Auth;
+  authorise: Authorise;
+  blobs: BlobStore;
+  log: Logger;
+  now?: () => Date;
+  /** Absent: Google connection is hidden and its routes answer 404. */
+  googleConnect?: GoogleConnectDeps;
+  /** Absent (no credentials key): PostgreSQL sources are hidden and their routes answer 404. */
+  postgres?: PostgresDeps;
+  /** `null` serves the API alone. */
+  assets: AssetSource | null;
+  /** One per app, so its row-lock bookkeeping and concurrency limit are the instance's. */
+  refresher?: Refresher | null;
+  refreshLimits?: { concurrency?: number; maxQueued?: number };
+  /** Absent on a self-hosted server. */
+  extensions?: ServerExtensions;
+};
+
+/** Tests swap in a stand-in `authorise` to prove every route asks it. */
+export type AppOptions = Omit<AppDeps, "authorise"> & { authorise?: Authorise };
+
+export function createApp(options: AppOptions): Hono<AppBindings> {
+  const now = options.now ?? (() => new Date());
+  const googleConnect = options.googleConnect
+    ? { ...options.googleConnect, tokenCache: options.googleConnect.tokenCache ?? createAccessTokenCache(now) }
+    : undefined;
+  const deps: AppDeps = { ...options, googleConnect, authorise: options.authorise ?? createAuthorise(options.db, now) };
+  deps.refresher = options.refresher ?? refresherFor(deps);
+  const app = new Hono<AppBindings>();
+  app.onError((err, c) => {
+    const detail = !err.message && "cause" in err ? String(err.cause) : (err.stack ?? err.message);
+    deps.log.error(`${c.req.method} ${c.req.path}: ${detail}`);
+    return c.json({ error: "Internal server error" }, 500);
+  });
+  app.use("*", securityHeaders(deps.settings));
+  // Bun accepts bodies as large as a data snapshot, which only the signed blob routes need; JSON is read whole.
+  app.use(`${AUTH_BASE_PATH}/*`, bodyLimit({ maxSize: 64 * 1024, onError: tooLarge }));
+  app.use("/api/*", bodyLimit({ maxSize: 10 * 1024 * 1024, onError: tooLarge }));
+  app.route("/", authRoutes(deps));
+  app.use("*", async (c, next) => {
+    const principal = c.get("principal");
+    if (principal) c.set("workspaceId", workspaceOf(principal, deps.settings.workspaces));
+    return next();
+  });
+  app.route("/", healthRoutes(deps));
+  app.route("/", configRoutes(deps));
+  app.route("/", meRoutes(deps));
+  app.route("/", googleRoutes(deps));
+  app.route("/", bindingRoutes(deps, deps.refresher ?? null));
+  app.route("/", bigqueryRoutes(deps));
+  app.route("/", postgresRoutes(deps));
+  app.route("/", liveRoutes(deps));
+  app.route("/", reportRoutes(deps));
+  app.route("/", linkRoutes(deps));
+  app.route("/", blobRoutes(deps));
+  // These authorise by signature, not by sign-in.
+  if (deps.blobs.routes) app.route("/", deps.blobs.routes);
+  deps.extensions?.routes?.(app, deps);
+  // Last: the catch-all.
+  app.route("/", assetRoutes(deps));
+  return app;
+}
+
+// The save route's shape, so the editor shows the reason rather than a status code.
+const tooLarge = (c: Context) => c.json({ ok: false, reason: "error", error: "This is larger than the server accepts." }, 413);
+
+/**
+ * The page may load scripts only from here and from Google sign-in and the Picker. DuckDB compiles WebAssembly in its
+ * worker. A view link may be embedded on any site; every other page only in QueryCast itself.
+ */
+function securityHeaders(settings: AppDeps["settings"]): MiddlewareHandler {
+  const https = Boolean(settings.baseUrl?.startsWith("https:"));
+  return async (c, next) => {
+    await next();
+    const headers = c.res.headers;
+    headers.set("x-content-type-options", "nosniff");
+    headers.set("referrer-policy", "strict-origin-when-cross-origin");
+    if (https) headers.set("strict-transport-security", "max-age=31536000");
+    if (!headers.get("content-type")?.startsWith("text/html")) return;
+    const policy = [
+      "script-src 'self' 'wasm-unsafe-eval' https://accounts.google.com https://apis.google.com",
+      "object-src 'none'",
+      "base-uri 'none'",
+      ...(c.req.path.startsWith("/s/") ? [] : ["frame-ancestors 'self'"]),
+    ];
+    headers.set("content-security-policy", policy.join("; "));
+  };
+}
+
+export function refresherFor(deps: AppDeps): Refresher | null {
+  if (!deps.googleConnect || !googleConnectEnabled(deps)) return null;
+  const now = deps.now ?? (() => new Date());
+  const tokenCache = deps.googleConnect.tokenCache;
+  const admits = admitsEmail(deps.settings);
+  return createRefresher({
+    db: deps.db,
+    api: deps.googleConnect.api,
+    credentials: createCredentials(deps.db, deps.googleConnect.cipher, now, (owner) => tokenCache?.invalidate(owner)),
+    tokenCache,
+    blobs: deps.blobs,
+    log: deps.log,
+    auth: deps.settings.auth,
+    now,
+    maxRefreshBytes: Math.floor((deps.settings.maxRefreshMb ?? 50) * 1024 * 1024),
+    ...(admits && { admits }),
+    ...deps.refreshLimits,
+  });
+}

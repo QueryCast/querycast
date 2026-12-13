@@ -1,0 +1,134 @@
+/**
+ * Written with every report or version row, so gc reads rows, never report JSON. File ids are resolved to their sha256
+ * at write time: `report_files` holds only the current mapping, so a version naming a since-replaced image would
+ * otherwise lose its bytes.
+ */
+
+import type { Db } from "../db/schema";
+import { SHA256_PATTERN } from "./blobStore";
+
+export type RefOwner = { kind: "report" | "version"; id: string };
+
+/**
+ * A malformed row names nothing. `derived: false` (report versions) leaves out the typed snapshot: it can be rebuilt from
+ * the data snapshot, so an old version never keeps one alive.
+ */
+export function referencesOf(json: string, opts: { derived?: boolean } = {}): { hashes: string[]; fileIds: string[] } {
+  const derived = opts.derived ?? true;
+  const hashes = new Set<string>();
+  const fileIds = new Set<string>();
+  let report: any;
+  try {
+    report = JSON.parse(json);
+  } catch {
+    return { hashes: [], fileIds: [] };
+  }
+  for (const source of Array.isArray(report?.dataSources) ? report.dataSources : []) {
+    if (typeof source?.id === "string") fileIds.add(source.id);
+    for (const hash of [source?.snapshot?.hash, derived ? source?.snapshot?.typed?.hash : undefined]) {
+      if (typeof hash === "string" && SHA256_PATTERN.test(hash)) hashes.add(hash);
+    }
+    if (derived && typeof source?.id === "string" && source.snapshot?.typed) fileIds.add(`${source.id}.typed`);
+  }
+  for (const page of Array.isArray(report?.pages) ? report.pages : []) {
+    for (const widget of Array.isArray(page?.widgets) ? page.widgets : []) {
+      const fileId = widget?.kind === "image" ? widget?.image?.fileId : undefined;
+      if (typeof fileId === "string" && fileId) fileIds.add(fileId);
+    }
+  }
+  return { hashes: [...hashes], fileIds: [...fileIds] };
+}
+
+/**
+ * A hash in report JSON counts only once its bytes are registered (a `blobs` row): otherwise any uploaded bytes could be
+ * kept, and shared, without counting against the workspace's storage.
+ */
+async function registered(db: Db, workspaceId: string, hashes: readonly string[]): Promise<string[]> {
+  if (hashes.length === 0) return [];
+  const rows = await db.selectFrom("blobs").select("sha256").where("workspace_id", "=", workspaceId).where("sha256", "in", hashes).execute();
+  return rows.map((row) => row.sha256);
+}
+
+export async function writeRefs(db: Db, workspaceId: string, reportId: string, owner: RefOwner, json: string): Promise<void> {
+  const { hashes, fileIds } = referencesOf(json, { derived: owner.kind === "report" });
+  const shas = new Set(await registered(db, workspaceId, hashes));
+  if (fileIds.length > 0) {
+    const files = await db
+      .selectFrom("report_files")
+      .select("sha256")
+      .where("workspace_id", "=", workspaceId)
+      .where("report_id", "=", reportId)
+      .where("file_id", "in", fileIds)
+      .execute();
+    for (const file of files) shas.add(file.sha256);
+  }
+  await db.deleteFrom("blob_refs").where("workspace_id", "=", workspaceId).where("owner_kind", "=", owner.kind).where("owner_id", "=", owner.id).execute();
+  if (shas.size === 0) return;
+  await db
+    .insertInto("blob_refs")
+    .values([...shas].map((sha256) => ({ workspace_id: workspaceId, owner_kind: owner.kind, owner_id: owner.id, sha256 })))
+    .execute();
+}
+
+/** Call before deleting the report: owner ids are not foreign keys. */
+export async function deleteReportRefs(db: Db, workspaceId: string, reportId: string): Promise<void> {
+  const versions = db.selectFrom("report_versions").select("id").where("workspace_id", "=", workspaceId).where("report_id", "=", reportId);
+  await db.deleteFrom("blob_refs").where("workspace_id", "=", workspaceId).where("owner_kind", "=", "version").where("owner_id", "in", versions).execute();
+  await db.deleteFrom("blob_refs").where("workspace_id", "=", workspaceId).where("owner_kind", "=", "report").where("owner_id", "=", reportId).execute();
+}
+
+/** A bound source's data snapshot is named only by its binding, never by report JSON. */
+export async function isReferenced(db: Db, workspaceId: string, sha256: string): Promise<boolean> {
+  const ref = await db.selectFrom("blob_refs").select("sha256").where("workspace_id", "=", workspaceId).where("sha256", "=", sha256).executeTakeFirst();
+  if (ref) return true;
+  const bound = await db.selectFrom("sheet_bindings").select("id").where("workspace_id", "=", workspaceId).where("snapshot_hash", "=", sha256).executeTakeFirst();
+  if (bound) return true;
+  const file = await db.selectFrom("report_files").select("sha256").where("workspace_id", "=", workspaceId).where("sha256", "=", sha256).executeTakeFirst();
+  return Boolean(file);
+}
+
+/** The same walk refs use, so share-link blob access stays scoped to what the report really names. */
+export async function reportReferencesBlob(db: Db, workspaceId: string, reportId: string, sha256: string): Promise<boolean> {
+  const report = await db
+    .selectFrom("reports")
+    .select("json")
+    .where("workspace_id", "=", workspaceId)
+    .where("id", "=", reportId)
+    .executeTakeFirst();
+  if (!report) return false;
+  const { hashes, fileIds } = referencesOf(report.json, { derived: true });
+  if (hashes.includes(sha256) && (await registered(db, workspaceId, [sha256])).length > 0) return true;
+  // A bound source's data snapshot, which the report JSON may not name yet.
+  const bound = await db
+    .selectFrom("sheet_bindings")
+    .select("id")
+    .where("workspace_id", "=", workspaceId)
+    .where("report_id", "=", reportId)
+    .where("snapshot_hash", "=", sha256)
+    .executeTakeFirst();
+  if (bound) return true;
+  if (fileIds.length === 0) return false;
+  const file = await db
+    .selectFrom("report_files")
+    .select("sha256")
+    .where("workspace_id", "=", workspaceId)
+    .where("report_id", "=", reportId)
+    .where("sha256", "=", sha256)
+    .where("file_id", "in", fileIds)
+    .executeTakeFirst();
+  return Boolean(file);
+}
+
+/** For the report's editors only (version previews): a snapshot an earlier version names and the current one may not. */
+export async function versionReferencesBlob(db: Db, workspaceId: string, reportId: string, sha256: string): Promise<boolean> {
+  const versions = db.selectFrom("report_versions").select("id").where("workspace_id", "=", workspaceId).where("report_id", "=", reportId);
+  const ref = await db
+    .selectFrom("blob_refs")
+    .select("sha256")
+    .where("workspace_id", "=", workspaceId)
+    .where("owner_kind", "=", "version")
+    .where("sha256", "=", sha256)
+    .where("owner_id", "in", versions)
+    .executeTakeFirst();
+  return Boolean(ref);
+}

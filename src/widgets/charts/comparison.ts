@@ -1,0 +1,67 @@
+import type { QueryResult } from "../../data/duckdb";
+import type { CalendarSettings, Granularity, ScalarValue } from "../../document/types";
+import { bucketStart, shiftDate, toIsoDate, type PeriodOffset } from "../../query/calendar";
+import { pivotBreakdown, seriesKey } from "./breakdown";
+
+export { seriesKey };
+
+export type ComparisonAlignmentInput = {
+  categories: ScalarValue[];
+  comparison: QueryResult;
+  metricCount: number;
+  /** The comparison result is a long breakdown result (d0, d1, m0..mN[, other]). */
+  breakdown?: boolean;
+  /**
+   * Set when d0 is a date on the period's own date field: each current bucket is compared with the bucket one
+   * `offset` earlier. Without it, categories are matched by value.
+   */
+  date?: { offset: PeriodOffset; granularity?: Granularity; calendar?: Partial<CalendarSettings> };
+};
+
+export type AlignedComparison = {
+  /** For each current category, the comparison result's own d0 value it is compared with (undefined = none). */
+  sources: (ScalarValue | undefined)[];
+  /** Per breakdown series key (`seriesKey(null, false)` without a breakdown): values[metric][categoryIndex]. */
+  series: Map<string, (number | null)[][]>;
+};
+
+export function alignComparison({ categories, comparison, metricCount, breakdown, date }: ComparisonAlignmentInput): AlignedComparison {
+  const pivot = breakdown
+    ? pivotBreakdown(comparison, metricCount)
+    : pivotBreakdown(
+        {
+          columns: ["d0", "d1", ...Array.from({ length: metricCount }, (_, m) => `m${m}`)],
+          rows: comparison.rows.map((row) => [row[column(comparison, "d0", 0)], null, ...Array.from({ length: metricCount }, (_, m) => row[column(comparison, `m${m}`, 1 + m)])]),
+        },
+        metricCount,
+      );
+  const plain = (value: ScalarValue) => (date ? (toIsoDate(value) ?? `v:${String(value)}`) : `${typeof value}:${String(value)}`);
+  const indexByKey = new Map<string, number>();
+  pivot.categories.forEach((value, i) => {
+    const key = plain(value);
+    if (!indexByKey.has(key)) indexByKey.set(key, i);
+  });
+
+  const lookup = (value: ScalarValue): number | undefined => {
+    if (!date) return indexByKey.get(plain(value));
+    const iso = toIsoDate(value);
+    if (iso === null) return undefined;
+    const shifted = shiftDate(iso, date.offset);
+    return indexByKey.get(date.granularity ? bucketStart(shifted, date.granularity, date.calendar) : shifted);
+  };
+  const positions = categories.map(lookup);
+
+  const series = new Map<string, (number | null)[][]>();
+  for (const s of pivot.series) {
+    series.set(
+      breakdown ? seriesKey(s.value, s.other) : seriesKey(null, false),
+      s.values.map((values) => positions.map((p) => (p === undefined ? null : (values[p] ?? null)))),
+    );
+  }
+  return { sources: positions.map((p) => (p === undefined ? undefined : pivot.categories[p])), series };
+}
+
+function column(result: QueryResult, alias: string, fallback: number): number {
+  const i = result.columns.indexOf(alias);
+  return i >= 0 ? i : fallback;
+}

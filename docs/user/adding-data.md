@@ -1,0 +1,139 @@
+# Adding data
+
+A report reads from one or more data sources: a file (CSV, TSV, Excel, Parquet or JSON), a Google Sheet, or a BigQuery
+or PostgreSQL table. An empty report shows a few sources to start from, and **All connectors** lists every one, with
+search. Later, **Add data** in the **Data** menu opens the same list. A source that isn't set up where you run QueryCast
+stays in the list and says why.
+
+**Sample data** loads a generated sales table to experiment with, from 10,000 to 1,000,000 rows.
+
+## Local and live sources
+
+Data sources come in two kinds, and the kind decides how fast the report is and how fresh its data is.
+
+- **Local sources** (files and Google Sheets) load all their rows into your browser. Every filter, click and
+  drill-down then runs right there, so it is instant even on a million rows. Viewers of a shared report get every row,
+  so they can see and download all of it.
+- **Live sources** (BigQuery and PostgreSQL tables) stay where they are. Each chart asks the server, which runs the
+  query in the database and caches the result. Only results reach the browser, so a table of any size works, but an interaction that isn't
+  cached takes a second or more.
+
+## Files
+
+Choose **Files**, or drop a file anywhere on the editor. QueryCast reads:
+
+- **CSV and TSV** (`.csv`, `.txt`, `.tsv`, `.tab`). It detects the delimiter; the first row is the header.
+- **Excel workbooks** (`.xlsx`, `.xlsm`). A workbook with more than one sheet asks which sheet to use. Old `.xls`
+  workbooks and password-protected ones don't open: save them as `.xlsx` first.
+- **Parquet** (`.parquet`).
+- **JSON** (`.json`, `.ndjson`, `.jsonl`): an array of objects, or one object per line.
+
+QueryCast detects each field's type. Files with a million rows are fine.
+
+In the static app the file stays in your browser. On a server its rows are stored as a **data snapshot**, so people you
+share the report with never need the original file.
+
+A file is a fixed copy: it doesn't change after you add it. For data that changes, use a Google Sheet or a live source.
+
+## Google Sheets
+
+Choose **Google Sheets**.
+
+- **Public sheets.** Paste the sheet's link. The sheet must be shared as "Anyone with the link" or published to the
+  web. Open the tab you want in Google Sheets before copying the link: the link says which tab to load.
+- **Private sheets.** Choose **Pick from Google Drive** and sign in with Google. QueryCast can only read the files you
+  pick, never the rest of your Drive. If the spreadsheet has several tabs, choose one, and optionally a range such as
+  `A1:F500` (its first row is the header). This option appears only when the person who runs QueryCast has set up
+  Google; see [Private Google Sheets](self-hosting.md#private-google-sheets).
+
+A Google Sheet is a local source: its rows load into the browser, the same as a file.
+
+### Whose access a private sheet uses
+
+A private sheet's **Data credentials**, in its data source editor, decide who can see its data:
+
+- **Owner's** (the default): viewers see a data snapshot read with your Google account. They don't need Google access
+  to the sheet.
+- **Viewer's**: each viewer signs in with Google and loads the sheet themselves, so they see only what they can open in
+  Google. Nothing is stored on the server.
+
+## BigQuery
+
+On a server with a [Google connection](self-hosting.md#keeping-private-sheets-up-to-date-on-the-server) set up, choose
+**BigQuery**. Connect your Google account
+for BigQuery if asked, then enter the table or view as `project.dataset.table`. Use **Bill queries
+to a different project** when the table lives in a project you can't bill, such as a public dataset.
+
+Queries run on the server with the Google account of the person who connected the table. Every viewer sees what that
+account can read.
+
+In the data source editor, the **BigQuery live** section sets:
+
+- **Data freshness**: how long a cached result is reused, from 15 minutes (the default) to 24 hours. **Live (no
+  cache)** runs every query fresh; only the person who connected the table can choose it.
+- **Max bytes per query**: a query that would scan more than this (10 GB by default) is stopped instead of billed.
+- **Refresh now**: re-reads the table's fields from BigQuery and clears cached results.
+
+Cached results cost nothing, but the server limits how many uncached queries can run in a minute and in an hour, for
+each data source and for the viewers of each share link. Someone who goes over the limit sees "Too many queries right
+now. Please wait a moment and try again."
+
+## PostgreSQL
+
+On a server with a [credentials key](self-hosting.md#postgresql-sources) set, choose **PostgreSQL**. Enter the host, port, database, user and password, or paste a connection URL, then pick a
+table or view. The connection is saved on the server for your next table; its password is never sent back to a browser.
+
+Queries run on the server as the database user you entered, so every viewer sees what that user can read. Use a user
+that can only read the tables you want to report on. QueryCast never writes to the database, and it needs PostgreSQL
+16 or later.
+
+**SSL** is **Require (encrypted)** by default: the connection is encrypted, but the server's certificate isn't checked.
+Choose **Verify certificate** to check it too, or **Disable** for a database on a network you trust. A pasted connection
+URL sets SSL with its `sslmode`: `?sslmode=disable` turns it off.
+
+In the data source editor, the **PostgreSQL live** section sets **Data freshness**, as for BigQuery, and **Refresh
+now** re-reads the table's columns and clears cached results. The same query limits apply. Columns QueryCast can't
+chart, such as arrays, are left out.
+
+## Fields
+
+The data source editor opens after you add a file, and from **Edit fields** on any data source in the **Data** menu. For
+each field you can:
+
+- rename it, and add a description;
+- set its **type**: text, number, date or boolean, or a more specific one such as currency, percent, country, city,
+  latitude and longitude, URL (shown as a link in tables) or image (shown as a thumbnail);
+- set its **role**: a **dimension** groups rows, a **metric** is added up (or averaged, counted, and so on);
+- set how dates are written (for example `DD/MM/YYYY`; QueryCast warns when day and month could be either way round),
+  whether numbers use a decimal point or a decimal comma, and a number format for every chart that uses the field.
+
+The preview at the bottom shows the first rows as QueryCast reads them with your settings. **Refresh fields** detects
+the types again and keeps your changes.
+
+Calculated fields and parameters are covered in [Building a report](building-reports.md#calculated-fields).
+
+## Keeping data up to date
+
+How fresh a report's data is depends on the source:
+
+| Source | When it updates |
+| --- | --- |
+| File | Never: it is the file you added. |
+| Public Google Sheet | Each time the report opens: it shows the last copy at once, then loads the sheet again. **Refresh sheet** in the **Data** menu loads it on demand. |
+| Private sheet, viewer's credentials | Each time a viewer opens the report, with their own Google sign-in. |
+| Private sheet, owner's credentials | On a server with a Google connection, as often as its **Data freshness** setting says. Otherwise, when its author opens the report. |
+| BigQuery, PostgreSQL | Queries are live; cached results are reused for the source's **Data freshness**. |
+
+### Private sheets on a server
+
+When the server has a Google connection, each author opens **Google connection** in the library once and connects their
+Google account. The server can then read their private sheets on owner's credentials and keep one shared data snapshot
+up to date for everyone.
+
+In the data source editor, **Keep data up to date** and **Data freshness** (15 minutes to daily, hourly by default) say
+how old the snapshot may get. There is no background schedule: the first person to open the report after that time sees
+the stored data straight away while the server reads the sheet again. Anyone who has the report open then sees **New
+data available · Update**. Turn **Keep data up to date** off to refresh only when someone uses **Refresh now**.
+
+When a sheet can't refresh (the Google connection expired, or the sheet was moved), the report keeps showing the last
+data and editors see a notice saying which data source needs attention and why.

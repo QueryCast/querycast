@@ -1,0 +1,33 @@
+import { useDocumentStore } from "../../../document/store";
+import type { DataWidget } from "../../../document/types";
+import { DEFAULT_PIVOT_COLUMN_LIMIT, pivotColumnCount } from "../../../query/pivotQuery";
+import { Section, ToggleRow } from "../controls";
+import { ColumnLimitRow } from "./ColumnLimitRow";
+
+const MAX_COLUMN_VALUES = 100;
+
+export function PivotStyleSection({ widget }: { widget: DataWidget }) {
+  const updateWidget = useDocumentStore((s) => s.updateWidget);
+  const columns = pivotColumnCount(widget.query);
+  const rows = widget.query.dimensions.length - columns;
+  const toggle = (key: "pivotRowTotals" | "pivotColumnTotals", on: boolean) =>
+    updateWidget(widget.id, (w) => {
+      if (on) delete w.style[key];
+      else w.style[key] = false;
+    });
+  return (
+    <Section title="Pivot table">
+      {/* Row totals add up across the columns, so they need a column dimension; column totals need a row dimension. */}
+      <ToggleRow label="Row totals" checked={widget.style.pivotRowTotals !== false} disabled={columns === 0} onChange={(on) => toggle("pivotRowTotals", on)} />
+      <ToggleRow label="Column totals" checked={widget.style.pivotColumnTotals !== false} disabled={rows === 0} onChange={(on) => toggle("pivotColumnTotals", on)} />
+      <ColumnLimitRow
+        widget={widget}
+        label="Column values"
+        id={`pivot-column-limit-${widget.id}`}
+        max={MAX_COLUMN_VALUES}
+        placeholder={DEFAULT_PIVOT_COLUMN_LIMIT}
+        disabled={columns === 0}
+      />
+    </Section>
+  );
+}

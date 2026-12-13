@@ -1,0 +1,336 @@
+/**
+ * A refresh publishes in one transaction, only if its lock token still matches, the binding's revision is unchanged,
+ * the credential is still at the revision that minted the token, and its user still edits the report. Logs never carry
+ * tokens or sheet titles. See docs/internals/06_google-credentials.md.
+ */
+
+import { createHash, randomUUID } from "node:crypto";
+import { gzipSync } from "node:zlib";
+import { sheetValuesToTable } from "../../src/data/sheetValues";
+import { textTableToParquet } from "../../src/data/textParquet";
+import type { Principal } from "../access";
+import type { BlobStore } from "../blobs/blobStore";
+import type { AuthMode } from "../settings";
+import type { ExpressionBuilder } from "kysely";
+import type { Db, Schema } from "../db/schema";
+import { CredentialUnavailable, type Credentials } from "../google/credentials";
+import { DRIVE_FILE_SCOPE, GoogleError, type GoogleApi } from "../google/google";
+import { createTokenMinter, type AccessTokenCache } from "../google/tokenCache";
+import type { Logger } from "../log";
+import { isBrokenReason, isCredentialReason, type BrokenReason, type RefreshReason } from "../../src/data/refreshRules";
+import { credentialStillEdits } from "./editAccess";
+import { bindingFor, brokenReasonOf, retryAfter, type Binding } from "./store";
+
+export const REFRESH_NOW_COOLDOWN_SECONDS = 60;
+/** A process that dies mid-refresh frees the binding when this runs out. */
+export const LOCK_SECONDS = 5 * 60;
+/** Waited after a Google 429 that named no `Retry-After`. */
+export const DEFAULT_RATE_LIMIT_SECONDS = 60;
+export const DEFAULT_MAX_QUEUED = 20;
+
+/** `user:<id>`, `implicit`, or `share-link:<id>`. */
+export type RefreshTrigger = string;
+
+export function triggerOf(principal: Principal): RefreshTrigger {
+  switch (principal.kind) {
+    case "user":
+      return `user:${principal.userId}`;
+    case "share-link":
+      return `share-link:${principal.linkId}`;
+    default:
+      return principal.kind;
+  }
+}
+
+export type PublishRejection = "binding_changed" | "lock_lost" | "credential_changed" | "not_editor";
+
+export type RefreshResult =
+  | { outcome: "updated" | "unchanged"; hash: string; rowCount: number; checkedAt: string }
+  | { outcome: "failed"; reason: FailureReason; retryAfterSeconds?: number }
+  | { outcome: "rejected"; reason: PublishRejection };
+
+export type FailureReason = RefreshReason;
+
+export type StartResult =
+  /** `done` never rejects. */
+  | { kind: "started"; done: Promise<RefreshResult> }
+  /** `done` is absent when another instance holds the lock. */
+  | { kind: "refreshing"; done?: Promise<RefreshResult> }
+  | { kind: "cooldown" | "backoff"; retryAfterSeconds: number }
+  | { kind: "broken"; reason: BrokenReason };
+
+export type RefresherDeps = {
+  db: Db;
+  api: GoogleApi;
+  credentials: Credentials;
+  tokenCache?: AccessTokenCache;
+  blobs: Pick<BlobStore, "put">;
+  log: Logger;
+  auth: AuthMode;
+  now: () => Date;
+  maxRefreshBytes: number;
+  concurrency?: number;
+  maxQueued?: number;
+  /** Someone the allow-list no longer admits keeps edit access only through an in-force grant, not their membership. */
+  admits?: (email: string) => boolean;
+};
+
+export type Refresher = ReturnType<typeof createRefresher>;
+
+const iso = (ms: number) => new Date(ms).toISOString();
+const secondsUntil = (now: Date, when: string) => Math.max(1, Math.ceil((Date.parse(when) - now.getTime()) / 1000));
+
+function limiter(size: number, maxQueued: number) {
+  let running = 0;
+  const waiting: (() => void)[] = [];
+  async function run<T>(job: () => Promise<T>): Promise<T> {
+    if (running >= size) await new Promise<void>((resolve) => waiting.push(resolve));
+    running++;
+    try {
+      return await job();
+    } finally {
+      running--;
+      waiting.shift()?.();
+    }
+  }
+  return Object.assign(run, { full: () => running >= size && waiting.length >= maxQueued });
+}
+
+export function createRefresher(deps: RefresherDeps) {
+  const { db, api, credentials, blobs, log, now } = deps;
+  const minter = createTokenMinter({ credentials, api, cache: deps.tokenCache, log });
+  const run = limiter(Math.max(1, deps.concurrency ?? 2), Math.max(0, deps.maxQueued ?? DEFAULT_MAX_QUEUED));
+  const inFlight = new Map<string, Promise<RefreshResult>>();
+
+  function blocked(binding: Binding, at: Date, manual: boolean): StartResult | null {
+    if (binding.status === "broken") return { kind: "broken", reason: brokenReasonOf(binding, false) ?? "credential_broken" };
+    if (binding.lockUntil && binding.lockUntil > at.toISOString()) return { kind: "refreshing", done: inFlight.get(binding.id) };
+    if (binding.backoffUntil && binding.backoffUntil > at.toISOString()) return { kind: "backoff", retryAfterSeconds: secondsUntil(at, binding.backoffUntil) };
+    // "Refresh now" skips the failure backoff; its cooldown and Google's 429 still hold.
+    const retry = manual ? null : retryAfter(binding);
+    if (retry && retry > at.toISOString()) return { kind: "backoff", retryAfterSeconds: secondsUntil(at, retry) };
+    if (manual && binding.refreshRequestedAt) {
+      const until = iso(Date.parse(binding.refreshRequestedAt) + REFRESH_NOW_COOLDOWN_SECONDS * 1000);
+      if (until > at.toISOString()) return { kind: "cooldown", retryAfterSeconds: secondsUntil(at, until) };
+    }
+    return null;
+  }
+
+  /** Race-safe across instances: the conditional update on the lock decides. */
+  async function start(binding: Binding, trigger: RefreshTrigger, options: { manual?: boolean; startsCooldown?: boolean } = {}): Promise<StartResult> {
+    const manual = Boolean(options.manual);
+    const startsCooldown = manual || Boolean(options.startsCooldown);
+    const at = now();
+    const reason = blocked(binding, at, manual);
+    if (reason) return reason;
+    const token = randomUUID();
+    const nowIso = at.toISOString();
+    const cooldownStart = iso(at.getTime() - REFRESH_NOW_COOLDOWN_SECONDS * 1000);
+    let take = db
+      .updateTable("sheet_bindings")
+      .set({ lock_token: token, lock_until: iso(at.getTime() + LOCK_SECONDS * 1000), ...(startsCooldown && { refresh_requested_at: nowIso }) })
+      .where("id", "=", binding.id)
+      .where("revision", "=", binding.revision)
+      .where("status", "=", "active")
+      .where((eb) => eb.or([eb("lock_until", "is", null), eb("lock_until", "<=", nowIso)]))
+      .where((eb) => eb.or([eb("backoff_until", "is", null), eb("backoff_until", "<=", nowIso)]));
+    if (manual) take = take.where((eb) => eb.or([eb("refresh_requested_at", "is", null), eb("refresh_requested_at", "<=", cooldownStart)]));
+    const taken = Number((await take.executeTakeFirst()).numUpdatedRows) > 0;
+    if (!taken) {
+      const current = await bindingFor(db, binding.reportId, binding.dataSourceId);
+      if (!current) return { kind: "refreshing" };
+      return blocked(current, at, manual) ?? { kind: "refreshing", done: inFlight.get(binding.id) };
+    }
+    const locked = { ...binding, lockToken: token };
+    const job = run.full() ? refresh(locked, trigger, { noCapacity: true }) : run(() => refresh(locked, trigger));
+    const done = job.finally(() => inFlight.delete(binding.id));
+    inFlight.set(binding.id, done);
+    return { kind: "started", done };
+  }
+
+  async function refresh(binding: Binding, trigger: RefreshTrigger, options: { noCapacity?: boolean } = {}): Promise<RefreshResult> {
+    let result: RefreshResult;
+    // A failure is recorded only while this is still the stored credential revision.
+    let startRevision: number | null | undefined;
+    const recordAs = (reason: FailureReason, retryAfterSeconds?: number) =>
+      recordFailure(binding, reason, startRevision, retryAfterSeconds).catch((err) =>
+        log.error(`sheet refresh ${binding.id}: recording the failure: ${String(err)}`),
+      );
+    try {
+      if (options.noCapacity) throw new NoCapacity();
+      startRevision = (await credentials.get(binding.credentialUserId))?.revision ?? null;
+      result = await fetchAndPublish(binding);
+      if (result.outcome === "rejected" && result.reason === "not_editor") {
+        await recordAs("error");
+      } else if (result.outcome === "rejected") {
+        await release(binding);
+      }
+    } catch (error) {
+      result = { outcome: "failed", reason: failureReasonOf(error), ...(error instanceof GoogleError && error.retryAfterSeconds && { retryAfterSeconds: error.retryAfterSeconds }) };
+      if (result.reason === "error") log.error(`sheet refresh ${binding.id}: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`);
+      await recordAs(result.reason, result.retryAfterSeconds);
+    }
+    audit(binding, trigger, result);
+    return result;
+  }
+
+  async function fetchAndPublish(binding: Binding): Promise<RefreshResult> {
+    if (!(await credentialStillEditsReport(db, binding))) return { outcome: "rejected", reason: "not_editor" };
+    const { values, credentialRevision } = await minter.withAccessToken(
+      binding.credentialUserId,
+      async (token, revision) => ({
+        values: await api.fetchValues(token.accessToken, binding.fileId, binding.range, { maxBytes: deps.maxRefreshBytes }),
+        credentialRevision: revision,
+      }),
+      { requiredScope: DRIVE_FILE_SCOPE, scope: DRIVE_FILE_SCOPE },
+    );
+    const table = sheetValuesToTable(values);
+    if (table.columns.length === 0) throw new EmptySheet();
+    const bytes = textTableToParquet(table, { compress: (page) => gzipSync(page) });
+    const hash = createHash("sha256").update(bytes).digest("hex");
+    const changed = hash !== binding.snapshotHash;
+    if (changed) await blobs.put({ workspaceId: binding.workspaceId, sha256: hash }, bytes);
+    const checkedAt = now().toISOString();
+    const rejected = await publish(binding, { hash, rowCount: table.rows.length, size: bytes.byteLength, checkedAt, changed, credentialRevision });
+    if (rejected) return { outcome: "rejected", reason: rejected };
+    return { outcome: changed ? "updated" : "unchanged", hash, rowCount: table.rows.length, checkedAt };
+  }
+
+  function credentialStillEditsReport(trx: Db, binding: Binding): Promise<boolean> {
+    return credentialStillEdits(trx, { auth: deps.auth, ...(deps.admits && { admits: deps.admits }), now }, {
+      credentialOwner: binding.credentialUserId,
+      reportId: binding.reportId,
+      workspaceId: binding.workspaceId,
+    });
+  }
+
+  async function publish(
+    binding: Binding,
+    next: { hash: string; rowCount: number; size: number; checkedAt: string; changed: boolean; credentialRevision: number },
+  ): Promise<PublishRejection | null> {
+    const rejection = await db.transaction().execute(async (trx): Promise<PublishRejection | null> => {
+      const row = await trx.selectFrom("sheet_bindings").select(["revision", "lock_token"]).where("id", "=", binding.id).executeTakeFirst();
+      if (!row || Number(row.revision) !== binding.revision) return "binding_changed";
+      if (row.lock_token !== binding.lockToken) return "lock_lost";
+      const credential = await trx
+        .selectFrom("google_credentials")
+        .select(["status", "revision"])
+        .where("user_id", "=", binding.credentialUserId)
+        .executeTakeFirst();
+      if (!credential || credential.status !== "active" || Number(credential.revision) !== next.credentialRevision) return "credential_changed";
+      if (!(await credentialStillEditsReport(trx, binding))) return "not_editor";
+      if (next.changed) {
+        await trx
+          .insertInto("blobs")
+          .values({ workspace_id: binding.workspaceId, sha256: next.hash, size: next.size, kind: "snapshot", created_at: next.checkedAt })
+          .onConflict((oc) => oc.columns(["workspace_id", "sha256"]).doNothing())
+          .execute();
+      }
+      const updated = await trx
+        .updateTable("sheet_bindings")
+        .set({
+          ...(next.changed && { snapshot_hash: next.hash }),
+          row_count: next.rowCount,
+          last_checked_at: next.checkedAt,
+          lock_token: null,
+          lock_until: null,
+          failure_count: 0,
+          updated_at: next.checkedAt,
+        })
+        .where("id", "=", binding.id)
+        .where("revision", "=", binding.revision)
+        .where("lock_token", "=", binding.lockToken)
+        .executeTakeFirst();
+      return Number(updated.numUpdatedRows) > 0 ? null : "lock_lost";
+    });
+    return rejection;
+  }
+
+  async function release(binding: Binding, extra: { backoff_until?: string } = {}): Promise<void> {
+    await db
+      .updateTable("sheet_bindings")
+      .set({ lock_token: null, lock_until: null, ...extra })
+      .where("id", "=", binding.id)
+      .where("lock_token", "=", binding.lockToken)
+      .execute();
+  }
+
+  /**
+   * Applied only while the credential is still at `credentialRevision` (`null`: still not connected), so a late failure
+   * never lands on a binding whose credential was reconnected since; `undefined` (failed before reading it) checks
+   * nothing.
+   */
+  async function recordFailure(binding: Binding, reason: FailureReason, credentialRevision: number | null | undefined, retryAfterSeconds?: number): Promise<void> {
+    const at = now();
+    const atIso = at.toISOString();
+    const owner = binding.credentialUserId;
+    const lasting = isBrokenReason(reason);
+    const credentialGuard = (eb: ExpressionBuilder<Schema, "sheet_bindings">) => {
+      if (credentialRevision === undefined) return eb.lit(true);
+      const row = eb.selectFrom("google_credentials").where("google_credentials.user_id", "=", owner);
+      return credentialRevision === null ? eb.not(eb.exists(row.select("google_credentials.user_id"))) : eb(row.select("google_credentials.revision"), "=", credentialRevision);
+    };
+    const updated = await db
+      .updateTable("sheet_bindings")
+      .set((eb) => ({
+        lock_token: null,
+        lock_until: null,
+        failure_count: eb("failure_count", "+", 1),
+        last_failure_at: atIso,
+        updated_at: atIso,
+        ...(lasting && { status: "broken" as const, broken_reason: reason }),
+        ...(reason === "rate_limited" && { backoff_until: iso(at.getTime() + (retryAfterSeconds ?? DEFAULT_RATE_LIMIT_SECONDS) * 1000) }),
+      }))
+      .where("id", "=", binding.id)
+      .where("lock_token", "=", binding.lockToken)
+      .where(credentialGuard)
+      .executeTakeFirst();
+    if (Number(updated.numUpdatedRows) === 0) {
+      await release(binding);
+      return;
+    }
+    if (isCredentialReason(reason)) {
+      await db
+        .updateTable("sheet_bindings")
+        .set({ status: "broken", broken_reason: reason, last_failure_at: atIso, updated_at: atIso })
+        .where("credential_user_id", "=", owner)
+        .where("status", "=", "active")
+        .where(credentialGuard)
+        .execute();
+    }
+  }
+
+  function audit(binding: Binding, trigger: RefreshTrigger, result: RefreshResult): void {
+    const outcome = result.outcome === "failed" || result.outcome === "rejected" ? `${result.outcome}:${result.reason}` : result.outcome;
+    const line = {
+      binding: binding.id,
+      file: binding.fileId,
+      trigger,
+      outcome,
+      rows: "rowCount" in result ? result.rowCount : null,
+    };
+    log.info(`sheet refresh ${JSON.stringify(line)}`);
+  }
+
+  return {
+    start,
+    async idle(): Promise<void> {
+      while (inFlight.size > 0) await Promise.allSettled([...inFlight.values()]);
+    },
+  };
+}
+
+class EmptySheet extends Error {}
+class NoCapacity extends Error {}
+
+function failureReasonOf(error: unknown): FailureReason {
+  if (error instanceof EmptySheet) return "empty";
+  if (error instanceof NoCapacity) return "no_capacity";
+  if (error instanceof GoogleError) return error.kind === "unauthorized" ? "no_access" : error.kind;
+  if (error instanceof CredentialUnavailable) {
+    if (error.reason === "not_connected") return "not_connected";
+    if (error.reason === "missing_scope") return "credential_broken";
+    return error.detail ?? "credential_broken";
+  }
+  return "error";
+}

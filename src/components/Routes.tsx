@@ -1,0 +1,250 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  loadInitialReport,
+  parseReportRouteId,
+  parseShareRouteToken,
+  parseVersionRoute,
+  prepareLibrary,
+  type InitialReportLoad,
+} from "../app/earlyStart";
+import { createInFlightGuard } from "../app/inFlight";
+import {
+  accountJustDeleted,
+  canSaveCopies,
+  hasSignIn,
+  hasVersionHistory,
+  libraryMode,
+  loadLibrary,
+  reportRepository,
+  reportSession,
+  resolveSignIn,
+  takeUrlSignInError,
+  serverConfig,
+  setActiveShareToken,
+  type LibraryContents,
+} from "../app/library";
+import { joinEditLink, resolveShareLink } from "../app/shareLinks";
+import { createEmptyReport } from "../document/factory";
+import type { ReportVersion } from "../persistence/repositories";
+import { SAMPLE_REPORT_HASH, SAMPLE_REPORT_NAME } from "../data/sampleReport";
+import { useUiStore } from "../ui/store";
+import { App } from "./App";
+import { LibraryError, LibraryLoading, LibraryNotFound, LibraryPage, ShareLinkStatusPage } from "./LibraryPage";
+import { NotAllowedPage, SetPasswordPage, SignInPage } from "./SignInPage";
+
+type Page =
+  | { kind: "loading" }
+  | ({ kind: "library" } & LibraryContents)
+  | { kind: "report"; initialReport: InitialReportLoad; shareViewOnly: boolean; versionPreview?: ReportVersion; madeWithBadge?: boolean; abuseEmail?: string | null }
+  | { kind: "share-expired" }
+  | { kind: "share-removed" }
+  | { kind: "share-inactive" }
+  | { kind: "missing" }
+  | { kind: "error" }
+  | { kind: "signin"; error?: string; editing?: string }
+  | { kind: "not-allowed"; email: string | null }
+  | { kind: "set-password" };
+
+async function joinThroughEditLink(token: string, reportName: string): Promise<Page | "leaving"> {
+  if (serverConfig()?.auth !== "accounts") return { kind: "share-inactive" };
+  const joined = await joinEditLink(token);
+  switch (joined.kind) {
+    case "ok":
+      window.location.replace(`/r/${encodeURIComponent(joined.reportId)}`);
+      return "leaving";
+    case "signin": {
+      const error = takeUrlSignInError();
+      return error ? { kind: "signin", editing: reportName, error } : { kind: "signin", editing: reportName };
+    }
+    case "not-allowed":
+      return { kind: "not-allowed", email: null };
+    case "expired":
+      return { kind: "share-expired" };
+    case "removed":
+      return { kind: "share-removed" };
+    case "inactive":
+      return { kind: "share-inactive" };
+  }
+}
+
+async function resolveRoute(): Promise<Page | "leaving"> {
+  await prepareLibrary();
+  if (window.location.pathname === "/set-password" && serverConfig()?.auth === "accounts") return { kind: "set-password" };
+  const shareToken = parseShareRouteToken(window.location.pathname);
+  if (shareToken === null) {
+    const signIn = await resolveSignIn();
+    if (signIn.kind !== "ok") return signIn;
+  }
+  const reportId = parseReportRouteId(window.location.pathname);
+  let next: Page;
+  if (shareToken !== null) {
+    if (libraryMode() !== "server") {
+      setActiveShareToken(null);
+      next = { kind: "share-inactive" };
+    } else {
+      const resolved = await resolveShareLink(shareToken);
+      if (resolved.kind === "edit") {
+        setActiveShareToken(null);
+        return joinThroughEditLink(shareToken, resolved.name);
+      }
+      if (resolved.kind === "ok") {
+        setActiveShareToken(shareToken);
+        next = {
+          kind: "report",
+          initialReport: { stored: resolved.report, offline: false },
+          shareViewOnly: true,
+          madeWithBadge: resolved.madeWithBadge,
+          abuseEmail: resolved.abuseEmail,
+        };
+      } else {
+        setActiveShareToken(null);
+        next = { kind: `share-${resolved.kind}` };
+      }
+    }
+  } else {
+    setActiveShareToken(null);
+    useUiStore.getState().setShareViewOnly(false);
+    const versionRoute = parseVersionRoute(window.location.pathname);
+    if (versionRoute !== null) {
+      const found = hasVersionHistory() ? await reportRepository.getVersion!(versionRoute.reportId, versionRoute.versionId) : null;
+      if (!found) return { kind: "missing" };
+      const { version, ...stored } = found;
+      return { kind: "report", initialReport: { stored, offline: false }, shareViewOnly: true, versionPreview: version };
+    }
+    if (reportId !== null) {
+      const initialReport = await loadInitialReport(reportId, {
+        getReport: (id) => reportRepository.get(id),
+        recoverOffline: (id) => reportSession.recoverOffline(id),
+      });
+      useUiStore.getState().setCanManage(initialReport?.stored.access?.manage ?? true);
+      next = initialReport ? { kind: "report", initialReport, shareViewOnly: false } : { kind: "missing" };
+    } else if (window.location.pathname === "/") {
+      next = { kind: "library", ...(await loadLibrary()) };
+    } else {
+      next = { kind: "missing" };
+    }
+  }
+  return next;
+}
+
+function applyResolvedPage(next: Page) {
+  if (next.kind === "report") {
+    if (next.shareViewOnly) useUiStore.getState().setShareViewOnly(true);
+    useUiStore.getState().setVersionPreview(next.versionPreview ?? null);
+    useUiStore.getState().setDraftLoading(true);
+  }
+}
+
+export function Routes() {
+  const [page, setPage] = useState<Page>({ kind: "loading" });
+  const [retrying, setRetrying] = useState(false);
+  const generation = useRef(0);
+  const retryGuard = useRef(createInFlightGuard());
+
+  useEffect(() => {
+    const run = ++generation.current;
+    void resolveRoute().then(
+      (next) => {
+        if (generation.current !== run || next === "leaving") return;
+        applyResolvedPage(next);
+        setPage(next);
+      },
+      () => {
+        if (generation.current === run) setPage({ kind: "error" });
+      },
+    );
+    return () => {
+      generation.current += 1;
+    };
+  }, []);
+
+  const retry = async () => {
+    const run = ++generation.current;
+    setRetrying(true);
+    const next = await resolveRoute()
+      .then((resolved) => {
+        if (generation.current !== run || resolved === "leaving") return null;
+        applyResolvedPage(resolved);
+        return resolved;
+      })
+      .catch(() => "failed" as const);
+    if (generation.current !== run) return;
+    setRetrying(false);
+    if (next === "failed") setPage({ kind: "error" });
+    else if (next) setPage(next);
+  };
+
+  const refreshLibrary = async () => {
+    setPage({ kind: "library", ...(await loadLibrary()) });
+  };
+
+  if (page.kind === "report") {
+    return <App initialReport={page.initialReport} shareViewOnly={page.shareViewOnly} madeWithBadge={page.madeWithBadge} abuseEmail={page.abuseEmail} />;
+  }
+  if (page.kind === "loading") return <LibraryLoading />;
+  if (page.kind === "share-expired") return <ShareLinkStatusPage status="expired" />;
+  if (page.kind === "share-removed") return <ShareLinkStatusPage status="removed" />;
+  if (page.kind === "share-inactive") return <ShareLinkStatusPage status="inactive" />;
+  if (page.kind === "set-password") return <SetPasswordPage />;
+  if (page.kind === "signin") {
+    const methods = serverConfig()?.signIn ?? { password: false, google: false, microsoft: false, oidc: false, workspaces: "shared" as const };
+    return (
+      <SignInPage
+        methods={methods}
+        error={page.error}
+        editing={page.editing}
+        accountDeleted={accountJustDeleted()}
+      />
+    );
+  }
+  if (page.kind === "not-allowed") return <NotAllowedPage email={page.email} />;
+  if (page.kind === "missing") return <LibraryNotFound showSignOut={hasSignIn()} />;
+  if (page.kind === "error") {
+    return (
+      <LibraryError
+        showSignOut={hasSignIn()}
+        retrying={retrying}
+        onRetry={() => void retryGuard.current.run("retry", retry)}
+      />
+    );
+  }
+
+  return (
+    <LibraryPage
+      reports={page.reports}
+      shared={page.shared}
+      usage={page.usage}
+      showSignOut={hasSignIn()}
+      onCreate={async () => {
+        const stored = await reportRepository.create(createEmptyReport());
+        window.location.assign(`/r/${encodeURIComponent(stored.id)}`);
+      }}
+      onCreateSample={async () => {
+        const stored = await reportRepository.create(createEmptyReport(SAMPLE_REPORT_NAME));
+        window.location.assign(`/r/${encodeURIComponent(stored.id)}${SAMPLE_REPORT_HASH}`);
+      }}
+      onRename={async (id, name) => {
+        await reportRepository.rename(id, name);
+        await refreshLibrary();
+      }}
+      onDuplicate={async (id) => {
+        const copy = await reportRepository.duplicate(id);
+        await refreshLibrary();
+        return copy;
+      }}
+      onDelete={async (id) => {
+        await reportRepository.delete(id);
+        await refreshLibrary();
+      }}
+      onSaveCopy={
+        canSaveCopies()
+          ? async (id) => {
+              const copy = await reportRepository.saveCopy!(id);
+              await refreshLibrary();
+              return copy;
+            }
+          : undefined
+      }
+    />
+  );
+}

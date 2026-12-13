@@ -1,0 +1,26 @@
+name: Bug report
+description: Something in QueryCast behaved unexpectedly.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For a security issue, use **Security → Report a vulnerability** instead.
+        This report is public. Use fictional data and remove share links, credentials and personal details.
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+      description: Steps using the sample report or a small synthetic file are ideal.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What did you expect and what happened instead?
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Version and environment
+      description: Include the release or commit, browser, static app or server, and data source if relevant.

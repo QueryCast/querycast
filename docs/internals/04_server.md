@@ -1,0 +1,66 @@
+# Server
+
+`server/app.ts` builds the one Hono app from injected dependencies (`AppDeps`), so tests run it in-process over an
+in-memory database. `server/start.ts` opens the database and blob store and listens; `server/cli.ts` is the CLI
+(`querycast`, `querycast migrate`, `querycast backup <dir>`, `querycast restore <dir>`, `querycast job gc`). Settings come from flags or
+`QUERYCAST_*` variables (`server/settings.ts`); missing or contradictory settings stop startup with a message naming them.
+
+The hosted service runs the same CLI with `runCli(argv, { extensions })` from a private repo. Its hooks decide each
+workspace's limits, whether view links show the "Made with" badge, and add billing routes. This server only enforces
+what `limitsFor` returns (`server/limits.ts`), so with no extensions a server has no limits beyond `--max-snapshot-mb`.
+A hook's answer is trusted as is: keep it fast, since uploads and report creation ask it each time. Server-side sheet
+refreshes are the exception: they replace a snapshot under `--max-refresh-mb` alone, without asking the workspace's
+limits, so a bound sheet can grow a workspace past its storage limit.
+
+JSON request bodies are capped at 10 MB, and sign-in bodies at 64 KB, before they are read: Bun accepts a body as large as
+a data snapshot, which only the signed blob upload needs. The page's CSP lets scripts load only from the app's own origin
+and Google sign-in and the Picker, so a feature that loads a script from anywhere else adds its origin there.
+
+## Database
+
+Kysely over SQLite (`bun:sqlite`, through our own dialect in `server/db/bunSqliteDialect.ts`) or Postgres (`pg`), chosen
+from the database URL. One schema and one set of migrations (`server/db/migrations.ts`) serve both, so every query must be
+portable:
+
+- Ids are application-generated UUIDv7 text, shared with the client (`src/document/uuid.ts`).
+- Timestamps are ISO strings, booleans are 0 or 1.
+- Never query inside JSON columns. A report is one JSON column plus real columns for its metadata; what the server needs to
+  look up is written to its own rows when the report is saved.
+- SQLite runs with WAL, foreign keys on and a busy timeout.
+
+Reports carry a `rev` for optimistic concurrency: a save names the revision it started from and fails on a mismatch, which
+the editor resolves in a conflict dialog. Saved versions live in `report_versions`. A restore is a save like any other:
+it records the revision it replaces as a version first, saves the old content under the current name (renaming is the
+owner's), and records itself, so restoring is undone by restoring again. Unlike an edit, it leaves the bindings of
+sources it removes to gc's grace rather than deleting them, so restoring back finds them still bound. The editor
+reloads the restored report, which starts its undo history afresh; another tab editing the report meets the usual
+conflict dialog on its next save.
+
+## Blob store
+
+Data snapshots and images live in a blob store (`server/blobs/blobStore.ts`): local disk by default, or an S3-compatible
+bucket. Bytes never pass through the JSON API.
+
+- Keys are `<workspace id>/<sha256>`. Identical bytes are stored once per workspace, and a hash is never readable from
+  another workspace.
+- A caller asks for a signed URL and uploads or downloads directly. A signed URL grants one method on one key until it
+  expires. An upload is refused unless it is exactly the signed size and its SHA-256 matches the key. Every implementation
+  passes `blobStoreContract.ts`.
+- On local disk, signed URLs point at a route on the server itself, so the client code is the same.
+- A blob stays alive while something references it: a `blob_refs` row (written whenever a report or version is saved),
+  a `report_files` row, or a sheet binding's snapshot hash (`server/blobs/refs.ts`).
+
+## Garbage collection
+
+`querycast job gc` (`server/jobs/gc.ts`) thins versions older than 30 days to the newest of each day, deletes blobs
+nothing references once they are more than 7 days old, drops
+orphaned bindings and prunes expired live query cache rows. Startup runs it once before listening, so an unreachable
+bucket stops startup with the bucket's own error. It is safe to run while the server is up.
+
+## Backup and restore
+
+A backup is a SQLite file and the blobs in the local disk layout, whatever the server runs on, so one restore path
+serves every pair of source and target. Rows move between dialects with `server/db/transfer.ts`, which copies table by
+table in foreign key order: a migration that adds a table adds it there too. Restore upgrades a copy of the backup's
+database, never the backup, and fills the target in one transaction, so a failure leaves it as it was. Blobs go in
+before rows, for the same reason backup copies rows first.

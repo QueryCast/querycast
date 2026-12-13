@@ -1,0 +1,46 @@
+/* The print view lays pages out at the wide page width (PAGE_MAX_WIDTH less the page padding) so widgets measure and
+   draw exactly as a viewer's desktop does, then zooms that onto landscape paper: 980px is Letter less 10mm margins,
+   the narrower of Letter and A4. */
+.qc-print-root {
+  position: fixed;
+  top: 0;
+  left: -100000px;
+  width: 1152px;
+  background: #fff;
+  pointer-events: none;
+}
+.qc-print-page + .qc-print-page { margin-top: 48px; }
+.qc-print-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 16px;
+  margin-bottom: 12px;
+  font-size: 12px;
+  color: var(--qc-muted);
+  break-after: avoid;
+}
+.qc-print-name { font-size: 15px; font-weight: 600; color: var(--qc-text); }
+.qc-print-grid { display: grid; }
+.qc-print-cell { position: relative; min-width: 0; min-height: 0; }
+.qc-print-cell:not([data-layer]) { break-inside: avoid; }
+.qc-print-cell .qc-card { box-shadow: none; transition: none; }
+
+@page qc-report {
+  size: landscape;
+  margin: 10mm;
+}
+
+@media print {
+  html:has(.qc-print-root), html:has(.qc-print-root) body { height: auto !important; overflow: visible !important; background: #fff !important; }
+  body:has(> .qc-print-root) > :not(.qc-print-root) { display: none !important; }
+  .qc-print-root {
+    page: qc-report;
+    position: static;
+    margin-inline: auto;
+    zoom: 0.85;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+  .qc-print-page + .qc-print-page { margin-top: 0; break-before: page; }
+}

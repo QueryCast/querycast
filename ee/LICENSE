@@ -1,0 +1,54 @@
+QueryCast Enterprise License
+
+1. Scope
+
+This license applies only to QueryCast Enterprise Edition software under the
+top-level ee/ directory ("Enterprise Code"). The licensor is Joel Giovinazzo,
+an Australian sole trader. QueryCast core and third-party components
+remain under their respective licenses.
+
+2. Evaluation and development
+
+You may inspect, copy, modify and run Enterprise Code privately for your own
+or your organisation's development, testing and evaluation. This permission
+does not include production use or providing a service to third parties.
+
+3. Production use
+
+An active paid Enterprise subscription permits you to run Enterprise Code,
+including your internal modifications, in production for your organisation
+within the scope and term of your subscription agreement. Follow the
+activation instructions supplied with that agreement. A renewal grace period
+of 14 days after subscription expiry permits continued use of an existing
+deployment while you renew. After that period you must stop production use
+unless you have renewed. This grace period does not apply to termination for
+breach.
+
+4. Restrictions
+
+Unless separately authorised in writing by the licensor, you may not sell,
+redistribute, sublicense or rent Enterprise Code or modified versions, host
+Enterprise features for third parties, or embed them in a product offered to
+others. You may not circumvent activation checks or remove copyright,
+licensing or attribution notices. These restrictions apply only to the
+extent permitted by applicable law.
+
+5. Ownership
+
+The licensor retains its rights in Enterprise Code. This license does not
+transfer ownership of your original modifications to the licensor. Use of
+the underlying Enterprise Code remains subject to this license.
+
+6. Termination and other terms
+
+The licensor may terminate these permissions for material breach by written
+notice. On termination, stop using Enterprise Code and remove your copies,
+except where retention is required by law. A separate written agreement
+with the licensor prevails over conflicting terms in this license.
+
+7. Warranty and liability
+
+To the extent permitted by law, Enterprise Code is provided as is, without
+warranties, and the licensor excludes liability for losses arising from
+its use. Nothing here excludes or limits any right, guarantee, remedy or
+liability that cannot lawfully be excluded or limited.

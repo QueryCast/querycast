@@ -1,0 +1,387 @@
+import { referencedFileIds } from "../document/images";
+import type { Report } from "../document/types";
+import { parseReport, serializeReport } from "../document/serialize";
+import { formatSaveError } from "../persistence/autosave";
+import type { FileRepository, ReportRepository, SaveResult, StoredReport } from "../persistence/repositories";
+import type { UnsavedBuffer } from "../persistence/unsavedBuffer";
+
+// Links the open report to storage through one serialized queue; new reports stay out of the library until first saved.
+export type SaveStatus = "saved" | "saving" | "offline" | "error";
+
+export type SessionSaveResult =
+  | { ok: true }
+  | { ok: false; error: string; reason?: Extract<SaveResult, { ok: false }>["reason"]; currentRev?: number };
+
+export type SaveConflict = { currentRev: number };
+
+export type RestoreResult = { ok: true; stored: StoredReport } | { ok: false; error: string };
+
+export type ReportSession = {
+  activate(stored: StoredReport | null): void;
+  activeId(): string | null;
+  save(report: Report): Promise<SessionSaveResult>;
+  replay(): Promise<SessionSaveResult | null>;
+  recover(stored: StoredReport): Promise<StoredReport | null>;
+  recoverOffline(id: string): Promise<StoredReport | null>;
+  status(): SaveStatus;
+  subscribeStatus(listener: (status: SaveStatus) => void): () => void;
+  conflict(): SaveConflict | null;
+  subscribeConflict(listener: (conflict: SaveConflict | null) => void): () => void;
+  reload(): Promise<StoredReport | null>;
+  /** Restores a server version as the newest revision and adopts it, as `reload` does. */
+  restore(versionId: string): Promise<RestoreResult>;
+  saveAsCopy(report: Report): Promise<{ ok: true; id: string } | { ok: false; error: string }>;
+  cacheFile(report: Report, fileId: string, file: File): Promise<void>;
+  readFile(report: Pick<Report, "id">, fileId: string): Promise<File | null>;
+  deleteFile(fileId: string): Promise<void>;
+  pruneFiles(getReport: () => Report): Promise<void>;
+  flushOnUnload(report: Report): void;
+};
+
+const CONFLICT_MESSAGE = "This report was changed elsewhere.";
+const MISSING_MESSAGE = "This report no longer exists: it was deleted in another tab. Export it to keep a copy.";
+
+function saveError(result: Extract<SaveResult, { ok: false }>): string {
+  switch (result.reason) {
+    case "conflict":
+      return CONFLICT_MESSAGE;
+    case "not-found":
+      return MISSING_MESSAGE;
+    case "error":
+      return result.error;
+  }
+}
+
+export type ReportSessionDeps = {
+  reports: ReportRepository;
+  files: FileRepository;
+  buffer?: () => UnsavedBuffer | null;
+  retryDelayMs?: (attempt: number) => number;
+  onBackgroundResult?: (result: SessionSaveResult) => void;
+};
+
+const defaultRetryDelay = (attempt: number) => Math.min(2000 * 2 ** attempt, 30_000);
+
+export function createReportSession(deps: ReportSessionDeps): ReportSession {
+  const { reports, files } = deps;
+  const buffer = () => deps.buffer?.() ?? null;
+  const retryDelayMs = deps.retryDelayMs ?? defaultRetryDelay;
+  let id: string | null = null;
+  let rev = 0;
+  let epoch = 0;
+  let pending = 0;
+  let tail: Promise<unknown> = Promise.resolve();
+  let status: SaveStatus = "saved";
+  const listeners = new Set<(status: SaveStatus) => void>();
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let retryAttempt = 0;
+  let conflict: SaveConflict | null = null;
+  const conflictListeners = new Set<(conflict: SaveConflict | null) => void>();
+  let confirmedFileIds = new Set<string>();
+
+  function setConflict(next: SaveConflict | null) {
+    if (conflict?.currentRev === next?.currentRev) return;
+    conflict = next;
+    for (const listener of [...conflictListeners]) listener(next);
+  }
+
+  function setStatus(next: SaveStatus) {
+    if (status === next) return;
+    status = next;
+    for (const listener of [...listeners]) listener(next);
+  }
+
+  function cancelRetry() {
+    if (retryTimer !== null) clearTimeout(retryTimer);
+    retryTimer = null;
+    retryAttempt = 0;
+  }
+
+  function scheduleRetry() {
+    if (retryTimer !== null || !buffer()) return;
+    const forEpoch = epoch;
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      if (forEpoch !== epoch) return;
+      retryAttempt++;
+      void replay().then((result) => result && deps.onBackgroundResult?.(result));
+    }, retryDelayMs(retryAttempt));
+  }
+
+  async function serverHolds(reportId: string, report: Report): Promise<StoredReport | null> {
+    try {
+      const stored = await reports.get(reportId);
+      const mine = parseReport(serializeReport({ ...report, id: reportId }));
+      if (stored && mine.ok && serializeReport(stored.report) === serializeReport(mine.report)) return stored;
+    } catch {
+    }
+    return null;
+  }
+
+  async function commit(reportId: string, report: Report, started: number, fromBuffer: boolean): Promise<SessionSaveResult> {
+    const kept = buffer();
+    setStatus("saving");
+    try {
+      // First thing, and synchronously started: a save from `pagehide` has to reach IndexedDB before the page goes.
+      if (kept && !fromBuffer) await kept.put(reportId, report, rev).catch(() => undefined);
+      let result = await reports.save(reportId, report, rev);
+      if (!result.ok && result.reason === "conflict") {
+        const held = await serverHolds(reportId, report);
+        if (held) result = { ok: true, summary: held };
+      }
+      if (started === epoch && result.ok) {
+        rev = result.summary.rev;
+        confirmedFileIds = referencedFileIds(report);
+      }
+      if (result.ok) {
+        if (started === epoch) {
+          cancelRetry();
+          setConflict(null);
+          setStatus("saved");
+        }
+        await kept?.delete(reportId).catch(() => undefined);
+        return { ok: true };
+      }
+      if (started !== epoch) return { ok: false, error: saveError(result), reason: result.reason };
+      if (result.reason === "error" && kept) {
+        setStatus("offline");
+        scheduleRetry();
+        return { ok: false, error: result.error, reason: "error" };
+      }
+      if (result.reason === "error") {
+        setStatus("error");
+        return { ok: false, error: result.error, reason: "error" };
+      }
+      cancelRetry();
+      setStatus("error");
+      if (result.reason === "conflict") setConflict({ currentRev: result.currentRev });
+      return result.reason === "conflict"
+        ? { ok: false, error: saveError(result), reason: "conflict", currentRev: result.currentRev }
+        : { ok: false, error: saveError(result), reason: "not-found" };
+    } catch (err) {
+      if (started === epoch) setStatus("error");
+      return { ok: false, error: formatSaveError(err) };
+    }
+  }
+
+  function replay(): Promise<SessionSaveResult | null> {
+    return enqueue(async () => {
+      const started = epoch;
+      const kept = buffer();
+      if (id === null || !kept) return null;
+      const reportId = id;
+      let change;
+      try {
+        change = await kept.get(reportId);
+      } catch {
+        return null;
+      }
+      if (!change || started !== epoch) return null;
+      return commit(reportId, change.report, started, true);
+    });
+  }
+
+  // Starts synchronously when idle so a pagehide save reaches IndexedDB before unload.
+  function enqueue<T>(op: () => Promise<T>): Promise<T> {
+    const run = pending === 0 ? op() : tail.then(op);
+    pending++;
+    const done = run.finally(() => {
+      pending--;
+    });
+    tail = done.catch(() => undefined);
+    return done;
+  }
+
+  async function adoptCurrent(reportId: string): Promise<StoredReport | null> {
+    let current: StoredReport | null;
+    try {
+      current = await reports.get(reportId);
+    } catch {
+      return null;
+    }
+    if (!current) return null;
+    await buffer()?.delete(reportId).catch(() => undefined);
+    epoch++;
+    cancelRetry();
+    rev = current.rev;
+    confirmedFileIds = referencedFileIds(current.report);
+    setConflict(null);
+    setStatus("saved");
+    return current;
+  }
+
+  async function ensureStored(report: Report): Promise<string> {
+    if (id !== null) return id;
+    const started = epoch;
+    const stored = await reports.create(report);
+    if (started === epoch) {
+      id = stored.id;
+      rev = stored.rev;
+      confirmedFileIds = referencedFileIds(stored.report);
+    }
+    return stored.id;
+  }
+
+  return {
+    activate(stored) {
+      epoch++;
+      cancelRetry();
+      id = stored?.id ?? null;
+      rev = stored?.rev ?? 0;
+      confirmedFileIds = stored ? referencedFileIds(stored.report) : new Set();
+      setConflict(null);
+      setStatus("saved");
+    },
+
+    activeId: () => id,
+
+    save(report) {
+      return enqueue(async () => {
+        const started = epoch;
+        if (id !== null) return commit(id, report, started, false);
+        setStatus("saving");
+        try {
+          await ensureStored(report);
+          if (started === epoch) setStatus("saved");
+          return { ok: true };
+        } catch (err) {
+          if (started === epoch) setStatus("error");
+          return { ok: false, error: formatSaveError(err) };
+        }
+      });
+    },
+
+    replay,
+
+    async recover(stored) {
+      const kept = buffer();
+      if (!kept) return null;
+      try {
+        const change = await kept.get(stored.id);
+        return change ? { ...stored, report: change.report, name: change.report.name, rev: change.baseRev } : null;
+      } catch {
+        return null;
+      }
+    },
+
+    async recoverOffline(reportId) {
+      try {
+        const change = await buffer()?.get(reportId);
+        if (!change) return null;
+        return { id: reportId, name: change.report.name, rev: change.baseRev, createdAt: change.savedAt, updatedAt: change.savedAt, report: { ...change.report, id: reportId } };
+      } catch {
+        return null;
+      }
+    },
+
+    status: () => status,
+
+    subscribeStatus(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+
+    conflict: () => conflict,
+
+    subscribeConflict(listener) {
+      conflictListeners.add(listener);
+      return () => conflictListeners.delete(listener);
+    },
+
+    reload() {
+      return enqueue(async () => (id === null ? null : adoptCurrent(id)));
+    },
+
+    restore(versionId) {
+      return enqueue(async (): Promise<RestoreResult> => {
+        if (id === null || !reports.restoreVersion) return { ok: false, error: "This report is not in the library." };
+        const reportId = id;
+        let result: SaveResult;
+        try {
+          result = await reports.restoreVersion(reportId, versionId, rev);
+        } catch (err) {
+          return { ok: false, error: formatSaveError(err) };
+        }
+        if (!result.ok) {
+          if (result.reason === "conflict") {
+            setStatus("error");
+            setConflict({ currentRev: result.currentRev });
+          }
+          return { ok: false, error: saveError(result) };
+        }
+        const current = await adoptCurrent(reportId);
+        return current ? { ok: true, stored: current } : { ok: false, error: "Restored, but could not load the report. Reload the page." };
+      });
+    },
+
+    saveAsCopy(report) {
+      return enqueue(async () => {
+        if (id === null) return { ok: false, error: "This report is not in the library." };
+        const original = id;
+        try {
+          const copy = await reports.duplicate(original);
+          if (!copy) return { ok: false, error: MISSING_MESSAGE };
+          const saved = await reports.save(copy.id, { ...report, name: `${report.name} (copy)` }, copy.rev);
+          if (!saved.ok) {
+            await reports.delete(copy.id).catch(() => undefined);
+            return { ok: false, error: saved.reason === "error" ? saved.error : saveError(saved) };
+          }
+          await buffer()?.delete(original).catch(() => undefined);
+          setConflict(null);
+          return { ok: true, id: copy.id };
+        } catch (err) {
+          return { ok: false, error: formatSaveError(err) };
+        }
+      });
+    },
+
+    cacheFile(report, fileId, file) {
+      const requestedIn = epoch;
+      return enqueue(async () => {
+        if (requestedIn !== epoch) return;
+        const reportId = await ensureStored(report);
+        const kept = buffer();
+        // Ensure the document referencing this file is buffered before the file is registered on the server,
+        // so a quick reload recovers the document and never drops the newly registered file.
+        if (kept && !confirmedFileIds.has(fileId) && referencedFileIds(report).has(fileId)) {
+          await kept.put(reportId, report, rev).catch(() => undefined);
+        }
+        await files.put(reportId, fileId, file);
+      });
+    },
+
+    deleteFile(fileId) {
+      const requestedIn = epoch;
+      return enqueue(async () => {
+        if (requestedIn === epoch && id !== null) await files.delete(id, fileId);
+      });
+    },
+
+    readFile(report, fileId) {
+      return files.get(id ?? report.id, fileId);
+    },
+
+    pruneFiles(getReport) {
+      return enqueue(async () => {
+        if (id === null || conflict !== null || status === "offline") return;
+        const reportId = id;
+        const referenced = referencedFileIds(getReport());
+        const buffered = await buffer()?.get(reportId).catch(() => undefined);
+        if (buffered) {
+          for (const fileId of referencedFileIds(buffered.report)) referenced.add(fileId);
+        }
+        const cached = await files.list(reportId);
+        await Promise.all(cached.filter((fileId) => !referenced.has(fileId)).map((fileId) => files.delete(reportId, fileId)));
+      });
+    },
+
+    flushOnUnload(report) {
+      if (id === null) return;
+      const reportId = id;
+      const baseRev = rev;
+      // Bypass the queue so an in-flight upload or slow save cannot block writing to IndexedDB before unload.
+      void buffer()?.put(reportId, report, baseRev).catch(() => undefined);
+      void reports.save(reportId, report, baseRev, { keepalive: true }).catch(() => undefined);
+    },
+  };
+}

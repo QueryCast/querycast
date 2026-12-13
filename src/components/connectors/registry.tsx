@@ -1,0 +1,126 @@
+import type { ComponentType } from "react";
+import type { LibraryMode } from "../../app/library";
+import { FILE_FORMATS } from "../../data/fileFormats";
+import { BigQueryConnectDialog } from "../BigQueryConnectDialog";
+import { PostgresConnectDialog } from "../PostgresConnectDialog";
+import type { IconName } from "../ui/Icon";
+import { SampleDataDialog } from "./SampleDataDialog";
+import { SheetConnectDialog } from "./SheetConnectDialog";
+
+export type ConnectorCategory = "files" | "spreadsheets" | "databases" | "samples";
+
+export const CATEGORIES: readonly { id: ConnectorCategory; label: string }[] = [
+  { id: "files", label: "Files" },
+  { id: "spreadsheets", label: "Spreadsheets" },
+  { id: "databases", label: "Databases" },
+  { id: "samples", label: "Samples" },
+];
+
+/** What this app can connect to: the static app has no server, and a server offers live sources only once set up. */
+export type ConnectorEnv = { server: boolean; googleConnect: boolean; postgres: boolean };
+
+export type Connector = {
+  id: string;
+  name: string;
+  description: string;
+  category: ConnectorCategory;
+  icon: IconName;
+  /** Live sources query the data where it lives; the tile says so. */
+  live?: boolean;
+  /** Extra words search matches. */
+  keywords: string;
+  /** Lower comes first in the empty state; connectors without one are only in the gallery. */
+  featured?: number;
+  /** Why this connector can't be added here, or null when it can. */
+  unavailable: (env: ConnectorEnv) => string | null;
+  /** The file picker opens straight from the click; anything else opens its own setup dialog. */
+  start: { kind: "files" } | { kind: "dialog"; Dialog: ComponentType<{ onClose: () => void }> };
+};
+
+const NEEDS_SERVER = "Available on a QueryCast server";
+const NOT_SET_UP = "Not set up on this server";
+
+/** Every way to add data. The empty state and the "Add data" gallery only render this list. */
+export const CONNECTORS: readonly Connector[] = [
+  {
+    id: "files",
+    name: "Files",
+    description: FILE_FORMATS.map((f) => f.label).join(", "),
+    category: "files",
+    icon: "upload",
+    keywords: ["file upload", ...FILE_FORMATS.flatMap((f) => [f.label, ...f.extensions.map((ext) => ext.slice(1))])].join(" "),
+    featured: 1,
+    unavailable: () => null,
+    start: { kind: "files" },
+  },
+  {
+    id: "google-sheets",
+    name: "Google Sheets",
+    description: "A tab from a shared or private sheet",
+    category: "spreadsheets",
+    icon: "table",
+    keywords: "google sheet spreadsheet drive gsheet",
+    featured: 2,
+    unavailable: () => null,
+    start: { kind: "dialog", Dialog: SheetConnectDialog },
+  },
+  {
+    id: "postgres",
+    name: "PostgreSQL",
+    description: "Tables and views",
+    category: "databases",
+    icon: "server",
+    live: true,
+    keywords: "postgres postgresql sql database",
+    featured: 3,
+    unavailable: (env) => (!env.server ? NEEDS_SERVER : env.postgres ? null : NOT_SET_UP),
+    start: { kind: "dialog", Dialog: PostgresConnectDialog },
+  },
+  {
+    id: "bigquery",
+    name: "BigQuery",
+    description: "Google Cloud tables and views",
+    category: "databases",
+    icon: "layers",
+    live: true,
+    keywords: "google cloud bigquery bq warehouse sql database",
+    featured: 4,
+    unavailable: (env) => (!env.server ? NEEDS_SERVER : env.googleConnect ? null : NOT_SET_UP),
+    start: { kind: "dialog", Dialog: BigQueryConnectDialog },
+  },
+  {
+    id: "sample",
+    name: "Sample data",
+    description: "A generated sales table to explore",
+    category: "samples",
+    icon: "sparkle",
+    keywords: "sample demo example test generated sales",
+    featured: 5,
+    unavailable: () => null,
+    start: { kind: "dialog", Dialog: SampleDataDialog },
+  },
+];
+
+/** The empty state shows this many connectors beside "All connectors". */
+export const FEATURED_COUNT = 3;
+
+export function featuredConnectors(all: readonly Connector[], env: ConnectorEnv): Connector[] {
+  return all
+    .filter((c) => c.featured !== undefined && c.unavailable(env) === null)
+    .sort((a, b) => a.featured! - b.featured!)
+    .slice(0, FEATURED_COUNT);
+}
+
+/** Connectors whose name, description, category or keywords contain every word of `query`, in list order. */
+export function searchConnectors(all: readonly Connector[], query: string): Connector[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  return all.filter((c) => {
+    const category = CATEGORIES.find((cat) => cat.id === c.category)!.label;
+    const text = `${c.name} ${c.description} ${category} ${c.keywords}`.toLowerCase();
+    return words.every((w) => text.includes(w));
+  });
+}
+
+export function filePrivacyNote(mode: LibraryMode): string {
+  return mode === "server" ? "Files are stored on this server as a data snapshot." : "Files stay in your browser; nothing is uploaded.";
+}

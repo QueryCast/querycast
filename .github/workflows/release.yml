@@ -1,0 +1,154 @@
+name: Release
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  # Ready pull requests that touch the release path build and smoke-test every target; only tags publish. Drafts skip it
+  # (macOS and Windows runners bill at 10× and 2×), and converted_to_draft cancels a run in progress.
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+    paths:
+      - .github/workflows/release.yml
+      - scripts/build-release.sh
+      - scripts/embed-assets.mjs
+      - scripts/precompress.mjs
+      - package.json
+      - bun.lock
+      - .dockerignore
+      - docs/bun-notices.txt
+      - THIRD_PARTY_NOTICES.md
+      - scripts/smoke-release.sh
+      - server/**
+      - Dockerfile
+      - vite.config.ts
+      - LICENSE
+      - docs/third-party-licenses.txt
+permissions:
+  contents: read
+# A newer push to a PR cancels its run in progress; tag runs are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  binaries:
+    # Skipping this skips smoke and image too, as they need it.
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - target: bun-linux-x64
+            name: querycast-linux-x64
+          - target: bun-linux-arm64
+            name: querycast-linux-arm64
+          - target: bun-darwin-arm64
+            name: querycast-darwin-arm64
+          - target: bun-windows-x64
+            name: querycast-windows-x64.exe
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.0
+      - run: bun install --frozen-lockfile
+      - run: scripts/build-release.sh '${{ matrix.target }}' '${{ matrix.name }}'
+      # About 330 MB per run across the four targets, billed as Actions storage for as long as it is kept. Only the smoke,
+      # image and publish jobs of this same run read it, so one day is enough; tags publish the binaries to a release.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ matrix.name }}
+          retention-days: 1
+  # Each binary runs its own smoke test (start, serve the app, back up and restore, gc, loopback default, accounts) on a
+  # runner of the platform it was built for, before anything is published.
+  smoke:
+    needs: binaries
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            name: querycast-linux-x64
+          - runner: ubuntu-24.04-arm
+            name: querycast-linux-arm64
+          - runner: macos-latest
+            name: querycast-darwin-arm64
+          - runner: windows-latest
+            name: querycast-windows-x64.exe
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+      - run: chmod +x '${{ matrix.name }}'
+      - run: scripts/smoke-release.sh './${{ matrix.name }}'
+  publish:
+    permissions:
+      contents: write
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [binaries, smoke]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Include offline notices and generate checksums
+        run: |
+          cp LICENSE THIRD_PARTY_NOTICES.md docs/{third-party-licenses,bun-notices}.txt artifacts/
+          cd artifacts
+          sha256sum querycast-* LICENSE THIRD_PARTY_NOTICES.md *.txt > SHA256SUMS
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --generate-notes
+          gh release upload "$GITHUB_REF_NAME" artifacts/* --clobber
+  image:
+    permissions:
+      contents: read
+      packages: write
+    needs: [binaries, smoke]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: querycast-linux-x64
+      - run: chmod +x querycast-linux-x64
+      - name: Build image
+        run: docker build --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" -t querycast:test .
+      - name: Run image with a mounted data dir and accounts
+        run: |
+          data=$(mktemp -d)
+          sudo chown 10001:10001 "$data"
+          docker run -d --name qc -p 127.0.0.1:8080:8080 -v "$data:/data" -e QUERYCAST_BASE_URL=http://127.0.0.1:8080 querycast:test
+          for i in $(seq 1 50); do curl -fsS http://127.0.0.1:8080/healthz >/dev/null && break; sleep 0.2; done
+          curl -fsS http://127.0.0.1:8080/healthz
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/reports)" = 401
+          for file in LICENSE THIRD_PARTY_NOTICES.md docs/{third-party-licenses,bun-notices}.txt; do
+            docker exec qc cat "/usr/share/doc/querycast/${file##*/}" | cmp - "$file"
+          done
+          docker logs qc
+          docker rm -f qc
+          sudo test -n "$(sudo ls -A "$data")"
+      - if: startsWith(github.ref, 'refs/tags/')
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - if: startsWith(github.ref, 'refs/tags/')
+        name: Publish
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker tag querycast:test "$image:$GITHUB_REF_NAME"
+          docker tag querycast:test "$image:latest"
+          docker push "$image:$GITHUB_REF_NAME"
+          docker push "$image:latest"

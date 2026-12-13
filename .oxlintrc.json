@@ -1,0 +1,153 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "vitest", "react"],
+  "categories": {
+    "correctness": "error"
+  },
+  "jsPlugins": ["./lint/index.ts", "@shadcn/lint"],
+  "settings": {
+    "shadcn": {
+      "componentImports": ["(^|/)ui/[A-Z]\\w*$"],
+      "ignoreImports": ["(^|/)ui/(Icon|Spinner)$"],
+      "note": "Looks live in src/components/ui. Add a variant or size there instead of restyling at the call site."
+    }
+  },
+  "rules": {
+    "querycast/no-low-value-comments": "error",
+    "querycast/require-disable-reason": "error",
+    "querycast/no-plan-refs-in-test-titles": "error",
+    "react/exhaustive-deps": "error",
+    "react/hooks": "error",
+    "react/todo": "error",
+    "react/unsupported-syntax": "error",
+    "typescript/ban-ts-comment": ["error", { "ts-expect-error": "allow-with-description", "minimumDescriptionLength": 5 }],
+    "vitest/no-focused-tests": "error",
+    "vitest/require-mock-type-parameters": "off",
+    "vitest/valid-expect": "off",
+    "vitest/no-conditional-expect": "error",
+    "vitest/no-disabled-tests": "off",
+    "vitest/require-to-throw-message": "off",
+    "vitest/no-conditional-tests": "off",
+    "vitest/no-standalone-expect": "off",
+    "vitest/expect-expect": [
+      "error",
+      { "assertFunctionNames": ["expect", "close", "exerciseBigQueryTables", "expectSameAsRawRows"] }
+    ]
+  },
+  "overrides": [
+    {
+      "files": ["src/query/**", "src/widgets/**", "src/ui/**"],
+      "rules": {
+        "querycast/no-source-kind-check": "error"
+      }
+    },
+    {
+      "files": [
+        "src/query/**",
+        "src/document/**",
+        "src/persistence/**",
+        "src/data/bigquery.ts",
+        "src/data/postgres.ts",
+        "src/data/refreshRules.ts",
+        "src/data/sheetValues.ts",
+        "src/data/textParquet.ts",
+        "src/data/sheetsApi.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              { "name": "react", "message": "The server imports this file. Move React code to src/components, src/hooks or src/ui." },
+              { "name": "react-dom", "message": "The server imports this file. Move React code to src/components, src/hooks or src/ui." },
+              { "name": "@duckdb/duckdb-wasm", "message": "The server imports this file. DuckDB-WASM code belongs in src/data/duckdb.ts and its callers." }
+            ],
+            "patterns": [
+              {
+                "group": ["**/components/**", "**/hooks/**", "**/ui/**", "**/data/duckdb"],
+                "message": "The server imports this file. Keep browser-only modules out of it."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/query/store.ts", "src/query/useQuery.ts", "src/document/store.ts", "**/*.test.ts"],
+      "rules": {
+        "no-restricted-imports": "off"
+      }
+    },
+    {
+      "files": ["src/components/**", "src/hooks/**", "src/widgets/**", "src/ui/**"],
+      "rules": {
+        "querycast/no-fetch-outside-data-layer": "error"
+      }
+    },
+    {
+      "files": ["src/**"],
+      "rules": {
+        "querycast/no-browser-dialogs": "error",
+        "querycast/no-raw-resize-observer": "error"
+      }
+    },
+    {
+      "files": ["src/hooks/useElementSize.ts", "src/hooks/useBoxWidth.ts"],
+      "rules": {
+        "querycast/no-raw-resize-observer": "off"
+      }
+    },
+    {
+      "files": ["src/**", "server/**"],
+      "rules": {
+        "querycast/no-em-dash-copy": "error"
+      }
+    },
+    {
+      "files": ["server/**"],
+      "rules": {
+        "querycast/require-raw-sql-reason": "error"
+      }
+    },
+    {
+      "files": ["server/routes/**"],
+      "rules": {
+        "querycast/no-raw-error-to-client": "error"
+      }
+    },
+    {
+      "files": ["**/*.test.ts", "**/*.test.tsx", "src/test/**", "server/test/**"],
+      "rules": {
+        "querycast/no-fetch-outside-data-layer": "off",
+        "querycast/no-browser-dialogs": "off",
+        "querycast/no-raw-resize-observer": "off",
+        "querycast/no-em-dash-copy": "off",
+        "querycast/require-raw-sql-reason": "off",
+        "querycast/no-raw-error-to-client": "off"
+      }
+    },
+    {
+      "files": ["src/**/*.tsx"],
+      "excludeFiles": ["src/components/ui/**"],
+      "rules": {
+        "shadcn/no-restyle": ["error", { "allow": ["layout"] }]
+      }
+    },
+    {
+      "files": ["**/*.test.ts", "**/*.test.tsx", "e2e/**/*.ts"],
+      "rules": {
+        "querycast/no-sleep-in-tests": "error",
+        "querycast/no-test-timeout-or-retry": "error",
+        "querycast/require-skip-reason": "error",
+        "querycast/no-polling-loop-in-tests": "error"
+      }
+    },
+    {
+      "files": ["src/test/**", "server/test/**", "src/persistence/repositoryContract.ts"],
+      "rules": {
+        "querycast/no-sleep-in-tests": "error"
+      }
+    }
+  ],
+  "ignorePatterns": ["dist", "node_modules", "public", "src/geo/countries.generated.ts", "server/embedded-data.ts"]
+}

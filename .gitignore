@@ -1,0 +1,14 @@
+node_modules
+dist
+test-results
+playwright-report
+*.local
+*.tsbuildinfo
+querycast-data
+.env
+.env.*
+!.env.example
+*.log
+coverage
+.claude/worktrees
+.claude/settings.local.json

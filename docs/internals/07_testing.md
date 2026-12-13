@@ -1,0 +1,82 @@
+# Testing
+
+## What to test
+
+- **Proof is not a permanent test.** Every fix needs proof in the PR's Verification section: a repro command, a temporary
+  test, a screenshot or a trace. Delete temporary tests before committing unless they clear the keep bar. Zero new tests
+  is a normal outcome for a narrow fix.
+- **Keep bar.** Commit a new test only when both are true:
+  1. It catches a realistic regression that TypeScript, lint and the existing tests miss.
+  2. Users would hit it and we'd drop work to fix it, or it guards a high-stakes area: access checks and share links,
+     credentials, data loss or corruption, migrations, the query planner's results, or a documented performance budget.
+- **Leave out:** what types already guarantee, trivial logic, mirrors of mock calls, props rendered to markup, exotic edge
+  cases with harmless outcomes, cosmetic UI (copy, ordering, spacing, focus), and extra table rows that take the same
+  branch as an existing row.
+- **Extend before you add.** Add a row or an assertion to an existing test before writing a new one, and almost never add
+  a new test file for one bug fix. Test at one layer: the lowest one that fails before the fix.
+- **E2E is the most expensive layer.** Add a Playwright spec only when the behaviour clears the keep bar and needs a real
+  browser and server. Logic a component calls gets a unit test instead.
+- **In review,** asking for a test means naming the realistic regression it would catch and why existing checks miss it.
+
+## Waiting and flakiness
+
+- Never sleep to make a test pass: no `setTimeout` waits, `Bun.sleep` or `page.waitForTimeout`. Await the promise,
+  response or event that marks the milestone; in e2e, use web-first assertions (`await expect(locator)...`). Don't
+  hand-roll a polling loop either: use `vi.waitFor` or `expect.poll`.
+- No retries and no per-test timeouts to get a flaky test green. Fix the flake.
+- Assert on results and counts, not elapsed time (`Date.now()`, `performance.now()`), except in the perf script.
+- A skipped test needs a tracking issue on the line above: `// quarantine: #123 <why>`.
+- Lint enforces these rules on test files, and the no-sleep rule on test helpers too. Simulated network delays are
+  only allowed inside `*.route(...)` or fetch-mock handlers; in e2e, wait for a chart to finish drawing with `[data-echarts="ready"]`.
+
+## Suites
+
+| Suite | Runner | Where | Command |
+| --- | --- | --- | --- |
+| Client unit and widget results | Vitest (Node) | `src/**/*.test.ts` | `bun run test`, or `bunx vitest run <files>` |
+| Server | Bun | `server/**/*.test.ts` | `bun run test:server`, or `bun test ./server/<path>` |
+| End to end | Playwright (Chromium) | `e2e/` | `bun run e2e`, or `bunx playwright test <spec>` |
+
+- Prefix server paths with `./` (`bun test ./server/...`), or Bun also picks up the e2e specs.
+- Widget-results tests start a real DuckDB-WASM instance in Node (`src/test/duckdbNode.ts`), so they are slow. Test the
+  planner's SQL and the real results, not mocks of DuckDB.
+
+## Contracts
+
+Interfaces with more than one implementation share one test suite that every implementation must pass:
+
+- Report and file repositories: `src/persistence/repositoryContract.ts` (IndexedDB and HTTP).
+- Blob stores: `server/blobs/blobStoreContract.ts` (local disk and S3).
+- The report API: `server/reportApi.contract.test.ts`.
+
+## Databases and storage
+
+- Server tests run on SQLite by default, and on Postgres when `TEST_DATABASE_URL` is set. CI runs both. PostgreSQL
+  source tests run only then, against that database in a schema of their own (PGlite lacks the cursor and cancel support
+  they need).
+- With no local Postgres, use a PGlite wire server. Install `@electric-sql/pglite` and `@electric-sql/pglite-socket` in a
+  scratch directory outside the repo, run `bunx pglite-server -p <port> -m 20` there, then
+  `TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:<port>/postgres bun test ./server/<path>`. Known difference:
+  `server/blobs/exportWithData.test.ts` fails on PGlite because parallel connections share one session.
+- The S3 blob store tests need a bucket, named by the `TEST_S3_*` variables (CI starts MinIO).
+
+## External services
+
+Tests never call Google, BigQuery or an OIDC provider. Use the fakes in `server/test/` and `e2e/`.
+
+## End to end
+
+`playwright.config.ts` has three projects: `app` (the static app on the Vite dev server), `server` (the built app on a
+real server with a fresh data directory) and `google` (a server wired to the fake Google and BigQuery). Ports come from
+`e2e/ports.ts`, so several checkouts can run e2e at once.
+
+A bare `bunx playwright test <spec>` builds `dist/` and starts all three servers. For one spec, start only its project's
+server: `PW_SERVERS=<app|server|google> bunx playwright test --project=<same> <spec>`, adding `PW_SKIP_BUILD=1` when
+`dist/` is already fresh.
+
+When CI runs e2e: [Pull requests](../../AGENTS.md#pull-requests) in AGENTS.md.
+
+## Performance
+
+Run `bun run perf:1m` for changes to the query path or the DuckDB worker. [09_performance.md](09_performance.md) covers
+what it measures and the other performance checks.

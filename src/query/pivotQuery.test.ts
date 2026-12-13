@@ -1,0 +1,154 @@
+import { describe, expect, it } from "vitest";
+import type { Field, QuerySpec } from "../document/types";
+import { buildPivotQuery, pivotColumnCount } from "./pivotQuery";
+import type { SqlSource } from "./sql";
+
+const fields: Field[] = [
+  { id: "order_date", sourceName: "Order Date", name: "Order Date", type: "date", role: "dimension" },
+  { id: "region", sourceName: "Region", name: "Region", type: "text", role: "dimension" },
+  { id: "category", sourceName: "Category", name: "Category", type: "text", role: "dimension" },
+  { id: "revenue", sourceName: "Revenue", name: "Revenue", type: "number", role: "metric" },
+];
+const source: SqlSource = { table: "sales", fields };
+
+const spec = (over: Partial<QuerySpec> = {}): QuerySpec => ({
+  dimensions: [{ fieldId: "region" }, { fieldId: "order_date", granularity: "year" }],
+  pivotColumns: 1,
+  metrics: [
+    { fieldId: "revenue", agg: "sum" },
+    { fieldId: "revenue", agg: "avg" },
+  ],
+  filters: [],
+  sort: [],
+  limit: 100,
+  ...over,
+});
+
+const kinds = (sql: string) => [...sql.matchAll(/'(cell|row|col|all)' AS __kind/g)].map((m) => m[1]);
+
+describe("buildPivotQuery", () => {
+  it("returns null with nothing to query", () => {
+    expect(buildPivotQuery(spec({ dimensions: [], metrics: [], pivotColumns: undefined }), source)).toBeNull();
+  });
+
+  it("aggregates once with GROUPING SETS: cells, row totals, column totals and the grand total", () => {
+    const sql = buildPivotQuery(spec(), source)!;
+    const region = `"region"`;
+    const year = `date_trunc('year', "order_date")`;
+    expect(sql).toMatch(/^WITH pv_g AS MATERIALIZED \(SELECT /);
+    expect(sql).toContain(`GROUPING(${region}, ${year}) AS __gid`);
+    expect(sql).toContain(`GROUP BY GROUPING SETS ((${region}, ${year}), (${region}), (${year}), ())`);
+    // Each kind reads its own grouping set: GROUPING is 0 for a cell, 1 for a row total (year not grouped), 2 for a
+    // column total and 3 for the grand total.
+    expect(sql).toContain("FROM pv_g WHERE __gid = 0) AS pv_c");
+    expect(sql).toContain("SELECT __r0, __m0, __m1 FROM pv_g WHERE __gid = 1");
+    expect(sql).toContain("SELECT __c0, __m0, __m1 FROM pv_g WHERE __gid = 2");
+    expect(sql).toContain("SELECT __m0, __m1 FROM pv_g WHERE __gid = 3) AS pv_all");
+    expect(sql.split(`FROM "sales"`).length - 1).toBe(1);
+    expect(sql).toContain("pv_rows AS MATERIALIZED (");
+    expect(sql).toContain("pv_top AS MATERIALIZED (");
+    expect(sql).toContain("pv_cols AS MATERIALIZED (");
+    expect(kinds(sql)).toEqual(["cell", "row", "col", "all"]);
+    // Rows: by m0 descending (the first row dimension is text), ties by the row dimensions, cut at the row limit.
+    expect(sql).toContain('ROW_NUMBER() OVER (ORDER BY __m0 DESC NULLS LAST, __r0 ASC NULLS LAST) AS __rn');
+    expect(sql).toContain("QUALIFY __rn <= 100");
+    // Columns: the top 20 by m0, displayed in column order.
+    expect(sql).toContain("QUALIFY __crk <= 20");
+    expect(sql).toContain("ROW_NUMBER() OVER (ORDER BY __c0 ASC NULLS LAST) AS __cn FROM pv_top");
+    // Tuples match NULL-safely; never a plain IN.
+    expect(sql).toContain("pv_c.__r0 IS NOT DISTINCT FROM pv_rows.__r0");
+    expect(sql).toContain("pv_c.__c0 IS NOT DISTINCT FROM pv_cols.__c0");
+    expect(sql).not.toMatch(/\bIN \(SELECT/);
+    // The grand total is the empty grouping set over the raw rows (a true average), not a sum of cells.
+    expect(sql).toContain(`AVG("revenue") AS __m1`);
+    expect(sql).toContain(`'all' AS __kind, NULL AS __rn, NULL AS __cn, NULL AS __total_rows, NULL AS __total_cols FROM (`);
+    expect(sql).toMatch(/ORDER BY __rn NULLS LAST, __cn NULLS LAST$/);
+  });
+
+  it("lists coinciding grouping sets once", () => {
+    // Without column dimensions the cell and column sets do not exist: rows and the grand total only.
+    const noColumns = buildPivotQuery(spec({ dimensions: [{ fieldId: "region" }], pivotColumns: undefined }), source)!;
+    expect(noColumns).toContain(`GROUP BY GROUPING SETS (("region"), ())`);
+    // The same field as row and column: cells, row totals and column totals are one set, read by all three.
+    const same = buildPivotQuery(spec({ dimensions: [{ fieldId: "region" }, { fieldId: "region" }] }), source)!;
+    expect(same).toContain(`GROUP BY GROUPING SETS (("region"), ())`);
+    expect(same.match(/WHERE __gid = 0/g)).toHaveLength(3);
+    // Metrics only: one aggregate, no grouping.
+    const metricsOnly = buildPivotQuery(spec({ dimensions: [], pivotColumns: undefined }), source)!;
+    expect(metricsOnly).not.toContain("GROUPING");
+    expect(metricsOnly).toContain("0 AS __gid");
+  });
+
+  it("leaves the empty grouping set out when the grand total is off", () => {
+    expect(buildPivotQuery(spec(), source, [], { rowTotals: false })).toContain(`GROUPING SETS (("region", date_trunc('year', "order_date")), ("region"), (date_trunc('year', "order_date")))`);
+  });
+
+  it("returns the same columns from every part", () => {
+    const sql = buildPivotQuery(spec(), source)!;
+    const parts = sql.slice(sql.indexOf(") SELECT ") + 2).split(" UNION ALL ");
+    for (const part of parts) {
+      const aliases = [...part.matchAll(/ AS (d\d|m\d|__kind|__rn|__cn|__total_rows|__total_cols)\b/g)].map((m) => m[1]);
+      expect(aliases).toEqual(["d0", "d1", "m0", "m1", "__kind", "__rn", "__cn", "__total_rows", "__total_cols"]);
+    }
+  });
+
+  it("skips the grand total when either totals switch is off", () => {
+    expect(kinds(buildPivotQuery(spec(), source, [], { rowTotals: false })!)).toEqual(["cell", "row", "col"]);
+    expect(kinds(buildPivotQuery(spec(), source, [], { columnTotals: false })!)).toEqual(["cell", "row", "col"]);
+    expect(kinds(buildPivotQuery(spec(), source, [], { rowTotals: true, columnTotals: true })!)).toEqual(["cell", "row", "col", "all"]);
+  });
+
+  it("is rows x metrics without column dimensions, with the grand total as the Total row", () => {
+    const noColumns = spec({ dimensions: [{ fieldId: "region" }], pivotColumns: undefined });
+    const sql = buildPivotQuery(noColumns, source)!;
+    expect(kinds(sql)).toEqual(["row", "all"]);
+    expect(sql).not.toContain("pv_cols");
+    // Row totals have nothing to add here, so only the column totals switch matters.
+    expect(kinds(buildPivotQuery(noColumns, source, [], { rowTotals: false })!)).toEqual(["row", "all"]);
+    expect(kinds(buildPivotQuery(noColumns, source, [], { columnTotals: false })!)).toEqual(["row"]);
+  });
+
+  it("is columns x metrics without row dimensions", () => {
+    const noRows = spec({ pivotColumns: 2 });
+    const sql = buildPivotQuery(noRows, source)!;
+    expect(kinds(sql)).toEqual(["col", "all"]);
+    expect(sql).not.toContain("pv_rows");
+    expect(kinds(buildPivotQuery(noRows, source, [], { rowTotals: false })!)).toEqual(["col"]);
+  });
+
+  it("orders rows by a date first row dimension, or by a sort on a row dimension or metric", () => {
+    const dateRows = spec({ dimensions: [{ fieldId: "order_date", granularity: "month" }, { fieldId: "region" }], pivotColumns: undefined });
+    expect(buildPivotQuery(dateRows, source)).toContain("ORDER BY __r0 ASC NULLS LAST, __r1 ASC NULLS LAST) AS __rn");
+    expect(buildPivotQuery(spec({ sort: [{ column: "m1", dir: "asc" }] }), source)).toContain("ORDER BY __m1 ASC NULLS LAST, __r0 ASC NULLS LAST) AS __rn");
+    expect(buildPivotQuery(spec({ sort: [{ column: "d0", dir: "desc" }] }), source)).toContain("ORDER BY __r0 DESC NULLS LAST) AS __rn");
+    // d1 is a column dimension, and m5 does not exist: both are ignored.
+    expect(buildPivotQuery(spec({ sort: [{ column: "d1", dir: "asc" }, { column: "m5", dir: "asc" }] }), source)).toContain(
+      "ORDER BY __m0 DESC NULLS LAST, __r0 ASC NULLS LAST) AS __rn",
+    );
+  });
+
+  it("applies the column limit, an absent row limit, and widget plus extra filters to every part", () => {
+    const sql = buildPivotQuery(
+      spec({ columnLimit: 5, limit: undefined, filters: [{ kind: "in", dimension: { fieldId: "category" }, values: ["A"] }] }),
+      source,
+      [{ kind: "in", dimension: { fieldId: "region" }, values: ["North", null] }],
+    )!;
+    expect(sql).toContain("QUALIFY __crk <= 5");
+    expect(sql).not.toContain("QUALIFY __rn");
+    const where = `WHERE "category" IN ('A') AND ("region" IN ('North') OR "region" IS NULL)`;
+    // The one grouped scan reads the filtered rows; every part is built from it.
+    expect(sql.split(where).length - 1).toBe(1);
+    expect(sql).toContain(`FROM "sales" ${where} GROUP BY GROUPING SETS`);
+  });
+
+  it("rejects invalid limits", () => {
+    expect(() => buildPivotQuery(spec({ limit: -1 }), source)).toThrow(/LIMIT/);
+    expect(() => buildPivotQuery(spec({ columnLimit: 2.5 }), source)).toThrow(/Column limit/);
+  });
+
+  it("clamps pivotColumns to the dimensions there are", () => {
+    expect(pivotColumnCount({ dimensions: [{ fieldId: "a" }], pivotColumns: 3 })).toBe(1);
+    expect(pivotColumnCount({ dimensions: [{ fieldId: "a" }] })).toBe(0);
+    expect(pivotColumnCount({ dimensions: [{ fieldId: "a" }], pivotColumns: -1 })).toBe(0);
+  });
+});

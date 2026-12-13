@@ -1,0 +1,278 @@
+@import "react-grid-layout/css/styles.css";
+
+/* The page: report theme variables are set inline on .qc-canvas by PageView. */
+.qc-canvas {
+  /* Reserve the scrollbar track on both sides, so the page is centred on the same axis as the header / filter bar /
+     tabs above and below it (they sit outside the scroller and span the full window width). */
+  scrollbar-gutter: stable both-edges;
+  background-color: var(--qc-bg);
+  color: var(--qc-text);
+  font-family: var(--qc-font);
+}
+/* The edit-mode dot grid: one dot per grid column and row, centred in the gutter before each (PageView sets the pitch
+   and where the layer sits), so the dots mark exactly where widget edges snap to. The layer covers only the page's
+   grid and scrolls with it, so it also shows where widgets can go. */
+.qc-dots {
+  position: absolute;
+  left: var(--qc-dots-left, 0);
+  top: var(--qc-dots-top, 0);
+  width: var(--qc-dots-width, 100%);
+  bottom: 0;
+  pointer-events: none;
+  background-image: radial-gradient(circle, color-mix(in srgb, var(--qc-text) 12%, transparent) 1.1px, transparent 1.5px);
+  background-size: var(--qc-dot-w, 24px) var(--qc-dot-h, 24px);
+  /* Each dot is drawn in the middle of its tile: shift by half a tile so the first one sits on the layer's corner. */
+  background-position: calc(var(--qc-dot-w, 24px) / -2) calc(var(--qc-dot-h, 24px) / -2);
+}
+/* While editing, a fixed-width page is lighter than the canvas beside it (towards the theme's card colour, so dark
+   themes work too), with faint edges: the page reads as the area widgets can use. */
+.qc-page[data-grid="true"][data-page-width="fixed"] {
+  background-color: color-mix(in srgb, var(--qc-bg) 35%, var(--qc-surface));
+  box-shadow: -1px 0 0 color-mix(in srgb, var(--qc-text) 8%, transparent), 1px 0 0 color-mix(in srgb, var(--qc-text) 8%, transparent);
+}
+
+/* Device preview (edit mode): the page sits in a narrower frame on a neutral surface. */
+.qc-canvas[data-preview] { background-color: var(--border); padding: 0 16px; }
+.qc-frame[data-device] {
+  background-color: var(--qc-bg);
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.1), 0 10px 40px -12px rgb(0 0 0 / 0.25);
+}
+
+/* Reflowed (derived) layouts are not editable and re-flow instantly when the width changes. */
+.qc-page:not([data-bp="wide"]) .react-grid-item { transition: none; }
+
+/* Background layer: decorations draw in a grid behind the data widgets and may overlap anything. Both
+   grids share one grid cell, so the stack is as tall as the taller of the two. Each layer is its own stacking context
+   (a selected or dragged decoration must never rise above a chart). The data grid itself ignores the pointer, only its
+   widgets take it, so a press on empty space reaches a decoration behind, while a press on a chart selects the chart. */
+.qc-stack { display: grid; position: relative; }
+.qc-bg, .qc-fg { grid-area: 1 / 1; min-width: 0; position: relative; }
+.qc-bg { z-index: 0; }
+.qc-fg { z-index: 1; pointer-events: none; }
+.qc-fg .react-grid-item { pointer-events: auto; }
+.qc-deco-cell[data-view]:not([data-kind="text"]) { pointer-events: none; }
+.qc-deco { position: absolute; inset: 0; border-radius: 2px; }
+.qc-deco[data-editing]:not([data-text-active]) { user-select: none; }
+.qc-deco[data-text-active], .qc-deco[data-kind="text"]:not([data-editing]) { user-select: text; }
+.qc-deco[data-editing]:hover { outline: 1px solid color-mix(in srgb, var(--ring) 55%, transparent); outline-offset: 1px; }
+.qc-deco[data-selected] { outline: 1.5px solid var(--ring); outline-offset: 1px; }
+.qc-deco-cell.react-draggable-dragging .qc-deco { cursor: grabbing; }
+
+/* Widget card */
+.qc-card {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--qc-surface);
+  border: 1px solid var(--qc-border);
+  border-radius: var(--qc-radius);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.04);
+  transition: box-shadow 120ms ease, border-color 120ms ease;
+}
+.qc-card[data-editing]:hover {
+  border-color: color-mix(in srgb, var(--ring) 55%, var(--qc-border));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ring) 35%, transparent), 0 1px 2px rgb(0 0 0 / 0.04);
+}
+.qc-card[data-selected] {
+  border-color: var(--ring);
+  box-shadow: 0 0 0 1px var(--ring), 0 4px 14px -4px color-mix(in srgb, var(--ring) 30%, transparent);
+}
+.qc-card-title {
+  flex-shrink: 0;
+  padding: 11px 14px 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.005em;
+  color: var(--qc-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.qc-card[data-editing] { user-select: none; }
+
+/* Dragging / resizing feedback */
+.qc-grid .react-grid-item.react-draggable-dragging .qc-card { box-shadow: 0 0 0 1px var(--ring), 0 14px 32px -8px rgb(24 24 27 / 0.28); cursor: grabbing; }
+/* PageView draws a widget mid-gesture on the grid cell it will land in; a short glide keeps the steps from flickering. */
+.qc-grid .react-grid-item.resizing,
+.qc-grid .react-grid-item.react-draggable-dragging { transition: transform 60ms ease, width 60ms ease, height 60ms ease; }
+/* Moving a data widget (PageView): RGL's placeholder is replaced by our own landing spot, and charts that make way
+   slide with `translate`. */
+.qc-grid .react-grid-item.cssTransforms { transition-property: transform, translate, width, height; }
+.qc-fg[data-move] .react-grid-placeholder,
+.qc-grid .react-grid-placeholder.placeholder-resizing { display: none; }
+.qc-move-ghost {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  background: color-mix(in srgb, var(--ring) 10%, transparent);
+  border-radius: var(--qc-radius);
+  outline: 1.5px dashed var(--ring);
+  outline-offset: -1.5px;
+  pointer-events: none;
+  transition: transform 100ms ease;
+}
+.qc-grid .react-grid-item.react-grid-placeholder,
+.qc-grid .react-grid-placeholder {
+  background: var(--ring);
+  opacity: 0.1;
+  border-radius: var(--qc-radius);
+  outline: 1.5px dashed var(--ring);
+  outline-offset: -1.5px;
+  transition-duration: 100ms;
+  pointer-events: none;
+}
+
+/* Resize handles: invisible hit areas; the four corners show a knob while selected. */
+.qc-handle { position: absolute; z-index: 6; touch-action: none; }
+.qc-handle-n, .qc-handle-s { left: 10px; right: 10px; height: 8px; cursor: ns-resize; }
+.qc-handle-e, .qc-handle-w { top: 10px; bottom: 10px; width: 8px; cursor: ew-resize; }
+.qc-handle-n { top: -4px; } .qc-handle-s { bottom: -4px; }
+.qc-handle-e { right: -4px; } .qc-handle-w { left: -4px; }
+.qc-handle-nw, .qc-handle-ne, .qc-handle-sw, .qc-handle-se { width: 14px; height: 14px; }
+.qc-handle-nw { top: -7px; left: -7px; cursor: nwse-resize; }
+.qc-handle-se { bottom: -7px; right: -7px; cursor: nwse-resize; }
+.qc-handle-ne { top: -7px; right: -7px; cursor: nesw-resize; }
+.qc-handle-sw { bottom: -7px; left: -7px; cursor: nesw-resize; }
+.qc-handle-nw::after, .qc-handle-ne::after, .qc-handle-sw::after, .qc-handle-se::after {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border-radius: 2px;
+  background: #fff;
+  border: 1.5px solid var(--ring);
+  opacity: 0;
+  transform: scale(0.7);
+  transition: opacity 100ms ease, transform 100ms ease;
+}
+.qc-cell[data-selected] .qc-handle::after { opacity: 1; transform: scale(1); }
+.qc-cell:not([data-selected]) .qc-handle-nw::after,
+.qc-cell:not([data-selected]) .qc-handle-ne::after,
+.qc-cell:not([data-selected]) .qc-handle-sw::after,
+.qc-cell:not([data-selected]) .qc-handle-se::after { opacity: 0; }
+.qc-cell[data-view] .qc-handle,
+.qc-cell[data-locked] .qc-handle,
+.qc-page:not([data-bp="wide"]) .qc-handle { display: none; }
+.qc-fg .qc-cell[data-selected] { z-index: 1; }
+.qc-grid .react-grid-item.react-draggable-dragging,
+.qc-grid .react-grid-item.resizing { z-index: 1000 !important; }
+
+/* Edit-mode badges in a cell's top-right corner: lock (on hover / selection) and "shown on every page" (always). */
+.qc-cell-badges {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 7;
+  display: flex;
+  gap: 4px;
+}
+.qc-shared-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  color: var(--ring);
+  opacity: 0.75;
+}
+.qc-cell[data-selected] .qc-shared-badge { opacity: 1; }
+/* A report control viewers don't see on this page (nothing here uses its data source). */
+.qc-cell[data-dimmed] > :not(.qc-cell-badges):not(.qc-handle) { opacity: 0.5; }
+.qc-lock-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  background: rgb(255 255 255 / 0.94);
+  border: 1px solid var(--border-strong);
+  color: var(--ghost-foreground);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.1);
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.qc-cell[data-locked]:hover .qc-lock-badge,
+.qc-cell[data-locked][data-selected] .qc-lock-badge { opacity: 1; }
+
+/* Alignment guides overlay during single-widget move / resize */
+.qc-guides {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  pointer-events: none;
+}
+.qc-guide {
+  position: absolute;
+  background: var(--ring);
+  opacity: 0.78;
+}
+.qc-guide-x { top: 0; bottom: 0; width: 1px; }
+.qc-guide-y { left: 0; right: 0; height: 1px; }
+
+/* Field-drop highlight */
+.qc-canvas[data-drop="true"] { outline: 2px dashed var(--ring); outline-offset: -8px; }
+
+/* Controls (dropdown / multi-select / date range): themed trigger button */
+.qc-control-trigger {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--qc-border);
+  border-radius: max(4px, calc(var(--qc-radius) * 0.6));
+  background: var(--qc-surface);
+  color: var(--qc-text);
+  font-size: 13px;
+  text-align: left;
+  transition: border-color 120ms ease, box-shadow 120ms ease, background-color 120ms ease;
+}
+.qc-control-trigger:not([data-disabled], [data-active]):hover { border-color: color-mix(in srgb, var(--qc-text) 28%, var(--qc-border)); }
+[data-filter-chip],
+.qc-control-trigger[data-active] {
+  border-color: color-mix(in srgb, var(--qc-accent) 35%, var(--qc-border));
+  background: color-mix(in srgb, var(--qc-accent) 12%, var(--qc-surface));
+}
+.qc-control-trigger[data-disabled] { cursor: default; }
+.qc-control-trigger:focus-visible { outline-color: var(--qc-accent); }
+.qc-control-trigger[aria-expanded="true"],
+.qc-control-input:focus {
+  border-color: var(--qc-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--qc-accent) 25%, transparent);
+}
+
+/* Input box: the trigger look on a text field */
+.qc-control-input { cursor: text; outline: none; }
+.qc-control-input::placeholder { color: var(--qc-muted); }
+
+/* Numeric slider: two range inputs share one track; only the thumbs take the pointer. */
+.qc-range { position: relative; flex: 1 1 0; min-width: 0; height: 20px; }
+.qc-range-track,
+.qc-range-fill { position: absolute; top: 50%; height: 4px; transform: translateY(-50%); border-radius: 2px; }
+.qc-range-track { left: 0; right: 0; background: color-mix(in srgb, var(--qc-text) 14%, var(--qc-surface)); }
+.qc-range-fill { background: var(--qc-accent); }
+.qc-range input[type="range"] {
+  position: absolute; inset: 0; width: 100%; height: 100%; margin: 0;
+  appearance: none; -webkit-appearance: none; background: transparent; pointer-events: none;
+}
+.qc-range input[type="range"]::-webkit-slider-runnable-track { background: transparent; height: 100%; }
+.qc-range input[type="range"]::-moz-range-track { background: transparent; }
+.qc-range input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none; pointer-events: auto; cursor: grab;
+  width: 14px; height: 14px; margin-top: 3px; border-radius: 50%;
+  border: 2px solid var(--qc-accent); background: var(--qc-surface);
+}
+.qc-range input[type="range"]::-moz-range-thumb {
+  pointer-events: auto; cursor: grab; box-sizing: border-box;
+  width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--qc-accent); background: var(--qc-surface);
+}
+.qc-range input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px color-mix(in srgb, var(--qc-accent) 30%, transparent); }
+.qc-range input[type="range"]:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 3px color-mix(in srgb, var(--qc-accent) 30%, transparent); }
+.qc-range[data-disabled] { opacity: 0.5; }

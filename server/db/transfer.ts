@@ -1,0 +1,84 @@
+/**
+ * Copies every row between two databases at the same migration, either dialect to either. Backups are always SQLite,
+ * so this is how Postgres is backed up and how a backup is restored into Postgres.
+ */
+
+import { PostgresAdapter, type Kysely } from "kysely";
+
+/** Parents before children, so foreign keys hold while rows go in. Each table's key orders its rows for paging. */
+const TABLES: ReadonlyArray<readonly [string, readonly string[]]> = [
+  ["workspaces", ["id"]],
+  ["users", ["id"]],
+  ["suspensions", ["user_id"]],
+  ["auth_sessions", ["id"]],
+  ["auth_accounts", ["id"]],
+  ["auth_verifications", ["id"]],
+  ["auth_rate_limits", ["id"]],
+  ["memberships", ["workspace_id", "user_id"]],
+  ["reports", ["id"]],
+  ["blobs", ["workspace_id", "sha256"]],
+  ["report_files", ["report_id", "file_id"]],
+  ["report_versions", ["id"]],
+  ["blob_refs", ["workspace_id", "owner_kind", "owner_id", "sha256"]],
+  ["share_links", ["id"]],
+  ["report_grants", ["report_id", "user_id"]],
+  ["google_credentials", ["user_id"]],
+  ["google_pending_credentials", ["user_id"]],
+  ["sheet_bindings", ["id"]],
+  ["bigquery_bindings", ["report_id", "data_source_id"]],
+  ["bigquery_query_cache", ["report_id", "data_source_id", "binding_revision", "sql_hash"]],
+  ["postgres_connections", ["id"]],
+  ["postgres_bindings", ["report_id", "data_source_id"]],
+  ["postgres_query_cache", ["report_id", "data_source_id", "binding_revision", "sql_hash"]],
+];
+
+const BATCH = 50;
+
+export type RowCounts = Record<string, number>;
+
+const isPostgres = (db: Kysely<any>) => db.getExecutor().adapter instanceof PostgresAdapter;
+
+/** A migration that adds a table adds it to `TABLES` too, or backups leave it out. A test checks they agree. */
+export const TABLE_NAMES = TABLES.map(([name]) => name);
+
+export async function countRows(db: Kysely<any>): Promise<RowCounts> {
+  const counts: RowCounts = {};
+  for (const [table] of TABLES) {
+    const row = await db.selectFrom(table).select((eb) => eb.fn.countAll().as("n")).executeTakeFirstOrThrow();
+    counts[table] = Number(row.n);
+  }
+  return counts;
+}
+
+/** Postgres answers dates and booleans where SQLite stores ISO strings and 0/1; Postgres parses those back itself. */
+function toSqlite(row: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(row)) {
+    out[key] = value instanceof Date ? value.toISOString() : typeof value === "boolean" ? (value ? 1 : 0) : value;
+  }
+  return out;
+}
+
+/**
+ * Replaces everything in `target` with `source`'s rows and returns the counts, after checking `target` holds exactly
+ * them. Run it inside a transaction on `target`, so a failure leaves it as it was.
+ */
+export async function copyAllRows(source: Kysely<any>, target: Kysely<any>): Promise<RowCounts> {
+  const convert = isPostgres(target) ? (row: Record<string, unknown>) => row : toSqlite;
+  for (const [table] of [...TABLES].reverse()) await target.deleteFrom(table).execute();
+  for (const [table, key] of TABLES) {
+    for (let offset = 0; ; offset += BATCH) {
+      const query = key.reduce((q, column) => q.orderBy(column), source.selectFrom(table).selectAll());
+      const rows = await query.limit(BATCH).offset(offset).execute();
+      if (rows.length > 0) await target.insertInto(table).values(rows.map(convert)).execute();
+      if (rows.length < BATCH) break;
+    }
+  }
+  const expected = await countRows(source);
+  const copied = await countRows(target);
+  const wrong = TABLES.map(([table]) => table).filter((table) => expected[table] !== copied[table]);
+  if (wrong.length > 0) {
+    throw new Error(`Copied the wrong number of rows into ${wrong.map((t) => `${t} (${copied[t]} of ${expected[t]})`).join(", ")}.`);
+  }
+  return copied;
+}

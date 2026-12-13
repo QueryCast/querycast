@@ -1,0 +1,59 @@
+name: E2E
+
+# Playwright e2e is most of CI's Actions minutes, so it runs on a PR only when it is opened ready, marked ready or
+# reopened, when the `run-e2e` label is added, and on every push while the PR has that label. Draft PRs never run it.
+# Pushes to main, and manual runs, always run it. It lives apart from ci.yml because `labeled` has to be a
+# trigger here, and a run started by another label would otherwise mark ci.yml's quick checks on that commit as skipped.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, labeled]
+  workflow_dispatch:
+
+concurrency:
+  # A run that tests (or a conversion to draft) cancels the branch's run in progress. A run with nothing to do (a push
+  # without the label, another label) gets a group of its own, so it never cancels an e2e run in progress, such as the
+  # one started when the PR was marked ready.
+  group: >-
+    ${{ github.workflow }}-${{ github.ref }}${{ !(github.event_name != 'pull_request' || github.event.action == 'converted_to_draft' ||
+    (!github.event.pull_request.draft &&
+    (github.event.action == 'opened' || github.event.action == 'reopened' || github.event.action == 'ready_for_review' ||
+    contains(github.event.pull_request.labels.*.name, 'run-e2e')) &&
+    (github.event.action != 'labeled' || github.event.label.name == 'run-e2e'))) && format('-{0}', github.run_id) || '' }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    name: Playwright e2e (${{ matrix.label }})
+    if: >-
+      github.event_name != 'pull_request' ||
+      (!github.event.pull_request.draft &&
+      (github.event.action == 'opened' || github.event.action == 'reopened' || github.event.action == 'ready_for_review' ||
+      contains(github.event.pull_request.labels.*.name, 'run-e2e')) &&
+      (github.event.action != 'labeled' || github.event.label.name == 'run-e2e'))
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: app 1/2
+            cmd: PW_SERVERS=app bunx playwright test --project=app --shard=1/2
+          - label: app 2/2
+            cmd: PW_SERVERS=app bunx playwright test --project=app --shard=2/2
+          - label: server 1/2
+            cmd: PW_SERVERS=server bunx playwright test --project=server --shard=1/2
+          - label: server 2/2 & google
+            cmd: PW_SERVERS=server bunx playwright test --project=server --shard=2/2 && PW_SERVERS=google PW_SKIP_BUILD=1 bunx playwright test --project=google
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bunx playwright install --with-deps chromium
+      - run: ${{ matrix.cmd }}
