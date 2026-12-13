@@ -36,7 +36,7 @@ its data in `./querycast-data`.
 
 ### From source
 
-Install Bun and Node.js 24, then run the following in a POSIX shell.
+Install Bun and Node.js 26, then run the following in a POSIX shell.
 
 ```sh
 bun install --frozen-lockfile

@@ -8,7 +8,7 @@ implementation. Small fixes can go straight to a pull request.
 
 ## Work locally
 
-Fork the repository, clone your fork and create a branch from main. Install Bun and Node.js 24, then run
+Fork the repository, clone your fork and create a branch from main. Install Bun and Node.js 26, then run
 
 ```sh
 bun install --frozen-lockfile
