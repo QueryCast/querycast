@@ -262,6 +262,8 @@ describe("a bound sheet whose tab changes while the server binds it", () => {
     await changing;
     expect(sourceNames()).toEqual(["date", "region", "date_1", "region_1"]);
     await vi.advanceTimersByTimeAsync(300);
+    // The typed snapshot export holds the queue on a real SHA-256 that fake timers don't drive; later rebuilds wait behind it.
+    await vi.waitFor(() => expect(engine.typedExports.some((t) => t.rawHash === serverHash)).toBe(true));
 
     // Reopened: the typed table comes from the typed snapshot, so there is no raw table until something needs it.
     engine.raw.delete(DS);
