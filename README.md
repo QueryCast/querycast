@@ -27,7 +27,7 @@ Then open [localhost on port 8080](http://127.0.0.1:8080), select **Try a sample
 select a category to see how it affects weekly revenue. Before anyone else uses your server, turn on sign-in and
 backups with the [self-hosting guide](docs/user/self-hosting.md).
 
-**From source.** With [Bun](https://bun.sh/) and [Node.js 24](https://nodejs.org/) installed, run the static app:
+**From source.** With [Bun](https://bun.sh/) and [Node.js 26](https://nodejs.org/) installed, run the static app:
 
 ```sh
 bun install --frozen-lockfile

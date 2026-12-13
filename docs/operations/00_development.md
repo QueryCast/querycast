@@ -3,7 +3,7 @@
 ## Requirements
 
 - Bun, which installs packages and runs the server and its tests.
-- Node 24, which runs Vite, Vitest and Playwright.
+- Node 26, which runs Vite, Vitest and Playwright.
 - Playwright's Chromium for e2e: `bunx playwright install --with-deps chromium`.
 
 ## Running
