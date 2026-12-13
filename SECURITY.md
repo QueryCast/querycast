@@ -10,7 +10,7 @@ Only test systems and accounts you control. Remove secrets, live share links, co
 customer data and session cookies from examples and screenshots.
 
 We use the private advisory to discuss the report, coordinate a fix and agree on disclosure and credit.
-We target fixes at the latest stable release and the main branch. Before the first release, use main.
+We target fixes at the latest stable release and the main branch.
 We do not maintain older release lines.
 
 For ordinary bugs and configuration questions, see [Support](SUPPORT.md).
