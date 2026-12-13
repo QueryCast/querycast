@@ -45,8 +45,8 @@ jobs:
           - target: bun-windows-x64
             name: querycast-windows-x64.exe
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
       - uses: oven-sh/setup-bun@v2
@@ -56,7 +56,7 @@ jobs:
       - run: scripts/build-release.sh '${{ matrix.target }}' '${{ matrix.name }}'
       # About 330 MB per run across the four targets, billed as Actions storage for as long as it is kept. Only the smoke,
       # image and publish jobs of this same run read it, so one day is enough; tags publish the binaries to a release.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.name }}
           path: ${{ matrix.name }}
@@ -82,8 +82,8 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: ${{ matrix.name }}
       - run: chmod +x '${{ matrix.name }}'
@@ -95,8 +95,8 @@ jobs:
     needs: [binaries, smoke]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
           merge-multiple: true
@@ -117,8 +117,8 @@ jobs:
     needs: [binaries, smoke]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: querycast-linux-x64
       - run: chmod +x querycast-linux-x64
@@ -139,7 +139,7 @@ jobs:
           docker rm -f qc
           sudo test -n "$(sudo ls -A "$data")"
       - if: startsWith(github.ref, 'refs/tags/')
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}

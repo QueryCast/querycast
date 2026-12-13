@@ -49,8 +49,8 @@ jobs:
           - label: server 2/2 & google
             cmd: PW_SERVERS=server bunx playwright test --project=server --shard=2/2 && PW_SERVERS=google PW_SKIP_BUILD=1 bunx playwright test --project=google
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
       - uses: oven-sh/setup-bun@v2
