@@ -4,11 +4,12 @@ import type { DataWidget, TablePageSize, WidgetStyle } from "../../document/type
 import { hasBreakdown } from "../../query/sql";
 import { useUiStore } from "../../ui/store";
 import { canStack, isBarStacked } from "../../widgets/charts/breakdown";
-import { chartMeta, isChartType } from "../../widgets/meta";
+import { chartMeta, hasCategorySeries, isChartType } from "../../widgets/meta";
 import { autoTitle } from "../../widgets/title";
 import { Row, Section, Segmented, SubOptions, TextInput, ToggleRow } from "./controls";
 import { AxisRangeSection } from "./style/AxisRangeSection";
 import { ComboSeriesSection } from "./style/ComboSeriesSection";
+import { PeriodAnnotationsSection } from "./style/PeriodAnnotationsSection";
 import { ReferenceLinesSection } from "./style/ReferenceLinesSection";
 import { Select } from "../ui/Select";
 import { ConditionalFormattingSection } from "./ConditionalFormattingSection";
@@ -197,6 +198,7 @@ export function StyleTab({ widget }: { widget: DataWidget }) {
       {chartMeta(type).chartOptions && <ChartOptionsSection widget={widget} />}
       {chartMeta(type).valueAxes && <AxisRangeSection widget={widget} />}
       {chartMeta(type).valueAxes && <ReferenceLinesSection widget={widget} fields={fields} />}
+      {hasCategorySeries(type) && <PeriodAnnotationsSection widget={widget} fields={fields} />}
       {type === "waterfall" && <WaterfallStyleSection widget={widget} />}
       {type === "gauge" && <GaugeStyleSection widget={widget} />}
       {type === "heatmap" && <HeatmapStyleSection widget={widget} />}

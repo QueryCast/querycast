@@ -14,7 +14,7 @@ With nothing selected, the panel holds the report's settings:
   pages (**Tabs**, **Top**, **Left** or **Hidden**).
 - **Calendar**: when the fiscal year starts, which day starts the week, and the time zone that "today" and ranges such as
   "Last 7 days" count from.
-- **Named periods**: fixed date ranges with a name, such as "Promo season", for charts and date range controls to reuse.
+- **Named periods**: fixed date ranges or single dates with a name, such as "Promo season" or "Launch day", for charts, date range controls and time-series annotations to reuse.
 - **Page filters** and **Report filters**: see [Saved filters](#saved-filters).
 - **Theme**: Clean, Midnight, Paper, Ocean, Contrast or QueryCast.
 
@@ -49,7 +49,7 @@ Select a chart to edit it in the panel. The **Data** tab says what it shows:
 - **Widget date range**, **Comparison**, **Drill down**, **Filters** and **Interactions**: covered below.
 
 The **Style** tab sets the title, legend, data labels, axes, number format and options that depend on the chart, for
-example stacked or horizontal bars, trend lines and reference lines on bar and line charts, a sparkline on a
+example stacked or horizontal bars, trend lines, reference lines and named period annotations on time-series charts, a sparkline on a
 scorecard, and a totals row, heatmap colours and conditional formatting on a table.
 
 ### Running totals, shares and changes

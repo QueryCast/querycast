@@ -9,7 +9,7 @@ import { addMonths, longDate, monthGrid, monthLabel, monthOf, shortRange } from 
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { Popover } from "../ui/Popover";
-import { MiniButton, Section, TextInput } from "./controls";
+import { MiniButton, Section, Segmented, TextInput } from "./controls";
 
 type PeriodDraft = { name: string; from: string; to: string };
 
@@ -73,7 +73,7 @@ export function NamedPeriodsSection() {
       <div data-testid="named-periods-section" className="flex flex-col gap-2">
         {periods.length === 0 && !editing ? (
           <p className="text-xs leading-snug text-zinc-400">
-            No named periods yet. Add fixed date ranges such as Promo season or H1 FY26 to reuse across charts and controls.
+            No named periods yet. Add fixed date ranges or single dates such as Promo season or Launch day to reuse across charts and controls.
           </p>
         ) : periods.length > 0 ? (
           <ul className="flex flex-col gap-1.5">
@@ -99,7 +99,7 @@ export function NamedPeriodsSection() {
                       <Icon name="trash" size={13} />
                     </MiniButton>
                   </div>
-                  <div className="mt-0.5 truncate text-[11px] tabular-nums text-zinc-500" title={`${period.from} – ${period.to}`}>
+                  <div className="mt-0.5 truncate text-[11px] tabular-nums text-zinc-500" title={period.from === period.to ? period.from : `${period.from} – ${period.to}`}>
                     {formatted}
                   </div>
                 </li>
@@ -159,6 +159,7 @@ function NamedPeriodForm({
   onSave: (value: Omit<NamedPeriod, "id">) => void;
 }) {
   const [draft, setDraft] = useState<PeriodDraft>(initialDraft);
+  const [singleDay, setSingleDay] = useState(() => editingId !== null && initialDraft.from === initialDraft.to);
   const [nameTouched, setNameTouched] = useState(editingId !== null);
   const [submitted, setSubmitted] = useState(false);
   const nameId = useId();
@@ -211,29 +212,61 @@ function NamedPeriodForm({
           />
         </div>
 
-        <DateFieldInput
-          id={fromId}
-          label="From"
-          ariaLabel="From date"
-          value={draft.from}
-          rangeFrom={isIsoDate(draft.from) ? draft.from : undefined}
-          rangeTo={isIsoDate(draft.to) ? draft.to : undefined}
-          weekStart={weekStart}
-          fallbackDate={today}
-          onChange={(from) => setDraft((d) => ({ ...d, from }))}
+        <Segmented<"range" | "single">
+          ariaLabel="Period type"
+          value={singleDay ? "single" : "range"}
+          onChange={(mode) => {
+            const nextSingle = mode === "single";
+            setSingleDay(nextSingle);
+            if (nextSingle) {
+              setDraft((d) => ({ ...d, to: d.from }));
+            }
+          }}
+          options={[
+            { value: "range", label: "Date range" },
+            { value: "single", label: "Single date" },
+          ]}
         />
 
-        <DateFieldInput
-          id={toId}
-          label="To"
-          ariaLabel="To date"
-          value={draft.to}
-          rangeFrom={isIsoDate(draft.from) ? draft.from : undefined}
-          rangeTo={isIsoDate(draft.to) ? draft.to : undefined}
-          weekStart={weekStart}
-          fallbackDate={isIsoDate(draft.from) ? draft.from : today}
-          onChange={(to) => setDraft((d) => ({ ...d, to }))}
-        />
+        {singleDay ? (
+          <DateFieldInput
+            id={fromId}
+            label="Date"
+            ariaLabel="Event date"
+            value={draft.from}
+            rangeFrom={isIsoDate(draft.from) ? draft.from : undefined}
+            rangeTo={isIsoDate(draft.from) ? draft.from : undefined}
+            weekStart={weekStart}
+            fallbackDate={today}
+            onChange={(date) => setDraft((d) => ({ ...d, from: date, to: date }))}
+          />
+        ) : (
+          <>
+            <DateFieldInput
+              id={fromId}
+              label="From"
+              ariaLabel="From date"
+              value={draft.from}
+              rangeFrom={isIsoDate(draft.from) ? draft.from : undefined}
+              rangeTo={isIsoDate(draft.to) ? draft.to : undefined}
+              weekStart={weekStart}
+              fallbackDate={today}
+              onChange={(from) => setDraft((d) => ({ ...d, from }))}
+            />
+
+            <DateFieldInput
+              id={toId}
+              label="To"
+              ariaLabel="To date"
+              value={draft.to}
+              rangeFrom={isIsoDate(draft.from) ? draft.from : undefined}
+              rangeTo={isIsoDate(draft.to) ? draft.to : undefined}
+              weekStart={weekStart}
+              fallbackDate={isIsoDate(draft.from) ? draft.from : today}
+              onChange={(to) => setDraft((d) => ({ ...d, to }))}
+            />
+          </>
+        )}
 
         {validRange && (
           <div className="flex items-center gap-1.5 text-[11px] tabular-nums text-zinc-500">
