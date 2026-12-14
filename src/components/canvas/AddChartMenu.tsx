@@ -10,9 +10,9 @@ import { Popover } from "../ui/Popover";
 
 type AddChoice = WidgetType | DecorationPreset | typeof IMAGE_CHOICE;
 
-const IMAGE_CHOICE = "image";
+export const IMAGE_CHOICE = "image";
 
-export const PRESET_ICON: Record<DecorationPreset, IconName> = {
+const PRESET_ICON: Record<DecorationPreset, IconName> = {
   text: "text",
   rectangle: "rectangle",
   ellipse: "ellipse",
@@ -59,7 +59,7 @@ const CHART_SECTION: Partial<Record<ChartType, SectionId>> = {
 
 type AddOption = { value: AddChoice; label: string; hint: string; icon: IconName; section: SectionId; needsData: boolean };
 
-const OPTIONS: AddOption[] = (() => {
+export const ADD_OPTIONS: AddOption[] = (() => {
   const charts: AddOption[] = CHART_TYPES.map((t) => ({
     value: t,
     label: CHART_META[t].label,
@@ -93,25 +93,32 @@ const COLS = 2;
 const COMPACT_BELOW = 640;
 
 const openListeners = new Set<() => void>();
+const imagePickers = new Set<() => void>();
 
 export function openAddMenu(): void {
   openListeners.forEach((open) => open());
 }
 
+export function addToPage(choice: AddChoice): void {
+  if (choice === IMAGE_CHOICE) imagePickers.forEach((pick) => pick());
+  else if (isPreset(choice)) insertDecoration(choice);
+  else void insertWidget(choice);
+}
+
 export function AddChartMenu({ hasSource }: { hasSource: boolean }) {
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   const [open, setOpen] = useState(false);
+  const imageInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
     const show = () => setOpen(true);
+    const pick = () => imageInput.current?.click();
     openListeners.add(show);
-    return () => void openListeners.delete(show);
+    imagePickers.add(pick);
+    return () => {
+      openListeners.delete(show);
+      imagePickers.delete(pick);
+    };
   }, []);
-  const imageInput = useRef<HTMLInputElement>(null);
-  const select = (choice: AddChoice) => {
-    if (choice === IMAGE_CHOICE) imageInput.current?.click();
-    else if (isPreset(choice)) insertDecoration(choice);
-    else void insertWidget(choice);
-  };
   const close = () => {
     setOpen(false);
     anchor?.focus({ preventScroll: true });
@@ -143,7 +150,6 @@ export function AddChartMenu({ hasSource }: { hasSource: boolean }) {
         type="file"
         accept={IMAGE_ACCEPT}
         aria-label="Choose an image"
-        data-image-picker
         hidden
         onChange={(e) => {
           const file = e.target.files?.[0];
@@ -157,7 +163,7 @@ export function AddChartMenu({ hasSource }: { hasSource: boolean }) {
           compact={compact}
           onSelect={(v) => {
             close();
-            select(v);
+            addToPage(v);
           }}
         />
       </Popover>
@@ -167,7 +173,7 @@ export function AddChartMenu({ hasSource }: { hasSource: boolean }) {
 
 const matches = (o: AddOption, needle: string) =>
   o.label.toLowerCase().includes(needle) || o.hint.toLowerCase().includes(needle) || sectionLabel(o.section).toLowerCase().includes(needle);
-const sectionLabel = (id: SectionId) => SECTIONS.find((s) => s.id === id)!.label;
+export const sectionLabel = (id: SectionId) => SECTIONS.find((s) => s.id === id)!.label;
 
 function AddMenuBody({ hasSource, compact, onSelect }: { hasSource: boolean; compact: boolean; onSelect: (v: AddChoice) => void }) {
   const [q, setQ] = useState("");
@@ -175,7 +181,7 @@ function AddMenuBody({ hasSource, compact, onSelect }: { hasSource: boolean; com
   const listRef = useRef<HTMLDivElement>(null);
   const cols = compact ? 1 : COLS;
   const needle = q.trim().toLowerCase();
-  const filtered = needle ? OPTIONS.filter((o) => matches(o, needle)) : OPTIONS;
+  const filtered = needle ? ADD_OPTIONS.filter((o) => matches(o, needle)) : ADD_OPTIONS;
   const sections = SECTIONS.filter((s) => filtered.some((o) => o.section === s.id));
   const usable = (o: AddOption) => hasSource || !o.needsData;
   const [active, setActive] = useState<AddChoice | null>(null);
@@ -284,7 +290,7 @@ function AddMenuBody({ hasSource, compact, onSelect }: { hasSource: boolean; com
       <div className="flex min-h-0 flex-1">
         {!compact && !needle && (
           <nav aria-label="Sections" className="w-40 shrink-0 overflow-y-auto border-r border-zinc-100 p-1.5">
-            {SECTIONS.filter((s) => OPTIONS.some((o) => o.section === s.id)).map((s) => {
+            {SECTIONS.filter((s) => ADD_OPTIONS.some((o) => o.section === s.id)).map((s) => {
               const on = (current ?? SECTIONS[0]!.id) === s.id;
               return (
                 <button

@@ -26,6 +26,7 @@ export type CommandEntry = {
   /** Why it can't run now, shown in place of the hint. */
   disabledReason?: string;
   busy?: boolean;
+  run: () => void;
 };
 
 // Data commands, unlike composed ones, are ranked by how well they match as the user types.
@@ -39,24 +40,16 @@ function toData(entries: CommandEntry[]): CommandData {
   }));
 }
 
-/** A command palette: a search over commands in a modal dialog. Esc closes it, whatever was typed. */
-export function CommandDialog({
-  label,
-  placeholder,
-  entries,
-  onRun,
-  onClose,
-}: {
-  label: string;
-  placeholder: string;
-  entries: CommandEntry[];
-  onRun: (id: string) => void;
-  onClose: () => void;
-}) {
+/** A command palette: a search over commands in a modal dialog. Esc closes it, whatever was typed; a command runs once it has closed. */
+export function CommandDialog({ label, placeholder, entries, onClose }: { label: string; placeholder: string; entries: CommandEntry[]; onClose: () => void }) {
   const byId = new Map(entries.map((e) => [e.id, e]));
   return (
     <ModalShell label={label} onClose={onClose} className="max-w-xl self-start sm:mt-[12vh]">
-      <Command items={toData(entries)} onAction={onRun} className="flex h-[min(440px,calc(100dvh-1rem))] min-h-0 flex-col sm:h-[min(440px,76vh)]">
+      <Command items={toData(entries)} onAction={(id) => {
+          const entry = byId.get(id);
+          onClose();
+          entry?.run();
+        }} className="flex h-[min(440px,calc(100dvh-1rem))] min-h-0 flex-col sm:h-[min(440px,76vh)]">
         <div className="flex shrink-0 items-center gap-2 border-b border-border-subtle px-3.5">
           <Icon name="search" size={15} className="shrink-0 text-subtle-foreground" />
           <CommandInput

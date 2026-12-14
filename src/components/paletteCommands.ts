@@ -1,6 +1,6 @@
 import { useShallow } from "zustand/react/shallow";
 import { changeMode } from "../app/boot";
-import { DECORATION_PRESETS, PRESET_META } from "../document/decorations";
+import { blockPlainText } from "../document/richText";
 import { canvasWidgets, isDataWidget, resolvePage } from "../document/selectors";
 import { useDocumentStore } from "../document/store";
 import { themes } from "../document/themes";
@@ -8,18 +8,15 @@ import type { Page, Report, Widget } from "../document/types";
 import { shortcutText } from "../ui/shortcuts";
 import { useUiStore } from "../ui/store";
 import { useViewportStore, type Device } from "../ui/viewport";
-import { insertDecoration, insertWidget, pasteClipboardWidgets, revealWidget } from "../widgets/actions";
-import { CHART_META, CHART_TYPES, CONTROL_META, CONTROL_TYPES_LIST, widgetIcon, widgetTypeLabel } from "../widgets/meta";
-import { widgetsOnPage } from "../widgets/reportControls";
+import { pasteClipboardWidgets, revealWidget } from "../widgets/actions";
+import { DECORATION_ICON, DECORATION_LABEL, widgetIcon, widgetTypeLabel } from "../widgets/meta";
+import { visibleSelection, widgetsOnPage } from "../widgets/reportControls";
 import { autoTitle } from "../widgets/title";
-import { PRESET_ICON } from "./canvas/AddChartMenu";
+import { ADD_OPTIONS, addToPage, IMAGE_CHOICE, sectionLabel } from "./canvas/AddChartMenu";
 import { buildWidgetMenuItems } from "./canvas/widgetMenu";
 import { openConnectorGallery } from "./connectors/store";
-import { DECORATION_ICON, DECORATION_LABEL } from "./panel/DecorationPanel";
 import type { TopBarJob } from "./TopBar";
 import type { CommandEntry } from "./ui/CommandDialog";
-
-export type PaletteCommand = CommandEntry & { run: () => void };
 
 /** TopBar's actions run through TopBar's own job, so its buttons show the progress and outcome. */
 export type PaletteActions = {
@@ -32,7 +29,6 @@ export type PaletteActions = {
   shareUnavailable?: string;
   versionHistory?: () => void;
   copyLink: (withFilters: boolean) => void;
-  showShortcuts: () => void;
 };
 
 function usePaletteState() {
@@ -55,7 +51,7 @@ function usePaletteState() {
   };
 }
 
-type PaletteInput = ReturnType<typeof usePaletteState> & { actions: PaletteActions };
+type PaletteInput = ReturnType<typeof usePaletteState> & { actions: PaletteActions; showShortcuts: () => void };
 
 const JOB_PROGRESS: Record<TopBarJob, string> = {
   new: "Creating a report…",
@@ -73,26 +69,26 @@ const NEEDS_DATA = "Add a data source first";
 // The context menu greys these out to explain stacking; in a search they would only be noise.
 const STACKING = new Set(["bring-front", "bring-forward", "send-backward", "send-back"]);
 
-export function usePaletteCommands(actions: PaletteActions): PaletteCommand[] {
-  const input = { ...usePaletteState(), actions };
+export function usePaletteCommands(actions: PaletteActions, showShortcuts: () => void): CommandEntry[] {
+  const input = { ...usePaletteState(), actions, showShortcuts };
   return input.ui.mode === "edit" ? editCommands(input) : viewCommands(input);
 }
 
 // A job shares one in-flight guard with the others, so while any runs, the rest wait too.
-function jobCommand(running: TopBarJob | null, key: TopBarJob, command: PaletteCommand): PaletteCommand {
-  return running ? { ...command, busy: running === key, disabledReason: JOB_PROGRESS[running] } : command;
+function jobCommand(running: TopBarJob | null, command: CommandEntry & { id: TopBarJob }): CommandEntry {
+  return running ? { ...command, busy: running === command.id, disabledReason: JOB_PROGRESS[running] } : command;
 }
 
-function viewCommands({ doc, ui, actions }: PaletteInput): PaletteCommand[] {
+function viewCommands({ doc, ui, actions, showShortcuts }: PaletteInput): CommandEntry[] {
   const { report } = doc;
   const visible = report.pages.filter((p) => !p.hidden);
   const navigable = (report.layout?.navigation ?? "tabs") !== "hidden" && visible.length > 1;
   const active = resolvePage(report.pages, ui.activePageId);
-  const commands: PaletteCommand[] = navigable ? pageCommands(visible, active) : [];
+  const commands: CommandEntry[] = navigable ? pageCommands(visible, active) : [];
   if (!ui.versionPreview) {
     commands.push(
-      jobCommand(actions.running, "copy-link", { id: "copy-link", label: "Copy link", group: "Report", icon: "copy", run: () => actions.copyLink(false) }),
-      jobCommand(actions.running, "copy-link-filters", {
+      jobCommand(actions.running, { id: "copy-link", label: "Copy link", group: "Report", icon: "copy", run: () => actions.copyLink(false) }),
+      jobCommand(actions.running, {
         id: "copy-link-filters",
         label: "Copy link with current filters",
         group: "Report",
@@ -103,19 +99,18 @@ function viewCommands({ doc, ui, actions }: PaletteInput): PaletteCommand[] {
   }
   commands.push(printCommand(actions));
   if (!ui.shareViewOnly) commands.push({ id: "edit-mode", label: "Edit report", group: "Report", icon: "edit", run: () => changeMode("edit") });
-  commands.push(helpCommand(actions));
+  commands.push(helpCommand(showShortcuts));
   return commands;
 }
 
-function editCommands({ doc, ui, device, actions }: PaletteInput): PaletteCommand[] {
+function editCommands({ doc, ui, device, actions, showShortcuts }: PaletteInput): CommandEntry[] {
   const { report } = doc;
   const hasData = report.dataSources.length > 0;
   const active = resolvePage(report.pages, ui.activePageId);
-  const onPage = widgetsOnPage(report, active);
-  const selected = ui.selectedWidgetIds.map((id) => onPage.find((w) => w.id === id)).filter((w): w is Widget => w !== undefined);
+  const selected = visibleSelection(report.pages, ui.activePageId, ui.selectedWidgetIds);
   const primary = selected.find((w) => w.id === ui.selectedWidgetId) ?? selected.at(-1);
 
-  const commands: PaletteCommand[] = [];
+  const commands: CommandEntry[] = [];
 
   if (primary) {
     for (const item of buildWidgetMenuItems(report.pages, primary, selected)) {
@@ -157,7 +152,7 @@ function editCommands({ doc, ui, device, actions }: PaletteInput): PaletteComman
 
   commands.push(...addCommands(hasData));
   // A report without data shows the drop zone instead of its pages, so these would change nothing visible.
-  if (hasData) commands.push(...pageCommands(report.pages, active), ...widgetCommands(report, active, onPage));
+  if (hasData) commands.push(...pageCommands(report.pages, active), ...widgetCommands(report, active));
 
   for (const ds of report.dataSources) {
     commands.push({
@@ -205,11 +200,11 @@ function editCommands({ doc, ui, device, actions }: PaletteInput): PaletteComman
     });
   }
   commands.push(
-    jobCommand(actions.running, "export", { id: "export", label: "Export report file", group: "Report", icon: "download", hint: ".json", run: actions.exportReport }),
+    jobCommand(actions.running, { id: "export", label: "Export report file", group: "Report", icon: "download", hint: ".json", run: actions.exportReport }),
   );
   if (actions.exportWithData) {
     commands.push(
-      jobCommand(actions.running, "export-data", {
+      jobCommand(actions.running, {
         id: "export-data",
         label: "Export report with data",
         group: "Report",
@@ -257,59 +252,24 @@ function editCommands({ doc, ui, device, actions }: PaletteInput): PaletteComman
     });
   }
 
-  commands.push(helpCommand(actions));
+  commands.push(helpCommand(showShortcuts));
   return commands;
 }
 
-function addCommands(hasData: boolean): PaletteCommand[] {
-  const disabledReason = hasData ? undefined : NEEDS_DATA;
-  const add = (label: string) => `Add ${label.toLowerCase()}`;
-  return [
-    ...CHART_TYPES.map((t): PaletteCommand => ({
-      id: `add:${t}`,
-      label: add(CHART_META[t].label),
-      group: "Add to page",
-      icon: CHART_META[t].icon,
-      hint: CHART_META[t].hint,
-      keywords: ["chart"],
-      disabledReason,
-      run: () => void insertWidget(t),
-    })),
-    ...CONTROL_TYPES_LIST.map((t): PaletteCommand => ({
-      id: `add:${t}`,
-      label: add(CONTROL_META[t].label),
-      group: "Add to page",
-      icon: CONTROL_META[t].icon,
-      hint: CONTROL_META[t].hint,
-      keywords: ["control", "filter"],
-      disabledReason,
-      run: () => void insertWidget(t),
-    })),
-    ...DECORATION_PRESETS.map((p): PaletteCommand => ({
-      id: `add:${p}`,
-      label: add(PRESET_META[p].label),
-      group: "Add to page",
-      icon: PRESET_ICON[p],
-      hint: PRESET_META[p].hint,
-      keywords: ["shape", "decoration"],
-      disabledReason,
-      run: () => void insertDecoration(p),
-    })),
-    {
-      id: "add:image",
-      label: "Add image…",
-      group: "Add to page",
-      icon: "image",
-      hint: "Logo or picture",
-      keywords: ["picture", "logo"],
-      disabledReason,
-      // The Add menu's file input, mounted whenever the editor is.
-      run: () => document.querySelector<HTMLInputElement>("input[data-image-picker]")?.click(),
-    },
-  ];
+function addCommands(hasData: boolean): CommandEntry[] {
+  return ADD_OPTIONS.map((o) => ({
+    id: `add:${o.value}`,
+    label: `Add ${o.label.toLowerCase()}${o.value === IMAGE_CHOICE ? "…" : ""}`,
+    group: "Add to page",
+    icon: o.icon,
+    hint: o.hint,
+    keywords: [sectionLabel(o.section)],
+    disabledReason: hasData ? undefined : NEEDS_DATA,
+    run: () => addToPage(o.value),
+  }));
 }
 
-function pageCommands(pages: Page[], active: Page): PaletteCommand[] {
+function pageCommands(pages: Page[], active: Page): CommandEntry[] {
   return pages
     .filter((p) => p.id !== active.id)
     .map((p) => ({
@@ -323,9 +283,9 @@ function pageCommands(pages: Page[], active: Page): PaletteCommand[] {
     }));
 }
 
-function widgetCommands(report: Report, active: Page, onPage: Widget[]): PaletteCommand[] {
+function widgetCommands(report: Report, active: Page): CommandEntry[] {
   const onOtherPages = report.pages.filter((p) => p.id !== active.id).flatMap((p) => canvasWidgets(p).map((w) => ({ w, page: p })));
-  return [...onPage.map((w) => ({ w, page: active })), ...onOtherPages].map(({ w, page }) => {
+  return [...widgetsOnPage(report, active).map((w) => ({ w, page: active })), ...onOtherPages].map(({ w, page }) => {
     const kind = isDataWidget(w) ? widgetTypeLabel(w.type) : DECORATION_LABEL[w.kind];
     return {
       id: `widget:${w.id}`,
@@ -348,12 +308,12 @@ function widgetName(report: Report, w: Widget): string {
     const fields = report.dataSources.find((d) => d.id === w.dataSourceId)?.fields ?? [];
     return w.style.title?.trim() || autoTitle(w, fields);
   }
-  const text = w.text?.blocks.map((b) => b.runs.map((r) => r.text).join("")).find((t) => t.trim())?.trim();
+  const text = w.text?.blocks.map(blockPlainText).find((t) => t.trim())?.trim();
   return text || w.image?.alt?.trim() || DECORATION_LABEL[w.kind];
 }
 
-function printCommand(actions: PaletteActions): PaletteCommand {
-  return jobCommand(actions.running, "print", {
+function printCommand(actions: PaletteActions): CommandEntry {
+  return jobCommand(actions.running, {
     id: "print",
     label: "Print or save as PDF",
     group: "Report",
@@ -364,6 +324,6 @@ function printCommand(actions: PaletteActions): PaletteCommand {
   });
 }
 
-function helpCommand(actions: PaletteActions): PaletteCommand {
-  return { id: "shortcuts", label: "Keyboard shortcuts", group: "Help", icon: "list", keywords: ["help", "keys", "hotkeys"], shortcut: shortcutText("shortcuts"), run: actions.showShortcuts };
+function helpCommand(showShortcuts: () => void): CommandEntry {
+  return { id: "shortcuts", label: "Keyboard shortcuts", group: "Help", icon: "list", keywords: ["help", "keys", "hotkeys"], shortcut: shortcutText("shortcuts"), run: showShortcuts };
 }

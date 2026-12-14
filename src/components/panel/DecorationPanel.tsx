@@ -10,14 +10,12 @@ import { shortcutText } from "../../ui/shortcuts";
 import { deleteWidget, duplicateWidget } from "../../widgets/actions";
 import { reorderDecoration } from "../../widgets/canvasTools";
 import { addImageFile, IMAGE_ACCEPT } from "../../widgets/imageFile";
+import { DECORATION_ICON, DECORATION_LABEL } from "../../widgets/meta";
 import { Button, IconButton } from "../ui/Button";
-import { Icon, type IconName } from "../ui/Icon";
+import { Icon } from "../ui/Icon";
 import { Spinner } from "../ui/Spinner";
 import { ColorField } from "./ColorField";
 import { MiniButton, Row, Section, Segmented, TextInput } from "./controls";
-
-export const DECORATION_LABEL: Record<DecorationWidget["kind"], string> = { text: "Text", image: "Image", shape: "Shape", line: "Line" };
-export const DECORATION_ICON: Record<DecorationWidget["kind"], IconName> = { text: "text", image: "image", shape: "rectangle", line: "lineTool" };
 
 export function DecorationPanel({ id }: { id: string }) {
   const widget = useDocumentStore((s) => {

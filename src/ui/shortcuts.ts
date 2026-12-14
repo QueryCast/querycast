@@ -43,7 +43,7 @@ const SHORTCUTS = {
   link: { keys: "mod+k", label: "Add a link", group: "Editing text" },
 } satisfies Record<string, Shortcut>;
 
-export type ShortcutId = keyof typeof SHORTCUTS;
+type ShortcutId = keyof typeof SHORTCUTS;
 
 const entry = (id: ShortcutId): Shortcut => SHORTCUTS[id];
 
@@ -51,17 +51,13 @@ export function isShortcut(event: KeyboardEvent, id: ShortcutId) {
   return matchesShortcut(event, entry(id).keys);
 }
 
-/** The keys for this platform, like `⌘D` on a Mac and `Ctrl+D` elsewhere. Of several, the first. */
-export function shortcutText(id: ShortcutId) {
-  const { text, keys } = entry(id);
-  return text ?? plain(formatShortcut(keys));
-}
-
-/** Every set of keys that runs it, for the shortcut sheet. */
+/** Every set of keys that runs it, like `⌘D` on a Mac and `Ctrl+D` elsewhere. */
 function shortcutAlternatives(id: ShortcutId) {
   const { text, keys } = entry(id);
   return text ? [text] : keys.split(" ").map((one) => plain(formatShortcut(one)));
 }
+
+export const shortcutText = (id: ShortcutId) => shortcutAlternatives(id)[0]!;
 
 export function shortcutsFor(mode: "edit" | "view") {
   const groups = new Map<ShortcutGroup, { id: ShortcutId; label: string; keys: string[] }[]>();

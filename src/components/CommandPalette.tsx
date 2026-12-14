@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent, useState } from "react";
 import { flushSync } from "react-dom";
 import { isTypingTarget } from "../hooks/useWidgetShortcuts";
 import { isShortcut, shortcutsFor } from "../ui/shortcuts";
-import { useUiStore, type Mode } from "../ui/store";
+import { useUiStore } from "../ui/store";
 import { ModalShell } from "./datasource/ModalShell";
 import { usePaletteCommands, type PaletteActions } from "./paletteCommands";
 import { IconButton } from "./ui/Button";
@@ -15,9 +15,8 @@ type OpenDialog = "palette" | "shortcuts" | null;
 const anotherDialogOpen = () => document.querySelector('[aria-modal="true"]') !== null;
 
 /** Ctrl/⌘+K opens the command palette and ? the keyboard shortcuts, in edit and view mode. */
-export function CommandPalette({ actions }: { actions: Omit<PaletteActions, "showShortcuts"> }) {
+export function CommandPalette({ actions }: { actions: PaletteActions }) {
   const [open, setOpen] = useState<OpenDialog>(null);
-  const mode = useUiStore((s) => s.mode);
 
   // The closing dialog hands focus back first, so whatever opens next returns focus to the same place.
   const close = () => flushSync(() => setOpen(null));
@@ -39,37 +38,29 @@ export function CommandPalette({ actions }: { actions: Omit<PaletteActions, "sho
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const run = (command: () => void) => {
-    close();
-    command();
-  };
-
   return (
     <>
-      {open === "palette" && <PaletteDialog actions={{ ...actions, showShortcuts: () => setOpen("shortcuts") }} onRun={run} onClose={close} />}
-      {open === "shortcuts" && <ShortcutSheet mode={mode} onClose={close} />}
+      {open === "palette" && <PaletteDialog actions={actions} showShortcuts={() => setOpen("shortcuts")} onClose={close} />}
+      {open === "shortcuts" && <ShortcutSheet onClose={close} />}
     </>
   );
 }
 
-function PaletteDialog({ actions, onRun, onClose }: { actions: PaletteActions; onRun: (command: () => void) => void; onClose: () => void }) {
-  const commands = usePaletteCommands(actions);
+function PaletteDialog({ actions, showShortcuts, onClose }: { actions: PaletteActions; showShortcuts: () => void; onClose: () => void }) {
+  const commands = usePaletteCommands(actions, showShortcuts);
   const editing = useUiStore((s) => s.mode === "edit");
   return (
     <CommandDialog
       label="Command palette"
       placeholder={editing ? "Search commands, pages and widgets…" : "Search commands and pages…"}
       entries={commands}
-      onRun={(id) => {
-        const command = commands.find((c) => c.id === id);
-        if (command) onRun(command.run);
-      }}
       onClose={onClose}
     />
   );
 }
 
-function ShortcutSheet({ mode, onClose }: { mode: Mode; onClose: () => void }) {
+function ShortcutSheet({ onClose }: { onClose: () => void }) {
+  const mode = useUiStore((s) => s.mode);
   return (
     <ModalShell label="Keyboard shortcuts" onClose={onClose} className="max-w-2xl">
       <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border-subtle py-2.5 pr-2.5 pl-5">

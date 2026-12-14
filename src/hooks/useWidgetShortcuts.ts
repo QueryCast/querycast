@@ -74,15 +74,17 @@ export function useWidgetShortcuts() {
       } else if (isShortcut(e, "copy")) {
         if (hasTextSelection()) return; // copying selected text (a table cell, a title) stays the browser's
         copyWidgets(ids);
-      } else if (isShortcut(e, "group") || isShortcut(e, "ungroup")) {
+      } else if (isShortcut(e, "group")) {
         e.preventDefault();
-        if (e.shiftKey) ungroupSelection(ids);
-        else groupSelection(ids);
+        groupSelection(ids);
+      } else if (isShortcut(e, "ungroup")) {
+        e.preventDefault();
+        ungroupSelection(ids);
       } else if (isShortcut(e, "nudge") || isShortcut(e, "nudgeFar")) {
         // Below the wide breakpoint the canvas shows a derived layout; nudging would move the hidden saved one.
         if (useViewportStore.getState().breakpoint !== "wide") return;
         e.preventDefault();
-        const step = e.shiftKey ? 4 : 1;
+        const step = isShortcut(e, "nudgeFar") ? 4 : 1;
         nudgeWidgets(ids, e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0, e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0);
       }
     };
