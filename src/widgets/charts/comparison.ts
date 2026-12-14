@@ -53,7 +53,7 @@ export function alignComparison({ categories, comparison, metricCount, breakdown
     return date.granularity ? bucketStart(shifted, date.granularity, date.calendar) : shifted;
   });
   const positions = keys.map((key) => (key === undefined ? undefined : indexByKey.get(key)));
-  const through = date ? runningTotalSources(categories.map(toIsoDate), keys, pivot.categories.map(toIsoDate)) : undefined;
+  const through = date && runningTotals?.some(Boolean) ? runningTotalSources(categories.map(toIsoDate), keys, pivot.categories.map(toIsoDate)) : undefined;
 
   const series = new Map<string, (number | null)[][]>();
   for (const s of pivot.series) {
@@ -84,10 +84,18 @@ function runningTotalSources(axis: (string | null)[], keys: (string | undefined)
   const up = runs(axis, true) && runs(dates, true);
   // Neither direction, or no way to tell with a single date on each side.
   if (up === (runs(axis, false) && runs(dates, false))) return undefined;
+  // Sorted dates satisfy the test on a prefix, so a binary search finds its end.
+  const known = dates.flatMap((d, j) => (d === null ? [] : [{ d, j }]));
   return keys.map((key) => {
-    let last: number | undefined;
-    if (key !== undefined) dates.forEach((d, j) => { if (d !== null && (up ? d <= key : d >= key)) last = j; });
-    return last;
+    if (key === undefined) return undefined;
+    let lo = 0;
+    let hi = known.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (up ? known[mid]!.d <= key : known[mid]!.d >= key) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo === 0 ? undefined : known[lo - 1]!.j;
   });
 }
 
