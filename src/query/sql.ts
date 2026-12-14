@@ -419,7 +419,8 @@ function orderAndWindowParts(spec: QuerySpec, order: string, page: QueryPage | u
 function shownMetric(metric: MetricRef, i: number, source: SqlSource, order: string, partition = "", total = `SUM(m${i}) OVER ()`): string {
   const value = `m${i}`;
   if (!metric.showAs) return value;
-  const number = `CAST(${value} AS ${dialectOf(source).types.double})`;
+  const double = dialectOf(source).types.double;
+  const number = `CAST(${value} AS ${double})`;
   const ordered = [partition, order].filter(Boolean).join(" ");
   switch (metric.showAs) {
     case "runningTotal":
@@ -429,7 +430,7 @@ function shownMetric(metric: MetricRef, i: number, source: SqlSource, order: str
     case "difference":
     case "percentChange": {
       // A table's totals row has no previous row.
-      if (!order) return `CAST(NULL AS ${dialectOf(source).types.double})`;
+      if (!order) return `CAST(NULL AS ${double})`;
       const previous = `LAG(${number}) OVER (${ordered})`;
       const difference = `(${number} - ${previous})`;
       return metric.showAs === "difference" ? difference : `${difference} / NULLIF(ABS(${previous}), 0)`;
@@ -627,6 +628,7 @@ export function buildTableComparisonQuery(
   // Comparison columns only exist after the join. Each period first computes its own windows over all its groups.
   const baseAliases = new Set([...validAliases].filter((a) => BASE_COLUMN.test(a)));
   const windowOrder = buildOrderByClause(spec, source, baseAliases, true);
+  const calculate = spec.metrics.some((m) => m.showAs);
   const calculations = spec.metrics.flatMap((m, i) =>
     m.showAs ? [`${shownMetric(m, i, source, windowOrder)} AS __shown${i}`] : [],
   );
@@ -635,7 +637,7 @@ export function buildTableComparisonQuery(
     // The current period's rows are the table's rows (the previous period only joins onto them).
     const select = countRows ? [...cteSelect, `COUNT(*) OVER () AS ${ROW_COUNT_COLUMN}`] : cteSelect;
     const grouped = `SELECT ${select.join(", ")} FROM ${table}${where ? ` ${where}` : ""}${groupBy}`;
-    return calculations.length ? `SELECT __base.*, ${calculations.join(", ")} FROM (${grouped}) AS __base` : grouped;
+    return calculate ? `SELECT __base.*, ${calculations.join(", ")} FROM (${grouped}) AS __base` : grouped;
   };
   if (page) {
     const count = `__cur.${ROW_COUNT_COLUMN}`;
@@ -650,7 +652,7 @@ export function buildTableComparisonQuery(
       : `FROM __cur LEFT JOIN __prev ON ${joinConditions.join(" AND ")}`,
   ];
 
-  const order = buildOrderByClause(spec, source, validAliases, !!calculations.length || !!page, calculations.length ? "__cur." : "");
+  const order = buildOrderByClause(spec, source, validAliases, calculate || !!page, calculate ? "__cur." : "");
   parts.push(...orderAndWindowParts(spec, order, page));
 
   return parts.join(" ");
@@ -673,7 +675,7 @@ export function buildPieQuery(
   if (grouped === null) return null;
   const n = validateLimit(maxSlices);
   const order = buildOrderByClause(spec, source, new Set(["d0", "m0"]));
-  const orderTerms = order ? order.replace(/^ORDER BY /, ", ") : "";
+  const orderTerms = order.replace(/^ORDER BY /, ", ");
   return [
     `WITH pie_g AS (${grouped}),`,
     "pie_r AS (SELECT d0 AS __d0, m0 AS __m0, ROW_NUMBER() OVER (ORDER BY m0 DESC, d0 ASC NULLS LAST) AS __rk FROM pie_g WHERE m0 > 0)",

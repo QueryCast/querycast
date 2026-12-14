@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type Ref } from "react";
+import { useId, useRef, useState, type ReactNode, type Ref } from "react";
 import type { MetricCalculation, MetricRef, NumberFormat, NumberFormatSettings } from "../../document/types";
 import { currencyCodeInput } from "../../document/fieldSemantics";
 import { Icon } from "../ui/Icon";
@@ -70,8 +70,7 @@ export function MetricOptionsMenu({
           <>
             <NameField draft={draft} defaultLabel={name.defaultLabel} forLabel={forLabel} onDone={close} />
             {onCalculationChange && (
-              <div className="border-b border-border-subtle px-3 py-2">
-                <div className="mb-1 text-[11px] font-medium tracking-wide text-subtle-foreground uppercase">Show as</div>
+              <MenuField label="Show as">
                 <Select<MetricCalculation | "normal">
                   ariaLabel={`Show as for ${forLabel}`}
                   className="w-full"
@@ -85,7 +84,7 @@ export function MetricOptionsMenu({
                   ]}
                   onChange={(v) => onCalculationChange(v === "normal" ? undefined : v)}
                 />
-              </div>
+              </MenuField>
             )}
           </>
         }
@@ -201,10 +200,7 @@ function NameField({ draft, defaultLabel, forLabel, onDone, autoFocus }: {
 }) {
   const id = useId();
   return (
-    <div className="border-b border-border-subtle px-3 pt-2 pb-2.5 last:border-b-0">
-      <label htmlFor={id} className="mb-1 block text-[11px] font-medium tracking-wide text-subtle-foreground uppercase">
-        Name
-      </label>
+    <MenuField label="Name" htmlFor={id}>
       <TextInput
         id={id}
         aria-label={`Name for ${forLabel}`}
@@ -220,6 +216,17 @@ function NameField({ draft, defaultLabel, forLabel, onDone, autoFocus }: {
           onDone();
         }}
       />
+    </MenuField>
+  );
+}
+
+function MenuField({ label, htmlFor, children }: { label: string; htmlFor?: string; children: ReactNode }) {
+  return (
+    <div className="border-b border-border-subtle px-3 pt-2 pb-2.5 last:border-b-0">
+      <label htmlFor={htmlFor} className="mb-1 block text-[11px] font-medium tracking-wide text-subtle-foreground uppercase">
+        {label}
+      </label>
+      {children}
     </div>
   );
 }

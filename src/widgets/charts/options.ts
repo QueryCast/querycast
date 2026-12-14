@@ -3,7 +3,7 @@ import type {
   LineSeriesOption,
   PieSeriesOption,
 } from "echarts/charts";
-import type { ChartType, LegendPosition, MissingDataPolicy, ScalarValue, Theme } from "../../document/types";
+import type { ChartType, LegendPosition, MetricRef, MissingDataPolicy, ScalarValue, Theme } from "../../document/types";
 import {
   formatAxisValue,
   formatDimensionAxisValue,
@@ -265,24 +265,17 @@ export function cartesianData(type: CartesianChartType, { widget: { query, style
   const ownCategories = pivot?.categories ?? result.rows.map((row) => hasDimension ? row[d0Col] as ScalarValue : null);
   const policy = missingDataPolicy(type, style.missingData);
   const granularity = query.dimensions[0]?.granularity;
-  // A running total keeps its value through a category with no rows of its own.
-  const hold = (values: (number | null)[], mIdx: number) => {
-    if (query.metrics[mIdx]?.showAs !== "runningTotal") return values;
-    let last: number | null = null;
-    return values.map((v) => (last = v ?? last));
-  };
   if (!hasDimension) {
-    return { pivot, policy, hold, rawCategories: ownCategories, remap: (values: (number | null)[], _mIdx: number) => values, blanks: (values: (number | null)[], _mIdx: number) => values.map((v) => v === null) };
+    return { pivot, policy, rawCategories: ownCategories, remap: (values: (number | null)[]) => values, blanks: (values: (number | null)[]) => values.map((v) => v === null) };
   }
   // Only a date field is filled: a granularity left on a field changed to text must not invent categories.
   const filled = granularity && dimensionFields[0]?.type === "date"
     ? fillDateGaps(ownCategories, granularity, calendar)
     : { categories: ownCategories, sourceIndex: ownCategories.map((_, i) => i) };
-  const onFilled = (values: (number | null)[], mIdx: number) => hold(valuesOnFilled(values, filled.sourceIndex, "gap"), mIdx);
+  const onFilled = (values: (number | null)[], mIdx: number) => holdRunningTotal(valuesOnFilled(values, filled.sourceIndex, "gap"), query.metrics[mIdx]);
   return {
     pivot,
     policy,
-    hold,
     rawCategories: filled.categories,
     remap: (values: (number | null)[], mIdx: number) => zeroMissing(onFilled(values, mIdx), policy),
     blanks: (values: (number | null)[], mIdx: number) => onFilled(values, mIdx).map((v) => v === null),
@@ -347,6 +340,13 @@ function tooltipSeriesLabel(def: BreakdownSeriesDef | undefined, seriesName: str
 const COMPARISON_OPACITY = 0.4;
 const COMPARISON_LINE_OPACITY = 0.65;
 
+// A running total keeps its value through a category with no rows of its own.
+function holdRunningTotal(values: (number | null)[], metric: MetricRef | undefined): (number | null)[] {
+  if (metric?.showAs !== "runningTotal") return values;
+  let last: number | null = null;
+  return values.map((v) => (last = v ?? last));
+}
+
 function comparisonSeriesDefs(
   props: CartesianModelProps,
   current: BreakdownSeriesDef[],
@@ -368,7 +368,7 @@ function comparisonSeriesDefs(
   const suffix = COMPARISON_SERIES_SUFFIX[widget.comparison];
   return current.flatMap((def) => {
     const values = aligned.series.get(def.key)?.[def.mIdx];
-    return values ? [{ ...def, name: `${def.name} (${suffix})`, values, periodLabels }] : [];
+    return values ? [{ ...def, name: `${def.name} (${suffix})`, values: holdRunningTotal(values, widget.query.metrics[def.mIdx]), periodLabels }] : [];
   });
 }
 
@@ -730,7 +730,7 @@ export function buildBarModel(props: CartesianModelProps): CartesianChartModel {
     props;
   const { style, query } = widget;
   const horizontal = Boolean(style.horizontal);
-  const { pivot, policy, rawCategories, remap, blanks, hold } = cartesianData("bar", props);
+  const { pivot, policy, rawCategories, remap, blanks } = cartesianData("bar", props);
   const stacked = isBarStacked(style, pivot !== null, query.metrics.length);
   const showLabels = Boolean(style.showLabels);
   const dimCount = query.dimensions.length;
@@ -765,8 +765,8 @@ export function buildBarModel(props: CartesianModelProps): CartesianChartModel {
   // Comparison bars sit next to the current ones: their own stacks when Stacked, their own bars otherwise.
   const comparisonDefs: BarSeriesDef[] = comparisonSeriesDefs(props, currentDefs, rawCategories, pivot !== null).map((def) => ({
     ...def,
-    values: zeroMissing(hold(def.values, def.mIdx), policy),
-    blank: pivot ? hold(def.values, def.mIdx).map((v) => v === null) : undefined,
+    values: zeroMissing(def.values, policy),
+    blank: pivot ? def.values.map((v) => v === null) : undefined,
     stack: stacked ? `cmp:${pivot ? `m${def.mIdx}` : "total"}` : undefined,
   }));
   const seriesDefs = [...currentDefs, ...comparisonDefs];
@@ -1064,7 +1064,7 @@ export function buildLineModel(props: CartesianModelProps): CartesianChartModel 
   const hasSelection = selectedValues.length > 0;
   const gridColor = gridLineColor(theme);
 
-  const { pivot, policy, rawCategories, remap, blanks, hold } = cartesianData(isArea ? "area" : "line", props);
+  const { pivot, policy, rawCategories, remap, blanks } = cartesianData(isArea ? "area" : "line", props);
   const fullCategoryLabels = rawCategories.map((raw) =>
     formatDimensionValue(raw, d0Field, d0Granularity, props.calendar?.fiscalYearStartMonth),
   );
@@ -1099,8 +1099,8 @@ export function buildLineModel(props: CartesianModelProps): CartesianChartModel 
   // Comparison lines are dashed copies of the current ones, stacked among themselves.
   const comparisonDefs: LineSeriesDef[] = comparisonSeriesDefs(props, currentDefs, rawCategories, pivot !== null).map((def) => ({
     ...def,
-    values: zeroMissing(hold(def.values, def.mIdx), policy),
-    blank: pivot ? hold(def.values, def.mIdx).map((v) => v === null) : undefined,
+    values: zeroMissing(def.values, policy),
+    blank: pivot ? def.values.map((v) => v === null) : undefined,
     stack: stacked ? `cmp:${pivot ? `m${def.mIdx}` : "total"}` : undefined,
     dash: "dashed" as const,
   }));

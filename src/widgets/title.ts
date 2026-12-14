@@ -21,11 +21,9 @@ const metricDisplayPrefix: Record<Aggregation, string> = {
 };
 
 export function metricDisplayName(metric: MetricRef, field: Field | null): string {
-  const custom = customLabel(metric);
-  if (custom) return custom;
   const name = field?.name ?? metric.fieldId;
   const label = metric.fieldId === "*" ? "Record count" : metric.agg ? `${metricDisplayPrefix[metric.agg]}${name}` : name;
-  return withCalculation(label, metric.showAs);
+  return customLabel(metric) ?? withCalculation(label, metric.showAs);
 }
 
 function joinLabels(labels: string[]): string {
@@ -43,9 +41,10 @@ const GRANULARITY_WORDS: Partial<Record<Granularity, string>> = { fiscalYear: "f
 
 export function autoTitle(widget: DataWidget, fields: Field[]): string {
   const byId = new Map(fields.map((f) => [f.id, f]));
-  const metrics = widget.query.metrics.map((m) =>
-    customLabel(m) ?? withCalculation(m.fieldId === "*" ? "records" : (m.agg ? aggregationPrefix[m.agg] : "") + lowercaseWords(byId.get(m.fieldId)?.name ?? m.fieldId), m.showAs),
-  );
+  const metrics = widget.query.metrics.map((m) => {
+    const label = m.fieldId === "*" ? "records" : (m.agg ? aggregationPrefix[m.agg] : "") + lowercaseWords(byId.get(m.fieldId)?.name ?? m.fieldId);
+    return customLabel(m) ?? withCalculation(label, m.showAs);
+  });
   const dims = widget.query.dimensions.flatMap((d) => {
     const custom = customLabel(d);
     if (custom) return [custom];

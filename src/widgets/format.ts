@@ -7,7 +7,7 @@ function fieldNumberFormat(field: Field): NumberFormatSettings | null {
   return semanticNumberFormat(field) ?? (isCoordinate(field) ? {} : null);
 }
 
-const isCount = (metric: Pick<MetricRef, "agg"> | undefined): boolean => metric?.agg === "count" || metric?.agg === "count_distinct";
+export const isCount = (metric: Pick<MetricRef, "agg"> | undefined): boolean => metric?.agg === "count" || metric?.agg === "count_distinct";
 
 // A count or distinct count is a number of rows or values, not an amount of the field, so it never takes the field's
 // format.

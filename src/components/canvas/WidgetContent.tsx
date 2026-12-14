@@ -31,7 +31,7 @@ import type { ChartQueryBundle, SparklineMeta } from "../../query/widgetQueryBun
 import { drillIntoElement, filterByBreakdown, filterByElement, handleElementClick, handleTableSort } from "../../ui/interaction";
 import { PrintTheme } from "../../ui/print";
 import { sendsDraftQueries, useUiStore } from "../../ui/store";
-import { formatDimensionValue, metricLabel } from "../../widgets/format";
+import { formatDimensionValue, isCount, metricLabel } from "../../widgets/format";
 import { canShowSparkline } from "../../widgets/charts/sparkline";
 import { chartSummary } from "../../widgets/chartSummary";
 import { CHART_META, isChartType } from "../../widgets/meta";
@@ -74,8 +74,8 @@ function describeQuery(query: QuerySpec, fields: Field[]) {
   const dimensionFields = query.dimensions.map((d) => byId.get(d.fieldId) ?? null);
   const metricFields = query.metrics.map((m) => {
     const field = m.fieldId === "*" ? null : (byId.get(m.fieldId) ?? null);
-    // Counts and their calculations must display 0 and 1 as numbers, even when counting a boolean.
-    return field?.type === "boolean" && (m.agg === "count" || m.agg === "count_distinct") ? { ...field, type: "number" as const } : field;
+    // A count is a number, even of a boolean field.
+    return field?.type === "boolean" && isCount(m) ? { ...field, type: "number" as const } : field;
   });
   const metricLabels = query.metrics.map((m, i) => metricLabel(m, metricFields[i] ?? null));
   return { dimensionFields, metricFields, metricLabels };

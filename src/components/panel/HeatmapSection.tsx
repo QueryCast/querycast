@@ -19,12 +19,13 @@ export function HeatmapSection({ widget, fields }: { widget: DataWidget; fields:
     else delete w.style.heatmaps;
   }, coalesce);
 
-  const columns = widget.query.metrics.map(({ fieldId, agg, showAs }, i) => {
+  const columns = widget.query.metrics.map((metric, i) => {
+    const { fieldId, agg } = metric;
     const occurrence = widget.query.metrics.slice(0, i).filter((m) => m.fieldId === fieldId && m.agg === agg).length;
     const id = `m${i}`;
     return {
       id,
-      label: metricLabel({ fieldId, agg, showAs }, fields.find((f) => f.id === fieldId) ?? null),
+      label: metricLabel(metric, fields.find((f) => f.id === fieldId) ?? null),
       field: { fieldId, agg },
       occurrence,
       heatmap: heatmaps.find((h) => metricColumnId(h.field, h.occurrence, widget.query) === id),
