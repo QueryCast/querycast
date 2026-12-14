@@ -21,6 +21,7 @@ const AUTH_NONE_MESSAGE = { error: "Turn on sign-in to share: set QUERYCAST_AUTH
 const INACTIVE = { status: "inactive", error: "This link is no longer active" } as const;
 const EXPIRED = { status: "expired", error: "This link has expired" } as const;
 const REMOVED = { status: "removed", error: "This report has been removed" } as const;
+const EMBEDDING_OFF = { error: "Embedding is turned off on this server: set QUERYCAST_EMBED_ORIGINS." } as const;
 const MAX_LABEL_LENGTH = 120;
 const shareUrl = (token: string) => `/s/${token}`;
 
@@ -32,6 +33,7 @@ export function linkRoutes(
   const { db, blobs, settings, authorise, now } = deps;
   const guard = createGuard(deps);
   const maxLinks = settings.maxShareLinksPerReport ?? DEFAULT_MAX_SHARE_LINKS;
+  const embedOrigins = settings.embedOrigins ?? [];
   const nowFn = now ?? (() => new Date());
   const proxyHeader = settings.baseUrl ? (settings.clientIpHeader ?? "x-forwarded-for") : null;
   const shareLimiter = shareRequestLimiter ?? createQueryRequestLimiter(DEFAULT_SHARE_REQUEST_LIMITS, () => nowFn().getTime());
@@ -60,6 +62,8 @@ export function linkRoutes(
         return link.role === "edit" ? { ...listed, members: members.get(link.id) ?? [] } : listed;
       }),
       maxLinks,
+      // Only here, for the owner: the public config would tell anyone which intranet sites the operator embeds on.
+      embedOrigins,
     });
   });
 
@@ -112,6 +116,21 @@ export function linkRoutes(
     if (!updated) return c.json({ error: "Share link not found" }, 404);
     const url = shareUrl(updated.token);
     return c.json({ link: { ...updated.link, url }, token: updated.token, url });
+  });
+
+  app.patch("/api/reports/:id/links/:linkId", async (c) => {
+    c.header("cache-control", "no-store");
+    const body = await c.req.json<{ embed?: unknown }>().catch(() => null);
+    if (typeof body?.embed !== "boolean") return c.json({ error: "embed must be true or false" }, 400);
+    const id = c.req.param("id");
+    const scope = await managing(c, id, () => c.json(NOT_FOUND, 404));
+    if (scope instanceof Response) return scope;
+    if (body.embed && embedOrigins.length === 0) return c.json(EMBEDDING_OFF, 403);
+    const updated = await linksIn(scope.workspaceId).setEmbed(id, c.req.param("linkId"), body.embed);
+    if (updated === null) return c.json({ error: "Share link not found" }, 404);
+    if (updated === "edit-link") return c.json({ error: "Only view links can be embedded." }, 400);
+    const { token, ...link } = updated;
+    return c.json({ link: { ...link, url: token ? shareUrl(token) : null } });
   });
 
   app.delete("/api/reports/:id/links/:linkId", async (c) => {

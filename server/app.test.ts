@@ -165,12 +165,13 @@ describe("serving the app", () => {
     }
   });
 
-  it("lets other sites frame only view links", async () => {
-    const server = await start({ assets: builtApp() });
-    expect((await server.request("/r/some-id")).headers.get("content-security-policy")).toContain("frame-ancestors 'self'");
-    const view = (await server.request("/s/some-token")).headers.get("content-security-policy");
-    expect(view).toContain("script-src 'self'");
-    expect(view).not.toContain("frame-ancestors");
+  it("lets no other site frame a page without sign-in, even with embed origins set", async () => {
+    const server = await start({ assets: builtApp(), settings: { embedOrigins: ["*"] } });
+    for (const path of ["/", "/r/some-id", "/s/some-token", "/e/some-token"]) {
+      const policy = (await server.request(path)).headers.get("content-security-policy");
+      expect(policy, path).toContain("script-src 'self'");
+      expect(policy, path).toContain("frame-ancestors 'self'");
+    }
   });
 
   it("serves files with long caching for hashed assets, and 404s a missing file", async () => {

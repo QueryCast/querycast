@@ -65,6 +65,8 @@ export type Settings = {
   allowedDomains: string[];
   workspaces: WorkspaceMode;
   abuseEmail: string | null;
+  /** Sites that may frame view links whose owner allowed embedding; `*` is any site. Empty: embedding is off. */
+  embedOrigins: string[];
   blobStore: BlobStoreKind;
   /** Browsers reach this origin too: presigned URLs point at it. */
   s3Endpoint: string | null;
@@ -96,6 +98,10 @@ const BOOLEAN = (value: string) => (/^(true|false)$/i.test(value) ? null : "must
 const DOMAIN = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/;
 /** Any verified email may sign in: open sign-up has to be asked for out loud. */
 export const ANY_DOMAIN = "*";
+/** Goes into a `frame-ancestors` header as is, so nothing but a scheme, a host (optionally `*.`) and a port. */
+const ORIGIN = /^https?:\/\/(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)*(:\d{1,5})?$/;
+export const ANY_ORIGIN = "*";
+const originsOf = (value: string | undefined): string[] => listOf(value).map((entry) => entry.replace(/\/$/, ""));
 
 type SettingDef = {
   key: keyof Settings;
@@ -405,6 +411,18 @@ export const SETTINGS: readonly SettingDef[] = [
     validate: (value) => (/^[^\s@?&#/:]+@[^\s@?&#/:]+$/.test(value) ? null : "must be an email address"),
   },
   {
+    key: "embedOrigins",
+    flag: "embed-origins",
+    env: "QUERYCAST_EMBED_ORIGINS",
+    defaultText: "unset (embedding off)",
+    description:
+      "With --auth accounts: sites that may embed view links whose owner allowed it, separated by commas, e.g. https://intranet.example.com,https://*.example.org. * lets any site embed them.",
+    validate: (value) => {
+      const bad = originsOf(value).find((entry) => entry !== ANY_ORIGIN && !ORIGIN.test(entry));
+      return bad ? `has "${bad}", which is not an origin such as https://intranet.example.com` : null;
+    },
+  },
+  {
     key: "blobStore",
     flag: "blob-store",
     env: "QUERYCAST_BLOB_STORE",
@@ -552,6 +570,10 @@ export function resolveSettings(argv: readonly string[], env: Record<string, str
   const workspaces = (raw.workspaces as WorkspaceMode | undefined) ?? "shared";
   const authProblems = accountSettingsProblems({ auth, baseUrl, workspaces, googleClientId, googleClientSecret, allowedEmails, allowedDomains, ...signIn });
   if (authProblems.length > 0) return { ok: false, help: false, errors: authProblems };
+  const embedOrigins = originsOf(raw.embedOrigins);
+  if (auth === "none" && embedOrigins.length > 0) {
+    return { ok: false, help: false, errors: ["QUERYCAST_EMBED_ORIGINS is set, but sign-in is off: share links need QUERYCAST_AUTH=accounts."] };
+  }
   const settings: Settings = {
     host: raw.host ?? (auth === "none" ? "127.0.0.1" : "0.0.0.0"),
     port: raw.port ? Number(raw.port) : 8080,
@@ -583,6 +605,7 @@ export function resolveSettings(argv: readonly string[], env: Record<string, str
     allowedDomains,
     workspaces,
     abuseEmail: raw.abuseEmail ?? null,
+    embedOrigins,
     blobStore,
     ...s3,
     s3Region: raw.s3Region ?? "us-east-1",

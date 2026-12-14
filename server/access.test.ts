@@ -179,6 +179,12 @@ const ROUTES: Record<string, RouteCase> = {
     view: 403,
     edit: 403,
   },
+  "PATCH /api/reports/:id/links/:linkId": {
+    call: (s) => s.server.request(`/api/reports/${s.report.id}/links/link_1`, jsonInit("PATCH", { embed: false })),
+    none: 404,
+    view: 403,
+    edit: 403,
+  },
   "DELETE /api/reports/:id/links/:linkId": {
     call: (s) => s.server.request(`/api/reports/${s.report.id}/links/link_1`, { method: "DELETE" }),
     none: 204,

@@ -94,6 +94,7 @@ Run `querycast --help` for current options. Flags take precedence over environme
 | `--allowed-domains` | `QUERYCAST_ALLOWED_DOMAINS` | unset (comma-separated domains whose verified emails may sign in; `*` lets in any verified email) |
 | `--workspaces` | `QUERYCAST_WORKSPACES` | `shared` (everyone allowed edits one workspace); `personal` gives each account a workspace of their own (hosted) |
 | `--abuse-email` | `QUERYCAST_ABUSE_EMAIL` | unset (no "Report abuse" link; see [Handling abuse](#handling-abuse)) |
+| `--embed-origins` | `QUERYCAST_EMBED_ORIGINS` | unset (embedding off; comma-separated sites that may embed view links whose owner allowed it, or `*` for any site; see [Embedding view links](#embedding-view-links)) |
 | `--blob-store` | `QUERYCAST_BLOB_STORE` | `local` (the `blobs/` folder in the data directory); `s3` stores data snapshots and images in an S3-compatible bucket (see [Storing files in a bucket](#storing-files-in-a-bucket-minio-s3-r2)) |
 | `--s3-endpoint` | `QUERYCAST_S3_ENDPOINT` | unset (required with `s3`; the bucket's S3 API address, which browsers must reach too) |
 | `--s3-region` | `QUERYCAST_S3_REGION` | `us-east-1` (`auto` on R2) |
@@ -167,6 +168,18 @@ reports.example.com {
 Bind the server to the proxy's side only (`QUERYCAST_HOST=127.0.0.1` when the proxy runs on the same machine). The server trusts the `X-Forwarded-For` the proxy adds for sign-in rate limits, so anyone who can reach it directly can set their own and skip them.
 
 It uses the last address in that header. Some hosts, such as Railway, put their own proxy's address last, so the limits stop working. Set `QUERYCAST_CLIENT_IP_HEADER` to the header your host documents for the client's address, such as `X-Real-IP`. Name only a header the host always sets itself: if clients can send their own, they can skip the limits.
+
+### Embedding view links
+
+A report's owner can let a view link be embedded in other websites, such as an intranet or a wiki (see [Sharing](sharing.md#embedding-a-report)). Embedding is off until you list the sites that may do it, with sign-in on:
+
+```bash
+QUERYCAST_EMBED_ORIGINS=https://intranet.example.com,https://*.example.org
+```
+
+Each entry is an origin: `https://` or `http://`, a host (`*.` allows every subdomain) and an optional port, with no path. `*` lets any site embed them. Only the embed page of a view link whose owner turned embedding on may be framed by these sites; every other page, including the editor, sign-in and the link's own full view, may be framed only by QueryCast itself. Removing a site (and restarting) stops it at once. A proxy in front of the server must not add its own `X-Frame-Options` or `Content-Security-Policy` header, or embeds stop loading.
+
+The list says where reports may appear, not who can see them: anyone who can see a page with an embed can read the link from it and open the report.
 
 ### Private Google Sheets
 

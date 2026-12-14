@@ -7,6 +7,7 @@ import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { EARLY_BOOT_SCRIPT } from "../src/persistence/earlyBootScript";
 import type { BlobStore } from "./blobs/blobStore";
+import { lookupToken } from "./links/store";
 import type { Database } from "./db";
 import { createLimits } from "./limits";
 import type { Logger } from "./log";
@@ -74,6 +75,7 @@ export type AppDeps = {
         | "allowedDomains"
         | "workspaces"
         | "abuseEmail"
+        | "embedOrigins"
       >
     >;
   /** Present with `accounts`. */
@@ -141,7 +143,7 @@ export function createApp(options: AppOptions): Hono<AppBindings> {
     deps.log.error(`${c.req.method} ${c.req.path}: ${detail}`);
     return c.json({ error: "Internal server error" }, 500);
   });
-  app.use("*", securityHeaders(deps.settings));
+  app.use("*", securityHeaders(deps));
   // Bun accepts bodies as large as a data snapshot, which only the signed blob routes and file
   // uploads need; JSON is read whole.
   app.use(`${AUTH_BASE_PATH}/*`, bodyLimit({ maxSize: 64 * 1024, onError: tooLarge }));
@@ -192,12 +194,23 @@ export function createApp(options: AppOptions): Hono<AppBindings> {
 const tooLarge = (c: Context) => c.json({ ok: false, reason: "error", error: "This is larger than the server accepts." }, 413);
 
 const EARLY_BOOT_CSP_HASH = `'sha256-${createHash("sha256").update(EARLY_BOOT_SCRIPT, "utf8").digest("base64")}'`;
+const EMBED_PATH = /^\/e\/([^/]+)\/?$/;
 
 /**
- * The page may load scripts only from here and from Google sign-in and the Picker. A view link may be embedded on any site; every other page only in QueryCast itself.
+ * The page may load scripts only from here and from Google sign-in and the Picker. Only the embed page of a view link
+ * that allows it may be framed by the operator's embed origins; every other page, the view link's own included, only by
+ * QueryCast itself.
  */
-function securityHeaders(settings: AppDeps["settings"]): MiddlewareHandler {
+function securityHeaders({ db, settings, now }: AppDeps): MiddlewareHandler {
   const https = Boolean(settings.baseUrl?.startsWith("https:"));
+  const embedOrigins = settings.embedOrigins ?? [];
+  const frameAncestors = async (path: string): Promise<string> => {
+    const token = settings.auth === "accounts" && embedOrigins.length > 0 ? EMBED_PATH.exec(path)?.[1] : undefined;
+    if (!token) return "'self'";
+    const found = await lookupToken(db, token, now?.() ?? new Date());
+    const embeddable = found.kind === "active" && found.link.role === "view" && found.link.embed;
+    return embeddable ? ["'self'", ...embedOrigins].join(" ") : "'self'";
+  };
   return async (c, next) => {
     await next();
     const headers = c.res.headers;
@@ -213,7 +226,7 @@ function securityHeaders(settings: AppDeps["settings"]): MiddlewareHandler {
       "object-src 'none'",
       "base-uri 'none'",
       "form-action 'self'",
-      ...(c.req.path.startsWith("/s/") ? [] : ["frame-ancestors 'self'"]),
+      `frame-ancestors ${await frameAncestors(c.req.path)}`,
     ];
     headers.set("content-security-policy", policy.join("; "));
   };

@@ -81,6 +81,7 @@ export type TestServerOptions = {
       | "allowedDomains"
       | "workspaces"
       | "abuseEmail"
+      | "embedOrigins"
     >
   >;
   assets?: AssetSource | null;
@@ -216,6 +217,7 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
       allowedDomains: options.settings?.allowedDomains ?? [],
       workspaces: options.settings?.workspaces ?? "shared",
       abuseEmail: options.settings?.abuseEmail ?? null,
+      embedOrigins: options.settings?.embedOrigins ?? [],
     };
     if (settings.auth === "accounts") auth = createAuth(database.db, { ...settings, googleClientId: settings.googleClientId ?? null }, TEST_AUTH_SECRET);
     const log = options.logLines ? createLogger("debug", (line) => options.logLines!.push(line)) : silentLogger;

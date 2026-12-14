@@ -88,6 +88,7 @@ type CreatedLink = {
     expiresAt: string | null;
     createdAt: string;
     expired: boolean;
+    embed: boolean;
   };
   token: string;
   url: string;
@@ -264,6 +265,7 @@ describe("view share links with accounts", () => {
         expires_at: null,
         created_by: null,
         created_at: new Date().toISOString(),
+        embed: 0,
       })
       .execute();
     const fresh = (await (await createShareLink(server, cookie, report.id, { label: "New" })).json()) as CreatedLink;
@@ -534,6 +536,7 @@ describe("view share links with accounts", () => {
         expires_at: null,
         created_by: null,
         created_at: now,
+        embed: 0,
       })
       .execute();
 
@@ -541,5 +544,73 @@ describe("view share links with accounts", () => {
     expect((await server.request("/api/share", { headers })).status).toBe(200);
     expect((await server.request(`/api/blobs/${defaultHash}`, { headers })).status).toBe(404);
     expect((await server.request(`/api/reports/${defaultReport.id}`, { headers })).status).toBe(404);
+  });
+});
+
+describe("embedding view links", () => {
+  const INTRANET = "https://intranet.example.com";
+  const frameAncestors = async (server: TestServer, path: string) =>
+    /frame-ancestors ([^;]+)/.exec((await server.request(path)).headers.get("content-security-policy") ?? "")?.[1];
+  const setEmbed = (server: TestServer, headers: Record<string, string>, reportId: string, linkId: string, embed: unknown) =>
+    server.request(`/api/reports/${reportId}/links/${linkId}`, jsonInit("PATCH", { embed }, headers));
+
+  it("lets the embed origins frame only the embed page of a view link that allows it", async () => {
+    const server = await start({ settings: { auth: "accounts", embedOrigins: [INTRANET, "https://*.example.org"] }, assets: builtApp() });
+    const cookie = await signIn(server);
+    const report = await createReport(server, cookie);
+    const { link, token } = (await (await createShareLink(server, cookie, report.id, { label: "Wiki" })).json()) as CreatedLink;
+    expect(link.embed).toBe(false);
+    expect(await frameAncestors(server, `/e/${token}`)).toBe("'self'");
+
+    const turnedOn = await setEmbed(server, { cookie }, report.id, link.id, true);
+    expect(turnedOn.status).toBe(200);
+    expect(((await turnedOn.json()) as CreatedLink).link).toMatchObject({ id: link.id, embed: true, url: `/s/${token}` });
+    expect(await frameAncestors(server, `/e/${token}`)).toBe(`'self' ${INTRANET} https://*.example.org`);
+    // The full view link and every page behind sign-in stay QueryCast's own.
+    for (const path of [`/s/${token}`, `/e/${token}/more`, "/e/unknown-token", "/", `/r/${report.id}`, "/set-password"]) {
+      expect(await frameAncestors(server, path), path).toBe("'self'");
+    }
+    const listed = (await (await server.request(`/api/reports/${report.id}/links`, { headers: { cookie } })).json()) as {
+      links: { id: string; embed: boolean }[];
+      embedOrigins: string[];
+    };
+    expect(listed.links).toEqual([expect.objectContaining({ id: link.id, embed: true })]);
+    expect(listed.embedOrigins).toEqual([INTRANET, "https://*.example.org"]);
+
+    // A view link's own token can't turn embedding on for itself.
+    expect((await setEmbed(server, { [SHARE_HEADER]: token }, report.id, link.id, false)).status).toBe(403);
+
+    // Resetting keeps the setting at the new address; the old one is just an unknown token.
+    const reset = (await (await server.request(`/api/reports/${report.id}/links/${link.id}/reset`, { method: "POST", headers: { cookie } })).json()) as CreatedLink;
+    expect(reset.link.embed).toBe(true);
+    expect(await frameAncestors(server, `/e/${token}`)).toBe("'self'");
+    expect(await frameAncestors(server, `/e/${reset.token}`)).toBe(`'self' ${INTRANET} https://*.example.org`);
+
+    expect((await setEmbed(server, { cookie }, report.id, link.id, false)).status).toBe(200);
+    expect(await frameAncestors(server, `/e/${reset.token}`)).toBe("'self'");
+
+    const edit = (await (await createShareLink(server, cookie, report.id, { label: "Team", role: "edit" })).json()) as CreatedLink;
+    const editEmbed = await setEmbed(server, { cookie }, report.id, edit.link.id, true);
+    expect([editEmbed.status, await editEmbed.json()]).toEqual([400, { error: "Only view links can be embedded." }]);
+    expect(await frameAncestors(server, `/e/${edit.token}`)).toBe("'self'");
+
+    expect((await setEmbed(server, { cookie }, report.id, link.id, "yes")).status).toBe(400);
+    expect((await setEmbed(server, { cookie }, report.id, "no-such-link", true)).status).toBe(404);
+  });
+
+  it("keeps embedding off on a server with no embed origins", async () => {
+    const server = await start({ settings: { auth: "accounts" }, assets: builtApp() });
+    const cookie = await signIn(server);
+    const report = await createReport(server, cookie);
+    const { link, token } = (await (await createShareLink(server, cookie, report.id, { label: "Wiki" })).json()) as CreatedLink;
+
+    const refused = await setEmbed(server, { cookie }, report.id, link.id, true);
+    expect([refused.status, await refused.json()]).toEqual([403, { error: "Embedding is turned off on this server: set QUERYCAST_EMBED_ORIGINS." }]);
+    expect((await setEmbed(server, { cookie }, report.id, link.id, false)).status).toBe(200);
+    // A link that allowed embedding before the operator turned it off is framed by no one.
+    await server.database.db.updateTable("share_links").set({ embed: 1 }).where("id", "=", link.id).execute();
+    expect(await frameAncestors(server, `/e/${token}`)).toBe("'self'");
+    const listed = (await (await server.request(`/api/reports/${report.id}/links`, { headers: { cookie } })).json()) as { embedOrigins: string[] };
+    expect(listed.embedOrigins).toEqual([]);
   });
 });

@@ -112,6 +112,7 @@ describe("settings", () => {
       allowedDomains: [],
       workspaces: "shared",
       abuseEmail: null,
+      embedOrigins: [],
       blobStore: "local",
       s3Endpoint: null,
       s3Region: "us-east-1",
@@ -388,6 +389,19 @@ describe("sign-in settings", () => {
     expect(ok(["--workspaces", "personal"], { ...OIDC, QUERYCAST_ALLOWED_DOMAINS: "*" }).settings.allowedDomains).toEqual(["*"]);
     expect(failure([], { ...OIDC, QUERYCAST_ALLOWED_DOMAINS: "*.example.com" })).toContain("QUERYCAST_ALLOWED_DOMAINS");
     expect(failure([], { ...OIDC, QUERYCAST_ALLOWED_EMAILS: "*" })).toContain("QUERYCAST_ALLOWED_EMAILS");
+  });
+
+  it("takes embed origins, or * for any site, and refuses anything else that would land in the frame-ancestors header", () => {
+    expect(ok([], { ...ACCOUNTS, QUERYCAST_EMBED_ORIGINS: "https://Intranet.example.com/, https://*.example.org http://localhost:8080" }).settings.embedOrigins).toEqual([
+      "https://intranet.example.com",
+      "https://*.example.org",
+      "http://localhost:8080",
+    ]);
+    expect(ok(["--embed-origins", "*"], ACCOUNTS).settings.embedOrigins).toEqual(["*"]);
+    for (const bad of ["intranet.example.com", "https://example.com/wiki", "https://example.com;script-src", "'self'", "data:", "https://*"]) {
+      expect(failure([], { ...ACCOUNTS, QUERYCAST_EMBED_ORIGINS: bad }), bad).toContain("QUERYCAST_EMBED_ORIGINS");
+    }
+    expect(failure([], { QUERYCAST_EMBED_ORIGINS: "*" })).toContain("QUERYCAST_AUTH=accounts");
   });
 
   it("puts everyone in one shared workspace unless told otherwise, and refuses personal workspaces without accounts", () => {
