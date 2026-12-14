@@ -436,7 +436,7 @@ export function ShareDialog({
                             />
                           </Button>
                         )}
-                        {link.role === "view" && (
+                        {link.role === "view" && !link.expired && (
                           <Button
                             variant="secondary"
                             active={embedOpen}
@@ -578,10 +578,11 @@ function LinkMembers({
   );
 }
 
-const EMBED_SIZE = { width: 800, height: 600, min: 100, max: 4000 };
-const clampPixels = (value: string, fallback: number) => {
+// Narrower than 320px, the bottom bar has no room left for page tabs.
+const EMBED_SIZE = { width: 800, height: 600, minWidth: 320, minHeight: 100, max: 4000 };
+const clampPixels = (value: string, fallback: number, min: number) => {
   const n = Math.round(Number(value));
-  return Number.isFinite(n) && n >= EMBED_SIZE.min ? Math.min(n, EMBED_SIZE.max) : fallback;
+  return Number.isFinite(n) && n >= min ? Math.min(n, EMBED_SIZE.max) : fallback;
 };
 
 function EmbedPanel({
@@ -606,7 +607,11 @@ function EmbedPanel({
   const saving = action.isRunning(`embed:${link.id}`);
   const copying = action.isRunning(`copy-embed:${link.id}`);
   const url = embedUrlOf(link);
-  const code = url ? embedCode(url, { width: clampPixels(width, EMBED_SIZE.width), height: clampPixels(height, EMBED_SIZE.height), title: reportName }) : null;
+  const code = url ? embedCode(url, {
+          width: clampPixels(width, EMBED_SIZE.width, EMBED_SIZE.minWidth),
+          height: clampPixels(height, EMBED_SIZE.height, EMBED_SIZE.minHeight),
+          title: reportName,
+        }) : null;
   const serverAllows = embedOrigins.length > 0;
   const allowedSites = embedOrigins.includes("*") ? "any website" : embedOrigins.join(", ");
 
@@ -633,11 +638,11 @@ function EmbedPanel({
           <div className="flex flex-wrap items-center gap-3">
             <label className="flex items-center gap-1.5 text-xs font-medium text-foreground">
               Width
-              <TextInput type="number" min={EMBED_SIZE.min} max={EMBED_SIZE.max} step={10} value={width} onChange={(e) => setWidth(e.target.value)} className="w-20! tabular-nums" />
+              <TextInput type="number" min={EMBED_SIZE.minWidth} max={EMBED_SIZE.max} step={10} value={width} onChange={(e) => setWidth(e.target.value)} className="w-20! tabular-nums" />
             </label>
             <label className="flex items-center gap-1.5 text-xs font-medium text-foreground">
               Height
-              <TextInput type="number" min={EMBED_SIZE.min} max={EMBED_SIZE.max} step={10} value={height} onChange={(e) => setHeight(e.target.value)} className="w-20! tabular-nums" />
+              <TextInput type="number" min={EMBED_SIZE.minHeight} max={EMBED_SIZE.max} step={10} value={height} onChange={(e) => setHeight(e.target.value)} className="w-20! tabular-nums" />
             </label>
             <span className="text-xs text-muted-foreground">pixels</span>
           </div>

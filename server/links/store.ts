@@ -199,16 +199,17 @@ export function createShareLinkStore(db: Db, options: ShareLinkStoreOptions = {}
     },
 
     /** Only a view link can be embedded: an edit link opens the editor, which no other site may frame. */
-    async setEmbed(reportId: string, linkId: string, embed: boolean): Promise<"ok" | "edit-link" | null> {
+    async setEmbed(reportId: string, linkId: string, embed: boolean): Promise<"ok" | "edit-link" | "expired" | null> {
       const existing = await db
         .selectFrom("share_links")
-        .select("role")
+        .select(["role", "expires_at"])
         .where("workspace_id", "=", workspaceId)
         .where("report_id", "=", reportId)
         .where("id", "=", linkId)
         .executeTakeFirst();
       if (!existing) return null;
       if (existing.role !== "view") return "edit-link";
+      if (embed && isExpired(existing.expires_at, now().getTime())) return "expired";
       await db.updateTable("share_links").set({ embed: embed ? 1 : 0 }).where("id", "=", linkId).execute();
       return "ok";
     },

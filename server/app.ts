@@ -140,7 +140,8 @@ export function createApp(options: AppOptions): Hono<AppBindings> {
   const app = new Hono<AppBindings>();
   app.onError((err, c) => {
     const detail = !err.message && "cause" in err ? String(err.cause) : (err.stack ?? err.message);
-    deps.log.error(`${c.req.method} ${c.req.path}: ${detail}`);
+    // A share link's page has its secret token in the path.
+    deps.log.error(`${c.req.method} ${c.req.path.replace(/^\/([se])\/[^/]+/, "/$1/…")}: ${detail}`);
     return c.json({ error: "Internal server error" }, 500);
   });
   app.use("*", securityHeaders(deps));

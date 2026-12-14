@@ -99,9 +99,13 @@ const DOMAIN = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/;
 /** Any verified email may sign in: open sign-up has to be asked for out loud. */
 export const ANY_DOMAIN = "*";
 /** Goes into a `frame-ancestors` header as is, so nothing but a scheme, a host (optionally `*.`) and a port. */
-const ORIGIN = /^https?:\/\/(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)*(:\d{1,5})?$/;
+const ORIGIN = /^https?:\/\/(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)*(:(?<port>\d{1,5}))?$/;
 const ANY_ORIGIN = "*";
-const originsOf = (value: string | undefined) => listOf(value).map((entry) => entry.replace(/\/$/, ""));
+const originsOf = (value: string | undefined) => listOf(value).map((entry) => entry.replace(/(.)\/$/, "$1"));
+const isOrigin = (entry: string) => {
+  const port = ORIGIN.exec(entry)?.groups?.port;
+  return entry === ANY_ORIGIN || (ORIGIN.test(entry) && (port === undefined || (Number(port) >= 1 && Number(port) <= 65535)));
+};
 
 type SettingDef = {
   key: keyof Settings;
@@ -418,8 +422,8 @@ export const SETTINGS: readonly SettingDef[] = [
     description:
       "With --auth accounts: sites that may embed view links whose owner allowed it, separated by commas, e.g. https://intranet.example.com,https://*.example.org. * lets any site embed them.",
     validate: (value) => {
-      const bad = originsOf(value).find((entry) => entry !== ANY_ORIGIN && !ORIGIN.test(entry));
-      return bad ? `has "${bad}", which is not an origin such as https://intranet.example.com` : null;
+      const bad = originsOf(value).find((entry) => !isOrigin(entry));
+      return bad === undefined ? null : `has "${bad}", which is not an origin such as https://intranet.example.com`;
     },
   },
   {

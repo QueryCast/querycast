@@ -229,11 +229,13 @@ export function Routes() {
     );
   }
   if (page.kind === "not-allowed") return <NotAllowedPage email={page.email} />;
-  if (page.kind === "missing") return <LibraryNotFound showSignOut={hasSignIn()} />;
+  // A share link's page may sit in another site's frame, where an account menu must never appear.
+  const accountMenu = hasSignIn() && parseShareRouteToken(window.location.pathname) === null;
+  if (page.kind === "missing") return <LibraryNotFound showSignOut={accountMenu} />;
   if (page.kind === "error") {
     return (
       <LibraryError
-        showSignOut={hasSignIn()}
+        showSignOut={accountMenu}
         retrying={retrying}
         onRetry={() => void retryGuard.current.run("retry", retry)}
       />

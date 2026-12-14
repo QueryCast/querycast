@@ -596,6 +596,24 @@ describe("embedding view links", () => {
     expect((await setEmbed(server, { cookie }, report.id, "no-such-link", true)).status).toBe(404);
   });
 
+  it("turns embedding on only for a link that works now, and always lets it be turned off", async () => {
+    const server = await start({ settings: { auth: "accounts", embedOrigins: [INTRANET] }, assets: builtApp() });
+    const db = server.database.db;
+    const cookie = await signIn(server);
+    const report = await createReport(server, cookie);
+    const { link } = (await (await createShareLink(server, cookie, report.id, { label: "Old" })).json()) as CreatedLink;
+    await db.updateTable("share_links").set({ expires_at: "2000-01-01T00:00:00.000Z" }).where("id", "=", link.id).execute();
+    const expired = await setEmbed(server, { cookie }, report.id, link.id, true);
+    expect([expired.status, await expired.json()]).toEqual([400, { error: "This link has expired, so it can't be embedded." }]);
+    expect((await setEmbed(server, { cookie }, report.id, link.id, false)).status).toBe(204);
+
+    const fresh = (await (await createShareLink(server, cookie, report.id, { label: "Fresh" })).json()) as CreatedLink;
+    await db.updateTable("reports").set({ taken_down_at: new Date().toISOString() }).where("id", "=", report.id).execute();
+    const takenDown = await setEmbed(server, { cookie }, report.id, fresh.link.id, true);
+    expect([takenDown.status, await takenDown.json()]).toEqual([403, { error: "This report was taken down, so it can't be embedded." }]);
+    expect((await setEmbed(server, { cookie }, report.id, fresh.link.id, false)).status).toBe(204);
+  });
+
   it("keeps embedding off on a server with no embed origins", async () => {
     const server = await start({ settings: { auth: "accounts" }, assets: builtApp() });
     const cookie = await signIn(server);

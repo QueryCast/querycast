@@ -126,9 +126,11 @@ export function linkRoutes(
     const scope = await managing(c, id, () => c.json(NOT_FOUND, 404));
     if (scope instanceof Response) return scope;
     if (body.embed && embedOrigins.length === 0) return c.json(EMBEDDING_OFF, 403);
+    if (body.embed && (await isRemoved(db, scope.workspaceId, id))) return c.json({ error: "This report was taken down, so it can't be embedded." }, 403);
     const result = await linksIn(scope.workspaceId).setEmbed(id, c.req.param("linkId"), body.embed);
     if (result === null) return c.json({ error: "Share link not found" }, 404);
     if (result === "edit-link") return c.json({ error: "Only view links can be embedded." }, 400);
+    if (result === "expired") return c.json({ error: "This link has expired, so it can't be embedded." }, 400);
     return c.body(null, 204);
   });
 

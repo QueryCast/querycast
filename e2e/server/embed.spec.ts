@@ -102,6 +102,12 @@ test.describe("embedding a view link on another site", () => {
       await expectFrameBlocked(await openOn(visitor, otherSite, snippet));
       await expectFrameBlocked(await openOn(visitor, allowedSite, `<iframe src="${shareUrl}"></iframe>`));
 
+      await visitor.route("**/api/share", (route) => route.abort("connectionrefused"));
+      const outage = (await openOn(visitor, allowedSite, snippet)).frameLocator("iframe");
+      await expect(outage.getByRole("button", { name: "Try again" })).toBeVisible();
+      await expect(outage.getByRole("button", { name: /^Account/ })).toHaveCount(0);
+      await visitor.unroute("**/api/share");
+
       await allow.click();
       await expect(dialog.getByRole("status")).toContainText("Embedding turned off");
       await intranet.reload();

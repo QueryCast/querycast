@@ -398,7 +398,7 @@ describe("sign-in settings", () => {
       "http://localhost:8080",
     ]);
     expect(ok(["--embed-origins", "*"], ACCOUNTS).settings.embedOrigins).toEqual(["*"]);
-    for (const bad of ["intranet.example.com", "https://example.com/wiki", "https://example.com;script-src", "'self'", "data:", "https://*"]) {
+    for (const bad of ["intranet.example.com", "https://example.com/wiki", "https://example.com;script-src", "'self'", "data:", "https://*", "/,not-an-origin;invalid", "https://example.com:99999"]) {
       expect(failure([], { ...ACCOUNTS, QUERYCAST_EMBED_ORIGINS: bad }), bad).toContain("QUERYCAST_EMBED_ORIGINS");
     }
     expect(failure([], { QUERYCAST_EMBED_ORIGINS: "*" })).toContain("QUERYCAST_AUTH=accounts");
