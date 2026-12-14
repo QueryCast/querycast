@@ -12,7 +12,7 @@ type AddChoice = WidgetType | DecorationPreset | typeof IMAGE_CHOICE;
 
 const IMAGE_CHOICE = "image";
 
-const PRESET_ICON: Record<DecorationPreset, IconName> = {
+export const PRESET_ICON: Record<DecorationPreset, IconName> = {
   text: "text",
   rectangle: "rectangle",
   ellipse: "ellipse",

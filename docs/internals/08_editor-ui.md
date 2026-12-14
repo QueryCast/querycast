@@ -43,6 +43,10 @@ keep its keys to itself:
   Undo and redo stay active in editor inputs on purpose, because those inputs write straight to the document store.
   A modal dialog that keeps a draft leaves Ctrl+Z to the browser's text undo, so the report can't change unseen
   behind it; a dialog whose inputs edit the report directly passes `liveEdits` to `ModalShell`.
+- **One list of shortcuts.** Every global shortcut is defined once in [`shortcuts.ts`](../../src/ui/shortcuts.ts).
+  Handlers match keys with `isShortcut` and labels show `shortcutText`, and the `?` sheet is generated from the same
+  list, so a key, its label and its documentation can't drift apart. The command palette runs the same functions the
+  menus call rather than keeping its own copies, so a command's undo step and disabled reason match its menu item.
 - **Enter in a list footer.** An input in a `ListPopover` footer that closes the popover on Enter must call
   `preventDefault()`. Otherwise focus returns to the trigger button and the same Enter reopens the menu.
 
