@@ -1409,6 +1409,16 @@ describe("comparison series on line and bar charts", () => {
     expect(running[1]!.data.map((d) => d.value)).toEqual([80, 80, 80]);
   });
 
+  it("leaves a change the data leaves undefined blank under Treat as zero, so it never reads as no change", () => {
+    const query = { dimensions: [{ fieldId: "date", granularity: "month" as const }], metrics: [{ fieldId: "revenue", agg: "sum" as const, showAs: "percentChange" as const }], filters: [], sort: [] };
+    const series = drawn(buildBarOption(dated("bar", {
+      result: { columns: ["d0", "m0"], rows: [["2024-01-01", null], ["2024-03-01", 0.5]] },
+      comparison: { columns: ["d0", "m0"], rows: [["2023-12-01", null], ["2024-01-01", 0.25]] },
+    }, { query })));
+    expect(series[0]!.data.map((d) => d.value)).toEqual([null, null, 0.5]);
+    expect(series[1]!.data.map((d) => d.value)).toEqual([null, 0.25, null]);
+  });
+
   it("keeps the comparison bar faded on hover, so it stays distinct from the current bar", () => {
     const series = buildBarOption(dated("bar")).series as Array<{ emphasis?: { itemStyle?: { opacity?: number } } }>;
     const hovered = (s: (typeof series)[number]) => s.emphasis?.itemStyle?.opacity ?? 1;

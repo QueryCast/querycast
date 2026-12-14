@@ -277,7 +277,7 @@ export function cartesianData(type: CartesianChartType, { widget: { query, style
     pivot,
     policy,
     rawCategories: filled.categories,
-    remap: (values: (number | null)[], mIdx: number) => zeroMissing(onFilled(values, mIdx), policy),
+    remap: (values: (number | null)[], mIdx: number) => fillMissing(onFilled(values, mIdx), query.metrics[mIdx], policy),
     blanks: (values: (number | null)[], mIdx: number) => onFilled(values, mIdx).map((v) => v === null),
   };
 }
@@ -339,6 +339,12 @@ function tooltipSeriesLabel(def: BreakdownSeriesDef | undefined, seriesName: str
 
 const COMPARISON_OPACITY = 0.4;
 const COMPARISON_LINE_OPACITY = 0.65;
+
+// A calculation the data leaves undefined stays blank: a zero would read as a real result. Running totals are already
+// carried through categories without rows.
+function fillMissing(values: (number | null)[], metric: MetricRef | undefined, policy: MissingDataPolicy): (number | null)[] {
+  return metric?.showAs ? values : zeroMissing(values, policy);
+}
 
 // A running total keeps its value through a category with no rows of its own.
 function holdRunningTotal(values: (number | null)[], metric: MetricRef | undefined): (number | null)[] {
@@ -765,7 +771,7 @@ export function buildBarModel(props: CartesianModelProps): CartesianChartModel {
   // Comparison bars sit next to the current ones: their own stacks when Stacked, their own bars otherwise.
   const comparisonDefs: BarSeriesDef[] = comparisonSeriesDefs(props, currentDefs, rawCategories, pivot !== null).map((def) => ({
     ...def,
-    values: zeroMissing(def.values, policy),
+    values: fillMissing(def.values, query.metrics[def.mIdx], policy),
     blank: pivot ? def.values.map((v) => v === null) : undefined,
     stack: stacked ? `cmp:${pivot ? `m${def.mIdx}` : "total"}` : undefined,
   }));
@@ -1099,7 +1105,7 @@ export function buildLineModel(props: CartesianModelProps): CartesianChartModel 
   // Comparison lines are dashed copies of the current ones, stacked among themselves.
   const comparisonDefs: LineSeriesDef[] = comparisonSeriesDefs(props, currentDefs, rawCategories, pivot !== null).map((def) => ({
     ...def,
-    values: zeroMissing(def.values, policy),
+    values: fillMissing(def.values, query.metrics[def.mIdx], policy),
     blank: pivot ? def.values.map((v) => v === null) : undefined,
     stack: stacked ? `cmp:${pivot ? `m${def.mIdx}` : "total"}` : undefined,
     dash: "dashed" as const,
