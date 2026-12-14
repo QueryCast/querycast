@@ -25,6 +25,10 @@ only the pieces that differ (quoting, date functions, casts). There is no second
 - The DuckDB dialect's output must not change by a byte unless intended: it is the local result cache key, and
   `src/query/*.test.ts` asserts it verbatim. An unexpected SQL diff is a regression, not a fixture to update.
 - Every new query feature is written and tested for every dialect.
+- A metric's **Show as** is a window over the filtered groups, computed before any row limit, page or category limit,
+  so a share is of the filtered total and a running total continues across pages. Each comparison period computes its
+  own windows before the periods are joined. Date gaps are filled in the chart, not in SQL, so the chart holds a running
+  total through a filled bucket.
 
 ## Local sources
 

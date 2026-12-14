@@ -1394,14 +1394,19 @@ describe("comparison series on line and bar charts", () => {
     expect((opt.xAxis as { data: string[] }).data).toHaveLength(2);
   });
 
-  it("draws missing comparison values as zero under Treat as zero, on the filled months", () => {
-    const opt = buildLineOption(dated("line", {
+  it("draws missing comparison values as zero under Treat as zero, on the filled months, but holds a running total", () => {
+    const gaps = {
       result: { columns: ["d0", "m0"], rows: [["2024-01-01", 100], ["2024-03-01", 200]] },
       comparison: { columns: ["d0", "m0"], rows: [["2023-12-01", 80]] },
-    }, { style: { missingData: "zero" } }));
-    const series = drawn(opt);
+    };
+    const series = drawn(buildLineOption(dated("line", gaps, { style: { missingData: "zero" } })));
     expect(series[0]!.data.map((d) => d.value)).toEqual([100, 0, 200]);
     expect(series[1]!.data.map((d) => d.value)).toEqual([80, 0, 0]);
+
+    const query = { dimensions: [{ fieldId: "date", granularity: "month" as const }], metrics: [{ fieldId: "revenue", agg: "sum" as const, showAs: "runningTotal" as const }], filters: [], sort: [] };
+    const running = drawn(buildBarOption(dated("bar", gaps, { query })));
+    expect(running[0]!.data.map((d) => d.value)).toEqual([100, 100, 200]);
+    expect(running[1]!.data.map((d) => d.value)).toEqual([80, 80, 80]);
   });
 
   it("keeps the comparison bar faded on hover, so it stays distinct from the current bar", () => {

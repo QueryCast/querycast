@@ -75,7 +75,7 @@ export function buildComboModel(props: CartesianModelProps): CartesianChartModel
       name: labels[mIdx] ?? `Metric ${mIdx + 1}`,
       color: palette[mIdx % palette.length] ?? theme.accent,
       mIdx,
-      values: remap(result.rows.map((row) => toNumericValue(row[mCol]))),
+      values: remap(result.rows.map((row) => toNumericValue(row[mCol])), mIdx),
       key: seriesKey(null, false),
     };
   });

@@ -265,19 +265,27 @@ export function cartesianData(type: CartesianChartType, { widget: { query, style
   const ownCategories = pivot?.categories ?? result.rows.map((row) => hasDimension ? row[d0Col] as ScalarValue : null);
   const policy = missingDataPolicy(type, style.missingData);
   const granularity = query.dimensions[0]?.granularity;
+  // A running total keeps its value through a category with no rows of its own.
+  const hold = (values: (number | null)[], mIdx: number) => {
+    if (query.metrics[mIdx]?.showAs !== "runningTotal") return values;
+    let last: number | null = null;
+    return values.map((v) => (last = v ?? last));
+  };
   if (!hasDimension) {
-    return { pivot, policy, rawCategories: ownCategories, remap: (values: (number | null)[]) => values, blanks: (values: (number | null)[]) => values.map((v) => v === null) };
+    return { pivot, policy, hold, rawCategories: ownCategories, remap: (values: (number | null)[], _mIdx: number) => values, blanks: (values: (number | null)[], _mIdx: number) => values.map((v) => v === null) };
   }
   // Only a date field is filled: a granularity left on a field changed to text must not invent categories.
   const filled = granularity && dimensionFields[0]?.type === "date"
     ? fillDateGaps(ownCategories, granularity, calendar)
     : { categories: ownCategories, sourceIndex: ownCategories.map((_, i) => i) };
+  const onFilled = (values: (number | null)[], mIdx: number) => hold(valuesOnFilled(values, filled.sourceIndex, "gap"), mIdx);
   return {
     pivot,
     policy,
+    hold,
     rawCategories: filled.categories,
-    remap: (values: (number | null)[]) => valuesOnFilled(values, filled.sourceIndex, policy),
-    blanks: (values: (number | null)[]) => valuesOnFilled(values, filled.sourceIndex, "gap").map((v) => v === null),
+    remap: (values: (number | null)[], mIdx: number) => zeroMissing(onFilled(values, mIdx), policy),
+    blanks: (values: (number | null)[], mIdx: number) => onFilled(values, mIdx).map((v) => v === null),
   };
 }
 
@@ -722,7 +730,7 @@ export function buildBarModel(props: CartesianModelProps): CartesianChartModel {
     props;
   const { style, query } = widget;
   const horizontal = Boolean(style.horizontal);
-  const { pivot, policy, rawCategories, remap, blanks } = cartesianData("bar", props);
+  const { pivot, policy, rawCategories, remap, blanks, hold } = cartesianData("bar", props);
   const stacked = isBarStacked(style, pivot !== null, query.metrics.length);
   const showLabels = Boolean(style.showLabels);
   const dimCount = query.dimensions.length;
@@ -742,7 +750,7 @@ export function buildBarModel(props: CartesianModelProps): CartesianChartModel {
 
   type BarSeriesDef = BreakdownSeriesDef & { stack: string | undefined };
   const currentDefs: BarSeriesDef[] = pivot
-    ? breakdownSeriesDefs(pivot, props, palette).map((def) => ({ ...def, values: remap(def.values), blank: blanks(def.values), stack: stacked ? `m${def.mIdx}` : undefined }))
+    ? breakdownSeriesDefs(pivot, props, palette).map((def) => ({ ...def, values: remap(def.values, def.mIdx), blank: blanks(def.values, def.mIdx), stack: stacked ? `m${def.mIdx}` : undefined }))
     : query.metrics.map((_, mIdx) => {
         const mCol = resolveColumnIndex(result.columns, `m${mIdx}`, dimCount + mIdx);
         return {
@@ -750,15 +758,15 @@ export function buildBarModel(props: CartesianModelProps): CartesianChartModel {
           color: palette[mIdx % palette.length] ?? theme.accent,
           mIdx,
           stack: stacked ? "total" : undefined,
-          values: remap(result.rows.map((row) => toNumericValue(row[mCol]))),
+          values: remap(result.rows.map((row) => toNumericValue(row[mCol])), mIdx),
           key: seriesKey(null, false),
         };
       });
   // Comparison bars sit next to the current ones: their own stacks when Stacked, their own bars otherwise.
   const comparisonDefs: BarSeriesDef[] = comparisonSeriesDefs(props, currentDefs, rawCategories, pivot !== null).map((def) => ({
     ...def,
-    values: zeroMissing(def.values, policy),
-    blank: pivot ? def.values.map((v) => v === null) : undefined,
+    values: zeroMissing(hold(def.values, def.mIdx), policy),
+    blank: pivot ? hold(def.values, def.mIdx).map((v) => v === null) : undefined,
     stack: stacked ? `cmp:${pivot ? `m${def.mIdx}` : "total"}` : undefined,
   }));
   const seriesDefs = [...currentDefs, ...comparisonDefs];
@@ -1056,7 +1064,7 @@ export function buildLineModel(props: CartesianModelProps): CartesianChartModel 
   const hasSelection = selectedValues.length > 0;
   const gridColor = gridLineColor(theme);
 
-  const { pivot, policy, rawCategories, remap, blanks } = cartesianData(isArea ? "area" : "line", props);
+  const { pivot, policy, rawCategories, remap, blanks, hold } = cartesianData(isArea ? "area" : "line", props);
   const fullCategoryLabels = rawCategories.map((raw) =>
     formatDimensionValue(raw, d0Field, d0Granularity, props.calendar?.fiscalYearStartMonth),
   );
@@ -1071,8 +1079,8 @@ export function buildLineModel(props: CartesianModelProps): CartesianChartModel 
   const currentDefs: LineSeriesDef[] = pivot
     ? breakdownSeriesDefs(pivot, props, palette).map((def) => ({
         ...def,
-        values: remap(def.values),
-        blank: blanks(def.values),
+        values: remap(def.values, def.mIdx),
+        blank: blanks(def.values, def.mIdx),
         stack: stacked ? `m${def.mIdx}` : undefined,
         dash: metricCount > 1 ? METRIC_DASHES[def.mIdx % METRIC_DASHES.length] : undefined,
       }))
@@ -1084,15 +1092,15 @@ export function buildLineModel(props: CartesianModelProps): CartesianChartModel 
           mIdx,
           stack: stacked ? "total" : undefined,
           dash: undefined,
-          values: remap(result.rows.map((row) => toNumericValue(row[mCol]))),
+          values: remap(result.rows.map((row) => toNumericValue(row[mCol])), mIdx),
           key: seriesKey(null, false),
         };
       });
   // Comparison lines are dashed copies of the current ones, stacked among themselves.
   const comparisonDefs: LineSeriesDef[] = comparisonSeriesDefs(props, currentDefs, rawCategories, pivot !== null).map((def) => ({
     ...def,
-    values: zeroMissing(def.values, policy),
-    blank: pivot ? def.values.map((v) => v === null) : undefined,
+    values: zeroMissing(hold(def.values, def.mIdx), policy),
+    blank: pivot ? hold(def.values, def.mIdx).map((v) => v === null) : undefined,
     stack: stacked ? `cmp:${pivot ? `m${def.mIdx}` : "total"}` : undefined,
     dash: "dashed" as const,
   }));

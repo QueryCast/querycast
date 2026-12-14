@@ -65,8 +65,10 @@ Choose **Normal** to return to the original values.
   by the absolute value of the preceding value. The first row has no change. Division by zero gives a blank.
 
 Filters and drill-down apply first. The sort uses the original values, with dimensions breaking ties. A new table
-sort recalculates the rows. Pages continue where the last page ended. Each breakdown series, including **Others**,
-calculates separately across its available categories. **Top values** still ranks series over the visible categories.
+sort recalculates the rows. Pages continue where the last page ended. On a chart with a breakdown, running totals and
+changes run along each series, including **Others**, and a share is of every filtered category and breakdown value, so a
+stacked bar shows its category’s share of the total. A running total keeps its value through a date or category with no
+data.
 
 Each comparison period calculates independently before matching rows. Sorting by a comparison column reorders the
 finished results. The table’s totals row uses the original aggregate over all filtered records for a running total,
