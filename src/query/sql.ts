@@ -354,8 +354,10 @@ export function validateLimit(limit: number, what = "LIMIT"): number {
   return limit;
 }
 
-/** A grouped column, as opposed to a comparison column such as `m0_prev` that exists only after the periods join. */
 const BASE_COLUMN = /^[dm]\d+$/;
+
+/** A grouped column, as opposed to a comparison column such as `m0_prev` that exists only after the periods join. */
+export const isBaseColumn = (column: string): boolean => BASE_COLUMN.test(column);
 
 function sortKeys(spec: QuerySpec, fields: readonly Field[], validAliases: ReadonlySet<string>): SortSpec[] {
   const seenCols = new Set<string>();
@@ -394,7 +396,7 @@ function buildOrderByClause(
     });
   }
   const terms = validSorts.map(({ column, dir }) => {
-    const prefix = BASE_COLUMN.test(column) ? basePrefix : "";
+    const prefix = isBaseColumn(column) ? basePrefix : "";
     return `${prefix}${column} ${dir.toUpperCase()} NULLS LAST`;
   });
   return terms.length ? `ORDER BY ${terms.join(", ")}` : "";
@@ -626,7 +628,7 @@ export function buildTableComparisonQuery(
   const table = tableRef(source);
   const groupBy = groupByExprs.length > 0 ? ` GROUP BY ${groupByExprs.join(", ")}` : "";
   // Comparison columns only exist after the join. Each period first computes its own windows over all its groups.
-  const baseAliases = new Set([...validAliases].filter((a) => BASE_COLUMN.test(a)));
+  const baseAliases = new Set([...validAliases].filter(isBaseColumn));
   const windowOrder = buildOrderByClause(spec, source, baseAliases, true);
   const calculate = spec.metrics.some((m) => m.showAs);
   const calculations = spec.metrics.flatMap((m, i) =>

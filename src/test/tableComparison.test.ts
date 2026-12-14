@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createEmptyReport, createPage } from "../document/factory";
 import type { DataSource, DataWidget, FilterState } from "../document/types";
+import { nextTableSort } from "../query/interaction";
 import { runWidgetQuery } from "./widgetResults";
 
 const source: DataSource = {
@@ -84,6 +85,25 @@ describe("table period comparison (widget-results seam)", () => {
     table.query.sort = [{ column: "m0", dir: "desc" }];
     const paused = await run(table, {}, withOld);
     expect(paused.comparisonStatus).toMatchObject({ state: "suppressed", reason: "calculation-needs-dimension-order" });
+  });
+
+  it("keeps the base order for calculations when a header click sorts by a comparison column", async () => {
+    const table = makeTable();
+    table.query.metrics = [{ fieldId: "revenue", agg: "sum", showAs: "runningTotal" }];
+    table.query.sort = [{ column: "d0", dir: "asc" }];
+    const sort = nextTableSort(table.query.sort, "m0_pct", false);
+    expect(sort).toEqual([{ column: "m0_pct", dir: "desc" }, { column: "d0", dir: "asc" }]);
+    const res = await run(table, { tableSort: { [table.id]: sort } });
+    if (!("main" in res)) throw new Error("expected a chart result");
+    expect(res.comparisonStatus).toMatchObject({ state: "on" });
+    // Running totals still run East, North, South, West, ZeroPrev; only the finished rows move.
+    expect(res.main.rows.map((r) => r.slice(0, 3))).toEqual([
+      ["East", 60, 20],
+      ["North", 210, 120],
+      ["ZeroPrev", 490, 320],
+      ["South", 370, 320],
+      ["West", 460, null],
+    ]);
   });
 
   it("computes previous, absolute delta, and percent delta per metric for every row", async () => {

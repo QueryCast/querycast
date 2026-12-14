@@ -7,7 +7,7 @@ import { matchPreset, resolveCalendar, type DateRange } from "./calendar";
 import { matchNamedPeriod } from "./namedPeriods";
 import { defaultMetricKeys, hasOptionalMetrics, pruneMetricChoice, sameMetricKeys, toggleMetric } from "./optionalMetrics";
 import { isParameterValueAllowed } from "./parameters";
-import { hasBreakdown } from "./sql";
+import { hasBreakdown, isBaseColumn } from "./sql";
 import { namedDateClause, relativeDateClause } from "./widgetDateRange";
 import { queryWithoutLabels } from "./liveProtocol";
 
@@ -58,10 +58,13 @@ export function nextTableSort(current: readonly SortSpec[], column: string, addi
   const secondDir: SortSpec["dir"] = firstDir === "desc" ? "asc" : "desc";
 
   if (!additive) {
-    if (current.length === 1 && current[0]!.column === column) {
-      return current[0]!.dir === firstDir ? [{ column, dir: secondDir }] : [];
+    // A comparison column only reorders finished rows; the base order behind it, which calculations run in, stays.
+    const kept = isBaseColumn(column) ? [] : current.filter((s) => isBaseColumn(s.column));
+    const lead = current.filter((s) => !kept.includes(s));
+    if (lead.length === 1 && lead[0]!.column === column) {
+      return lead[0]!.dir === firstDir ? [{ column, dir: secondDir }, ...kept] : kept;
     }
-    return [{ column, dir: firstDir }];
+    return [{ column, dir: firstDir }, ...kept];
   }
 
   const idx = current.findIndex((s) => s.column === column);
