@@ -132,7 +132,7 @@ function EmbedLinks({ abuseEmail }: { abuseEmail: string | null }) {
         className="inline-flex items-center gap-1.5 text-[var(--qc-muted)] transition-colors hover:text-[var(--qc-text)]"
       >
         <img src="/icon.svg" alt="" className="size-3.5" />
-        Made with QueryCast
+        <span className="sr-only sm:not-sr-only">Made with QueryCast</span>
       </a>
     </>
   );

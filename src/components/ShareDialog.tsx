@@ -404,7 +404,7 @@ export function ShareDialog({
                         ) : (
                           <span className="text-xs text-zinc-400">No expiry</span>
                         )}
-                        {link.embed && (
+                        {link.embed && embedOrigins.length > 0 && (
                           <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700">Embeddable</span>
                         )}
                       </div>
