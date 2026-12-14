@@ -1,10 +1,11 @@
+import { useShallow } from "zustand/react/shallow";
 import { changeMode } from "../app/boot";
 import { DECORATION_PRESETS, PRESET_META } from "../document/decorations";
 import { canvasWidgets, isDataWidget, resolvePage } from "../document/selectors";
-import type { useDocumentStore } from "../document/store";
+import { useDocumentStore } from "../document/store";
 import { themes } from "../document/themes";
-import type { DecorationWidget, Page, Report, Widget } from "../document/types";
-import { shortcutAria, shortcutText, type ShortcutId } from "../ui/shortcuts";
+import type { Page, Report, Widget } from "../document/types";
+import { shortcutText } from "../ui/shortcuts";
 import { useUiStore } from "../ui/store";
 import { useViewportStore, type Device } from "../ui/viewport";
 import { insertDecoration, insertWidget, pasteClipboardWidgets, revealWidget } from "../widgets/actions";
@@ -14,6 +15,7 @@ import { autoTitle } from "../widgets/title";
 import { PRESET_ICON } from "./canvas/AddChartMenu";
 import { buildWidgetMenuItems } from "./canvas/widgetMenu";
 import { openConnectorGallery } from "./connectors/store";
+import { DECORATION_ICON, DECORATION_LABEL } from "./panel/DecorationPanel";
 import type { TopBarJob } from "./TopBar";
 import type { CommandEntry } from "./ui/CommandDialog";
 
@@ -30,16 +32,30 @@ export type PaletteActions = {
   shareUnavailable?: string;
   versionHistory?: () => void;
   copyLink: (withFilters: boolean) => void;
-  pickImage: () => void;
   showShortcuts: () => void;
 };
 
-type PaletteInput = {
-  doc: Pick<ReturnType<typeof useDocumentStore.getState>, "report" | "canUndo" | "canRedo" | "undo" | "redo" | "setTheme">;
-  ui: ReturnType<typeof useUiStore.getState>;
-  device: Device;
-  actions: PaletteActions;
-};
+function usePaletteState() {
+  return {
+    doc: useDocumentStore(useShallow((s) => ({ report: s.report, canUndo: s.canUndo, canRedo: s.canRedo }))),
+    ui: useUiStore(
+      useShallow((s) => ({
+        mode: s.mode,
+        activePageId: s.activePageId,
+        selectedWidgetId: s.selectedWidgetId,
+        selectedWidgetIds: s.selectedWidgetIds,
+        clipboardWidgets: s.clipboardWidgets,
+        dataPanelOpen: s.dataPanelOpen,
+        panelOpen: s.windowNarrow ? s.inspectorOverlay : s.inspectorOpen,
+        versionPreview: s.versionPreview,
+        shareViewOnly: s.shareViewOnly,
+      })),
+    ),
+    device: useViewportStore((s) => s.device),
+  };
+}
+
+type PaletteInput = ReturnType<typeof usePaletteState> & { actions: PaletteActions };
 
 const JOB_PROGRESS: Record<TopBarJob, string> = {
   new: "Creating a report…",
@@ -57,9 +73,8 @@ const NEEDS_DATA = "Add a data source first";
 // The context menu greys these out to explain stacking; in a search they would only be noise.
 const STACKING = new Set(["bring-front", "bring-forward", "send-backward", "send-back"]);
 
-const withShortcut = (id: ShortcutId) => ({ shortcut: shortcutText(id), ariaKeys: shortcutAria(id) });
-
-export function paletteCommands(input: PaletteInput): PaletteCommand[] {
+export function usePaletteCommands(actions: PaletteActions): PaletteCommand[] {
+  const input = { ...usePaletteState(), actions };
   return input.ui.mode === "edit" ? editCommands(input) : viewCommands(input);
 }
 
@@ -99,7 +114,6 @@ function editCommands({ doc, ui, device, actions }: PaletteInput): PaletteComman
   const onPage = widgetsOnPage(report, active);
   const selected = ui.selectedWidgetIds.map((id) => onPage.find((w) => w.id === id)).filter((w): w is Widget => w !== undefined);
   const primary = selected.find((w) => w.id === ui.selectedWidgetId) ?? selected.at(-1);
-  const panelOpen = ui.windowNarrow ? ui.inspectorOverlay : ui.inspectorOpen;
 
   const commands: PaletteCommand[] = [];
 
@@ -117,7 +131,7 @@ function editCommands({ doc, ui, device, actions }: PaletteInput): PaletteComman
       });
     }
   } else if (ui.clipboardWidgets.length > 0) {
-    commands.push({ id: "paste", label: "Paste", group: "Selection", icon: "clipboard", ...withShortcut("paste"), run: () => void pasteClipboardWidgets() });
+    commands.push({ id: "paste", label: "Paste", group: "Selection", icon: "clipboard", shortcut: shortcutText("paste"), run: () => void pasteClipboardWidgets() });
   }
 
   commands.push(
@@ -126,24 +140,24 @@ function editCommands({ doc, ui, device, actions }: PaletteInput): PaletteComman
       label: "Undo",
       group: "Edit",
       icon: "undo",
-      ...withShortcut("undo"),
+      shortcut: shortcutText("undo"),
       disabledReason: doc.canUndo ? undefined : "Nothing to undo",
-      run: doc.undo,
+      run: () => useDocumentStore.getState().undo(),
     },
     {
       id: "redo",
       label: "Redo",
       group: "Edit",
       icon: "redo",
-      ...withShortcut("redo"),
+      shortcut: shortcutText("redo"),
       disabledReason: doc.canRedo ? undefined : "Nothing to redo",
-      run: doc.redo,
+      run: () => useDocumentStore.getState().redo(),
     },
   );
 
-  commands.push(...addCommands(hasData, actions));
-  commands.push(...pageCommands(report.pages, active));
-  commands.push(...widgetCommands(report, active, onPage));
+  commands.push(...addCommands(hasData));
+  // A report without data shows the drop zone instead of its pages, so these would change nothing visible.
+  if (hasData) commands.push(...pageCommands(report.pages, active), ...widgetCommands(report, active, onPage));
 
   for (const ds of report.dataSources) {
     commands.push({
@@ -163,7 +177,7 @@ function editCommands({ doc, ui, device, actions }: PaletteInput): PaletteComman
       label: ui.dataPanelOpen ? "Hide data sources" : "Show data sources",
       group: "Data",
       icon: "database",
-      ...withShortcut("dataPanel"),
+      shortcut: shortcutText("dataPanel"),
       run: () => useUiStore.getState().toggleDataPanel(),
     });
   }
@@ -177,17 +191,16 @@ function editCommands({ doc, ui, device, actions }: PaletteInput): PaletteComman
     disabledReason: hasData ? undefined : NEEDS_DATA,
     run: () => {
       useUiStore.getState().selectWidget(null);
-      const now = useUiStore.getState();
-      if (!(now.windowNarrow ? now.inspectorOverlay : now.inspectorOpen)) now.toggleInspector();
+      if (!ui.panelOpen) useUiStore.getState().toggleInspector();
     },
   });
   if (hasData) {
     commands.push({
       id: "inspector",
-      label: panelOpen ? "Hide properties panel" : "Show properties panel",
+      label: ui.panelOpen ? "Hide properties panel" : "Show properties panel",
       group: "Report",
       icon: "panelRight",
-      ...withShortcut("inspector"),
+      shortcut: shortcutText("inspector"),
       run: () => useUiStore.getState().toggleInspector(),
     });
   }
@@ -215,14 +228,14 @@ function editCommands({ doc, ui, device, actions }: PaletteInput): PaletteComman
   }
 
   for (const theme of themes) {
-    if (theme.id === report.theme.id) continue;
+    if (!hasData || theme.id === report.theme.id) continue;
     commands.push({
       id: `theme:${theme.id}`,
       label: `Use the ${theme.name} theme`,
       group: "Theme",
       icon: "paintbrush",
       keywords: ["theme", "colours", "colors", "style"],
-      run: () => doc.setTheme(theme),
+      run: () => useDocumentStore.getState().setTheme(theme),
     });
   }
 
@@ -248,7 +261,7 @@ function editCommands({ doc, ui, device, actions }: PaletteInput): PaletteComman
   return commands;
 }
 
-function addCommands(hasData: boolean, actions: PaletteActions): PaletteCommand[] {
+function addCommands(hasData: boolean): PaletteCommand[] {
   const disabledReason = hasData ? undefined : NEEDS_DATA;
   const add = (label: string) => `Add ${label.toLowerCase()}`;
   return [
@@ -272,7 +285,6 @@ function addCommands(hasData: boolean, actions: PaletteActions): PaletteCommand[
       disabledReason,
       run: () => void insertWidget(t),
     })),
-    // Text and shapes need no data, but a report without data shows the drop zone instead of its pages.
     ...DECORATION_PRESETS.map((p): PaletteCommand => ({
       id: `add:${p}`,
       label: add(PRESET_META[p].label),
@@ -283,7 +295,17 @@ function addCommands(hasData: boolean, actions: PaletteActions): PaletteCommand[
       disabledReason,
       run: () => void insertDecoration(p),
     })),
-    { id: "add:image", label: "Add image…", group: "Add to page", icon: "image", hint: "Logo or picture", keywords: ["picture", "logo"], disabledReason, run: actions.pickImage },
+    {
+      id: "add:image",
+      label: "Add image…",
+      group: "Add to page",
+      icon: "image",
+      hint: "Logo or picture",
+      keywords: ["picture", "logo"],
+      disabledReason,
+      // The Add menu's file input, mounted whenever the editor is.
+      run: () => document.querySelector<HTMLInputElement>("input[data-image-picker]")?.click(),
+    },
   ];
 }
 
@@ -301,15 +323,15 @@ function pageCommands(pages: Page[], active: Page): PaletteCommand[] {
     }));
 }
 
-function widgetCommands(report: Report, active: Page, onActive: Widget[]): PaletteCommand[] {
+function widgetCommands(report: Report, active: Page, onPage: Widget[]): PaletteCommand[] {
   const onOtherPages = report.pages.filter((p) => p.id !== active.id).flatMap((p) => canvasWidgets(p).map((w) => ({ w, page: p })));
-  return [...onActive.map((w) => ({ w, page: active })), ...onOtherPages].map(({ w, page }) => {
-    const kind = isDataWidget(w) ? widgetTypeLabel(w.type) : decorationKind(w);
+  return [...onPage.map((w) => ({ w, page: active })), ...onOtherPages].map(({ w, page }) => {
+    const kind = isDataWidget(w) ? widgetTypeLabel(w.type) : DECORATION_LABEL[w.kind];
     return {
       id: `widget:${w.id}`,
       label: widgetName(report, w),
       group: "Select widget",
-      icon: isDataWidget(w) ? widgetIcon(w.type) : decorationIcon(w),
+      icon: isDataWidget(w) ? widgetIcon(w.type) : DECORATION_ICON[w.kind],
       hint: page.id === active.id ? kind : `${kind} on ${page.name}`,
       run: () => {
         const store = useUiStore.getState();
@@ -327,19 +349,7 @@ function widgetName(report: Report, w: Widget): string {
     return w.style.title?.trim() || autoTitle(w, fields);
   }
   const text = w.text?.blocks.map((b) => b.runs.map((r) => r.text).join("")).find((t) => t.trim())?.trim();
-  return text || w.image?.alt?.trim() || decorationKind(w);
-}
-
-function decorationKind(w: DecorationWidget): string {
-  if (w.kind === "shape") return PRESET_META[w.shape?.form === "ellipse" ? "ellipse" : "rectangle"].label;
-  if (w.kind === "line") return PRESET_META[w.line?.form === "arrow" ? "arrow" : "straightLine"].label;
-  return w.kind === "text" ? PRESET_META.text.label : "Image";
-}
-
-function decorationIcon(w: DecorationWidget) {
-  if (w.kind === "shape") return PRESET_ICON[w.shape?.form === "ellipse" ? "ellipse" : "rectangle"];
-  if (w.kind === "line") return PRESET_ICON[w.line?.form === "arrow" ? "arrow" : "straightLine"];
-  return w.kind === "text" ? PRESET_ICON.text : "image";
+  return text || w.image?.alt?.trim() || DECORATION_LABEL[w.kind];
 }
 
 function printCommand(actions: PaletteActions): PaletteCommand {
@@ -349,11 +359,11 @@ function printCommand(actions: PaletteActions): PaletteCommand {
     group: "Report",
     icon: "printer",
     keywords: ["pdf"],
-    ...withShortcut("print"),
+    shortcut: shortcutText("print"),
     run: actions.print,
   });
 }
 
 function helpCommand(actions: PaletteActions): PaletteCommand {
-  return { id: "shortcuts", label: "Keyboard shortcuts", group: "Help", icon: "list", keywords: ["help", "keys", "hotkeys"], ...withShortcut("shortcuts"), run: actions.showShortcuts };
+  return { id: "shortcuts", label: "Keyboard shortcuts", group: "Help", icon: "list", keywords: ["help", "keys", "hotkeys"], shortcut: shortcutText("shortcuts"), run: actions.showShortcuts };
 }

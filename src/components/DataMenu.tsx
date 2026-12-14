@@ -18,7 +18,6 @@ import { Button } from "./ui/Button";
 import { Icon } from "./ui/Icon";
 import { Spinner } from "./ui/Spinner";
 
-
 const PANEL_WIDTH = 320;
 const GAP = 4;
 const MARGIN = 8;

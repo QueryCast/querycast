@@ -4,7 +4,6 @@ import { useUiStore } from "../ui/store";
 import { IconButton } from "./ui/Button";
 import { Icon } from "./ui/Icon";
 
-
 export function PanelToggle({ side }: { side: "right" }) {
   const hasSource = useDocumentStore((s) => s.report.dataSources.length > 0);
   const open = useUiStore((s) => (s.windowNarrow ? s.inspectorOverlay : s.inspectorOpen));

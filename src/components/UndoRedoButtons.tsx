@@ -3,7 +3,6 @@ import { shortcutText } from "../ui/shortcuts";
 import { IconButton } from "./ui/Button";
 import { Icon } from "./ui/Icon";
 
-
 export function UndoRedoButtons() {
   const canUndo = useDocumentStore((s) => s.canUndo);
   const canRedo = useDocumentStore((s) => s.canRedo);

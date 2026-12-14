@@ -23,8 +23,6 @@ export type CommandEntry = {
   /** Quiet text on the right, like the page a widget is on. */
   hint?: string;
   shortcut?: string;
-  /** `aria-keyshortcuts` for the shortcut. */
-  ariaKeys?: string;
   /** Why it can't run now, shown in place of the hint. */
   disabledReason?: string;
   busy?: boolean;
@@ -58,7 +56,7 @@ export function CommandDialog({
   const byId = new Map(entries.map((e) => [e.id, e]));
   return (
     <ModalShell label={label} onClose={onClose} className="max-w-xl self-start sm:mt-[12vh]">
-      <Command items={toData(entries)} onAction={(id) => onRun(id)} className="flex h-[min(440px,calc(100dvh-1rem))] min-h-0 flex-col sm:h-[min(440px,76vh)]">
+      <Command items={toData(entries)} onAction={onRun} className="flex h-[min(440px,calc(100dvh-1rem))] min-h-0 flex-col sm:h-[min(440px,76vh)]">
         <div className="flex shrink-0 items-center gap-2 border-b border-border-subtle px-3.5">
           <Icon name="search" size={15} className="shrink-0 text-subtle-foreground" />
           <CommandInput
@@ -106,7 +104,6 @@ function CommandRow({ entry }: { entry: CommandEntry }) {
       label={entry.label}
       keywords={entry.keywords}
       disabled={disabled}
-      aria-keyshortcuts={entry.ariaKeys}
       className="flex h-8 cursor-default items-center gap-2.5 rounded-md px-2 text-[13px] text-secondary-foreground outline-none select-none data-[disabled]:text-disabled-foreground data-[highlighted]:bg-muted data-[highlighted]:text-foreground"
     >
       <span className="flex w-4 shrink-0 justify-center text-muted-foreground" aria-hidden="true">

@@ -143,6 +143,7 @@ export function AddChartMenu({ hasSource }: { hasSource: boolean }) {
         type="file"
         accept={IMAGE_ACCEPT}
         aria-label="Choose an image"
+        data-image-picker
         hidden
         onChange={(e) => {
           const file = e.target.files?.[0];

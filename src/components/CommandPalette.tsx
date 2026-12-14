@@ -1,27 +1,23 @@
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import { flushSync } from "react-dom";
-import { useDocumentStore } from "../document/store";
 import { isTypingTarget } from "../hooks/useWidgetShortcuts";
 import { isShortcut, shortcutsFor } from "../ui/shortcuts";
 import { useUiStore, type Mode } from "../ui/store";
-import { useViewportStore } from "../ui/viewport";
-import { addImageFile, IMAGE_ACCEPT } from "../widgets/imageFile";
 import { ModalShell } from "./datasource/ModalShell";
-import { paletteCommands, type PaletteActions } from "./paletteCommands";
+import { usePaletteCommands, type PaletteActions } from "./paletteCommands";
 import { IconButton } from "./ui/Button";
 import { CommandDialog } from "./ui/CommandDialog";
 import { Icon } from "./ui/Icon";
 import { Kbd } from "./ui/Kbd";
 
-type Open = "palette" | "shortcuts" | null;
+type OpenDialog = "palette" | "shortcuts" | null;
 
 const anotherDialogOpen = () => document.querySelector('[aria-modal="true"]') !== null;
 
 /** Ctrl/⌘+K opens the command palette and ? the keyboard shortcuts, in edit and view mode. */
-export function CommandPalette({ actions }: { actions: Omit<PaletteActions, "pickImage" | "showShortcuts"> }) {
-  const [open, setOpen] = useState<Open>(null);
+export function CommandPalette({ actions }: { actions: Omit<PaletteActions, "showShortcuts"> }) {
+  const [open, setOpen] = useState<OpenDialog>(null);
   const mode = useUiStore((s) => s.mode);
-  const imageInput = useRef<HTMLInputElement>(null);
 
   // The closing dialog hands focus back first, so whatever opens next returns focus to the same place.
   const close = () => flushSync(() => setOpen(null));
@@ -50,39 +46,19 @@ export function CommandPalette({ actions }: { actions: Omit<PaletteActions, "pic
 
   return (
     <>
-      <input
-        ref={imageInput}
-        type="file"
-        accept={IMAGE_ACCEPT}
-        aria-label="Choose an image to add"
-        hidden
-        onChange={(e) => {
-          const file = e.target.files?.[0];
-          e.target.value = "";
-          if (file) void addImageFile(file);
-        }}
-      />
-      {open === "palette" && (
-        <PaletteDialog
-          actions={{ ...actions, pickImage: () => imageInput.current?.click(), showShortcuts: () => setOpen("shortcuts") }}
-          onRun={run}
-          onClose={close}
-        />
-      )}
+      {open === "palette" && <PaletteDialog actions={{ ...actions, showShortcuts: () => setOpen("shortcuts") }} onRun={run} onClose={close} />}
       {open === "shortcuts" && <ShortcutSheet mode={mode} onClose={close} />}
     </>
   );
 }
 
 function PaletteDialog({ actions, onRun, onClose }: { actions: PaletteActions; onRun: (command: () => void) => void; onClose: () => void }) {
-  const doc = useDocumentStore();
-  const ui = useUiStore();
-  const device = useViewportStore((s) => s.device);
-  const commands = paletteCommands({ doc, ui, device, actions });
+  const commands = usePaletteCommands(actions);
+  const editing = useUiStore((s) => s.mode === "edit");
   return (
     <CommandDialog
       label="Command palette"
-      placeholder={ui.mode === "edit" ? "Search commands, pages and widgets…" : "Search commands and pages…"}
+      placeholder={editing ? "Search commands, pages and widgets…" : "Search commands and pages…"}
       entries={commands}
       onRun={(id) => {
         const command = commands.find((c) => c.id === id);

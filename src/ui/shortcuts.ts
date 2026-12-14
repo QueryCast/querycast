@@ -1,6 +1,6 @@
-import { ariaKeyshortcuts, formatShortcut, matchesShortcut } from "@ui-sdk/core/shortcuts";
+import { formatShortcut, matchesShortcut } from "@ui-sdk/core/shortcuts";
 
-export type ShortcutGroup = "General" | "Editing" | "Selection" | "Editing text";
+type ShortcutGroup = "General" | "Editing" | "Selection" | "Editing text";
 
 type Shortcut = {
   /** UI SDK key syntax: `mod` is ⌘ on a Mac and Ctrl elsewhere; a space separates alternatives. */
@@ -18,7 +18,7 @@ const plain = (formatted: string) => formatted.replace(/[\u2066-\u2069]/g, "");
 
 const APPLE = formatShortcut("mod").includes("⌘");
 
-export const SHORTCUTS = {
+const SHORTCUTS = {
   palette: { keys: "mod+k", label: "Open the command palette", group: "General", view: true },
   shortcuts: { keys: "?", label: "Show keyboard shortcuts", group: "General", view: true },
   print: { keys: "mod+p", label: "Print or save as PDF", group: "General", view: true },
@@ -47,27 +47,23 @@ export type ShortcutId = keyof typeof SHORTCUTS;
 
 const entry = (id: ShortcutId): Shortcut => SHORTCUTS[id];
 
-export function isShortcut(event: KeyboardEvent, id: ShortcutId): boolean {
+export function isShortcut(event: KeyboardEvent, id: ShortcutId) {
   return matchesShortcut(event, entry(id).keys);
 }
 
 /** The keys for this platform, like `⌘D` on a Mac and `Ctrl+D` elsewhere. Of several, the first. */
-export function shortcutText(id: ShortcutId): string {
+export function shortcutText(id: ShortcutId) {
   const { text, keys } = entry(id);
   return text ?? plain(formatShortcut(keys));
 }
 
 /** Every set of keys that runs it, for the shortcut sheet. */
-export function shortcutAlternatives(id: ShortcutId): string[] {
+function shortcutAlternatives(id: ShortcutId) {
   const { text, keys } = entry(id);
   return text ? [text] : keys.split(" ").map((one) => plain(formatShortcut(one)));
 }
 
-export function shortcutAria(id: ShortcutId): string {
-  return ariaKeyshortcuts(entry(id).keys);
-}
-
-export function shortcutsFor(mode: "edit" | "view"): { group: ShortcutGroup; items: { id: ShortcutId; label: string; keys: string[] }[] }[] {
+export function shortcutsFor(mode: "edit" | "view") {
   const groups = new Map<ShortcutGroup, { id: ShortcutId; label: string; keys: string[] }[]>();
   for (const id of Object.keys(SHORTCUTS) as ShortcutId[]) {
     const s = entry(id);
