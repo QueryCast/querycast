@@ -52,6 +52,28 @@ The **Style** tab sets the title, legend, data labels, axes, number format and o
 example stacked or horizontal bars, trend lines and reference lines on bar and line charts, a sparkline on a
 scorecard, and a totals row, heatmap colours and conditional formatting on a table.
 
+### Running totals, shares and changes
+
+On a table, bar, line, area or combo chart, open a metric’s **⋯** in the **Data** tab and choose **Show as**.
+Choose **Normal** to return to the original values.
+
+- **Running total** adds each group’s value to the ones before it. For year-to-date sales, filter to the year and
+  sort the months from earliest to latest.
+- **Percent of total** divides each value by the sum of all the filtered groups, including those beyond the row or
+  category limit. If you show the top five products, their shares can add up to less than 100%.
+- **Difference from previous** subtracts the preceding value. **Percent change from previous** divides that difference
+  by the absolute value of the preceding value. The first row has no change. Division by zero gives a blank.
+
+Filters and drill-down apply first. The sort uses the original values, with dimensions breaking ties. A new table
+sort recalculates the rows. Pages continue where the last page ended. Each breakdown series, including **Others**,
+calculates separately across its available categories. **Top values** still ranks series over the visible categories.
+
+Each comparison period calculates independently before matching rows. Sorting by a comparison column reorders the
+finished results. The table’s totals row uses the original aggregate over all filtered records for a running total,
+shows 100% for a nonzero total and leaves changes from the previous row blank.
+
+Both percentage calculations default to **Percent**. A number format you set on the metric overrides that default.
+
 ### Number formats
 
 A number format is **Auto**, **Compact** (1.2K), **Integer** (1,235), **2 decimals** (1,234.57), **Percent** (12.3%) or

@@ -26,6 +26,7 @@ type Props<T extends string> = {
   searchPlaceholder?: string;
   width?: number | "anchor";
   minWidth?: number;
+  maxHeight?: number;
   align?: "start" | "end";
   emptyText?: string;
   header?: ReactNode;
@@ -61,6 +62,7 @@ export function ListPopover<T extends string>({
   searchPlaceholder,
   width = "anchor",
   minWidth,
+  maxHeight,
   align = "start",
   emptyText,
   header,
@@ -88,7 +90,7 @@ export function ListPopover<T extends string>({
         onSelect(v);
       }}
     >
-      <ListContent anchor={anchor} align={align} width={width} minWidth={minWidth}>
+      <ListContent anchor={anchor} align={align} width={width} minWidth={minWidth} maxHeight={maxHeight}>
         {header && <ListSlot>{header}</ListSlot>}
         <ListOptions options={options} searchable={searchable} searchPlaceholder={searchPlaceholder} emptyText={emptyText} />
         {footer && <ListSlot>{footer}</ListSlot>}
@@ -109,9 +111,10 @@ function ListSlot({ children }: { children: ReactNode }) {
 export function ListContent({
   width,
   minWidth,
+  maxHeight,
   className,
   ...props
-}: ComponentProps<typeof S.SelectContent> & { width?: number | "anchor"; minWidth?: number }) {
+}: ComponentProps<typeof S.SelectContent> & { width?: number | "anchor"; minWidth?: number; maxHeight?: number }) {
   return (
     <S.SelectContent
       container={listContainer()}
@@ -119,7 +122,7 @@ export function ListContent({
       sideOffset={4}
       collisionPadding={8}
       alignItemWithTrigger={false}
-      style={popupSize({ width, minWidth })}
+      style={popupSize({ width, minWidth, maxHeight })}
       className={cn(POPUP_SURFACE, "outline-none", className)}
       {...props}
     />

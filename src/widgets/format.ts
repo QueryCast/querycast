@@ -1,4 +1,4 @@
-import type { DimensionRef, Field, Granularity, MetricRef, NumberFormatSettings } from "../document/types";
+import type { DimensionRef, Field, Granularity, MetricCalculation, MetricRef, NumberFormatSettings } from "../document/types";
 import { isCoordinateSemantic, semanticNumberFormat, semanticOf } from "../document/fieldSemantics";
 import { fiscalPeriodOf, fiscalQuarterOf, fiscalYearOf } from "../query/calendar";
 
@@ -15,12 +15,16 @@ export function metricUsesFieldFormat(metric: Pick<MetricRef, "agg"> | undefined
   return !!field && !isCount(metric) && fieldNumberFormat(field) !== null;
 }
 
+export const isPercentCalculation = (showAs: MetricCalculation | undefined) =>
+  showAs === "percentOfTotal" || showAs === "percentChange";
+
 export function resolveMetricFormat(
   metric: MetricRef | undefined,
   field: Field | null,
   fallback: NumberFormatSettings,
 ): NumberFormatSettings {
   if (metric?.numberFormat !== undefined) return metric;
+  if (isPercentCalculation(metric?.showAs)) return { numberFormat: "percent" };
   // A coordinate (avg latitude) keeps its 4 decimals over the chart's format, which `formatValue` applies to `{}`.
   if (field && metricUsesFieldFormat(metric, field)) return fieldNumberFormat(field)!;
   // A count of a coordinate field is a plain count, not a coordinate.
@@ -371,6 +375,17 @@ export function dimensionLabel(d: DimensionRef | undefined, field: Field | null)
 export function metricLabel(m: MetricRef, field: Field | null): string {
   const custom = customLabel(m);
   if (custom) return custom;
+  const label = baseMetricLabel(m, field);
+  switch (m.showAs) {
+    case "runningTotal": return `Running total of ${label}`;
+    case "percentOfTotal": return `${label} (% of total)`;
+    case "difference": return `${label} (difference)`;
+    case "percentChange": return `${label} (% change)`;
+    default: return label;
+  }
+}
+
+function baseMetricLabel(m: MetricRef, field: Field | null): string {
   if (m.fieldId === "*") return "Record count";
   const base = field?.name ?? m.fieldId;
   switch (m.agg) {

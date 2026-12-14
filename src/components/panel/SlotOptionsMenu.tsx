@@ -1,9 +1,10 @@
 import { useId, useRef, useState, type Ref } from "react";
-import type { NumberFormat, NumberFormatSettings } from "../../document/types";
+import type { MetricCalculation, MetricRef, NumberFormat, NumberFormatSettings } from "../../document/types";
 import { currencyCodeInput } from "../../document/fieldSemantics";
 import { Icon } from "../ui/Icon";
 import { ListPopover } from "../ui/ListPopover";
 import { formatTag, NUMBER_FORMAT_OPTIONS } from "../ui/NumberFormatSelect";
+import { Select } from "../ui/Select";
 import { Popover } from "../ui/Popover";
 import { TextInput } from "./controls";
 
@@ -16,12 +17,14 @@ type NameProps = {
 
 export function MetricOptionsMenu({
   settings,
+  onCalculationChange,
   forLabel,
   inheritLabel,
   onChange,
   ...name
 }: NameProps & {
-  settings: NumberFormatSettings;
+  settings: MetricRef;
+  onCalculationChange?: (showAs: MetricCalculation | undefined) => void;
   forLabel: string;
   inheritLabel: string;
   onChange: (next: NumberFormatSettings, typingCurrency?: boolean) => void;
@@ -41,7 +44,7 @@ export function MetricOptionsMenu({
       <OptionsButton
         ref={setAnchor}
         open={open}
-        marked={!!tag || !!name.label?.trim()}
+        marked={!!settings.showAs || !!tag || !!name.label?.trim()}
         title={tag ? `Number format: ${value === "currency" ? `Currency (${tag})` : (NUMBER_FORMAT_OPTIONS.find((o) => o.value === value)?.label ?? tag)}` : "Metric options"}
         ariaLabel={`Options for ${forLabel}`}
         popup="listbox"
@@ -52,7 +55,8 @@ export function MetricOptionsMenu({
         open={open}
         onClose={close}
         align="end"
-        width={220}
+        width={onCalculationChange ? 264 : 220}
+        maxHeight={onCalculationChange ? 440 : undefined}
         value={value}
         options={[{ value: "inherit" as const, label: inheritLabel }, ...NUMBER_FORMAT_OPTIONS].map((o) => ({ ...o, group: "Number format" }))}
         keepOpenOn="currency"
@@ -62,7 +66,29 @@ export function MetricOptionsMenu({
             currency: v === "currency" ? settings.currency : undefined,
           })
         }
-        header={<NameField draft={draft} defaultLabel={name.defaultLabel} forLabel={forLabel} onDone={close} />}
+        header={
+          <>
+            <NameField draft={draft} defaultLabel={name.defaultLabel} forLabel={forLabel} onDone={close} />
+            {onCalculationChange && (
+              <div className="border-b border-border-subtle px-3 py-2">
+                <div className="mb-1 text-[11px] font-medium tracking-wide text-subtle-foreground uppercase">Show as</div>
+                <Select<MetricCalculation | "normal">
+                  ariaLabel={`Show as for ${forLabel}`}
+                  className="w-full"
+                  value={settings.showAs ?? "normal"}
+                  options={[
+                    { value: "normal", label: "Normal" },
+                    { value: "runningTotal", label: "Running total" },
+                    { value: "percentOfTotal", label: "Percent of total" },
+                    { value: "difference", label: "Difference from previous" },
+                    { value: "percentChange", label: "Percent change from previous" },
+                  ]}
+                  onChange={(v) => onCalculationChange(v === "normal" ? undefined : v)}
+                />
+              </div>
+            )}
+          </>
+        }
         footer={
           value === "currency" && (
             <label className="flex items-center justify-between gap-2 border-t border-zinc-100 px-3 py-2 text-zinc-600">

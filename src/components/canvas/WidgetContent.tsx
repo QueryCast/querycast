@@ -72,7 +72,11 @@ function onlyAddsSparkline(shown: ChartQueryBundle<string> | null | undefined, n
 function describeQuery(query: QuerySpec, fields: Field[]) {
   const byId = new Map(fields.map((f) => [f.id, f]));
   const dimensionFields = query.dimensions.map((d) => byId.get(d.fieldId) ?? null);
-  const metricFields = query.metrics.map((m) => (m.fieldId === "*" ? null : (byId.get(m.fieldId) ?? null)));
+  const metricFields = query.metrics.map((m) => {
+    const field = m.fieldId === "*" ? null : (byId.get(m.fieldId) ?? null);
+    // Counts and their calculations must display 0 and 1 as numbers, even when counting a boolean.
+    return field?.type === "boolean" && (m.agg === "count" || m.agg === "count_distinct") ? { ...field, type: "number" as const } : field;
+  });
   const metricLabels = query.metrics.map((m, i) => metricLabel(m, metricFields[i] ?? null));
   return { dimensionFields, metricFields, metricLabels };
 }
