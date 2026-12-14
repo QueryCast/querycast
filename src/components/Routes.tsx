@@ -28,7 +28,7 @@ import { createEmptyReport } from "../document/factory";
 import type { ReportVersion } from "../persistence/repositories";
 import { SAMPLE_REPORT_HASH, SAMPLE_REPORT_NAME } from "../data/sampleReport";
 import { useUiStore } from "../ui/store";
-import { App } from "./App";
+import { App, ReportLoadingShell } from "./App";
 import { LibraryError, LibraryLoading, LibraryNotFound, LibraryPage, ShareLinkStatusPage } from "./LibraryPage";
 import { NotAllowedPage, SetPasswordPage, SignInPage } from "./SignInPage";
 
@@ -181,7 +181,12 @@ export function Routes() {
   if (page.kind === "report") {
     return <App initialReport={page.initialReport} shareViewOnly={page.shareViewOnly} madeWithBadge={page.madeWithBadge} abuseEmail={page.abuseEmail} />;
   }
-  if (page.kind === "loading") return <LibraryLoading />;
+  if (page.kind === "loading") {
+    const { pathname } = window.location;
+    const opensReport =
+      parseReportRouteId(pathname) !== null || parseShareRouteToken(pathname) !== null || parseVersionRoute(pathname) !== null;
+    return opensReport ? <ReportLoadingShell /> : <LibraryLoading />;
+  }
   if (page.kind === "share-expired") return <ShareLinkStatusPage status="expired" />;
   if (page.kind === "share-removed") return <ShareLinkStatusPage status="removed" />;
   if (page.kind === "share-inactive") return <ShareLinkStatusPage status="inactive" />;
