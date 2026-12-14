@@ -165,8 +165,8 @@ describe("serving the app", () => {
     }
   });
 
-  it("lets no other site frame a page without sign-in, even with embed origins set", async () => {
-    const server = await start({ assets: builtApp(), settings: { embedOrigins: ["*"] } });
+  it("lets no other site frame any page while embedding is off", async () => {
+    const server = await start({ assets: builtApp() });
     for (const path of ["/", "/r/some-id", "/s/some-token", "/e/some-token"]) {
       const policy = (await server.request(path)).headers.get("content-security-policy");
       expect(policy, path).toContain("script-src 'self'");

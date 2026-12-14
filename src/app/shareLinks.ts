@@ -63,26 +63,27 @@ export type ShareClientOptions = {
   fetch?: FetchLike;
 };
 
+const currentOrigin = () => (typeof window !== "undefined" ? window.location.origin : "");
+
 export function shareLinkUrl(token: string, origin?: string): string {
-  const base = origin ?? (typeof window !== "undefined" ? window.location.origin : "");
-  return `${base}/s/${encodeURIComponent(token)}`;
+  return `${origin ?? currentOrigin()}/s/${encodeURIComponent(token)}`;
 }
 
 export function shareUrlOf(link: Pick<ShareLinkSummary, "url">, origin?: string): string | null {
   if (!link.url) return null;
-  return `${origin ?? (typeof window !== "undefined" ? window.location.origin : "")}${link.url}`;
+  return `${origin ?? currentOrigin()}${link.url}`;
 }
 
 export function embedUrlOf(link: Pick<ShareLinkSummary, "url">, origin?: string): string | null {
   const token = link.url ? parseShareRouteToken(link.url) : null;
   if (token === null) return null;
-  return `${origin ?? (typeof window !== "undefined" ? window.location.origin : "")}/e/${encodeURIComponent(token)}`;
+  return `${origin ?? currentOrigin()}/e/${encodeURIComponent(token)}`;
 }
 
-const attribute = (value: string) => value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+const escapeAttribute = (value: string) => value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
 
 export function embedCode(url: string, { width, height, title }: { width: number; height: number; title: string }): string {
-  return `<iframe src="${attribute(url)}" width="${width}" height="${height}" title="${attribute(title)}" style="border:0" loading="lazy"></iframe>`;
+  return `<iframe src="${escapeAttribute(url)}" width="${width}" height="${height}" title="${escapeAttribute(title)}" style="border:0" loading="lazy"></iframe>`;
 }
 
 export function viewLinkBaseUrl(location: Pick<Location, "origin" | "pathname">): string {

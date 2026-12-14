@@ -24,6 +24,7 @@ import { WorkbookSheetDialog } from "./WorkbookSheetDialog";
 import { PropertyPanel } from "./panel/PropertyPanel";
 import { ReplaceGoogleAccountPrompt } from "./ReplaceGoogleAccountPrompt";
 import { TopBar } from "./TopBar";
+import { Icon } from "./ui/Icon";
 import { themeVars } from "./themeVars";
 
 type AppProps = {
@@ -85,7 +86,7 @@ export function App({ initialReport, shareViewOnly = false, madeWithBadge = fals
     >
       {!embedded && <TopBar />}
       <div className="relative flex min-h-0 flex-1">
-        <Canvas key={`canvas:${reportId}`} embedBar={embedded ? <EmbedLinks abuseEmail={abuseEmail} /> : undefined} />
+        <Canvas key={`canvas:${reportId}`} embedBar={embedded ? <EmbedBarActions madeWithBadge={madeWithBadge} abuseEmail={abuseEmail} /> : undefined} />
         {editing && hasSource && inspectorOpen && <PropertyPanel />}
       </div>
       {editing && <EditorActions />}
@@ -112,8 +113,9 @@ export function App({ initialReport, shareViewOnly = false, madeWithBadge = fals
   );
 }
 
-// Opens the link's full page with the controls as the viewer has set them, outside the frame.
-function EmbedLinks({ abuseEmail }: { abuseEmail: string | null }) {
+// Opens the link's full page with the controls as the viewer has set them, outside the frame. It credits QueryCast only
+// where the server's extensions show view links the badge.
+function EmbedBarActions({ madeWithBadge, abuseEmail }: { madeWithBadge: boolean; abuseEmail: string | null }) {
   const report = useDocumentStore((s) => s.report);
   const filters = useUiStore((s) => s.filters);
   const fullReport = buildUrlWithPresets(viewLinkBaseUrl(window.location), report, filters);
@@ -131,8 +133,8 @@ function EmbedLinks({ abuseEmail }: { abuseEmail: string | null }) {
         title="Open the full report in a new tab"
         className="inline-flex items-center gap-1.5 text-[var(--qc-muted)] transition-colors hover:text-[var(--qc-text)]"
       >
-        <img src="/icon.svg" alt="" className="size-3.5" />
-        <span className="sr-only sm:not-sr-only">Made with QueryCast</span>
+        {madeWithBadge ? <img src="/icon.svg" alt="" className="size-3.5" /> : <Icon name="external" size={13} />}
+        <span className="sr-only sm:not-sr-only">{madeWithBadge ? "Made with QueryCast" : "Open full report"}</span>
       </a>
     </>
   );

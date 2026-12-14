@@ -97,7 +97,7 @@ test.describe("embedding a view link on another site", () => {
       await frame.locator("[data-control=dropdown] button.qc-control-trigger").click();
       await frame.getByRole("option", { name: /EMEA/ }).click();
       await expect(frame.getByText("250", { exact: true })).toBeVisible();
-      await expect(frame.getByRole("link", { name: "Made with QueryCast" })).toHaveAttribute("href", `${shareUrl}?region=EMEA`);
+      await expect(frame.getByRole("link", { name: "Open full report" })).toHaveAttribute("href", `${shareUrl}?region=EMEA`);
 
       await expectFrameBlocked(await openOn(visitor, otherSite, snippet));
       await expectFrameBlocked(await openOn(visitor, allowedSite, `<iframe src="${shareUrl}"></iframe>`));

@@ -100,8 +100,8 @@ const DOMAIN = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/;
 export const ANY_DOMAIN = "*";
 /** Goes into a `frame-ancestors` header as is, so nothing but a scheme, a host (optionally `*.`) and a port. */
 const ORIGIN = /^https?:\/\/(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)*(:\d{1,5})?$/;
-export const ANY_ORIGIN = "*";
-const originsOf = (value: string | undefined): string[] => listOf(value).map((entry) => entry.replace(/\/$/, ""));
+const ANY_ORIGIN = "*";
+const originsOf = (value: string | undefined) => listOf(value).map((entry) => entry.replace(/\/$/, ""));
 
 type SettingDef = {
   key: keyof Settings;

@@ -204,8 +204,8 @@ const EMBED_PATH = /^\/e\/([^/]+)\/?$/;
 function securityHeaders({ db, settings, now }: AppDeps): MiddlewareHandler {
   const https = Boolean(settings.baseUrl?.startsWith("https:"));
   const embedOrigins = settings.embedOrigins ?? [];
-  const frameAncestors = async (path: string): Promise<string> => {
-    const token = settings.auth === "accounts" && embedOrigins.length > 0 ? EMBED_PATH.exec(path)?.[1] : undefined;
+  const frameAncestors = async (path: string) => {
+    const token = embedOrigins.length > 0 ? EMBED_PATH.exec(path)?.[1] : undefined;
     if (!token) return "'self'";
     const found = await lookupToken(db, token, now?.() ?? new Date());
     const embeddable = found.kind === "active" && found.link.role === "view" && found.link.embed;

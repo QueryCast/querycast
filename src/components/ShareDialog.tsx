@@ -65,7 +65,7 @@ export function ShareDialog({
   const [label, setLabel] = useState("");
   const [role, setRole] = useState<ShareLinkRole>("view");
   const [expiresDate, setExpiresDate] = useState("");
-  const [copiedTarget, setCopiedTarget] = useState<{ id: string; filtered: boolean; embed?: boolean } | null>(null);
+  const [copiedTarget, setCopiedTarget] = useState<{ id: string; what: "link" | "filtered" | "embed" } | null>(null);
   const [freshLinkId, setFreshLinkId] = useState<string | null>(null);
   const [embedOrigins, setEmbedOrigins] = useState<string[]>([]);
   const [embedOpenId, setEmbedOpenId] = useState<string | null>(null);
@@ -135,7 +135,7 @@ export function ShareDialog({
     void action.run(
       async () => {
         await copyTextToClipboard(url);
-        setCopiedTarget({ id: link.id, filtered: withFilters });
+        setCopiedTarget({ id: link.id, what: withFilters ? "filtered" : "link" });
       },
       {
         key: withFilters ? `copy-filters:${link.id}` : `copy:${link.id}`,
@@ -192,7 +192,7 @@ export function ShareDialog({
     void action.run(
       async () => {
         await copyTextToClipboard(code);
-        setCopiedTarget({ id: link.id, filtered: false, embed: true });
+        setCopiedTarget({ id: link.id, what: "embed" });
       },
       {
         key: `copy-embed:${link.id}`,
@@ -266,7 +266,7 @@ export function ShareDialog({
                   ]}
                 />
               </div>
-              <p className="text-xs leading-snug text-zinc-500">
+              <p className="text-xs leading-snug text-muted-foreground">
                 {role === "edit"
                   ? "Opening it asks people to sign in. They can edit and upload data, but not rename, delete or share the report."
                   : "Opens the report read-only, with no sign-in."}
@@ -375,8 +375,7 @@ export function ShareDialog({
                 const resetting = action.isRunning(`reset:${link.id}`);
                 const revoking = action.isRunning(`revoke:${link.id}`);
                 const isFresh = freshLinkId === link.id && fullUrl !== null;
-                const copiedPlain = copiedTarget?.id === link.id && !copiedTarget.filtered && !copiedTarget.embed;
-                const copiedFiltered = copiedTarget?.id === link.id && copiedTarget.filtered;
+                const copied = copiedTarget?.id === link.id ? copiedTarget.what : null;
                 const embedOpen = embedOpenId === link.id;
                 const missingTokenTip = "Reset link to get a copyable URL";
 
@@ -421,7 +420,7 @@ export function ShareDialog({
                             <>
                               <Spinner size={12} className="shrink-0" /> Copying…
                             </>
-                          ) : copiedPlain ? (
+                          ) : copied === "link" ? (
                             <>
                               <Icon name="check" size={13} className="shrink-0" /> Copied
                             </>
@@ -444,7 +443,7 @@ export function ShareDialog({
                               <>
                                 <Spinner size={12} className="shrink-0" /> Copying…
                               </>
-                            ) : copiedFiltered ? (
+                            ) : copied === "filtered" ? (
                               <>
                                 <Icon name="check" size={13} className="shrink-0" /> Link copied
                               </>
@@ -524,7 +523,7 @@ export function ShareDialog({
                         reportName={reportName}
                         embedOrigins={embedOrigins}
                         action={action}
-                        copied={copiedTarget?.id === link.id && copiedTarget.embed === true}
+                        copied={copied === "embed"}
                         onSetEmbed={(embed) => handleSetEmbed(link, embed)}
                         onCopy={(code) => handleCopyEmbed(link, code)}
                       />
@@ -597,10 +596,10 @@ function LinkMembers({
   );
 }
 
-const EMBED_SIZE = { width: 800, height: 600 };
-const pixels = (value: string, fallback: number) => {
+const EMBED_SIZE = { width: 800, height: 600, min: 100, max: 4000 };
+const clampPixels = (value: string, fallback: number) => {
   const n = Math.round(Number(value));
-  return Number.isFinite(n) && n >= 100 ? Math.min(n, 4000) : fallback;
+  return Number.isFinite(n) && n >= EMBED_SIZE.min ? Math.min(n, EMBED_SIZE.max) : fallback;
 };
 
 function EmbedPanel({
@@ -625,42 +624,42 @@ function EmbedPanel({
   const saving = action.isRunning(`embed:${link.id}`);
   const copying = action.isRunning(`copy-embed:${link.id}`);
   const url = embedUrlOf(link);
-  const code = url ? embedCode(url, { width: pixels(width, EMBED_SIZE.width), height: pixels(height, EMBED_SIZE.height), title: reportName }) : null;
+  const code = url ? embedCode(url, { width: clampPixels(width, EMBED_SIZE.width), height: clampPixels(height, EMBED_SIZE.height), title: reportName }) : null;
   const serverAllows = embedOrigins.length > 0;
-  const where = embedOrigins.includes("*") ? "any website" : embedOrigins.join(", ");
+  const allowedSites = embedOrigins.includes("*") ? "any website" : embedOrigins.join(", ");
   const inputClass =
-    "h-7 w-20 rounded-md border border-input bg-white px-2 text-[13px] tabular-nums text-zinc-900 outline-none transition-colors focus:border-ring focus:ring-2 focus:ring-primary-soft";
+    "h-7 w-20 rounded-md border border-input bg-background px-2 text-[13px] tabular-nums text-foreground outline-none transition-colors focus:border-ring focus:ring-2 focus:ring-primary-soft";
 
   return (
-    <div id={`share-embed-${link.id}`} className="flex flex-col gap-2.5 rounded-md border border-zinc-200 bg-zinc-50/70 p-3">
+    <div id={`share-embed-${link.id}`} className="flex flex-col gap-2.5 rounded-md border border-border bg-canvas p-3">
       {serverAllows || link.embed ? (
-        <label className="flex items-center gap-2.5 text-[13px] text-zinc-800">
+        <label className="flex items-center gap-2.5 text-[13px] text-foreground">
           <Switch checked={link.embed} disabled={action.running} onChange={onSetEmbed} label="Allow embedding on other websites" />
           <span>Allow embedding on other websites</span>
           {saving && (
-            <span className="inline-flex items-center gap-1.5 text-xs text-zinc-500">
-              <Spinner size={12} className="text-indigo-600" /> Saving…
+            <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+              <Spinner size={12} className="text-primary" /> Saving…
             </span>
           )}
         </label>
       ) : null}
-      <p className="text-xs leading-snug text-zinc-500">
+      <p className="text-xs leading-snug text-muted-foreground">
         {serverAllows
-          ? `This server lets ${where} embed it. Anyone who can see a page it is embedded in can open the report.`
+          ? `This server lets ${allowedSites} embed it. Anyone who can see a page it is embedded in can open the report.`
           : "Embedding is turned off on this server. Whoever runs it can turn it on with QUERYCAST_EMBED_ORIGINS."}
       </p>
       {link.embed && serverAllows && code && (
         <>
           <div className="flex flex-wrap items-center gap-3">
-            <label className="flex items-center gap-1.5 text-xs font-medium text-zinc-700">
+            <label className="flex items-center gap-1.5 text-xs font-medium text-foreground">
               Width
-              <input type="number" min={100} max={4000} step={10} value={width} onChange={(e) => setWidth(e.target.value)} className={inputClass} />
+              <input type="number" min={EMBED_SIZE.min} max={EMBED_SIZE.max} step={10} value={width} onChange={(e) => setWidth(e.target.value)} className={inputClass} />
             </label>
-            <label className="flex items-center gap-1.5 text-xs font-medium text-zinc-700">
+            <label className="flex items-center gap-1.5 text-xs font-medium text-foreground">
               Height
-              <input type="number" min={100} max={4000} step={10} value={height} onChange={(e) => setHeight(e.target.value)} className={inputClass} />
+              <input type="number" min={EMBED_SIZE.min} max={EMBED_SIZE.max} step={10} value={height} onChange={(e) => setHeight(e.target.value)} className={inputClass} />
             </label>
-            <span className="text-xs text-zinc-500">pixels</span>
+            <span className="text-xs text-muted-foreground">pixels</span>
           </div>
           <textarea
             readOnly
@@ -668,7 +667,7 @@ function EmbedPanel({
             aria-label={`Embed code for ${link.label}`}
             value={code}
             onFocus={(e) => e.currentTarget.select()}
-            className="w-full resize-none rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-700 outline-none focus:border-ring focus:ring-2 focus:ring-primary-soft"
+            className="w-full resize-none rounded-md border border-border bg-background px-2.5 py-1.5 font-mono text-xs text-foreground outline-none focus:border-ring focus:ring-2 focus:ring-primary-soft"
           />
           <div className="flex justify-end">
             <Button variant="primary" disabled={action.running} aria-busy={copying || undefined} onClick={() => onCopy(code)}>
