@@ -2,6 +2,7 @@ import { findDataWidget, findWidget, isDecoration, resolvePage } from "../../doc
 import { useDocumentStore } from "../../document/store";
 import type { Page, Widget } from "../../document/types";
 import { useUiStore, type RightPanelTab } from "../../ui/store";
+import { shortcutText } from "../../ui/shortcuts";
 import { deleteWidget, duplicateWidget } from "../../widgets/actions";
 import { widgetIcon, widgetTypeLabel } from "../../widgets/meta";
 import { widgetsOnPage } from "../../widgets/reportControls";
@@ -15,7 +16,6 @@ import { MultiSelectPanel } from "./MultiSelectPanel";
 import { ReportPanel } from "./ReportPanel";
 import { StyleTab } from "./StyleTab";
 
-const isMac = typeof navigator !== "undefined" && /mac/i.test(navigator.platform);
 const EMPTY_PAGES: Page[] = [];
 
 const DATA_Z_ORDER_BUTTONS = [
@@ -88,12 +88,12 @@ function WidgetPanel({ id }: { id: string }) {
         >
           <Icon name={locked ? "lock" : "unlock"} size={14} />
         </IconButton>
-        <IconButton label={`Duplicate (${isMac ? "⌘D" : "Ctrl+D"})`} size="sm" onClick={() => duplicateWidget(widget.id)}>
+        <IconButton label={`Duplicate (${shortcutText("duplicate")})`} size="sm" onClick={() => duplicateWidget(widget.id)}>
           <Icon name="copy" size={14} />
         </IconButton>
         <IconButton
-          label="Delete (Del)"
-          title={locked ? "Unlock to delete" : "Delete (Del)"}
+          label={`Delete (${shortcutText("delete")})`}
+          title={locked ? "Unlock to delete" : `Delete (${shortcutText("delete")})`}
           disabled={locked}
           size="sm"
           tone="destructive"

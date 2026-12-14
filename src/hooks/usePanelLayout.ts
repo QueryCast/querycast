@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { useDocumentStore } from "../document/store";
 import { useUiStore } from "../ui/store";
 import { NARROW_WINDOW_BELOW } from "../ui/panelPrefs";
+import { isShortcut } from "../ui/shortcuts";
 
 export function usePanelLayout() {
   useEffect(() => {
@@ -13,16 +14,15 @@ export function usePanelLayout() {
     const onKey = (e: KeyboardEvent) => {
       const ui = useUiStore.getState();
       if (ui.mode !== "edit" || ui.activeDataSourceId) return;
-      if (e.key === "Escape" && !e.defaultPrevented &&
+      if (isShortcut(e, "escape") && !e.defaultPrevented &&
           !(e.target instanceof HTMLElement && e.target.closest("[role=dialog],[role=listbox]"))) {
         ui.closeInspectorOverlay();
       }
-      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
-      if (e.key === "\\") {
+      if (isShortcut(e, "dataPanel")) {
         e.preventDefault();
         // The Data menu lives in the canvas toolbar, which only exists once the report has data.
         if (useDocumentStore.getState().report.dataSources.length > 0) ui.toggleDataPanel();
-      } else if (e.key === ".") {
+      } else if (isShortcut(e, "inspector")) {
         e.preventDefault();
         ui.toggleInspector();
       }

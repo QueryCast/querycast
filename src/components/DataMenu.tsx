@@ -8,6 +8,7 @@ import { useBoundSources } from "../app/sheetBindings";
 import { useDataStatus } from "../data/status";
 import { useDocumentStore } from "../document/store";
 import { useAnchorGeometry } from "../hooks/useAnchorGeometry";
+import { shortcutText } from "../ui/shortcuts";
 import { useUiStore } from "../ui/store";
 import { openConnectorGallery } from "./connectors/store";
 import { DataSourceItem } from "./DataSourceItem";
@@ -17,8 +18,6 @@ import { Button } from "./ui/Button";
 import { Icon } from "./ui/Icon";
 import { Spinner } from "./ui/Spinner";
 
-const isMac = typeof navigator !== "undefined" && /mac/i.test(navigator.platform);
-export const DATA_SHORTCUT = isMac ? "⌘\\" : "Ctrl+\\";
 
 const PANEL_WIDTH = 320;
 const GAP = 4;
@@ -69,7 +68,7 @@ export function DataMenu() {
         aria-expanded={open}
         aria-haspopup="dialog"
         aria-controls={open ? "data-panel" : undefined}
-        title={`Data sources (${DATA_SHORTCUT})`}
+        title={`Data sources (${shortcutText("dataPanel")})`}
         data-data-menu=""
         onClick={toggle}
         className={`inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md border px-1.5 text-[13px] font-medium shadow-sm transition-colors sm:px-2 ${

@@ -33,6 +33,7 @@ import {
 } from "../../document/richText";
 import type { HeadingLevel, TextAlign, TextBlock, TextContent, TextRun, Theme } from "../../document/types";
 import { useAnchorGeometry } from "../../hooks/useAnchorGeometry";
+import { isShortcut } from "../../ui/shortcuts";
 import { Icon } from "../ui/Icon";
 import { RichTextBlocks } from "./RichTextView";
 
@@ -380,7 +381,6 @@ export function RichTextEditor({ content, theme, anchorEl, onChange, onExit }: P
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    const mod = e.ctrlKey || e.metaKey;
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
@@ -393,18 +393,15 @@ export function RichTextEditor({ content, theme, anchorEl, onChange, onExit }: P
       }
       return;
     }
-    if (mod && !e.altKey) {
-      const k = e.key.toLowerCase();
-      if (k === "b") {
-        e.preventDefault();
-        onToggleMark("bold");
-      } else if (k === "i") {
-        e.preventDefault();
-        onToggleMark("italic");
-      } else if (k === "k") {
-        e.preventDefault();
-        openLinkBar();
-      }
+    if (isShortcut(e.nativeEvent, "bold")) {
+      e.preventDefault();
+      onToggleMark("bold");
+    } else if (isShortcut(e.nativeEvent, "italic")) {
+      e.preventDefault();
+      onToggleMark("italic");
+    } else if (isShortcut(e.nativeEvent, "link")) {
+      e.preventDefault();
+      openLinkBar();
     }
   };
 

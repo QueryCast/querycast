@@ -6,6 +6,7 @@ import { findWidget, isDecoration, pageOfWidget } from "../../document/selectors
 import { useDocumentStore } from "../../document/store";
 import type { ColorRef, DecorationWidget, HeadingLevel, ImageContent, ImageFit, LineContent, ShapeContent, TextAlign } from "../../document/types";
 import { useAsyncAction } from "../../hooks/useAsyncAction";
+import { shortcutText } from "../../ui/shortcuts";
 import { deleteWidget, duplicateWidget } from "../../widgets/actions";
 import { reorderDecoration } from "../../widgets/canvasTools";
 import { addImageFile, IMAGE_ACCEPT } from "../../widgets/imageFile";
@@ -15,7 +16,6 @@ import { Spinner } from "../ui/Spinner";
 import { ColorField } from "./ColorField";
 import { MiniButton, Row, Section, Segmented, TextInput } from "./controls";
 
-const isMac = typeof navigator !== "undefined" && /mac/i.test(navigator.platform);
 
 const KIND_LABEL: Record<DecorationWidget["kind"], string> = { text: "Text", image: "Image", shape: "Shape", line: "Line" };
 const KIND_ICON: Record<DecorationWidget["kind"], IconName> = { text: "text", image: "image", shape: "rectangle", line: "lineTool" };
@@ -60,12 +60,12 @@ export function DecorationPanel({ id }: { id: string }) {
         >
           <Icon name={locked ? "lock" : "unlock"} size={15} />
         </IconButton>
-        <IconButton label={`Duplicate (${isMac ? "⌘D" : "Ctrl+D"})`} onClick={() => duplicateWidget(widget.id)}>
+        <IconButton label={`Duplicate (${shortcutText("duplicate")})`} onClick={() => duplicateWidget(widget.id)}>
           <Icon name="copy" size={15} />
         </IconButton>
         <IconButton
-          label="Delete (Del)"
-          title={locked ? "Unlock to delete" : "Delete (Del)"}
+          label={`Delete (${shortcutText("delete")})`}
+          title={locked ? "Unlock to delete" : `Delete (${shortcutText("delete")})`}
           disabled={locked}
           tone="destructive"
           onClick={() => deleteWidget(widget.id)}

@@ -1,6 +1,7 @@
 import { isDataWidget, isDecoration, pageOfWidget } from "../../document/selectors";
 import { useDocumentStore } from "../../document/store";
 import type { Page, Widget } from "../../document/types";
+import { shortcutText } from "../../ui/shortcuts";
 import { useUiStore } from "../../ui/store";
 import {
   copyWidgets,
@@ -17,9 +18,6 @@ import { copyableStyle, reorderDecoration, summarizeSelection } from "../../widg
 import { canBeReportControl, isDrawnChart } from "../../widgets/meta";
 import { specIssue } from "../../widgets/spec";
 import type { ElementMenuItem } from "./ElementContextMenu";
-
-const isMac = typeof navigator !== "undefined" && /mac/i.test(navigator.platform);
-const MOD = isMac ? "⌘" : "Ctrl+";
 
 export const DATA_Z_ORDER_REASON = "Charts and controls always sit above shapes and text";
 
@@ -66,7 +64,7 @@ export function buildWidgetMenuItems(
       id: "copy",
       label: "Copy",
       icon: "copy",
-      shortcut: `${MOD}C`,
+      shortcut: shortcutText("copy"),
       onSelect: () => {
         copyWidgets(ids);
       },
@@ -75,7 +73,7 @@ export function buildWidgetMenuItems(
       id: "paste",
       label: "Paste",
       icon: "clipboard",
-      shortcut: `${MOD}V`,
+      shortcut: shortcutText("paste"),
       disabled: ui.clipboardWidgets.length === 0,
       title: ui.clipboardWidgets.length === 0 ? "Nothing copied yet" : undefined,
       onSelect: () => {
@@ -86,7 +84,7 @@ export function buildWidgetMenuItems(
       id: "duplicate",
       label: "Duplicate",
       icon: "copy",
-      shortcut: `${MOD}D`,
+      shortcut: shortcutText("duplicate"),
       onSelect: () => {
         duplicateWidgets(ids);
       },
@@ -96,7 +94,7 @@ export function buildWidgetMenuItems(
       id: "copy-style",
       label: "Copy style",
       icon: "paintbrush",
-      shortcut: isMac ? "⌥⌘C" : "Ctrl+Alt+C",
+      shortcut: shortcutText("copyStyle"),
       disabled: !canCopyStyle,
       title: !canCopyStyle ? "This widget has no copyable style" : undefined,
       onSelect: () => {
@@ -107,7 +105,7 @@ export function buildWidgetMenuItems(
       id: "paste-style",
       label: "Paste style",
       icon: "paintbrush",
-      shortcut: isMac ? "⌥⌘V" : "Ctrl+Alt+V",
+      shortcut: shortcutText("pasteStyle"),
       disabled: !canPasteStyle,
       title: pasteStyleTitle,
       onSelect: () => {
@@ -205,14 +203,14 @@ export function buildWidgetMenuItems(
           id: "ungroup",
           label: "Ungroup",
           icon: "ungroup",
-          shortcut: isMac ? "⇧⌘G" : "Ctrl+Shift+G",
+          shortcut: shortcutText("ungroup"),
           onSelect: () => doc.ungroup(sharedGroupId),
         }
       : {
           id: "group",
           label: "Group",
           icon: "group",
-          shortcut: `${MOD}G`,
+          shortcut: shortcutText("group"),
           disabled: groupBlockReason !== null,
           title: groupBlockReason ?? undefined,
           onSelect: () => {
@@ -251,7 +249,7 @@ export function buildWidgetMenuItems(
       id: "delete",
       label: "Delete",
       icon: "trash",
-      shortcut: "Del",
+      shortcut: shortcutText("delete"),
       danger: true,
       disabled: allLocked,
       title: allLocked ? "Unlock to delete" : undefined,

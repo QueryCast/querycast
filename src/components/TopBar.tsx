@@ -10,6 +10,7 @@ import { useAsyncAction } from "../hooks/useAsyncAction";
 import { readBundle, isBundleFile } from "../persistence/bundle";
 import { downloadReport, readReportFile } from "../persistence/fileIO";
 import { buildUrlWithPresets } from "../query/urlPresets";
+import { isShortcut } from "../ui/shortcuts";
 import { useUiStore } from "../ui/store";
 import { AccountMenu } from "./AccountMenu";
 import { ReportName } from "./ReportName";
@@ -73,7 +74,7 @@ export function TopBar() {
 
   // The browser's own print would capture the editor, so Ctrl/Cmd+P prints the report instead.
   const onPrintShortcut = useEffectEvent((event: KeyboardEvent) => {
-    if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey || event.key.toLowerCase() !== "p") return;
+    if (!isShortcut(event, "print")) return;
     event.preventDefault();
     print();
   });
