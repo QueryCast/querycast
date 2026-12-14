@@ -446,6 +446,16 @@ describe("serializeReport and parseReport", () => {
     expect(withHeatmaps({}).ok).toBe(false);
   });
 
+  it("keeps calculations on regular and optional metrics and rejects unknown calculations", () => {
+    const report = makeRichReport();
+    const bar = dataWidgetsOf(report.pages[0]!).find((w) => w.type === "bar")!;
+    bar.query.metrics[0]!.showAs = "runningTotal";
+    bar.optionalMetrics = [{ fieldId: "revenue", agg: "avg", showAs: "percentChange" }];
+    const json = serializeReport(report);
+    expect(parseReport(json)).toStrictEqual({ ok: true, report });
+    expect(parseReport(json.replace("runningTotal", "unknown")).ok).toBe(false);
+  });
+
   it("round-trips a field default and a metric override with their own currency codes", () => {
     const original = makeRichReport();
     const field = original.dataSources[0]?.fields.find((f) => f.id === "revenue");

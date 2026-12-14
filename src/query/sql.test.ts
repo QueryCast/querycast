@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Field, FilterClause, QuerySpec, SavedFilter } from "../document/types";
+import { bigqueryDialect, duckdbDialect, postgresDialect } from "./dialect";
 import { buildHeatmapQuery } from "./heatmapQuery";
 import { buildPivotQuery } from "./pivotQuery";
 import { savedFilterPredicate } from "./savedFilters";
@@ -657,5 +658,38 @@ describe("saved filter predicates", () => {
     expect(buildRangeQuery({ fieldId: "revenue" }, source, [pred])).toContain(`WHERE ${frag}`);
     expect(buildHeatmapQuery(spec, source, [pred])).toContain(`WHERE ${frag}`);
     expect(buildPivotQuery({ ...spec, pivotColumns: 1 }, source, [pred])).toContain(`WHERE ${frag}`);
+  });
+});
+
+describe("metric calculations", () => {
+  it.each([
+    { dialect: duckdbDialect, table: "sales", double: "DOUBLE" },
+    { dialect: bigqueryDialect, table: "project.dataset.sales", double: "FLOAT64" },
+    { dialect: postgresDialect, table: '"public"."sales"', double: "DOUBLE PRECISION" },
+  ])("windows filtered groups in base order before limiting ($double)", ({ dialect, table, double }) => {
+    const spec: QuerySpec = {
+      dimensions: [{ fieldId: "region" }],
+      metrics: [
+        { fieldId: "*", agg: "count", showAs: "runningTotal" },
+        { fieldId: "*", agg: "count", showAs: "percentOfTotal" },
+        { fieldId: "revenue", agg: "sum", showAs: "difference" },
+        { fieldId: "quantity", agg: "sum", showAs: "percentChange" },
+      ],
+      filters: [{ kind: "range", dimension: { fieldId: "quantity" }, from: 1 }],
+      sort: [{ column: "m0", dir: "asc" }],
+      limit: 2,
+    };
+    const sql = buildQuery(spec, { table, fields, dialect });
+    const order = "ORDER BY __base.m0 ASC NULLS LAST, __base.d0 ASC NULLS LAST";
+    expect(sql).toContain(`SUM(m0) OVER (${order} ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)`);
+    expect(sql).toContain(`CAST(m1 AS ${double}) / NULLIF(SUM(m1) OVER (), 0)`);
+    expect(sql).toContain(`- LAG(CAST(m2 AS ${double})) OVER (${order})`);
+    expect(sql).toContain(`/ NULLIF(ABS(LAG(CAST(m3 AS ${double})) OVER (${order})), 0)`);
+    expect(sql).toContain(`WHERE ${dialect.quoteIdent("quantity")} >= 1 GROUP BY ${dialect.quoteIdent("region")}) AS __base ${order} LIMIT 2`);
+
+    const breakdown = buildBreakdownQuery({ ...spec, dimensions: [...spec.dimensions, { fieldId: "category" }] }, { table, fields, dialect });
+    expect(breakdown).toContain("SUM(m1) OVER (PARTITION BY __brk)");
+    expect(breakdown).toContain("OVER (PARTITION BY __brk ORDER BY __crk ROWS");
+    expect(breakdown).toContain("AS __shown WHERE __crk <= 2");
   });
 });

@@ -55,6 +55,23 @@ async function run(widget: DataWidget, filters: FilterState = {}, data: Paramete
 const categories = (main: { rows: unknown[][] }) => [...new Set(main.rows.map((r) => r[0]))];
 
 describe("bar chart breakdown results", () => {
+  it("calculates within each ranked series and Others, including hidden categories in shares", async () => {
+    const main = await run(bar({
+      metrics: [
+        { fieldId: "revenue", agg: "sum", showAs: "runningTotal" },
+        { fieldId: "revenue", agg: "sum", showAs: "percentOfTotal" },
+      ],
+      sort: [{ column: "d0", dir: "asc" }],
+      limit: 2, breakdownLimit: 1, breakdownOthers: true,
+    }));
+    expect(main.rows).toEqual([
+      ["Q1", "NA", 5, 5 / 96, false],
+      ["Q1", null, 90, 90 / 120, true],
+      ["Q2", "NA", 95, 90 / 96, false],
+      ["Q2", null, 110, 20 / 120, true],
+    ]);
+  });
+
   it("splits each category by breakdown value, ordered by category total", async () => {
     const main = await run(bar());
     expect(main.columns.slice(0, 3)).toEqual(["d0", "d1", "m0"]);

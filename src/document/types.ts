@@ -124,10 +124,13 @@ export type DimensionRef = {
 
 export type Aggregation = "sum" | "avg" | "min" | "max" | "count" | "count_distinct";
 
+export type MetricCalculation = "runningTotal" | "percentOfTotal" | "difference" | "percentChange";
+
 export type MetricRef = NumberFormatSettings & {
   fieldId: string;
   /** Omitted for aggregated calculated fields, which carry their own aggregation. */
   agg?: Aggregation;
+  showAs?: MetricCalculation;
   label?: string;
 };
 

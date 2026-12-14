@@ -55,6 +55,26 @@ async function run(table: DataWidget, interaction: { filters?: FilterState; tabl
 const cities = (rows: readonly (readonly unknown[])[]) => rows.map((r) => r[0]);
 
 describe("table pagination (widget-results seam)", () => {
+  it("continues calculations across pages and includes filtered groups beyond the limit in shares", async () => {
+    const table = makeTable();
+    table.query.limit = 11;
+    table.style.showTotals = true;
+    table.query.metrics = [
+      { fieldId: "revenue", agg: "sum", showAs: "runningTotal" },
+      { fieldId: "revenue", agg: "sum", showAs: "percentOfTotal" },
+      { fieldId: "revenue", agg: "sum", showAs: "difference" },
+      { fieldId: "revenue", agg: "sum", showAs: "percentChange" },
+    ];
+    const res = await run(table, {
+      tablePage: 1,
+      filters: { xf: { dataSourceId: source.id, sourceWidgetId: "bar", clause: { kind: "in", dimension: { fieldId: "region" }, values: ["East"] } } },
+    });
+    // Ten cities from 990 down to 810, then two tied at 500.
+    expect(res.main.rows).toEqual([["c21", 9500, 0.05, -310, -310 / 810]]);
+    expect(res.rowCount?.rows).toEqual([[11]]);
+    expect(res.totals?.rows).toEqual([[10000, 1, null, null]]);
+  });
+
   it("returns the first page of rows with the total row count", async () => {
     const res = await run(makeTable());
     expect(cities(res.main.rows)).toEqual(["c01", "c02", "c03", "c04", "c05", "c06", "c07", "c08", "c09", "c10"]);

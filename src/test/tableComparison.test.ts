@@ -66,6 +66,19 @@ function run(
 }
 
 describe("table period comparison (widget-results seam)", () => {
+  it("calculates each period before aligning rows and comparing their results", async () => {
+    const table = makeTable({ style: { showTotals: true } });
+    table.query.metrics = [
+      { fieldId: "revenue", agg: "sum", showAs: "runningTotal" },
+      { fieldId: "revenue", agg: "sum", showAs: "percentOfTotal" },
+    ];
+    table.query.limit = 1;
+    const res = await run(table, {}, [...rows, { Region: "Old", Ordered: "2024-02-10", Revenue: 300, Cost: 50 }]);
+    if (!("main" in res)) throw new Error("expected a chart result");
+    expect(res.main.rows[0]!.slice(0, 7)).toEqual(["South", 160, 500, -340, -0.68, 160 / 490, 200 / 620]);
+    expect(res.totals?.rows).toEqual([[490, 620, -130, -130 / 620, 1, 1, 0, 0]]);
+  });
+
   it("computes previous, absolute delta, and percent delta per metric for every row", async () => {
     const table = makeTable({
       query: {

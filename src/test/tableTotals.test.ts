@@ -56,6 +56,28 @@ function makeTable(overrides: Partial<DataWidget> = {}): DataWidget {
 }
 
 describe("table totals row (widget-results seam)", () => {
+  it("leaves undefined shares and changes blank, including the first row and a zero baseline", async () => {
+    const table = makeTable();
+    table.query = {
+      dimensions: [{ fieldId: "region" }],
+      metrics: [
+        { fieldId: "revenue", agg: "sum", showAs: "percentOfTotal" },
+        { fieldId: "revenue", agg: "sum", showAs: "percentChange" },
+      ],
+      filters: [],
+      sort: [{ column: "d0", dir: "asc" }],
+    };
+    const result = await runWidgetQuery({
+      report: reportWith(table),
+      widgetId: table.id,
+      interaction: { filters: {}, drill: {} },
+      rows: [{ Region: "A", Revenue: -10 }, { Region: "B", Revenue: 0 }, { Region: "C", Revenue: 10 }],
+    });
+    if (!("main" in result)) throw new Error("expected a chart result");
+    expect(result.main.rows).toEqual([["A", null, null], ["B", null, 1], ["C", null, null]]);
+    expect(result.totals?.rows).toEqual([[null, null]]);
+  });
+
   it("computes true sum, avg, and count_distinct across all rows ignoring the table row limit", async () => {
     const table = makeTable();
     const res = await runWidgetQuery({
