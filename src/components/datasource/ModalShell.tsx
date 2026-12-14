@@ -27,7 +27,8 @@ export function ModalShell({ onClose, children, label, className = "max-w-5xl", 
     const dialog = dialogRef.current;
     if (dialog && !dialog.contains(document.activeElement)) dialog.focus({ preventScroll: true });
     return () => {
-      if (opener?.isConnected) opener.focus({ preventScroll: true });
+      // StrictMode re-runs this effect without removing the dialog; moving focus then would undo an autoFocus inside it.
+      if (opener?.isConnected && !dialog?.isConnected) opener.focus({ preventScroll: true });
     };
   }, [opener]);
 
