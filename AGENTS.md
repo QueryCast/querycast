@@ -97,6 +97,11 @@ Setup and commands: [00_development.md](docs/operations/00_development.md). Test
 - Upload PR screenshots and recordings to GitHub. Never commit PR-only assets.
 - One request is one PR. Split only when asked.
 
+## Releases
+
+Follow the [release guide](docs/operations/01_release.md) when preparing or publishing a release.
+Determine the next version from all changes since the last stable release.
+
 ## Issues, plans and docs
 
 - Issues and specs live in GitHub Issues on this repo; use the `gh` CLI. Triage labels: `needs-triage`, `needs-info`,
