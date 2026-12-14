@@ -133,10 +133,21 @@ function EmbedBarActions({ madeWithBadge, abuseEmail }: { madeWithBadge: boolean
         title="Open the full report in a new tab"
         className="inline-flex items-center gap-1.5 text-[var(--qc-muted)] transition-colors hover:text-[var(--qc-text)]"
       >
-        {madeWithBadge ? <img src="/icon.svg" alt="" className="size-3.5" /> : <Icon name="external" size={13} />}
+        {madeWithBadge ? <QueryCastMark /> : <Icon name="external" size={13} />}
         <span className="sr-only sm:not-sr-only">Open full report</span>
       </a>
     </>
+  );
+}
+
+// public/icon.svg with its ring in the text colour, so the mark shows on dark report themes too.
+function QueryCastMark() {
+  return (
+    <svg viewBox="0 0 64 64" fill="currentColor" aria-hidden className="size-3.5">
+      <path fill="#4F39F6" transform="translate(3 -2)" d="M43.253 6.477A27 27 0 0 1 56.953 28.400L43.405 28.400A13.5 13.5 0 0 0 37.314 18.653Z" />
+      <path d="M56.953 31.600A27 27 0 0 1 52.644 44.705L63 58H46L43.500 53.383A27 27 0 0 1 31.600 56.953L31.600 43.405A13.5 13.5 0 0 0 43.405 31.600Z" />
+      <path d="M28.400 56.953A27 27 0 1 1 40.377 5.074L34.438 17.250A13.5 13.5 0 1 0 28.400 43.405Z" />
+    </svg>
   );
 }
 
