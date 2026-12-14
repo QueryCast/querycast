@@ -226,7 +226,9 @@ function securityHeaders({ db, settings, now }: AppDeps): MiddlewareHandler {
       "object-src 'none'",
       "base-uri 'none'",
       "form-action 'self'",
-      `frame-ancestors ${await frameAncestors(c.req.path)}`,
+      // The raw path, as the page routes on it: `c.req.path` is decoded, so `/%65/<token>` would pass for `/e/<token>`
+      // while the page there shows sign-in.
+      `frame-ancestors ${await frameAncestors(new URL(c.req.url).pathname)}`,
     ];
     headers.set("content-security-policy", policy.join("; "));
   };

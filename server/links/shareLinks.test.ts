@@ -567,7 +567,7 @@ describe("embedding view links", () => {
     expect(((await turnedOn.json()) as CreatedLink).link).toMatchObject({ id: link.id, embed: true, url: `/s/${token}` });
     expect(await frameAncestors(server, `/e/${token}`)).toBe(`'self' ${INTRANET} https://*.example.org`);
     // The full view link and every page behind sign-in stay QueryCast's own.
-    for (const path of [`/s/${token}`, `/e/${token}/more`, "/e/unknown-token", "/", `/r/${report.id}`, "/set-password"]) {
+    for (const path of [`/s/${token}`, `/%65/${token}`, `/e/${token}/more`, "/e/unknown-token", "/", `/r/${report.id}`, "/set-password"]) {
       expect(await frameAncestors(server, path), path).toBe("'self'");
     }
     const listed = (await (await server.request(`/api/reports/${report.id}/links`, { headers: { cookie } })).json()) as {
