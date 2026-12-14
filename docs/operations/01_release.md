@@ -22,6 +22,18 @@ at `/LICENSE.txt` and bundled dependency notices at `/third-party-licenses.txt`.
 uploads standalone executables with separate notice files. Each embeds [Bun 1.4.0 notices](../bun-notices.txt) at `/bun-notices.txt`.
 When updating Bun, update both build workflows and the notices together.
 
+## Versioning
+
+QueryCast follows [Semantic Versioning](https://semver.org/).
+
+- **Major** for breaking changes.
+- **Minor** for backwards-compatible features.
+- **Patch** for backwards-compatible fixes and refinements.
+
+Before 1.0, increment the minor version for breaking changes instead.
+
+Document breaking changes and required upgrade steps in the release notes. Never modify or reuse a published version.
+
 ## Before publishing
 
 - Read the [licensing summary](../../LICENSING.md). Confirm a core build excludes Enterprise and private
