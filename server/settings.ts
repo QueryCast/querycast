@@ -568,12 +568,9 @@ export function resolveSettings(argv: readonly string[], env: Record<string, str
   const allowedEmails = listOf(raw.allowedEmails);
   const allowedDomains = listOf(raw.allowedDomains, true);
   const workspaces = (raw.workspaces as WorkspaceMode | undefined) ?? "shared";
-  const authProblems = accountSettingsProblems({ auth, baseUrl, workspaces, googleClientId, googleClientSecret, allowedEmails, allowedDomains, ...signIn });
-  if (authProblems.length > 0) return { ok: false, help: false, errors: authProblems };
   const embedOrigins = originsOf(raw.embedOrigins);
-  if (auth === "none" && embedOrigins.length > 0) {
-    return { ok: false, help: false, errors: ["QUERYCAST_EMBED_ORIGINS is set, but sign-in is off: share links need QUERYCAST_AUTH=accounts."] };
-  }
+  const authProblems = accountSettingsProblems({ auth, baseUrl, workspaces, googleClientId, googleClientSecret, allowedEmails, allowedDomains, embedOrigins, ...signIn });
+  if (authProblems.length > 0) return { ok: false, help: false, errors: authProblems };
   const settings: Settings = {
     host: raw.host ?? (auth === "none" ? "127.0.0.1" : "0.0.0.0"),
     port: raw.port ? Number(raw.port) : 8080,
@@ -705,7 +702,8 @@ type AccountSettings = Pick<
   | "oidcIssuer"
   | "oidcClientId"
   | "oidcClientSecret"
->;
+> &
+  Partial<Pick<Settings, "embedOrigins">>;
 
 /** Google, Microsoft and OpenID Connect: sign-in through someone else, where anyone with an account there could arrive. */
 export const hasIdentityProvider = (settings: Partial<Pick<Settings, "googleSignIn" | "microsoftClientId" | "oidcIssuer">>): boolean =>
@@ -722,6 +720,7 @@ export function accountSettingsProblems(settings: AccountSettings): string[] {
     ...(settings.oidcIssuer ? ["QUERYCAST_OIDC_ISSUER"] : []),
     ...(settings.allowedEmails.length > 0 ? ["QUERYCAST_ALLOWED_EMAILS"] : []),
     ...(settings.allowedDomains.length > 0 ? ["QUERYCAST_ALLOWED_DOMAINS"] : []),
+    ...(settings.embedOrigins?.length ? ["QUERYCAST_EMBED_ORIGINS"] : []),
   ];
   if (settings.auth === "none") {
     const problems = providerSettings.length > 0 ? [`${providerSettings.join(", ")} ${providerSettings.length === 1 ? "is" : "are"} set, but sign-in is off: set QUERYCAST_AUTH=accounts.`] : [];

@@ -24,7 +24,6 @@ export type ShareLinkSummary = {
   expiresAt: string | null;
   createdAt: string;
   expired: boolean;
-  /** Other sites may frame its embed page (`/e/<token>`), if the server allows them. */
   embed: boolean;
 };
 
@@ -200,7 +199,7 @@ export function createShareLinkStore(db: Db, options: ShareLinkStoreOptions = {}
     },
 
     /** Only a view link can be embedded: an edit link opens the editor, which no other site may frame. */
-    async setEmbed(reportId: string, linkId: string, embed: boolean): Promise<OwnedShareLink | "edit-link" | null> {
+    async setEmbed(reportId: string, linkId: string, embed: boolean): Promise<"ok" | "edit-link" | null> {
       const existing = await db
         .selectFrom("share_links")
         .select("role")
@@ -210,15 +209,8 @@ export function createShareLinkStore(db: Db, options: ShareLinkStoreOptions = {}
         .executeTakeFirst();
       if (!existing) return null;
       if (existing.role !== "view") return "edit-link";
-      const updated = await db
-        .updateTable("share_links")
-        .set({ embed: embed ? 1 : 0 })
-        .where("workspace_id", "=", workspaceId)
-        .where("report_id", "=", reportId)
-        .where("id", "=", linkId)
-        .returningAll()
-        .executeTakeFirst();
-      return updated ? { ...summaryOf(updated, now().getTime()), token: updated.token } : null;
+      await db.updateTable("share_links").set({ embed: embed ? 1 : 0 }).where("id", "=", linkId).execute();
+      return "ok";
     },
 
     /** Removes its grants and the grantees' bindings too. */

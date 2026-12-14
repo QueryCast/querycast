@@ -562,9 +562,7 @@ describe("embedding view links", () => {
     expect(link.embed).toBe(false);
     expect(await frameAncestors(server, `/e/${token}`)).toBe("'self'");
 
-    const turnedOn = await setEmbed(server, { cookie }, report.id, link.id, true);
-    expect(turnedOn.status).toBe(200);
-    expect(((await turnedOn.json()) as CreatedLink).link).toMatchObject({ id: link.id, embed: true, url: `/s/${token}` });
+    expect((await setEmbed(server, { cookie }, report.id, link.id, true)).status).toBe(204);
     expect(await frameAncestors(server, `/e/${token}`)).toBe(`'self' ${INTRANET} https://*.example.org`);
     // The full view link and every page behind sign-in stay QueryCast's own.
     for (const path of [`/s/${token}`, `/%65/${token}`, `/e/${token}/more`, "/e/unknown-token", "/", `/r/${report.id}`, "/set-password"]) {
@@ -586,7 +584,7 @@ describe("embedding view links", () => {
     expect(await frameAncestors(server, `/e/${token}`)).toBe("'self'");
     expect(await frameAncestors(server, `/e/${reset.token}`)).toBe(`'self' ${INTRANET} https://*.example.org`);
 
-    expect((await setEmbed(server, { cookie }, report.id, link.id, false)).status).toBe(200);
+    expect((await setEmbed(server, { cookie }, report.id, link.id, false)).status).toBe(204);
     expect(await frameAncestors(server, `/e/${reset.token}`)).toBe("'self'");
 
     const edit = (await (await createShareLink(server, cookie, report.id, { label: "Team", role: "edit" })).json()) as CreatedLink;
@@ -606,7 +604,7 @@ describe("embedding view links", () => {
 
     const refused = await setEmbed(server, { cookie }, report.id, link.id, true);
     expect([refused.status, await refused.json()]).toEqual([403, { error: "Embedding is turned off on this server: set QUERYCAST_EMBED_ORIGINS." }]);
-    expect((await setEmbed(server, { cookie }, report.id, link.id, false)).status).toBe(200);
+    expect((await setEmbed(server, { cookie }, report.id, link.id, false)).status).toBe(204);
     // A link that allowed embedding before the operator turned it off is framed by no one.
     await server.database.db.updateTable("share_links").set({ embed: 1 }).where("id", "=", link.id).execute();
     expect(await frameAncestors(server, `/e/${token}`)).toBe("'self'");

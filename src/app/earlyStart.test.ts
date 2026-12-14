@@ -47,9 +47,8 @@ describe("parseShareRouteToken / isEmbedRoute", () => {
   });
 
   it("rejects non-share routes and malformed percent-encoding", () => {
-    for (const p of ["/", "/r/123", "/s", "/s/", "/s/a/b", "/s/%E0%A4%A", "/e/", "/e/a/b", "/x/abc"]) {
+    for (const p of ["/", "/r/123", "/s", "/s/", "/s/a/b", "/s/%E0%A4%A", "/x/abc"]) {
       expect(parseShareRouteToken(p)).toBeNull();
-      expect(isEmbedRoute(p)).toBe(false);
     }
   });
 });

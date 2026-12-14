@@ -22,9 +22,9 @@ import { useAsyncAction } from "../hooks/useAsyncAction";
 import { buildUrlWithPresets } from "../query/urlPresets";
 import { useUiStore } from "../ui/store";
 import { ModalShell } from "./datasource/ModalShell";
-import { Segmented, Switch } from "./panel/controls";
+import { Segmented, Switch, TextInput } from "./panel/controls";
 import { Button, IconButton } from "./ui/Button";
-import { Icon } from "./ui/Icon";
+import { Icon, type IconName } from "./ui/Icon";
 import { Spinner } from "./ui/Spinner";
 
 type ShareActionKey =
@@ -181,8 +181,8 @@ export function ShareDialog({
   const handleSetEmbed = (link: ShareLinkSummary, embed: boolean) => {
     void action.run(
       async () => {
-        const updated = await setShareLinkEmbed(reportId, link.id, embed);
-        setLinks((prev) => prev.map((item) => (item.id === link.id ? { ...item, embed: updated.embed } : item)));
+        await setShareLinkEmbed(reportId, link.id, embed);
+        setLinks((prev) => prev.map((item) => (item.id === link.id ? { ...item, embed } : item)));
       },
       { key: `embed:${link.id}`, successMessage: embed ? "Embedding turned on" : "Embedding turned off" },
     );
@@ -403,7 +403,7 @@ export function ShareDialog({
                         ) : (
                           <span className="text-xs text-zinc-400">No expiry</span>
                         )}
-                        {link.embed && embedOrigins.length > 0 && (
+                        {link.embed && !link.expired && embedOrigins.length > 0 && (
                           <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700">Embeddable</span>
                         )}
                       </div>
@@ -416,19 +416,7 @@ export function ShareDialog({
                           title={fullUrl ? "Copy share link" : missingTokenTip}
                           onClick={() => handleCopy(link, false)}
                         >
-                          {copying ? (
-                            <>
-                              <Spinner size={12} className="shrink-0" /> Copying…
-                            </>
-                          ) : copied === "link" ? (
-                            <>
-                              <Icon name="check" size={13} className="shrink-0" /> Copied
-                            </>
-                          ) : (
-                            <>
-                              <Icon name="copy" size={13} className="shrink-0" /> Copy link
-                            </>
-                          )}
+                          <CopyLabel copying={copying} copied={copied === "link"} icon="copy" idle="Copy link" />
                         </Button>
                         {/* An edit link opens the editor after sign-in, where presets do not apply. */}
                         {link.role === "view" && (
@@ -439,19 +427,13 @@ export function ShareDialog({
                             title={fullUrl ? "Copy share link with current filter values" : missingTokenTip}
                             onClick={() => handleCopy(link, true)}
                           >
-                            {copyingFiltered ? (
-                              <>
-                                <Spinner size={12} className="shrink-0" /> Copying…
-                              </>
-                            ) : copied === "filtered" ? (
-                              <>
-                                <Icon name="check" size={13} className="shrink-0" /> Link copied
-                              </>
-                            ) : (
-                              <>
-                                <Icon name="filter" size={13} className="shrink-0" /> Copy link with current filters
-                              </>
-                            )}
+                            <CopyLabel
+                              copying={copyingFiltered}
+                              copied={copied === "filtered"}
+                              icon="filter"
+                              idle="Copy link with current filters"
+                              done="Link copied"
+                            />
                           </Button>
                         )}
                         {link.role === "view" && (
@@ -627,8 +609,6 @@ function EmbedPanel({
   const code = url ? embedCode(url, { width: clampPixels(width, EMBED_SIZE.width), height: clampPixels(height, EMBED_SIZE.height), title: reportName }) : null;
   const serverAllows = embedOrigins.length > 0;
   const allowedSites = embedOrigins.includes("*") ? "any website" : embedOrigins.join(", ");
-  const inputClass =
-    "h-7 w-20 rounded-md border border-input bg-background px-2 text-[13px] tabular-nums text-foreground outline-none transition-colors focus:border-ring focus:ring-2 focus:ring-primary-soft";
 
   return (
     <div id={`share-embed-${link.id}`} className="flex flex-col gap-2.5 rounded-md border border-border bg-canvas p-3">
@@ -653,11 +633,11 @@ function EmbedPanel({
           <div className="flex flex-wrap items-center gap-3">
             <label className="flex items-center gap-1.5 text-xs font-medium text-foreground">
               Width
-              <input type="number" min={EMBED_SIZE.min} max={EMBED_SIZE.max} step={10} value={width} onChange={(e) => setWidth(e.target.value)} className={inputClass} />
+              <TextInput type="number" min={EMBED_SIZE.min} max={EMBED_SIZE.max} step={10} value={width} onChange={(e) => setWidth(e.target.value)} className="w-20! tabular-nums" />
             </label>
             <label className="flex items-center gap-1.5 text-xs font-medium text-foreground">
               Height
-              <input type="number" min={EMBED_SIZE.min} max={EMBED_SIZE.max} step={10} value={height} onChange={(e) => setHeight(e.target.value)} className={inputClass} />
+              <TextInput type="number" min={EMBED_SIZE.min} max={EMBED_SIZE.max} step={10} value={height} onChange={(e) => setHeight(e.target.value)} className="w-20! tabular-nums" />
             </label>
             <span className="text-xs text-muted-foreground">pixels</span>
           </div>
@@ -671,23 +651,26 @@ function EmbedPanel({
           />
           <div className="flex justify-end">
             <Button variant="primary" disabled={action.running} aria-busy={copying || undefined} onClick={() => onCopy(code)}>
-              {copying ? (
-                <>
-                  <Spinner size={12} className="shrink-0" /> Copying…
-                </>
-              ) : copied ? (
-                <>
-                  <Icon name="check" size={13} className="shrink-0" /> Copied
-                </>
-              ) : (
-                <>
-                  <Icon name="copy" size={13} className="shrink-0" /> Copy embed code
-                </>
-              )}
+              <CopyLabel copying={copying} copied={copied} icon="copy" idle="Copy embed code" />
             </Button>
           </div>
         </>
       )}
     </div>
+  );
+}
+
+function CopyLabel({ copying, copied, icon, idle, done = "Copied" }: { copying: boolean; copied: boolean; icon: IconName; idle: string; done?: string }) {
+  if (copying) {
+    return (
+      <>
+        <Spinner size={12} className="shrink-0" /> Copying…
+      </>
+    );
+  }
+  return (
+    <>
+      <Icon name={copied ? "check" : icon} size={13} className="shrink-0" /> {copied ? done : idle}
+    </>
   );
 }

@@ -126,11 +126,10 @@ export function linkRoutes(
     const scope = await managing(c, id, () => c.json(NOT_FOUND, 404));
     if (scope instanceof Response) return scope;
     if (body.embed && embedOrigins.length === 0) return c.json(EMBEDDING_OFF, 403);
-    const updated = await linksIn(scope.workspaceId).setEmbed(id, c.req.param("linkId"), body.embed);
-    if (updated === null) return c.json({ error: "Share link not found" }, 404);
-    if (updated === "edit-link") return c.json({ error: "Only view links can be embedded." }, 400);
-    const { token, ...link } = updated;
-    return c.json({ link: { ...link, url: token ? shareUrl(token) : null } });
+    const result = await linksIn(scope.workspaceId).setEmbed(id, c.req.param("linkId"), body.embed);
+    if (result === null) return c.json({ error: "Share link not found" }, 404);
+    if (result === "edit-link") return c.json({ error: "Only view links can be embedded." }, 400);
+    return c.body(null, 204);
   });
 
   app.delete("/api/reports/:id/links/:linkId", async (c) => {

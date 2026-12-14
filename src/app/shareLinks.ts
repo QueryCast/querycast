@@ -18,7 +18,6 @@ export type ShareLinkSummary = {
   expiresAt: string | null;
   createdAt: string;
   expired: boolean;
-  /** Other sites may frame its embed page, if the server allows them. Only ever true on a view link. */
   embed: boolean;
   url: string | null;
   members?: ShareLinkMember[];
@@ -155,14 +154,13 @@ export async function createShareLink(
   return (await res.json()) as ShareLinkCreated;
 }
 
-export async function setShareLinkEmbed(reportId: string, linkId: string, embed: boolean, opts?: ShareClientOptions): Promise<ShareLinkSummary> {
+export async function setShareLinkEmbed(reportId: string, linkId: string, embed: boolean, opts?: ShareClientOptions): Promise<void> {
   const res = await request(
     `/api/reports/${enc(reportId)}/links/${enc(linkId)}`,
     { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify({ embed }) },
     opts,
   );
   if (!res.ok) throw new Error(await readErrorMessage(res, embed ? "Could not turn on embedding" : "Could not turn off embedding"));
-  return ((await res.json()) as { link: ShareLinkSummary }).link;
 }
 
 export async function removeShareMember(reportId: string, userId: string, opts?: ShareClientOptions): Promise<void> {
