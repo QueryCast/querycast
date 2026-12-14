@@ -68,12 +68,15 @@ Filters and drill-down apply first. The sort uses the original values, with dime
 sort recalculates the rows. Pages continue where the last page ended. On a chart with a breakdown, running totals and
 changes run along each series, including **Others**, and a share is of every filtered category and breakdown value, so a
 stacked bar shows its category's share of the total. A running total keeps its value through a date or category with no
-data, and a change compares with the previous one that has data.
+data, and a change compares with the previous one that has data. A calculation with no value, such as the first change,
+stays blank on a chart, even when missing data is treated as zero.
 
-Each comparison period calculates independently before matching rows. Running totals and changes compare periods only
-when you sort by a dimension, such as the date: sorted by a metric, each period would put its rows in a different
-order, so the comparison pauses. Without a sort, a table or chart whose first dimension isn't a date sorts by its first
-metric, so it pauses too. Sorting by a comparison column keeps the sort behind it and reorders the finished results.
+Each comparison period calculates independently before matching rows. On a chart, the earlier period's running total
+follows its own dates; along other categories, a category that the earlier period doesn't have is blank, as in a table.
+Running totals and changes compare periods only when you sort by a dimension, such as the date: sorted by a metric, each
+period would put its rows in a different order, so the comparison pauses. Without a sort, a table or chart whose first
+dimension isn't a date sorts by its first metric, so it pauses too. Sorting by a comparison column keeps the sort behind
+it and reorders the finished results.
 The table's totals row uses the original aggregate over all filtered records for a running total, shows a share as 100%,
 or blank when the groups add up to zero, and leaves changes from the previous row blank.
 
