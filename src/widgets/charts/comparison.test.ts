@@ -81,13 +81,17 @@ describe("alignComparison without a breakdown", () => {
     expect(named.series.get(seriesKey(null, false))).toEqual([[10, null]]);
   });
 
-  it("reads a running total through dates that shift onto one month end, and through descending dates", () => {
+  it("reads a running total in the current dates' direction, though several shift onto one month end", () => {
     const daily = (categories: string[], rows: unknown[][]) =>
       alignComparison({ categories, comparison: plain(rows), metricCount: 1, date: { offset: { months: -1 }, granularity: "day" }, runningTotals: [true] })
         .series.get(seriesKey(null, false));
-    // March 30 and 31 both fall back to February 29.
+    // March 29, 30 and 31 all fall back to February 29.
     expect(daily(["2024-03-01", "2024-03-02", "2024-03-30", "2024-03-31"], [["2024-02-01", 10], ["2024-02-29", 30]])).toEqual([[10, 10, 30, 30]]);
     expect(daily(["2024-03-03", "2024-03-02", "2024-03-01"], [["2024-02-03", 10], ["2024-02-01", 30]])).toEqual([[10, 10, 30]]);
+    // Running down from March 31, February 28 comes after every point.
+    expect(daily(["2024-03-31", "2024-03-30", "2024-03-29"], [["2024-02-28", 10]])).toEqual([[null, null, null]]);
+    // Out of date order, only a matching date is known.
+    expect(daily(["2024-03-31", "2024-03-29", "2024-03-30"], [["2024-02-28", 10]])).toEqual([[null, null, null]]);
   });
 });
 

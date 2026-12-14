@@ -53,7 +53,7 @@ export function alignComparison({ categories, comparison, metricCount, breakdown
     return date.granularity ? bucketStart(shifted, date.granularity, date.calendar) : shifted;
   });
   const positions = keys.map((key) => (key === undefined ? undefined : indexByKey.get(key)));
-  const through = date ? runningTotalSources(keys, pivot.categories.map(toIsoDate)) : undefined;
+  const through = date ? runningTotalSources(categories.map(toIsoDate), keys, pivot.categories.map(toIsoDate)) : undefined;
 
   const series = new Map<string, (number | null)[][]>();
   for (const s of pivot.series) {
@@ -72,17 +72,18 @@ export function alignComparison({ categories, comparison, metricCount, breakdown
 
 /**
  * Along dates in either order, a running total is the comparison's total through its last date that the shifted one has
- * reached, whether or not that date has rows. Several dates can shift onto one month end. Elsewhere where a missing
- * category falls depends on the source's collation, so only a matching category's total is known, as in a comparison
- * table.
+ * reached, whether or not that date has rows. The current dates set the direction: shifted ones can tie, as several days
+ * fall back onto one month end. Elsewhere where a missing category falls depends on the source's collation, so only a
+ * matching category's total is known, as in a comparison table.
  */
-function runningTotalSources(keys: (string | undefined)[], dates: (string | null)[]): (number | undefined)[] | undefined {
-  const monotonic = (list: (string | null | undefined)[], up: boolean) => {
-    const known = list.filter((d) => d != null);
+function runningTotalSources(axis: (string | null)[], keys: (string | undefined)[], dates: (string | null)[]): (number | undefined)[] | undefined {
+  const runs = (list: (string | null)[], up: boolean) => {
+    const known = list.filter((d) => d !== null);
     return known.every((d, i) => i === 0 || (up ? known[i - 1]! <= d : known[i - 1]! >= d));
   };
-  const up = monotonic(keys, true) && monotonic(dates, true);
-  if (!up && !(monotonic(keys, false) && monotonic(dates, false))) return undefined;
+  const up = runs(axis, true) && runs(dates, true);
+  // Neither direction, or no way to tell with a single date on each side.
+  if (up === (runs(axis, false) && runs(dates, false))) return undefined;
   return keys.map((key) => {
     let last: number | undefined;
     if (key !== undefined) dates.forEach((d, j) => { if (d !== null && (up ? d <= key : d >= key)) last = j; });
