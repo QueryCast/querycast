@@ -396,11 +396,18 @@ export function addPeriodAnnotations(input: PeriodAnnotationInput): void {
   existingAxes.push({
     type: "value",
     show: false,
+    axisPointer: { show: false },
     ...(horizontal && { inverse: true }),
     min: 0,
     max: boundaryGap ? n : Math.max(1, n - 1),
   });
   o[categoryAxis] = existingAxes;
+  // ECharts pairs every x axis with every y axis; paired with the helper, the real value x axis of a horizontal bar would
+  // become a tooltip trigger and add the bar nearest by value. Its own pointer is never used otherwise.
+  if (horizontal) {
+    const xAxes = (Array.isArray(o.xAxis) ? o.xAxis : o.xAxis ? [o.xAxis] : []) as AxisObj[];
+    o.xAxis = xAxes.map((axis) => ({ ...axis, axisPointer: { show: false } }));
+  }
 
   if (o.legend && o.legend.show !== false && o.legend.data === undefined) {
     const names = series.map((s) => s.name).filter((name): name is string => typeof name === "string");

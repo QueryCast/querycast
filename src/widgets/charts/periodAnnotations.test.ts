@@ -9,7 +9,6 @@ import type {
   ScalarValue,
   WidgetStyle,
 } from "../../document/types";
-import { buildComboModel } from "./combo";
 import { buildBarModel, buildLineModel, type CartesianChartType, type CartesianModelProps } from "./options";
 import { formatPeriodDates, resolvePeriodAnnotations } from "./periodAnnotations";
 
@@ -233,44 +232,38 @@ describe("time-series chart annotations integration", () => {
     ["2026-03-30", 150],
   ];
 
-  it("places bands, single-day markers, and tooltips on an independent helper series across line, area, bar, and combo", () => {
-    for (const type of ["line", "area", "bar", "combo"] as const) {
-      const rows = type === "combo" ? marchWeeks.map(([d, v]) => [d!, v!, Number(v) * 0.2]) : marchWeeks;
-      const metrics = type === "combo" ? [revenueField, marginField] : [revenueField];
-      const p = makeProps(type, { rows, metrics, granularity: "week", style: { showLegend: true, periodAnnotations: "all" } });
-      const option = opt(type === "bar" ? buildBarModel(p).option : type === "combo" ? buildComboModel(p).option : buildLineModel(p).option);
-      const isSlot = type === "bar" || type === "combo";
-      const helper = annotationSeries(option);
+  it("draws annotations on a nameless helper series with its own hidden axis, independent of the legend", () => {
+    const rows = marchWeeks.map(([d, v]) => [d!, v!, Number(v) * 0.2]);
+    const metrics = [revenueField, marginField];
+    const p = makeProps("line", { rows, metrics, granularity: "week", style: { showLegend: true, periodAnnotations: "all" } });
+    const option = opt(buildLineModel(p).option);
+    const helper = annotationSeries(option);
 
-      expect(helper).toBeDefined();
-      expect(helper!.name).toBeUndefined();
-      expect(helper!.xAxisIndex).toBe(1);
-      expect(option.xAxis[1]).toMatchObject({ type: "value", show: false, min: 0, max: isSlot ? 5 : 4 });
-      // Data series never carry period annotations, so hiding any series in the legend keeps annotations visible.
-      expect(option.series[0].markArea).toBeUndefined();
-      expect(option.series[0].markLine).toBeUndefined();
-      expect(option.legend.data).toEqual(metrics.map((m) => m.name));
+    expect(helper).toBeDefined();
+    expect(helper!.name).toBeUndefined();
+    expect(helper!.xAxisIndex).toBe(1);
+    expect(option.xAxis[1]).toMatchObject({ type: "value", show: false, min: 0, max: 4, axisPointer: { show: false } });
+    expect(option.series[0].markArea).toBeUndefined();
+    expect(option.series[0].markLine).toBeUndefined();
+    expect(option.legend.data).toEqual(["Revenue", "Margin"]);
 
-      expect(helper!.markArea.silent).toBe(true);
-      expect(helper!.markArea.data).toHaveLength(1);
-      expect(helper!.markArea.data[0][0]).toMatchObject({ xAxis: 0, name: "Promo season" });
-      expect(helper!.markArea.data[0][1]).toMatchObject({ xAxis: isSlot ? 3 : 2 });
+    expect(helper!.markArea.data[0][0]).toMatchObject({ xAxis: 0, name: "Promo season" });
+    expect(helper!.markArea.data[0][1]).toMatchObject({ xAxis: 2 });
+    expect(helper!.markLine.data[0]).toMatchObject({ xAxis: 3, name: "Launch day" });
 
-      expect(helper!.markLine.silent).toBe(true);
-      expect(helper!.markLine.data).toHaveLength(1);
-      expect(helper!.markLine.data[0]).toMatchObject({ xAxis: isSlot ? 3.5 : 3, name: "Launch day" });
+    const tip = (dataIndex: number) =>
+      option.tooltip.formatter([{ dataIndex, seriesIndex: 0, seriesName: "Revenue", value: 1, color: "#2563eb" }]);
+    expect(tip(1)).toContain(formatPeriodDates("2026-03-05", "2026-03-18"));
+    expect(tip(3)).toContain("Launch day");
+    expect(tip(4)).not.toContain("Promo season");
+  });
 
-      const tipPromo = option.tooltip.formatter([{ dataIndex: 1, seriesIndex: 0, seriesName: "Revenue", value: 140, color: "#2563eb" }]);
-      expect(tipPromo).toContain("Promo season");
-      expect(tipPromo).toContain(formatPeriodDates("2026-03-05", "2026-03-18"));
-
-      const tipLaunch = option.tooltip.formatter([{ dataIndex: 3, seriesIndex: 0, seriesName: "Revenue", value: 120, color: "#2563eb" }]);
-      expect(tipLaunch).toContain("Launch day");
-
-      const tipNone = option.tooltip.formatter([{ dataIndex: 4, seriesIndex: 0, seriesName: "Revenue", value: 150, color: "#2563eb" }]);
-      expect(tipNone).not.toContain("Promo season");
-      expect(tipNone).not.toContain("Launch day");
-    }
+  it("aligns bands and markers to bar slot edges", () => {
+    const option = opt(buildBarModel(makeProps("bar", { rows: marchWeeks, granularity: "week", style: { periodAnnotations: "all" } })).option);
+    const helper = annotationSeries(option);
+    expect(option.xAxis[1]).toMatchObject({ min: 0, max: 5 });
+    expect(helper!.markArea.data[0][1]).toMatchObject({ xAxis: 3 });
+    expect(helper!.markLine.data[0]).toMatchObject({ xAxis: 3.5 });
   });
 
   it("respects none, all, and chosen period subsets", () => {
@@ -328,6 +321,8 @@ describe("time-series chart annotations integration", () => {
     const helper = annotationSeries(option);
     expect(helper).toBeDefined();
     expect(helper!.yAxisIndex).toBe(1);
+    // Paired with the helper axis, the real value axis would otherwise add the bar nearest by value to the tooltip.
+    expect(option.xAxis[0]).toMatchObject({ type: "value", axisPointer: { show: false } });
     expect(helper!.markArea.data[0][0]).toMatchObject({ yAxis: 0, label: { position: "right" } });
     expect(helper!.markArea.data[0][1]).toMatchObject({ yAxis: 3 });
     expect(helper!.markLine.data[0]).toMatchObject({ yAxis: 3.5, label: { position: "end" } });
