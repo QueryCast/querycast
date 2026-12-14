@@ -74,4 +74,30 @@ describe("chartData", () => {
     );
     expect(data.rows).toEqual([{ cells: ["EMEA", "$10.00"], element: { value: "EMEA" } }, { cells: ["Other", "$3.00"] }]);
   });
+
+  it("omits second filter value on scatter with a Colour dimension and honours row limit while reporting totalRows", () => {
+    const units: Field = { id: "units", sourceName: "units", name: "Units", type: "number", role: "metric" };
+    const data = chartData(
+      input(
+        {
+          type: "scatter",
+          query: {
+            dimensions: [{ fieldId: "city" }, { fieldId: "region" }],
+            metrics: [sumRevenue, { fieldId: "units", agg: "sum" }],
+            filters: [],
+            sort: [],
+          },
+        },
+        {
+          result: { columns: ["d0", "d1", "m0", "m1"], rows: [["Paris", "EMEA", 10, 2], ["Tokyo", "APAC", 7, 1]] },
+          dimensionFields: [city, region],
+          metricFields: [revenue, units],
+          metricLabels: ["Revenue", "Units"],
+        },
+      ),
+      1,
+    );
+    expect(data.totalRows).toBe(2);
+    expect(data.rows).toEqual([{ cells: ["Paris", "EMEA", "$10.00", "2"], element: { value: "Paris" } }]);
+  });
 });

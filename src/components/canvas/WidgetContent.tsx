@@ -39,7 +39,7 @@ import { specIssue } from "../../widgets/spec";
 import { createLatLongField, offersLatLongSetup } from "../panel/GeoLocationHelper";
 import { ElementContextMenu, type ElementMenuItem } from "./ElementContextMenu";
 import { Skeleton } from "../../widgets/charts/Skeleton";
-import { ViewDataDialog } from "./ViewDataDialog";
+import { VIEW_DATA_MAX_ROWS, ViewDataDialog } from "./ViewDataDialog";
 import { EmptyState, ErrorState, UnavailableState } from "./WidgetStates";
 
 // Inspector edits wait briefly so typing or dragging doesn't fire a query per keystroke; mount and filter clicks run immediately.
@@ -466,7 +466,7 @@ export function WidgetContent({ widget, ds, theme, title }: Props) {
     <ViewDataDialog
       widget={widget}
       title={title}
-      data={shownData && chartData(shownData)}
+      data={shownData && chartData(shownData, VIEW_DATA_MAX_ROWS)}
       status={status}
       truncated={shownData?.result.truncated === true}
       suppression={widget.comparison !== undefined && shownData?.comparisonStatus?.state === "suppressed" ? shownData.comparisonStatus : null}

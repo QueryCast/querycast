@@ -275,6 +275,7 @@ function Tab({
       {editing && onOpenMenu && (
         <button
           type="button"
+          tabIndex={active ? 0 : -1}
           aria-label={`Page options for ${page.name}`}
           title="Page options"
           onClick={(e) => {
@@ -289,6 +290,7 @@ function Tab({
       {canDelete && (
         <button
           type="button"
+          tabIndex={active ? 0 : -1}
           aria-label={`Delete ${page.name}`}
           title="Delete page"
           onClick={onDelete}

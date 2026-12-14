@@ -15,7 +15,7 @@ import { Spinner } from "../ui/Spinner";
 import { chartOverlayButtonClass, formatRowCount, useWidgetDownload } from "./DownloadDataButton";
 import { ElementContextMenu, type ElementMenuItem } from "./ElementContextMenu";
 
-const MAX_ROWS = 1000;
+export const VIEW_DATA_MAX_ROWS = 1000;
 
 type Element = NonNullable<ChartDataRow["element"]>;
 
@@ -72,7 +72,7 @@ export function ViewDataDialog({
   const [menu, setMenu] = useState<{ row: number; x: number; y: number; items: ElementMenuItem[] } | null>(null);
   const captionId = useId();
   const hasRows = Boolean(data && data.rows.length > 0);
-  const rows = data?.rows.slice(0, MAX_ROWS) ?? [];
+  const rows = data?.rows ?? [];
   const dimCount = data?.columns.filter((c) => !c.numeric).length ?? 0;
   const actions = rowMenu !== undefined && rows.some((r) => r.element);
 
@@ -99,13 +99,13 @@ export function ViewDataDialog({
           <div className="flex items-start justify-between gap-3 border-b border-border px-5 py-3.5">
             <div className="min-w-0">
               <h2 className="truncate text-sm font-semibold text-foreground">{title}</h2>
-              {data && <p className="mt-0.5 text-xs text-muted-foreground">{formatRowCount(data.rows.length)}, as shown on the chart</p>}
+              {data && <p className="mt-0.5 text-xs text-muted-foreground">{formatRowCount(data.totalRows)}, as shown on the chart</p>}
             </div>
             <IconButton label="Close" onClick={onClose}>
               <Icon name="x" size={16} />
             </IconButton>
           </div>
-          {(suppression || truncated || rows.length < (data?.rows.length ?? 0)) && (
+          {(suppression || truncated || rows.length < (data?.totalRows ?? 0)) && (
             <div className="flex flex-col gap-1.5 border-b border-border-subtle px-5 py-2.5">
               {suppression && (
                 <Notice tone="info" role="none">
@@ -117,7 +117,7 @@ export function ViewDataDialog({
                   This data source returned only the first rows. Add a filter to see the rest.
                 </Notice>
               )}
-              {data && rows.length < data.rows.length && (
+              {data && rows.length < data.totalRows && (
                 <Notice tone="info" role="none">
                   Showing the first {formatRowCount(rows.length)}. Download the CSV for all of them.
                 </Notice>
@@ -196,7 +196,7 @@ export function ViewDataDialog({
               {running ? "Downloading…" : "Download CSV"}
             </Button>
           </div>
-          {menu && root && <ElementContextMenu x={menu.x} y={menu.y} items={menu.items} container={root} onClose={() => setMenu(null)} />}
+          {menu && root && <ElementContextMenu x={menu.x} y={menu.y} items={menu.items} container={root} returnFocus onClose={() => setMenu(null)} />}
         </div>
       </ModalShell>
     </div>,

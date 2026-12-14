@@ -27,6 +27,7 @@ export function ElementContextMenu({
   ariaLabel = "Chart element actions",
   testId = "element-menu",
   container,
+  returnFocus = false,
 }: {
   x: number;
   y: number;
@@ -35,10 +36,12 @@ export function ElementContextMenu({
   ariaLabel?: string;
   testId?: string;
   container?: Element;
+  /** Restore focus to the trigger that opened the menu (used for button-opened menus, never right-click canvas menus). */
+  returnFocus?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ left: x, top: y });
-  const [opener] = useState(() => (document.activeElement instanceof HTMLElement ? document.activeElement : null));
+  const [opener] = useState(() => (returnFocus && document.activeElement instanceof HTMLElement ? document.activeElement : null));
 
   // A keyboard user who closes the menu, or picks an item that doesn't move focus, lands back where they opened it.
   useEffect(

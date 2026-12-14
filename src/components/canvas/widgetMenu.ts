@@ -49,7 +49,16 @@ export function buildWidgetMenuItems(
   const items: ElementMenuItem[] = [
     ...(selectedWidgets.length === 1 && isDataWidget(primary) && isDrawnChart(primary.type) && !specIssue(primary.type, primary.query, fields)
       ? [
-          { id: "view-data", label: "View data", icon: "table" as const, onSelect: () => ui.setViewDataWidget(primary.id) },
+          {
+            id: "view-data",
+            label: "View data",
+            icon: "table" as const,
+            onSelect: () => {
+              // Move focus off this unmounting menu item so ModalShell returns focus to the chart's trigger on close.
+              document.querySelector<HTMLElement>(`[data-widget-id="${CSS.escape(primary.id)}"] button[aria-label="View data"]`)?.focus({ preventScroll: true });
+              ui.setViewDataWidget(primary.id);
+            },
+          },
           { kind: "separator" as const, id: "sep-data" },
         ]
       : []),
