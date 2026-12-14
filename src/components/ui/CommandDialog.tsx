@@ -9,6 +9,7 @@ import {
   CommandList,
   type CommandData,
 } from "@ui-sdk/react/command";
+import { isComposing } from "../../ui/shortcuts";
 import { ModalShell } from "../datasource/ModalShell";
 import { Icon, type IconName } from "./Icon";
 import { Kbd } from "./Kbd";
@@ -32,7 +33,11 @@ export type CommandEntry = {
 // Data commands, unlike composed ones, are ranked by how well they match as the user types.
 function toData(entries: CommandEntry[]): CommandData {
   const groups = new Map<string, CommandEntry[]>();
-  for (const e of entries) groups.set(e.group, [...(groups.get(e.group) ?? []), e]);
+  for (const e of entries) {
+    const items = groups.get(e.group);
+    if (items) items.push(e);
+    else groups.set(e.group, [e]);
+  }
   return [...groups].map(([label, items]) => ({
     type: "group" as const,
     label,
@@ -57,7 +62,7 @@ export function CommandDialog({ label, placeholder, entries, onClose }: { label:
             placeholder={placeholder}
             autoFocus
             onKeyDown={(e) => {
-              if (e.key !== "Escape") return;
+              if (e.key !== "Escape" || isComposing(e.nativeEvent)) return;
               // Skips the list's own Escape, which clears the search before it lets the dialog close.
               e.preventDefault();
               onClose();

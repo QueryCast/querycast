@@ -24,7 +24,8 @@ const SHORTCUTS = {
   print: { keys: "mod+p", label: "Print or save as PDF", group: "General", view: true },
   escape: { keys: "escape", label: "Clear the selection or cross-filters", group: "General", view: true },
   undo: { keys: "mod+z", label: "Undo", group: "Editing" },
-  redo: { keys: "mod+shift+z ctrl+y", label: "Redo", group: "Editing" },
+  // On a Mac, ⌃Y pastes what ⌃K cut in a text field.
+  redo: { keys: APPLE ? "mod+shift+z" : "mod+shift+z ctrl+y", label: "Redo", group: "Editing" },
   dataPanel: { keys: "mod+\\", label: "Show or hide data sources", group: "Editing" },
   inspector: { keys: "mod+.", label: "Show or hide the properties panel", group: "Editing" },
   copy: { keys: "mod+c", label: "Copy", group: "Selection" },
@@ -47,8 +48,14 @@ type ShortcutId = keyof typeof SHORTCUTS;
 
 const entry = (id: ShortcutId): Shortcut => SHORTCUTS[id];
 
+/** A key pressed while an input method composes text belongs to it; Safari marks the key that ends it with 229. */
+export const isComposing = (event: KeyboardEvent) => event.isComposing || event.keyCode === 229;
+
 export function isShortcut(event: KeyboardEvent, id: ShortcutId) {
-  return matchesShortcut(event, entry(id).keys);
+  if (isComposing(event)) return false;
+  const { keys } = entry(id);
+  // A Mac also takes Ctrl in place of ⌘, as the editor always has.
+  return matchesShortcut(event, keys) || (APPLE && matchesShortcut(event, keys, false));
 }
 
 /** Every set of keys that runs it, like `⌘D` on a Mac and `Ctrl+D` elsewhere. */

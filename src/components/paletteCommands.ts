@@ -248,6 +248,7 @@ function editCommands({ doc, ui, device, actions, showShortcuts }: PaletteInput)
       group: "View",
       icon: "page",
       keywords: ["responsive", "device", "width"],
+      disabledReason: hasData || d.device === "desktop" ? undefined : NEEDS_DATA,
       run: () => useViewportStore.getState().setDevice(d.device),
     });
   }

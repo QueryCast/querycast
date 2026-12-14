@@ -655,7 +655,7 @@ function FormattingToolbar({
                 if (e.key === "Enter") {
                   e.preventDefault();
                   onApplyLink();
-                } else if (e.key === "Escape") {
+                } else if (e.key === "Escape" || isShortcut(e.nativeEvent, "link")) {
                   e.preventDefault();
                   e.stopPropagation();
                   onCloseLink();
