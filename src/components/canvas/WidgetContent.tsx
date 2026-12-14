@@ -426,7 +426,7 @@ export function WidgetContent({ widget, ds, theme }: Props) {
     const drawn = isChartType(widget.type) && CHART_META[widget.type].echarts;
     body =
       size.width > 0 && size.height > 0 ? (
-        <div className={`transition-opacity duration-150 ${refreshing ? "opacity-50" : ""}`} style={{ width: size.width, height: size.height }}>
+        <div className={`transition-opacity duration-150 ${refreshing ? "delay-200 opacity-50" : ""}`} style={{ width: size.width, height: size.height }}>
           {drawn && (
             <p className="sr-only">
               {chartSummary({ widget: shown, result: main, dimensionFields: snapshot.dimensionFields, metricFields: snapshot.metricFields, metricLabels: snapshot.metricLabels, calendar })}
