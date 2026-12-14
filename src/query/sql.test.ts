@@ -691,5 +691,23 @@ describe("metric calculations", () => {
     expect(breakdown).toContain("SELECT __d0, SUM(__c1) OVER () AS __t1, ROW_NUMBER() OVER (");
     expect(breakdown).toContain(`CAST(m1 AS ${double}) / NULLIF(__t1, 0)`);
     expect(breakdown).toContain("OVER (PARTITION BY __brk ORDER BY __crk ROWS");
+
+    const paged = buildQuery(spec, { table, fields, dialect }, [], { limit: 10, offset: 20 });
+    expect(paged).toContain(`AS m3, __rows FROM (SELECT `);
+    expect(paged).toContain(`LEAST(COUNT(*) OVER (), 2) AS __rows FROM ${dialect.tableRef(table)} WHERE`);
+    expect(paged).toContain(`) AS __base ${order} LIMIT 10 OFFSET 20`);
+
+    const totals = buildQuery({ dimensions: [], metrics: spec.metrics, filters: [], sort: [] }, { table, fields, dialect });
+    const [revenue, quantity] = [dialect.quoteIdent("revenue"), dialect.quoteIdent("quantity")];
+    expect(totals).toBe(
+      `SELECT m0 AS m0, CAST(m1 AS ${double}) / NULLIF(SUM(m1) OVER (), 0) AS m1, CAST(NULL AS ${double}) AS m2, CAST(NULL AS ${double}) AS m3 ` +
+        `FROM (SELECT COUNT(*) AS m0, COUNT(*) AS m1, SUM(${revenue}) AS m2, SUM(${quantity}) AS m3 FROM ${dialect.tableRef(table)}) AS __base`,
+    );
+
+    const comparison = buildTableComparisonQuery(spec, { table, fields, dialect }, [], []);
+    const periodOrder = "ORDER BY m0 ASC NULLS LAST, d0 ASC NULLS LAST";
+    expect(comparison).toContain(`SELECT __base.*, SUM(m0) OVER (${periodOrder} ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS __shown0,`);
+    expect(comparison).toContain(`(CAST(__cur.__shown2 AS ${double}) - CAST(__prev.__shown2 AS ${double})) AS m2_delta`);
+    expect(comparison).toContain("ORDER BY __cur.m0 ASC NULLS LAST, __cur.d0 ASC NULLS LAST LIMIT 2");
   });
 });
