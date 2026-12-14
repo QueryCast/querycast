@@ -369,12 +369,13 @@ function comparisonSeriesDefs(
     d0Field?.type === "date" && comparisonStatus.offset !== undefined && comparisonStatus.dateFieldId === d0Field.id
       ? { offset: comparisonStatus.offset, granularity, calendar }
       : undefined;
-  const aligned = alignComparison({ categories, comparison, metricCount: widget.query.metrics.length, breakdown, date });
+  const runningTotals = widget.query.metrics.map((m) => m.showAs === "runningTotal");
+  const aligned = alignComparison({ categories, comparison, metricCount: widget.query.metrics.length, breakdown, date, runningTotals });
   const periodLabels = aligned.sources.map((source) => (source === undefined || !date ? "" : formatDimensionValue(source, d0Field, granularity, fiscalStart)));
   const suffix = COMPARISON_SERIES_SUFFIX[widget.comparison];
   return current.flatMap((def) => {
     const values = aligned.series.get(def.key)?.[def.mIdx];
-    return values ? [{ ...def, name: `${def.name} (${suffix})`, values: holdRunningTotal(values, widget.query.metrics[def.mIdx]), periodLabels }] : [];
+    return values ? [{ ...def, name: `${def.name} (${suffix})`, values, periodLabels }] : [];
   });
 }
 

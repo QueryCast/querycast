@@ -64,6 +64,22 @@ describe("alignComparison without a breakdown", () => {
     expect(aligned.sources).toEqual(["North", "South", undefined]);
     expect(aligned.series.get(seriesKey(null, false))).toEqual([[1, 2, null]]);
   });
+
+  it("reads a running total through the previous period's own dates, and leaves an unmatched category blank", () => {
+    // Running totals Jan 5, Mar 30, May 60: February has no rows and May falls after the current axis.
+    const dated = alignComparison({
+      categories: ["2024-03-01", "2024-04-01", "2024-05-01"],
+      comparison: plain([["2024-01-01", 5], ["2024-03-01", 30], ["2024-05-01", 60]]),
+      metricCount: 1,
+      date: { offset: { months: -1 }, granularity: "month" },
+      runningTotals: [true],
+    });
+    expect(dated.series.get(seriesKey(null, false))).toEqual([[5, 30, 30]]);
+
+    // Where C falls among the previous period's categories depends on the source's collation.
+    const named = alignComparison({ categories: ["A", "C"], comparison: plain([["A", 10], ["B", 30]]), metricCount: 1, runningTotals: [true] });
+    expect(named.series.get(seriesKey(null, false))).toEqual([[10, null]]);
+  });
 });
 
 describe("alignComparison with a breakdown", () => {
