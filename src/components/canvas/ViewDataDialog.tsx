@@ -17,7 +17,7 @@ import { ElementContextMenu, type ElementMenuItem } from "./ElementContextMenu";
 
 export const VIEW_DATA_MAX_ROWS = 1000;
 
-type Element = NonNullable<ChartDataRow["element"]>;
+type RowElement = NonNullable<ChartDataRow["element"]>;
 
 // The dialog is portalled out of the grid cell, but React events still bubble to the cell's select and drag handlers.
 const stop = (e: SyntheticEvent) => e.stopPropagation();
@@ -64,7 +64,7 @@ export function ViewDataDialog({
   status: string;
   truncated: boolean;
   suppression: ComparisonSuppression | null;
-  rowMenu?: (element: Element) => ElementMenuItem[];
+  rowMenu?: (element: RowElement) => ElementMenuItem[];
   onClose: () => void;
 }) {
   const { running, outcome, truncated: downloadTruncated, download } = useWidgetDownload(widget.id);
@@ -76,7 +76,7 @@ export function ViewDataDialog({
   const dimCount = data?.columns.filter((c) => !c.numeric).length ?? 0;
   const actions = rowMenu !== undefined && rows.some((r) => r.element);
 
-  const openMenu = (row: number, element: Element, anchor: HTMLElement) => {
+  const openMenu = (row: number, element: RowElement, anchor: HTMLElement) => {
     const items = rowMenu!(element).map((item) =>
       item.kind === "separator"
         ? item
@@ -158,7 +158,14 @@ export function ViewDataDialog({
                           </th>
                         ) : (
                           <td key={i} className={cn("px-3 py-1.5", data.columns[i]?.numeric ? "whitespace-nowrap text-right" : "text-left")}>
-                            {cell}
+                            {cell === "" ? (
+                              <>
+                                <span aria-hidden="true">—</span>
+                                <span className="sr-only">No value</span>
+                              </>
+                            ) : (
+                              cell
+                            )}
                           </td>
                         ),
                       )}
