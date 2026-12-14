@@ -71,19 +71,21 @@ export function alignComparison({ categories, comparison, metricCount, breakdown
 }
 
 /**
- * Along ascending dates, a running total is the comparison's total through its last date on or before the shifted
- * one, whether or not that date has rows. Elsewhere where a missing category falls depends on the source's
- * collation, so only a matching category's total is known, as in a comparison table.
+ * Along dates in either order, a running total is the comparison's total through its last date that the shifted one has
+ * reached, whether or not that date has rows. Several dates can shift onto one month end. Elsewhere where a missing
+ * category falls depends on the source's collation, so only a matching category's total is known, as in a comparison
+ * table.
  */
 function runningTotalSources(keys: (string | undefined)[], dates: (string | null)[]): (number | undefined)[] | undefined {
-  const ascending = (list: (string | null | undefined)[]) => {
+  const monotonic = (list: (string | null | undefined)[], up: boolean) => {
     const known = list.filter((d) => d != null);
-    return known.every((d, i) => i === 0 || known[i - 1]! < d);
+    return known.every((d, i) => i === 0 || (up ? known[i - 1]! <= d : known[i - 1]! >= d));
   };
-  if (!ascending(keys) || !ascending(dates)) return undefined;
+  const up = monotonic(keys, true) && monotonic(dates, true);
+  if (!up && !(monotonic(keys, false) && monotonic(dates, false))) return undefined;
   return keys.map((key) => {
     let last: number | undefined;
-    if (key !== undefined) dates.forEach((d, j) => { if (d !== null && d <= key) last = j; });
+    if (key !== undefined) dates.forEach((d, j) => { if (d !== null && (up ? d <= key : d >= key)) last = j; });
     return last;
   });
 }

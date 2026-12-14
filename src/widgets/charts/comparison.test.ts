@@ -80,6 +80,15 @@ describe("alignComparison without a breakdown", () => {
     const named = alignComparison({ categories: ["A", "C"], comparison: plain([["A", 10], ["B", 30]]), metricCount: 1, runningTotals: [true] });
     expect(named.series.get(seriesKey(null, false))).toEqual([[10, null]]);
   });
+
+  it("reads a running total through dates that shift onto one month end, and through descending dates", () => {
+    const daily = (categories: string[], rows: unknown[][]) =>
+      alignComparison({ categories, comparison: plain(rows), metricCount: 1, date: { offset: { months: -1 }, granularity: "day" }, runningTotals: [true] })
+        .series.get(seriesKey(null, false));
+    // March 30 and 31 both fall back to February 29.
+    expect(daily(["2024-03-01", "2024-03-02", "2024-03-30", "2024-03-31"], [["2024-02-01", 10], ["2024-02-29", 30]])).toEqual([[10, 10, 30, 30]]);
+    expect(daily(["2024-03-03", "2024-03-02", "2024-03-01"], [["2024-02-03", 10], ["2024-02-01", 30]])).toEqual([[10, 10, 30]]);
+  });
 });
 
 describe("alignComparison with a breakdown", () => {
