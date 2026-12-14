@@ -252,7 +252,6 @@ export function applyChartOptions(
     granularity: query.dimensions[0]?.granularity,
     calendar: props.calendar,
     categoryAxis: valueAxis === "xAxis" ? "yAxis" : "xAxis",
-    currentSeriesCount: currentDefs.length,
     hasOuterDataLabels: Boolean(style.showLabels) && !(props.widget.type === "bar" && stacked),
     theme: props.theme,
     width: props.width,

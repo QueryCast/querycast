@@ -23,8 +23,6 @@ export type PeriodAnnotationInput = {
   granularity: Granularity | undefined;
   calendar: Partial<CalendarSettings> | undefined;
   categoryAxis: "xAxis" | "yAxis";
-  /** Current (non-comparison) series come first in `option.series`. */
-  currentSeriesCount: number;
   /** True when data labels can extend past the plot edge (top on vertical charts, right on horizontal bars). */
   hasOuterDataLabels?: boolean;
   theme: Theme;
@@ -52,36 +50,14 @@ export function formatPeriodDates(from: string, to: string): string {
   return `${DATE_FMT_WITH_YEAR.format(start)} – ${DATE_FMT_WITH_YEAR.format(end)}`;
 }
 
-function annotationPalette(theme: Theme): string[] {
-  const candidates = [theme.accent, theme.warning, theme.positive, theme.mutedText];
-  const seen = new Set<string>();
-  const colors: string[] = [];
-  for (const c of candidates) {
-    if (!c) continue;
-    const key = c.toLowerCase();
-    if (!seen.has(key)) {
-      seen.add(key);
-      colors.push(c);
-    }
-  }
-  return colors.length > 0 ? colors : [theme.accent];
-}
-
 function pickSelectedPeriods(
   setting: PeriodAnnotations | undefined,
   namedPeriods: readonly NamedPeriod[] | undefined,
-): { period: NamedPeriod; reportIndex: number }[] {
+): NamedPeriod[] {
   if (!setting || !namedPeriods || namedPeriods.length === 0) return [];
   const allowed = setting === "all" ? null : new Set(setting);
   if (allowed && allowed.size === 0) return [];
-  const out: { period: NamedPeriod; reportIndex: number }[] = [];
-  for (let i = 0; i < namedPeriods.length; i++) {
-    const p = namedPeriods[i]!;
-    if (allowed && !allowed.has(p.id)) continue;
-    if (!isIsoDate(p.from) || !isIsoDate(p.to) || p.from > p.to) continue;
-    out.push({ period: p, reportIndex: i });
-  }
-  return out;
+  return namedPeriods.filter((p) => (!allowed || allowed.has(p.id)) && isIsoDate(p.from) && isIsoDate(p.to) && p.from <= p.to);
 }
 
 type DateSpan = { from: string; to: string };
@@ -123,7 +99,7 @@ export function resolvePeriodAnnotations({
   isDateDimension,
   granularity,
   calendar,
-  barBands,
+  slotBands,
   theme,
 }: {
   setting: PeriodAnnotations | undefined;
@@ -132,8 +108,8 @@ export function resolvePeriodAnnotations({
   isDateDimension: boolean;
   granularity: Granularity | undefined;
   calendar: Partial<CalendarSettings> | undefined;
-  /** True when the target series is a bar series, whose markArea spans full bar slots even on a single category. */
-  barBands: boolean;
+  /** True on boundaryGap axes (bar, combo, single-point line), where each category occupies a full [i, i + 1] slot. */
+  slotBands: boolean;
   theme: Theme;
 }): ResolvedPeriodAnnotation[] {
   if (!isDateDimension || rawCategories.length === 0) return [];
@@ -142,9 +118,9 @@ export function resolvePeriodAnnotations({
   const spans = categoryDateSpans(rawCategories, granularity, calendar);
   if (!spans) return [];
 
-  const palette = annotationPalette(theme);
+  const color = theme.mutedText;
   const resolved: ResolvedPeriodAnnotation[] = [];
-  for (const { period, reportIndex } of chosen) {
+  for (const period of chosen) {
     let startIdx = -1;
     let endIdx = -1;
     for (let i = 0; i < spans.length; i++) {
@@ -157,9 +133,8 @@ export function resolvePeriodAnnotations({
     }
     if (startIdx === -1) continue;
     const isSingleDay = period.from === period.to;
-    // On a line/area axis, a markArea with startIdx === endIdx has zero width; fall back to a marker line.
-    const kind: "band" | "line" = isSingleDay || (startIdx === endIdx && !barBands) ? "line" : "band";
-    const color = palette[reportIndex % palette.length]!;
+    // On a point axis (no boundaryGap), a band with startIdx === endIdx has zero width; fall back to a marker line.
+    const kind: "band" | "line" = isSingleDay || (startIdx === endIdx && !slotBands) ? "line" : "band";
     resolved.push({ period, kind, startIdx, endIdx, color });
   }
   return resolved;
@@ -230,7 +205,7 @@ function renderAnnotationTooltip(hits: readonly ResolvedPeriodAnnotation[], them
       const swatch =
         h.kind === "line"
           ? `<span style="display:inline-block;width:2px;height:10px;border-radius:1px;background:${escapeHtml(h.color)};margin-right:7px;flex-shrink:0;"></span>`
-          : `<span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${escapeHtml(withAlpha(h.color, 0.25))};border:1px solid ${escapeHtml(h.color)};margin-right:7px;flex-shrink:0;"></span>`;
+          : `<span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${escapeHtml(withAlpha(h.color, 0.2))};border:1px solid ${escapeHtml(withAlpha(h.color, 0.65))};margin-right:7px;flex-shrink:0;"></span>`;
       return (
         `<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:11px;">` +
         `<span style="display:flex;align-items:center;font-weight:500;color:${escapeHtml(theme.text)};">${swatch}${escapeHtml(h.period.name)}</span>` +
@@ -244,16 +219,15 @@ function renderAnnotationTooltip(hits: readonly ResolvedPeriodAnnotation[], them
 
 type SeriesObj = Record<string, unknown> & {
   type?: string;
-  markArea?: { data?: unknown[] } & Record<string, unknown>;
-  markLine?: { data?: unknown[] } & Record<string, unknown>;
+  name?: unknown;
+  yAxisIndex?: unknown;
 };
 
 type AxisObj = Record<string, unknown> & {
   boundaryGap?: boolean;
-  axisTick?: Record<string, unknown>;
 };
 
-export function addPeriodAnnotations(input: PeriodAnnotationInput): ResolvedPeriodAnnotation[] {
+export function addPeriodAnnotations(input: PeriodAnnotationInput): void {
   const {
     option,
     setting,
@@ -263,7 +237,6 @@ export function addPeriodAnnotations(input: PeriodAnnotationInput): ResolvedPeri
     granularity,
     calendar,
     categoryAxis,
-    currentSeriesCount,
     hasOuterDataLabels = false,
     theme,
     width,
@@ -277,18 +250,12 @@ export function addPeriodAnnotations(input: PeriodAnnotationInput): ResolvedPeri
     tooltip?: { formatter?: (params: unknown) => string } & Record<string, unknown>;
   };
   const series = o.series;
-  if (!series || series.length === 0 || currentSeriesCount <= 0) return [];
+  if (!series || series.length === 0) return;
 
-  // Attach only to a current series (never a comparison series); prefer a bar series so bands cover full bar slots.
-  const currentLimit = Math.min(currentSeriesCount, series.length);
-  let targetIdx = 0;
-  for (let i = 0; i < currentLimit; i++) {
-    if (series[i]?.type === "bar") {
-      targetIdx = i;
-      break;
-    }
-  }
-  const targetIsBar = series[targetIdx]?.type === "bar";
+  const horizontal = categoryAxis === "yAxis";
+  const catAxisRaw = o[categoryAxis];
+  const catAxis: AxisObj | undefined = Array.isArray(catAxisRaw) ? (catAxisRaw[0] as AxisObj | undefined) : (catAxisRaw as AxisObj | undefined);
+  const boundaryGap = catAxis?.boundaryGap !== false;
 
   const annotations = resolvePeriodAnnotations({
     setting,
@@ -297,21 +264,16 @@ export function addPeriodAnnotations(input: PeriodAnnotationInput): ResolvedPeri
     isDateDimension,
     granularity,
     calendar,
-    barBands: targetIsBar,
+    slotBands: boundaryGap,
     theme,
   });
-  if (annotations.length === 0) return [];
+  if (annotations.length === 0) return;
 
-  const horizontal = categoryAxis === "yAxis";
   const darkSurface = isDarkColor(theme.surface);
   const n = rawCategories.length;
   const grid = { ...(o.grid ?? {}) };
   const labelFont = `600 ${LABEL_FONT_SIZE}px ${theme.fontFamily}`;
   const measure = (text: string) => measureTextWidth(text, labelFont, LABEL_FONT_SIZE) * 1.05;
-
-  const catAxisRaw = o[categoryAxis];
-  const catAxis: AxisObj | undefined = Array.isArray(catAxisRaw) ? (catAxisRaw[0] as AxisObj | undefined) : (catAxisRaw as AxisObj | undefined);
-  const boundaryGap = targetIsBar || catAxis?.boundaryGap !== false;
 
   const areaEntries: unknown[] = [];
   const lineEntries: unknown[] = [];
@@ -386,7 +348,7 @@ export function addPeriodAnnotations(input: PeriodAnnotationInput): ResolvedPeri
         [categoryAxis]: ann.startIdx,
         itemStyle: {
           color: withAlpha(ann.color, darkSurface ? 0.14 : 0.08),
-          borderColor: withAlpha(ann.color, darkSurface ? 0.34 : 0.24),
+          borderColor: withAlpha(ann.color, darkSurface ? 0.36 : 0.28),
           borderWidth: 1,
           borderType: "dashed",
         },
@@ -401,14 +363,14 @@ export function addPeriodAnnotations(input: PeriodAnnotationInput): ResolvedPeri
           theme,
         }),
       };
-      const endPoint: Record<string, unknown> = { [categoryAxis]: horizontal ? ann.endIdx + 1 : ann.endIdx };
+      const endPoint: Record<string, unknown> = { [categoryAxis]: boundaryGap ? ann.endIdx + 1 : ann.endIdx };
       areaEntries.push([startPoint, endPoint]);
     } else {
       lineEntries.push({
         name: ann.period.name,
-        [categoryAxis]: horizontal ? ann.startIdx + 0.5 : ann.startIdx,
+        [categoryAxis]: boundaryGap ? ann.startIdx + 0.5 : ann.startIdx,
         lineStyle: {
-          color: withAlpha(ann.color, darkSurface ? 0.85 : 0.78),
+          color: withAlpha(ann.color, darkSurface ? 0.8 : 0.72),
           width: 1.5,
           type: "dashed",
         },
@@ -426,23 +388,32 @@ export function addPeriodAnnotations(input: PeriodAnnotationInput): ResolvedPeri
     }
   }
 
-  const nextSeries = [...series];
-  if (horizontal) {
-    // ECharts' BaseBarSeries shifts markArea ticks by one slot on an inverted category yAxis; a hidden 0..n value axis
-    // aligns bands cleanly with every bar slot [i, i + 1] and markers with bar centres (i + 0.5).
-    const existingAxes = Array.isArray(catAxisRaw) ? [...catAxisRaw] : catAxis ? [catAxis] : [];
-    const helperAxisIndex = existingAxes.length;
-    existingAxes.push({ type: "value", show: false, inverse: true, min: 0, max: n });
-    o[categoryAxis] = existingAxes;
+  // Place annotations on a silent, nameless helper series backed by a hidden value axis along the category direction:
+  // toggling any real series in the legend never hides annotations, and bands align exactly with bar slots [i, i + 1]
+  // (including inverted horizontal bars) or line points [0..n-1].
+  const existingAxes = Array.isArray(catAxisRaw) ? [...catAxisRaw] : catAxis ? [catAxis] : [];
+  const helperAxisIndex = existingAxes.length;
+  existingAxes.push({
+    type: "value",
+    show: false,
+    ...(horizontal && { inverse: true }),
+    min: 0,
+    max: boundaryGap ? n : Math.max(1, n - 1),
+  });
+  o[categoryAxis] = existingAxes;
 
-    if (o.legend && o.legend.show !== false && o.legend.data === undefined) {
-      const names = series.map((s) => (s as { name?: unknown }).name).filter((name): name is string => typeof name === "string");
-      o.legend = { ...o.legend, data: [...new Set(names)] };
-    }
-    nextSeries.push({
+  if (o.legend && o.legend.show !== false && o.legend.data === undefined) {
+    const names = series.map((s) => s.name).filter((name): name is string => typeof name === "string");
+    o.legend = { ...o.legend, data: [...new Set(names)] };
+  }
+
+  const activeValueYAxis = typeof series[0]?.yAxisIndex === "number" ? series[0].yAxisIndex : 0;
+  o.series = [
+    ...series,
+    {
       id: "period-annotations",
       type: "line",
-      yAxisIndex: helperAxisIndex,
+      ...(horizontal ? { yAxisIndex: helperAxisIndex } : { xAxisIndex: helperAxisIndex, ...(activeValueYAxis > 0 && { yAxisIndex: activeValueYAxis }) }),
       silent: true,
       animation: false,
       legendHoverLink: false,
@@ -466,39 +437,8 @@ export function addPeriodAnnotations(input: PeriodAnnotationInput): ResolvedPeri
           data: lineEntries,
         },
       }),
-    });
-    o.series = nextSeries;
-  } else {
-    const target = { ...nextSeries[targetIdx]! };
-    if (areaEntries.length > 0) {
-      target.markArea = {
-        silent: true,
-        animation: false,
-        z: 1,
-        emphasis: { disabled: true },
-        ...(target.markArea ?? {}),
-        data: [...(target.markArea?.data ?? []), ...areaEntries],
-      };
-    }
-    if (lineEntries.length > 0) {
-      target.markLine = {
-        silent: true,
-        symbol: ["none", "none"],
-        animation: false,
-        emphasis: { disabled: true },
-        ...(target.markLine ?? {}),
-        data: [...(target.markLine?.data ?? []), ...lineEntries],
-      };
-    }
-    nextSeries[targetIdx] = target;
-    o.series = nextSeries;
-
-    // Bar markArea uses category tick coordinates; keeping tick interval at 0 ensures exact slot edges even when labels thin out.
-    if (areaEntries.length > 0 && targetIsBar && catAxis) {
-      const updatedAxis: AxisObj = { ...catAxis, axisTick: { ...(catAxis.axisTick ?? {}), show: false, interval: 0 } };
-      o[categoryAxis] = Array.isArray(catAxisRaw) ? [updatedAxis, ...catAxisRaw.slice(1)] : updatedAxis;
-    }
-  }
+    },
+  ];
 
   if (anyTopLabelShown) {
     o.grid = { ...grid, top: (grid.top ?? 16) + topHeaderBand };
@@ -535,6 +475,4 @@ export function addPeriodAnnotations(input: PeriodAnnotationInput): ResolvedPeri
       },
     };
   }
-
-  return annotations;
 }

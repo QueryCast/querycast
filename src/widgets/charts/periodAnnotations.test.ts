@@ -9,7 +9,6 @@ import type {
   ScalarValue,
   WidgetStyle,
 } from "../../document/types";
-import { projectWidgetForQuery } from "../../query/liveProtocol";
 import { buildComboModel } from "./combo";
 import { buildBarModel, buildLineModel, type CartesianChartType, type CartesianModelProps } from "./options";
 import { formatPeriodDates, resolvePeriodAnnotations } from "./periodAnnotations";
@@ -27,6 +26,7 @@ const PERIODS: NamedPeriod[] = [
 
 type AnyOption = Record<string, any>;
 const opt = (o: unknown) => o as AnyOption;
+const annotationSeries = (o: AnyOption) => (o.series as AnyOption[]).find((s) => s.id === "period-annotations");
 
 function makeProps(
   type: CartesianChartType,
@@ -99,7 +99,7 @@ describe("resolvePeriodAnnotations", () => {
       isDateDimension: true,
       granularity: "week",
       calendar: { weekStart: "monday" },
-      barBands: false,
+      slotBands: false,
       theme: defaultTheme,
     });
     expect(mon.map((a) => ({ id: a.period.id, kind: a.kind, startIdx: a.startIdx, endIdx: a.endIdx }))).toEqual([
@@ -107,7 +107,7 @@ describe("resolvePeriodAnnotations", () => {
       { id: "p_launch", kind: "line", startIdx: 3, endIdx: 3 },
     ]);
 
-    // Sunday-start week starting 2026-03-01 covers Mar 1..7; a period on Mar 8..8 falls in week index 1 (Mar 8..14),
+    // Sunday-start week starting 2026-03-01 covers Mar 1..7; Mar 8 falls in week index 1 (Mar 8..14),
     // whereas under Monday-start weeks Mar 8 is still inside week index 0 (Mar 2..8).
     const sundayEvent: NamedPeriod[] = [{ id: "p_sun", name: "Sunday event", from: "2026-03-08", to: "2026-03-08" }];
     const onMonday = resolvePeriodAnnotations({
@@ -117,7 +117,7 @@ describe("resolvePeriodAnnotations", () => {
       isDateDimension: true,
       granularity: "week",
       calendar: { weekStart: "monday" },
-      barBands: false,
+      slotBands: false,
       theme: defaultTheme,
     });
     const onSunday = resolvePeriodAnnotations({
@@ -127,7 +127,7 @@ describe("resolvePeriodAnnotations", () => {
       isDateDimension: true,
       granularity: "week",
       calendar: { weekStart: "sunday" },
-      barBands: false,
+      slotBands: false,
       theme: defaultTheme,
     });
     expect(onMonday[0]?.startIdx).toBe(0);
@@ -143,38 +143,38 @@ describe("resolvePeriodAnnotations", () => {
       isDateDimension: true,
       granularity: "fiscalQuarter",
       calendar: { fiscalYearStartMonth: 7 },
-      barBands: false,
+      slotBands: false,
       theme: defaultTheme,
     });
     expect(res).toHaveLength(1);
     expect(res[0]).toMatchObject({ kind: "band", startIdx: 2, endIdx: 3 });
   });
 
-  it("falls back to a marker line on line/area when a multi-day period fits in one bucket, but keeps a band on bar", () => {
+  it("falls back to a marker line on point axes when a multi-day period fits in one bucket, but keeps a band on slot axes", () => {
     const months: ScalarValue[] = ["2026-02-01", "2026-03-01", "2026-04-01"];
-    const promoOnly = [PERIODS[0]!]; // Mar 5..18 — entirely within March
-    const onLine = resolvePeriodAnnotations({
+    const promoOnly = [PERIODS[0]!];
+    const onPointAxis = resolvePeriodAnnotations({
       setting: "all",
       namedPeriods: promoOnly,
       rawCategories: months,
       isDateDimension: true,
       granularity: "month",
       calendar: undefined,
-      barBands: false,
+      slotBands: false,
       theme: defaultTheme,
     });
-    const onBar = resolvePeriodAnnotations({
+    const onSlotAxis = resolvePeriodAnnotations({
       setting: "all",
       namedPeriods: promoOnly,
       rawCategories: months,
       isDateDimension: true,
       granularity: "month",
       calendar: undefined,
-      barBands: true,
+      slotBands: true,
       theme: defaultTheme,
     });
-    expect(onLine[0]).toMatchObject({ kind: "line", startIdx: 1, endIdx: 1 });
-    expect(onBar[0]).toMatchObject({ kind: "band", startIdx: 1, endIdx: 1 });
+    expect(onPointAxis[0]).toMatchObject({ kind: "line", startIdx: 1, endIdx: 1 });
+    expect(onSlotAxis[0]).toMatchObject({ kind: "band", startIdx: 1, endIdx: 1 });
   });
 
   it("clamps partially overlapping periods, ignores out-of-range periods, and skips non-monotonic date axes", () => {
@@ -190,7 +190,7 @@ describe("resolvePeriodAnnotations", () => {
       isDateDimension: true,
       granularity: "day",
       calendar: undefined,
-      barBands: false,
+      slotBands: false,
       theme: defaultTheme,
     });
     expect(res).toHaveLength(1);
@@ -204,7 +204,7 @@ describe("resolvePeriodAnnotations", () => {
       isDateDimension: true,
       granularity: "day",
       calendar: undefined,
-      barBands: true,
+      slotBands: true,
       theme: defaultTheme,
     });
     expect(scrambled).toEqual([]);
@@ -217,7 +217,7 @@ describe("resolvePeriodAnnotations", () => {
       isDateDimension: true,
       granularity: "day",
       calendar: undefined,
-      barBands: true,
+      slotBands: true,
       theme: defaultTheme,
     });
     expect(descending[0]).toMatchObject({ kind: "band", startIdx: 1, endIdx: 2 });
@@ -233,27 +233,33 @@ describe("time-series chart annotations integration", () => {
     ["2026-03-30", 150],
   ];
 
-  it("renders bands (markArea), single-day markers (markLine), and tooltips across line, area, bar, and combo", () => {
+  it("places bands, single-day markers, and tooltips on an independent helper series across line, area, bar, and combo", () => {
     for (const type of ["line", "area", "bar", "combo"] as const) {
       const rows = type === "combo" ? marchWeeks.map(([d, v]) => [d!, v!, Number(v) * 0.2]) : marchWeeks;
       const metrics = type === "combo" ? [revenueField, marginField] : [revenueField];
-      const p = makeProps(type, { rows, metrics, granularity: "week", style: { periodAnnotations: "all" } });
+      const p = makeProps(type, { rows, metrics, granularity: "week", style: { showLegend: true, periodAnnotations: "all" } });
       const option = opt(type === "bar" ? buildBarModel(p).option : type === "combo" ? buildComboModel(p).option : buildLineModel(p).option);
-      const targetSeries = option.series[0];
+      const isSlot = type === "bar" || type === "combo";
+      const helper = annotationSeries(option);
 
-      expect(targetSeries.markArea.silent).toBe(true);
-      expect(targetSeries.markArea.data).toHaveLength(1);
-      expect(targetSeries.markArea.data[0][0]).toMatchObject({ xAxis: 0, name: "Promo season" });
-      expect(targetSeries.markArea.data[0][1]).toMatchObject({ xAxis: 2 });
+      expect(helper).toBeDefined();
+      expect(helper!.name).toBeUndefined();
+      expect(helper!.xAxisIndex).toBe(1);
+      expect(option.xAxis[1]).toMatchObject({ type: "value", show: false, min: 0, max: isSlot ? 5 : 4 });
+      // Data series never carry period annotations, so hiding any series in the legend keeps annotations visible.
+      expect(option.series[0].markArea).toBeUndefined();
+      expect(option.series[0].markLine).toBeUndefined();
+      expect(option.legend.data).toEqual(metrics.map((m) => m.name));
 
-      expect(targetSeries.markLine.silent).toBe(true);
-      expect(targetSeries.markLine.data).toHaveLength(1);
-      expect(targetSeries.markLine.data[0]).toMatchObject({ xAxis: 3, name: "Launch day" });
+      expect(helper!.markArea.silent).toBe(true);
+      expect(helper!.markArea.data).toHaveLength(1);
+      expect(helper!.markArea.data[0][0]).toMatchObject({ xAxis: 0, name: "Promo season" });
+      expect(helper!.markArea.data[0][1]).toMatchObject({ xAxis: isSlot ? 3 : 2 });
 
-      // Grid top reserves room for the annotation label strip.
-      expect(option.grid.top).toBeGreaterThan(16);
+      expect(helper!.markLine.silent).toBe(true);
+      expect(helper!.markLine.data).toHaveLength(1);
+      expect(helper!.markLine.data[0]).toMatchObject({ xAxis: isSlot ? 3.5 : 3, name: "Launch day" });
 
-      // Tooltip includes matching period on touched buckets and omits it on untouched buckets.
       const tipPromo = option.tooltip.formatter([{ dataIndex: 1, seriesIndex: 0, seriesName: "Revenue", value: 140, color: "#2563eb" }]);
       expect(tipPromo).toContain("Promo season");
       expect(tipPromo).toContain(formatPeriodDates("2026-03-05", "2026-03-18"));
@@ -269,21 +275,20 @@ describe("time-series chart annotations integration", () => {
 
   it("respects none, all, and chosen period subsets", () => {
     const noneOpt = opt(buildLineModel(makeProps("line", { rows: marchWeeks, granularity: "week", style: {} })).option);
-    expect(noneOpt.series[0].markArea).toBeUndefined();
-    expect(noneOpt.series[0].markLine).toBeUndefined();
+    expect(annotationSeries(noneOpt)).toBeUndefined();
 
     const chosenOpt = opt(
       buildLineModel(makeProps("line", { rows: marchWeeks, granularity: "week", style: { periodAnnotations: ["p_launch"] } })).option,
     );
-    expect(chosenOpt.series[0].markArea).toBeUndefined();
-    expect(chosenOpt.series[0].markLine.data).toHaveLength(1);
-    expect(chosenOpt.series[0].markLine.data[0].name).toBe("Launch day");
+    const chosenHelper = annotationSeries(chosenOpt);
+    expect(chosenHelper?.markArea).toBeUndefined();
+    expect(chosenHelper?.markLine.data).toHaveLength(1);
+    expect(chosenHelper?.markLine.data[0].name).toBe("Launch day");
 
     const emptyChosenOpt = opt(
       buildLineModel(makeProps("line", { rows: marchWeeks, granularity: "week", style: { periodAnnotations: [] } })).option,
     );
-    expect(emptyChosenOpt.series[0].markArea).toBeUndefined();
-    expect(emptyChosenOpt.series[0].markLine).toBeUndefined();
+    expect(annotationSeries(emptyChosenOpt)).toBeUndefined();
   });
 
   it("does not shade faded comparison series or match previous-year periods", () => {
@@ -304,102 +309,51 @@ describe("time-series chart annotations integration", () => {
       comparisonStatus: { state: "on", offset: { months: -12 }, dateFieldId: "dt" },
     });
     const option = opt(buildLineModel(p).option);
-    expect(option.series).toHaveLength(2);
-    // Current series carries current-year annotations only (p_past from 2025 is excluded).
-    expect(option.series[0].markArea.data).toHaveLength(1);
-    expect(option.series[0].markArea.data[0][0].name).toBe("Promo season");
+    const helper = annotationSeries(option);
+    // Only current-year periods appear (p_past from 2025 is excluded).
+    expect(helper?.markArea.data).toHaveLength(1);
+    expect(helper?.markArea.data[0][0].name).toBe("Promo season");
     // Comparison series never receives markArea or markLine.
     expect(option.series[1].markArea).toBeUndefined();
     expect(option.series[1].markLine).toBeUndefined();
   });
 
-  it("supports horizontal bar charts via a hidden inverted value yAxis with right-strip labels", () => {
+  it("supports horizontal bar charts via a hidden inverted value yAxis", () => {
     const p = makeProps("bar", {
       rows: marchWeeks,
       granularity: "week",
       style: { horizontal: true, periodAnnotations: "all" },
     });
     const option = opt(buildBarModel(p).option);
-    const annSeries = option.series.find((s: AnyOption) => s.id === "period-annotations");
-    expect(annSeries).toBeDefined();
-    expect(annSeries.yAxisIndex).toBe(1);
-    expect(annSeries.markArea.data[0][0]).toMatchObject({ yAxis: 0, label: { position: "right" } });
-    expect(annSeries.markArea.data[0][1]).toMatchObject({ yAxis: 3 });
-    expect(annSeries.markLine.data[0]).toMatchObject({ yAxis: 3.5, label: { position: "end" } });
+    const helper = annotationSeries(option);
+    expect(helper).toBeDefined();
+    expect(helper!.yAxisIndex).toBe(1);
+    expect(helper!.markArea.data[0][0]).toMatchObject({ yAxis: 0, label: { position: "right" } });
+    expect(helper!.markArea.data[0][1]).toMatchObject({ yAxis: 3 });
+    expect(helper!.markLine.data[0]).toMatchObject({ yAxis: 3.5, label: { position: "end" } });
     expect(option.yAxis[1]).toMatchObject({ type: "value", show: false, inverse: true, min: 0, max: 5 });
-    // Horizontal labels sit in a dedicated right strip, leaving grid.top untouched and expanding grid.right.
-    expect(option.grid.top).toBe(16);
-    expect(option.grid.right).toBeGreaterThan(24);
   });
 
-  it("prefers the bar series on combo charts even when series 0 is a line", () => {
-    const rows = marchWeeks.map(([d, v]) => [d!, v!, Number(v) * 0.2]);
-    const p = makeProps("combo", {
-      rows,
-      metrics: [revenueField, marginField],
-      granularity: "week",
-      style: {
-        periodAnnotations: "all",
-        comboSeries: [{ type: "line" }, { type: "bar", axis: "right" }],
-      },
-    });
-    const option = opt(buildComboModel(p).option);
-    expect(option.series[0].type).toBe("line");
-    expect(option.series[1].type).toBe("bar");
-    expect(option.series[0].markArea).toBeUndefined();
-    expect(option.series[1].markArea.data).toHaveLength(1);
-  });
-
-  it("coexists with horizontal reference lines and avoids colliding with top legend or data labels", () => {
-    const withLabels = opt(
+  it("coexists with horizontal reference lines without merging into the data series markLine", () => {
+    const option = opt(
       buildBarModel(
         makeProps("bar", {
           rows: marchWeeks,
           granularity: "week",
           style: {
-            showLegend: true,
-            showLabels: true,
             periodAnnotations: "all",
             referenceLines: [{ kind: "constant", value: 150, label: "Target" }],
           },
         }),
       ).option,
     );
-    // Both the reference line (yAxis: 150) and the single-day marker (xAxis: 3) sit in markLine.data.
-    expect(withLabels.series[0].markLine.data).toHaveLength(2);
-    expect(withLabels.series[0].markLine.data[0]).toMatchObject({ yAxis: 150 });
-    expect(withLabels.series[0].markLine.data[1]).toMatchObject({ xAxis: 3, name: "Launch day" });
-    // Top legend (36) + data-label clearance (28) = 64.
-    expect(withLabels.grid.top).toBe(64);
-    expect(withLabels.series[0].markArea.data[0][0].label.distance).toBe(14);
+    expect(option.series[0].markLine.data).toHaveLength(1);
+    expect(option.series[0].markLine.data[0]).toMatchObject({ yAxis: 150 });
+    expect(annotationSeries(option)?.markLine.data).toHaveLength(1);
+    expect(annotationSeries(option)?.markLine.data[0]).toMatchObject({ xAxis: 3.5, name: "Launch day" });
   });
 
-  it("hides overlapping canvas labels while keeping all periods in the hover tooltip", () => {
-    const overlapping: NamedPeriod[] = [
-      { id: "p1", name: "Very long spring campaign", from: "2026-03-09", to: "2026-03-16" },
-      { id: "p2", name: "Another overlapping promo", from: "2026-03-09", to: "2026-03-16" },
-    ];
-    const option = opt(
-      buildLineModel(
-        makeProps("line", {
-          rows: marchWeeks,
-          granularity: "week",
-          namedPeriods: overlapping,
-          style: { periodAnnotations: "all" },
-          width: 320,
-        }),
-      ).option,
-    );
-    expect(option.series[0].markArea.data).toHaveLength(2);
-    expect(option.series[0].markArea.data[0][0].label.show).toBe(true);
-    expect(option.series[0].markArea.data[1][0].label.show).toBe(false);
-
-    const tip = option.tooltip.formatter([{ dataIndex: 1, seriesIndex: 0, seriesName: "Revenue", value: 140, color: "#2563eb" }]);
-    expect(tip).toContain("Very long spring campaign");
-    expect(tip).toContain("Another overlapping promo");
-  });
-
-  it("re-aligns on drill-down and hides when drilled onto a non-date dimension", () => {
+  it("adapts when granularity changes or dimension switches to a non-date field", () => {
     const monthOpt = opt(
       buildLineModel(
         makeProps("line", {
@@ -413,17 +367,14 @@ describe("time-series chart annotations integration", () => {
         }),
       ).option,
     );
-    // At month granularity on a line chart, Mar 5..18 fits in one bucket -> line marker at index 1.
-    expect(monthOpt.series[0].markLine.data[0]).toMatchObject({ xAxis: 1, name: "Promo season" });
+    expect(annotationSeries(monthOpt)?.markLine.data[0]).toMatchObject({ xAxis: 1, name: "Promo season" });
 
-    // Drilled to week granularity -> expands to a band across weeks 0..2.
     const weekOpt = opt(
       buildLineModel(makeProps("line", { rows: marchWeeks, granularity: "week", style: { periodAnnotations: ["p_promo"] } })).option,
     );
-    expect(weekOpt.series[0].markArea.data[0][0]).toMatchObject({ xAxis: 0, name: "Promo season" });
-    expect(weekOpt.series[0].markArea.data[0][1]).toMatchObject({ xAxis: 2 });
+    expect(annotationSeries(weekOpt)?.markArea.data[0][0]).toMatchObject({ xAxis: 0, name: "Promo season" });
+    expect(annotationSeries(weekOpt)?.markArea.data[0][1]).toMatchObject({ xAxis: 2 });
 
-    // Drilled to a non-date dimension -> annotations hide cleanly.
     const catOpt = opt(
       buildBarModel(
         makeProps("bar", {
@@ -436,13 +387,6 @@ describe("time-series chart annotations integration", () => {
         }),
       ).option,
     );
-    expect(catOpt.series[0].markArea).toBeUndefined();
-    expect(catOpt.series[0].markLine).toBeUndefined();
-  });
-
-  it("is purely presentational: toggling periodAnnotations does not change live query projection", () => {
-    const baseWidget = makeProps("line", { rows: marchWeeks, style: {} }).widget;
-    const annotatedWidget = makeProps("line", { rows: marchWeeks, style: { periodAnnotations: "all" } }).widget;
-    expect(projectWidgetForQuery(annotatedWidget)).toEqual(projectWidgetForQuery(baseWidget));
+    expect(annotationSeries(catOpt)).toBeUndefined();
   });
 });

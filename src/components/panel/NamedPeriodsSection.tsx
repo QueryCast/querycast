@@ -166,12 +166,18 @@ function NamedPeriodForm({
   const fromId = useId();
   const toId = useId();
 
-  const validation = validateNamedPeriodInput(draft, existing, editingId);
+  const effectiveDraft = singleDay ? { ...draft, to: draft.from } : draft;
+  const validation = validateNamedPeriodInput(effectiveDraft, existing, editingId);
   const showError =
     !validation.ok &&
-    (submitted || nameTouched || draft.name.trim().length > 0 || !isIsoDate(draft.from) || !isIsoDate(draft.to) || draft.from > draft.to);
+    (submitted ||
+      nameTouched ||
+      effectiveDraft.name.trim().length > 0 ||
+      !isIsoDate(effectiveDraft.from) ||
+      !isIsoDate(effectiveDraft.to) ||
+      effectiveDraft.from > effectiveDraft.to);
 
-  const validRange = isIsoDate(draft.from) && isIsoDate(draft.to) && draft.from <= draft.to;
+  const validRange = isIsoDate(effectiveDraft.from) && isIsoDate(effectiveDraft.to) && effectiveDraft.from <= effectiveDraft.to;
 
   return (
     <form
@@ -215,13 +221,7 @@ function NamedPeriodForm({
         <Segmented<"range" | "single">
           ariaLabel="Period type"
           value={singleDay ? "single" : "range"}
-          onChange={(mode) => {
-            const nextSingle = mode === "single";
-            setSingleDay(nextSingle);
-            if (nextSingle) {
-              setDraft((d) => ({ ...d, to: d.from }));
-            }
-          }}
+          onChange={(mode) => setSingleDay(mode === "single")}
           options={[
             { value: "range", label: "Date range" },
             { value: "single", label: "Single date" },
@@ -238,7 +238,7 @@ function NamedPeriodForm({
             rangeTo={isIsoDate(draft.from) ? draft.from : undefined}
             weekStart={weekStart}
             fallbackDate={today}
-            onChange={(date) => setDraft((d) => ({ ...d, from: date, to: date }))}
+            onChange={(date) => setDraft((d) => ({ ...d, from: date }))}
           />
         ) : (
           <>
@@ -271,7 +271,7 @@ function NamedPeriodForm({
         {validRange && (
           <div className="flex items-center gap-1.5 text-[11px] tabular-nums text-zinc-500">
             <Icon name="date" size={12} className="shrink-0 text-zinc-400" />
-            <span>{shortRange(draft.from, draft.to, "")}</span>
+            <span>{shortRange(effectiveDraft.from, effectiveDraft.to, "")}</span>
           </div>
         )}
 

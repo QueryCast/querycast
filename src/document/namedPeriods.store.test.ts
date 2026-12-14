@@ -164,4 +164,28 @@ describe("named periods store actions and undo", () => {
     doc().undo();
     expect(doc().report).toStrictEqual(beforeDelete);
   });
+
+  it("pasteWidgets prunes deleted named period references from dateRange, defaultDateRange, and periodAnnotations", () => {
+    doc().addNamedPeriod(promo);
+    doc().updateWidget("card1", (w) => {
+      w.dateRange = { kind: "named", periodId: promo.id };
+      w.style.periodAnnotations = [promo.id];
+    });
+    doc().updateWidget("ctl1", (w) => {
+      w.defaultDateRange = { kind: "named", periodId: promo.id };
+    });
+    const clipboard = structuredClone(dataWidgetsOf(doc().report.pages[0]!));
+
+    doc().removeNamedPeriod(promo.id);
+    const pastedIds = doc().pasteWidgets(doc().report.pages[0]!.id, clipboard);
+    expect(pastedIds).toHaveLength(2);
+
+    const pastedWidgets = dataWidgetsOf(doc().report.pages[0]!).filter((w) => pastedIds.includes(w.id));
+    const pastedCard = pastedWidgets.find((w) => w.type === "scorecard");
+    const pastedCtl = pastedWidgets.find((w) => w.type === "daterange");
+    expect(pastedCard?.dateRange).toBeUndefined();
+    expect(pastedCard?.style.periodAnnotations).toBeUndefined();
+    expect(pastedCtl?.defaultDateRange).toBeUndefined();
+    expect(parseReport(serializeReport(doc().report)).ok).toBe(true);
+  });
 });

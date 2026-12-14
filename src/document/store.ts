@@ -28,6 +28,13 @@ function pruneUnknownPeriodAnnotations(style: WidgetStyle, periods: readonly Nam
   else if (kept.length !== style.periodAnnotations.length) style.periodAnnotations = kept;
 }
 
+function pruneUnknownNamedPeriods(w: DataWidget, periods: readonly NamedPeriod[] | undefined): void {
+  pruneUnknownPeriodAnnotations(w.style, periods);
+  const known = new Set(periods?.map((p) => p.id) ?? []);
+  if (w.dateRange?.kind === "named" && !known.has(w.dateRange.periodId)) delete w.dateRange;
+  if (w.defaultDateRange?.kind === "named" && !known.has(w.defaultDateRange.periodId)) delete w.defaultDateRange;
+}
+
 export type Recipe = (draft: Report) => void;
 export type ApplyOptions = { coalesceKey?: string };
 export type FilterAttachmentTarget =
@@ -600,7 +607,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
     if (created.length === 0) return [];
     get().apply((r) => {
       for (const w of created) {
-        if (isDataWidget(w)) pruneUnknownPeriodAnnotations(w.style, r.namedPeriods);
+        if (isDataWidget(w)) pruneUnknownNamedPeriods(w, r.namedPeriods);
       }
       r.pages.find((p) => p.id === pageId)?.widgets.push(...created);
     });

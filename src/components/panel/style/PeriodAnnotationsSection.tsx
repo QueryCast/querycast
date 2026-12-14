@@ -3,14 +3,14 @@ import type { DataWidget, Field, NamedPeriod, PeriodAnnotations, WidgetStyle } f
 import { shortRange } from "../../controls/datePicker";
 import { Row, Section, Segmented, SubOptions } from "../controls";
 
-export type PeriodAnnotationMode = "none" | "all" | "selected";
+type PeriodAnnotationMode = "none" | "all" | "selected";
 
-export function periodAnnotationMode(setting: PeriodAnnotations | undefined): PeriodAnnotationMode {
+function periodAnnotationMode(setting: PeriodAnnotations | undefined): PeriodAnnotationMode {
   if (setting === undefined) return "none";
   return setting === "all" ? "all" : "selected";
 }
 
-export const periodAnnotationEdits = {
+const periodAnnotationEdits = {
   setMode(style: WidgetStyle, mode: PeriodAnnotationMode, availableIds: readonly string[]): void {
     if (mode === "none") {
       delete style.periodAnnotations;
@@ -58,6 +58,8 @@ export function PeriodAnnotationsSection({ widget, fields }: { widget: DataWidge
   const availableIds = periods.map((p) => p.id);
   const selectedIds = new Set(Array.isArray(setting) ? setting : []);
   const noPeriods = periods.length === 0;
+  const primarySort = widget.query.sort[0]?.column;
+  const sortedByOther = hasDate && mode !== "none" && !noPeriods && primarySort !== undefined && primarySort !== "d0";
 
   return (
     <Section title="Annotations">
@@ -76,14 +78,20 @@ export function PeriodAnnotationsSection({ widget, fields }: { widget: DataWidge
         </Row>
 
         {!hasDate && (
-          <p role="note" className="text-xs leading-snug text-zinc-500">
+          <p role="note" className="text-xs leading-snug text-muted-foreground">
             Annotations appear when the chart uses a date dimension.
           </p>
         )}
 
         {hasDate && noPeriods && (
-          <p role="note" className="text-xs leading-snug text-zinc-500">
+          <p role="note" className="text-xs leading-snug text-muted-foreground">
             Add named periods in Report settings to annotate this chart.
+          </p>
+        )}
+
+        {sortedByOther && (
+          <p role="note" className="text-xs leading-snug text-muted-foreground">
+            Annotations appear when the chart is sorted by date.
           </p>
         )}
 
@@ -96,19 +104,19 @@ export function PeriodAnnotationsSection({ widget, fields }: { widget: DataWidge
                 return (
                   <label
                     key={period.id}
-                    className="flex cursor-pointer items-start gap-2 rounded px-1.5 py-1 text-xs transition-colors hover:bg-zinc-50"
+                    className="flex cursor-pointer items-start gap-2 rounded px-1.5 py-1 text-xs transition-colors hover:bg-secondary-hover"
                   >
                     <input
                       type="checkbox"
                       checked={checked}
                       onChange={() => updateWidget(widget.id, (w) => periodAnnotationEdits.togglePeriod(w.style, period.id, availableIds))}
-                      className="mt-0.5 size-3.5 shrink-0 accent-indigo-600"
+                      className="mt-0.5 size-3.5 shrink-0 accent-primary"
                     />
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate font-medium text-zinc-700" title={period.name}>
+                      <span className="block truncate font-medium text-secondary-foreground" title={period.name}>
                         {period.name}
                       </span>
-                      <span className="block truncate text-[11px] tabular-nums text-zinc-400">
+                      <span className="block truncate text-[11px] tabular-nums text-subtle-foreground">
                         {dates}
                       </span>
                     </span>
