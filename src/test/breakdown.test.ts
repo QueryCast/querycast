@@ -76,6 +76,23 @@ describe("bar chart breakdown results", () => {
     ]);
   });
 
+  it("takes a share of a non-additive metric over the sum of its groups, as a table does", async () => {
+    const data = [
+      { Quarter: "Q1", Region: "NA", Revenue: 100 },
+      { Quarter: "Q1", Region: "EMEA", Revenue: 20 },
+      { Quarter: "Q2", Region: "NA", Revenue: 10 },
+      { Quarter: "Q2", Region: "EMEA", Revenue: 10 },
+    ];
+    const share = (agg: "avg" | "count_distinct") => run(bar({ metrics: [{ fieldId: "revenue", agg, showAs: "percentOfTotal" }] }), {}, data);
+    expect((await share("avg")).rows).toEqual([
+      ["Q1", "NA", 100 / 140],
+      ["Q1", "EMEA", 20 / 140],
+      ["Q2", "NA", 10 / 140],
+      ["Q2", "EMEA", 10 / 140],
+    ]);
+    expect((await share("count_distinct")).rows.map((r) => r[2])).toEqual([0.25, 0.25, 0.25, 0.25]);
+  });
+
   it("splits each category by breakdown value, ordered by category total", async () => {
     const main = await run(bar());
     expect(main.columns.slice(0, 3)).toEqual(["d0", "d1", "m0"]);

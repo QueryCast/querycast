@@ -687,8 +687,9 @@ describe("metric calculations", () => {
     expect(sql).toContain(`/ NULLIF(ABS(LAG(CAST(m3 AS ${double})) OVER (${order})), 0)`);
     expect(sql).toContain(`WHERE ${dialect.quoteIdent("quantity")} >= 1 GROUP BY ${dialect.quoteIdent("region")}) AS __base ${order} LIMIT 2`);
 
+    const [revenue, quantity] = [dialect.quoteIdent("revenue"), dialect.quoteIdent("quantity")];
     const breakdown = buildBreakdownQuery({ ...spec, dimensions: [...spec.dimensions, { fieldId: "category" }] }, { table, fields, dialect });
-    expect(breakdown).toContain("SELECT __d0, SUM(__c1) OVER () AS __t1, ROW_NUMBER() OVER (");
+    expect(breakdown).toContain(`COUNT(*) AS __m1, SUM(${revenue}) AS __m2, SUM(${quantity}) AS __m3, SUM(COUNT(*)) OVER () AS __t1 FROM`);
     expect(breakdown).toContain(`CAST(m1 AS ${double}) / NULLIF(__t1, 0)`);
     expect(breakdown).toContain("OVER (PARTITION BY __brk ORDER BY __crk ROWS");
 
@@ -698,7 +699,6 @@ describe("metric calculations", () => {
     expect(paged).toContain(`) AS __base ${order} LIMIT 10 OFFSET 20`);
 
     const totals = buildQuery({ dimensions: [], metrics: spec.metrics, filters: [], sort: [] }, { table, fields, dialect });
-    const [revenue, quantity] = [dialect.quoteIdent("revenue"), dialect.quoteIdent("quantity")];
     expect(totals).toBe(
       `SELECT m0 AS m0, CAST(m1 AS ${double}) / NULLIF(SUM(m1) OVER (), 0) AS m1, CAST(NULL AS ${double}) AS m2, CAST(NULL AS ${double}) AS m3 ` +
         `FROM (SELECT COUNT(*) AS m0, COUNT(*) AS m1, SUM(${revenue}) AS m2, SUM(${quantity}) AS m3 FROM ${dialect.tableRef(table)}) AS __base`,

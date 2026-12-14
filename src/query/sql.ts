@@ -732,24 +732,23 @@ export function buildBreakdownQuery(
   sortTerms.push("__d0 ASC NULLS LAST");
   const keepCats = spec.limit !== undefined ? `__crk <= ${validateLimit(spec.limit)}` : undefined;
   const calculate = spec.metrics.some((m) => m.showAs);
+  // A share is of the sum of every filtered (category, breakdown value) group, as on a table, before any limit.
   const shares = spec.metrics.flatMap((m, i) => (m.showAs === "percentOfTotal" ? [i] : []));
-  // A share is of every filtered category and breakdown value: its window runs before the category limit.
-  const shareTotals = shares.map((i) => `SUM(__c${i}) OVER () AS __t${i}, `).join("");
   const ranked = (selectCats: string) => {
-    const select = `SELECT __d0, ${shareTotals}ROW_NUMBER() OVER (ORDER BY ${sortTerms.join(", ")}) AS __crk FROM (${selectCats})`;
+    const select = `SELECT __d0, ROW_NUMBER() OVER (ORDER BY ${sortTerms.join(", ")}) AS __crk FROM (${selectCats})`;
     return keepCats === undefined ? select : dialect.qualify(select, keepCats);
   };
   const others = Boolean(spec.breakdownOthers);
   const rankCats = rankingFilters === undefined ? "bd_cats" : "bd_rank_cats";
 
-  const selectSeries = (ctes: string, values: string[], from: string) => {
+  const selectSeries = (ctes: string, values: string[], from: string, shareTotals: string) => {
     const select = `SELECT bd_cats.__d0 AS d0, bd_top.__d1 AS d1, ${values.join(", ")}` +
       (others ? ", bd_top.__brk IS NULL AS other" : "");
     const group = `${from} GROUP BY bd_cats.__d0, bd_cats.__crk, bd_top.__d1, bd_top.__brk`;
     if (!calculate) return `WITH ${ctes} ${select} ${group} ORDER BY bd_cats.__crk, bd_top.__brk NULLS LAST`;
 
     // Each series runs along its categories; the series rank tells a real NULL breakdown value from Others (no rank).
-    const totals = shares.map((i) => `, ANY_VALUE(bd_cats.__t${i}) AS __t${i}`).join("");
+    const totals = shares.map((i) => `, ANY_VALUE(${shareTotals}.__t${i}) AS __t${i}`).join("");
     const grouped = `${select}, bd_cats.__crk, bd_top.__brk${totals} ${group}`;
     const metrics = spec.metrics.map((m, i) => `${shownMetric(m, i, source, "ORDER BY __crk", "PARTITION BY __brk", `__t${i}`)} AS m${i}`);
     return `WITH ${ctes} SELECT d0, d1, ${metrics.join(", ")}${others ? ", other" : ""} FROM (${grouped}) AS __base ORDER BY __crk, __brk NULLS LAST`;
@@ -762,6 +761,7 @@ export function buildBreakdownQuery(
     reaggregations.forEach((r, i) => {
       if (r.agg === "avg") groupCols.push(`SUM(${r.col}) AS __s${i}`, `COUNT(${r.col}) AS __n${i}`);
     });
+    groupCols.push(...shares.map((i) => `SUM(${metricExprs[i]}) OVER () AS __t${i}`));
     const grouped = (name: string, whereSql: string) =>
       dialect.materializedCte(name, `SELECT ${groupCols.join(", ")} FROM ${table} ${whereSql} GROUP BY ${e0}, ${e1}`);
     const combine = (i: number, g: string) => {
@@ -807,6 +807,7 @@ export function buildBreakdownQuery(
       values,
       "FROM bd_g JOIN bd_cats ON bd_g.__d0 IS NOT DISTINCT FROM bd_cats.__d0 " +
       `${others ? "LEFT JOIN" : "JOIN"} bd_top ON bd_g.__d1 IS NOT DISTINCT FROM bd_top.__d1`,
+      "bd_g",
     );
   }
 
@@ -827,7 +828,10 @@ export function buildBreakdownQuery(
 
   const metricCols = metricExprs.map((expr, i) => `${expr} AS m${i}`);
   const joinTop = `${others ? "LEFT JOIN" : "JOIN"} bd_top ON ${e1} IS NOT DISTINCT FROM bd_top.__d1`;
-  return selectSeries(`${cats}, ${top}`, metricCols, `FROM ${table} ${joinCats} ${joinTop} ${where}`);
+  if (shares.length === 0) return selectSeries(`${cats}, ${top}`, metricCols, `FROM ${table} ${joinCats} ${joinTop} ${where}`, "");
+  const groups = `SELECT ${shares.map((i) => `${metricExprs[i]} AS __v${i}`).join(", ")} FROM ${table} ${where} GROUP BY ${e0}, ${e1}`;
+  const share = `bd_share AS (SELECT ${shares.map((i) => `SUM(__v${i}) AS __t${i}`).join(", ")} FROM (${groups}))`;
+  return selectSeries(`${cats}, ${top}, ${share}`, metricCols, `FROM ${table} ${joinCats} ${joinTop} CROSS JOIN bd_share ${where}`, "bd_share");
 }
 
 export function buildDistinctValuesQuery(
