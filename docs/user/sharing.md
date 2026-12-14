@@ -64,6 +64,23 @@ What you can put in a link depends on the control:
 
 A link only presets what the viewer sees. It never limits what they can see: they can change any control afterwards.
 
+## Embedding a report
+
+A view link can be shown inside another website, such as an intranet page or a wiki. Click **Embed** next to the link,
+turn on **Allow embedding on other websites**, pick a width and height, and **Copy embed code**. Paste the `<iframe>`
+into the other site.
+
+Embedded, the report has no top bar. Page tabs and **Made with QueryCast**, which opens the full report in a new tab with
+the controls as the viewer set them, sit in one bar at the bottom. Controls, cross-filters and drill work as on the link's
+own page, and the report reflows to the frame's width. [Links with filters](#links-with-filters) work too: add
+`?region=EMEA` to the frame's `src`.
+
+The server decides which websites may embed reports at all, and embedding is off until its operator lists them (see
+[Self-hosting](self-hosting.md#embedding-view-links)); the dialog says which sites they are. Turning embedding off, or
+resetting or revoking the link, stops it showing on those sites the next time their page loads.
+
+An embedded report is as open as its link: anyone who can see the page it's on can open the report and all of its data.
+
 ## Copies
 
 - **Duplicate**, in the library, copies a report in place as "*name* (copy)".

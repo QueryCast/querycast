@@ -195,6 +195,12 @@ gets edit access to that report only). A report can have several, each with a la
 the others.
 _Avoid_: Public link, invite
 
+**Embed page**:
+A view link's page for other websites to show in an iframe (`/e/<token>`): the report without the top bar, with page tabs
+and a link to the full report in one bar at the bottom. Only sites the operator lists may frame it, and only once the
+link's owner turns embedding on.
+_Avoid_: Widget, embed link, iframe mode
+
 **Grant**:
 Edit access to one report for a user who opened one of its edit links while signed in. Not a membership: it reaches that
 report and nothing else in its workspace, and without the owner's powers (rename, delete, duplicate in place, share links).

@@ -27,8 +27,14 @@ cookie. QueryCast keeps everything after sign-in: workspaces, memberships, share
   cookies, telemetry) is set explicitly.
 
 Share link tokens travel in a request header, not a cookie, so a view link works inside a cross-origin iframe. Signed-in
-editing does not, because the session cookie is `SameSite=Lax`. View link pages are also the only ones another site may
-frame; every other page sends `frame-ancestors 'self'`.
+editing does not, because the session cookie is `SameSite=Lax`.
+
+Framing is opt-in twice: the operator lists the sites that may embed (`QUERYCAST_EMBED_ORIGINS`, off by default) and the
+owner turns embedding on per view link. Only that link's **embed page** (`/e/<token>`) then sends those sites in
+`frame-ancestors`; every other page, the link's own `/s/<token>` included, sends `frame-ancestors 'self'`, so the editor,
+sign-in and anything a session can reach are never framed by another site. The header comes from the link's row on every
+request, so turning embedding off, resetting or revoking takes effect on the next load. An edit link can't be embedded:
+it opens the editor. The origins go into the header as they are, which is why settings accept nothing but an origin.
 
 ## Without sign-in
 
