@@ -16,7 +16,7 @@ type Shortcut = {
 // The isolate characters only matter in right-to-left text, and they would leak into labels and titles.
 const plain = (formatted: string) => formatted.replace(/[\u2066-\u2069]/g, "");
 
-const APPLE = formatShortcut("mod").includes("⌘");
+export const APPLE = formatShortcut("mod").includes("⌘");
 
 const SHORTCUTS = {
   palette: { keys: "mod+k", label: "Open the command palette", group: "General", view: true },

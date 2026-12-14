@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useState } from "react";
 import { flushSync } from "react-dom";
 import { isTypingTarget } from "../hooks/useWidgetShortcuts";
-import { isShortcut, shortcutsFor } from "../ui/shortcuts";
+import { APPLE, isShortcut, shortcutsFor } from "../ui/shortcuts";
 import { useUiStore } from "../ui/store";
 import { ModalShell } from "./datasource/ModalShell";
 import { usePaletteCommands, type PaletteActions } from "./paletteCommands";
@@ -23,7 +23,9 @@ export function CommandPalette({ actions }: { actions: PaletteActions }) {
 
   const onKey = useEffectEvent((e: KeyboardEvent) => {
     if (e.defaultPrevented) return;
-    if (isShortcut(e, "palette")) {
+    // On a Mac, ⌃K in a text field deletes to the end of the line, so only ⌘K opens the palette from there.
+    const macTextKey = APPLE && e.ctrlKey && isTypingTarget(e.target);
+    if (isShortcut(e, "palette") && !macTextKey) {
       if (!open && anotherDialogOpen()) return;
       e.preventDefault();
       close();
