@@ -211,7 +211,7 @@ export const useUiStore = create<UiState>()((set) => ({
       };
     }),
   setCanManage: (canManage) => set((s) => (s.canManage === canManage ? s : { canManage })),
-  setVersionPreview: (versionPreview) => set({ versionPreview }),
+  setVersionPreview: (versionPreview) => set({ versionPreview, viewDataWidgetId: null }),
   setViewDataWidget: (viewDataWidgetId) => set({ viewDataWidgetId }),
   selectWidget: (selectedWidgetId) => set((s) => applySelection(s, selectedWidgetId === null ? [] : [selectedWidgetId], selectedWidgetId)),
   selectWidgets: (ids, primaryId) => set((s) => applySelection(s, ids, primaryId)),

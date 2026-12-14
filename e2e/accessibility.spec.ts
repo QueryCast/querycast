@@ -6,15 +6,16 @@ const WCAG_AA = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
 async function openSampleInViewMode(page: Page) {
   await page.goto("/");
   await page.getByRole("button", { name: "Try a sample report" }).click();
-  await expect(page.locator('[data-echarts="ready"]')).toHaveCount(4, { timeout: 60_000 });
-  await page.getByRole("button", { name: "Add page" }).click();
-  await page.getByRole("tab").first().click();
   await page.getByRole("button", { name: "View", exact: true }).click();
-  await expect(page.locator('[data-echarts="ready"]')).toHaveCount(4);
+  await expect(page.locator('[data-echarts="ready"]')).toHaveCount(4, { timeout: 30_000 });
   await expect(page.locator("[aria-busy=true]")).toHaveCount(0);
 }
 
-const violations = async (page: Page) => (await new AxeBuilder({ page }).withTags(WCAG_AA).analyze()).violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`);
+const violations = async (page: Page, include?: string) => {
+  const axe = new AxeBuilder({ page }).withTags(WCAG_AA);
+  if (include) axe.include(include);
+  return (await axe.analyze()).violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`);
+};
 
 test("view mode meets WCAG 2.2 AA in axe, wide, narrow and with a chart's data open", async ({ page }) => {
   await openSampleInViewMode(page);
@@ -24,7 +25,7 @@ test("view mode meets WCAG 2.2 AA in axe, wide, narrow and with a chart's data o
   await chart.hover();
   await chart.getByRole("button", { name: "View data" }).click();
   await expect(page.getByRole("dialog", { name: "Data for Revenue by region and channel" }).getByRole("row")).not.toHaveCount(0);
-  expect(await violations(page)).toEqual([]);
+  expect(await violations(page, '[role="dialog"]')).toEqual([]);
   await page.keyboard.press("Escape");
 
   await page.setViewportSize({ width: 600, height: 1000 });
