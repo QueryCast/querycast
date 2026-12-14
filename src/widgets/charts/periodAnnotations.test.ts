@@ -220,6 +220,21 @@ describe("resolvePeriodAnnotations", () => {
       theme: defaultTheme,
     });
     expect(descending[0]).toMatchObject({ kind: "band", startIdx: 1, endIdx: 2 });
+
+    // A blank date between dated ones (sorted by a metric) would otherwise sit inside a band.
+    const withBlank = (rawCategories: ScalarValue[]) =>
+      resolvePeriodAnnotations({
+        setting: "all",
+        namedPeriods: [PERIODS[0]!],
+        rawCategories,
+        isDateDimension: true,
+        granularity: "day",
+        calendar: undefined,
+        slotBands: true,
+        theme: defaultTheme,
+      });
+    expect(withBlank(["2026-03-05", null, "2026-03-18", "2026-03-25"])).toEqual([]);
+    expect(withBlank(["2026-03-05", "2026-03-18", "2026-03-25", null])[0]).toMatchObject({ startIdx: 0, endIdx: 1 });
   });
 });
 
@@ -250,6 +265,7 @@ describe("time-series chart annotations integration", () => {
     expect(helper!.markArea.data[0][0]).toMatchObject({ xAxis: 0, name: "Promo season" });
     expect(helper!.markArea.data[0][1]).toMatchObject({ xAxis: 2 });
     expect(helper!.markLine.data[0]).toMatchObject({ xAxis: 3, name: "Launch day" });
+    expect(helper!.markLine.data[0].label.formatter()).toBe("Launch day");
 
     const tip = (dataIndex: number) =>
       option.tooltip.formatter([{ dataIndex, seriesIndex: 0, seriesName: "Revenue", value: 1, color: "#2563eb" }]);

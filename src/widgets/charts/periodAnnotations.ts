@@ -70,12 +70,16 @@ function categoryDateSpans(
   const g: Granularity = granularity ?? "day";
   const spans: (DateSpan | null)[] = [];
   const datedStarts: string[] = [];
+  let sawBlank = false;
   for (const raw of rawCategories) {
     const iso = toIsoDate(raw);
     if (!iso || !isIsoDate(iso)) {
       spans.push(null);
+      sawBlank = true;
       continue;
     }
+    // A blank between dates means the axis isn't a timeline (sorted by a metric), as in fillDateGaps.
+    if (sawBlank) return null;
     const from = bucketStart(iso, g, calendar);
     const to = g === "day" ? from : addDays(nextBucket(from, g), -1);
     spans.push({ from, to });
@@ -190,7 +194,8 @@ function annotationLabel({
     position,
     distance,
     align: horizontal ? "left" : align,
-    formatter: text,
+    // A string formatter is an ECharts template: "{c}" in a period name would be substituted.
+    formatter: () => text,
     color,
     fontFamily: theme.fontFamily,
     fontSize: LABEL_FONT_SIZE,
