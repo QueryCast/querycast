@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { createLocalQuerySlot } from "../query/localQueue";
 import type { QueryResult } from "../query/result";
 import { hashSql, useQueryStore } from "../query/store";
 import { runChartQueryBundle, type ChartQueryBundle } from "../query/widgetQueryBundle";
@@ -19,6 +20,7 @@ export function useQueryBundle(queries: ChartQueryBundle<string> | null) {
     : null;
   const cached = useQueryStore((s) => key === null ? undefined : s.entries[key]);
   const epoch = useQueryStore((s) => s.epoch);
+  const [enqueue] = useState(createLocalQuerySlot);
   const [attempt, setAttempt] = useState(0);
   const [completed, setCompleted] = useState<{
     queries: ChartQueryBundle<string>;
@@ -35,7 +37,7 @@ export function useQueryBundle(queries: ChartQueryBundle<string> | null) {
       if (active && queries !== null) setCompleted({ queries, epoch, attempt, outcome });
     }
 
-    void runChartQueryBundle(queries, async (sql) => {
+    const run = () => runChartQueryBundle(queries, async (sql) => {
       const entry = await runQuery(sql);
       if (entry.status === "ready") return entry.result;
       throw new Error(entry.error);
@@ -43,8 +45,12 @@ export function useQueryBundle(queries: ChartQueryBundle<string> | null) {
       (results) => publish({ status: "ready", results }),
       (error: unknown) => publish({ status: "error", error: error instanceof Error ? error.message : String(error) }),
     );
-    return () => { active = false; };
-  }, [queries, epoch, attempt]);
+    const cancel = enqueue(run);
+    return () => {
+      active = false;
+      cancel();
+    };
+  }, [queries, epoch, attempt, enqueue]);
 
   const cachedOutcome: Outcome | undefined =
     cached?.status === "ready" ? { status: "ready", results: { main: cached.result } } : undefined;

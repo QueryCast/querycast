@@ -27,9 +27,10 @@ Breaking any of these shows up at once in `perf:1m`:
 - **Load once, query locally.** Filters, cross-filters, sorting, paging and drill-down run SQL against the loaded table.
   They never re-fetch rows or rebuild it.
 - **One serial worker.** DuckDB-WASM runs one query at a time ([`duckdb.ts`](../../src/data/duckdb.ts)), so every extra
-  statement an interaction triggers adds to the wait. Interaction updates coalesce within one task only
-  ([`WidgetContent.tsx`](../../src/components/canvas/WidgetContent.tsx)). A longer debounce leaves the worker idle while
-  the user waits.
+  statement an interaction triggers adds to the wait. An isolated interaction sends all its queries immediately. When input
+  supersedes an unfinished request, the [local queue](../../src/query/localQueue.ts) sends one job at a time until
+  the worker catches up. Each chart or control replaces its pending work in place. Moving it to the back on every
+  input would starve later charts during a drag. A longer debounce leaves the worker idle while the user waits.
 - **Rows stay sorted by date.** `typedTableSql` ([`cast.ts`](../../src/data/cast.ts)) sorts the table by its first date
   field, so date filters skip most row groups (about 3x faster on 1M rows). Typed snapshots keep that order on disk and
   load without an `ORDER BY`. Don't drop the sort or reorder rows when exporting a snapshot.
