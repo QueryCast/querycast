@@ -1,6 +1,6 @@
 import { useEffectEvent, useLayoutEffect } from "react";
 import { bootApp } from "../app/boot";
-import type { InitialReportLoad } from "../app/earlyStart";
+import { parseShareRouteToken, parseVersionRoute, type InitialReportLoad } from "../app/earlyStart";
 import { useHistoryShortcuts } from "../hooks/useHistoryShortcuts";
 import { useImagePaste } from "../hooks/useImagePaste";
 import { usePanelLayout } from "../hooks/usePanelLayout";
@@ -12,6 +12,7 @@ import { useQueryStore } from "../query/store";
 import { usePrintStore } from "../ui/print";
 import { useUiStore } from "../ui/store";
 import { Canvas } from "./Canvas";
+import { ReportColumn } from "./ReportColumn";
 import { PrintView } from "./canvas/PrintView";
 import { ConflictDialog } from "./ConflictDialog";
 import { DataSourceEditor } from "./datasource/DataSourceEditor";
@@ -119,24 +120,45 @@ function EditorActions() {
   );
 }
 
-function ReportLoadingShell() {
+const BONE = "animate-pulse rounded-md motion-reduce:animate-none";
+
+export function ReportLoadingShell() {
+  const { pathname } = window.location;
+  const view =
+    useUiStore((s) => s.mode === "view" || s.shareViewOnly || s.versionPreview !== null) ||
+    parseShareRouteToken(pathname) !== null ||
+    parseVersionRoute(pathname) !== null;
   return (
-    <div className="flex h-full flex-col bg-zinc-50" aria-busy="true">
-      <header className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-zinc-200 bg-white px-3">
-        <div className="flex items-center gap-2">
-          <img src="/icon.svg" alt="" className="h-6 w-auto shrink-0" />
-          <div className="h-4 w-36 animate-pulse rounded bg-zinc-200 motion-reduce:animate-none" />
-        </div>
-        <div className="h-6 w-24 animate-pulse rounded-md bg-zinc-100 motion-reduce:animate-none" />
-      </header>
-      <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-4 px-4 py-8 sm:px-6">
-        <span className="sr-only">Loading report</span>
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2" aria-hidden="true">
-          <div className="h-40 animate-pulse rounded-xl border border-zinc-200 bg-white motion-reduce:animate-none" />
-          <div className="h-40 animate-pulse rounded-xl border border-zinc-200 bg-white motion-reduce:animate-none" />
-        </div>
-        <div className="h-64 animate-pulse rounded-xl border border-zinc-200 bg-white motion-reduce:animate-none" aria-hidden="true" />
-      </main>
+    <div className="flex h-full flex-col" aria-busy="true">
+      <span className="sr-only">Loading report</span>
+      {view ? (
+        <header className="h-11 shrink-0 border-b border-zinc-200 bg-white" aria-hidden="true">
+          <ReportColumn className="h-full justify-between gap-2 sm:gap-3">
+            <div className={`h-4 w-32 ${BONE} bg-zinc-200`} />
+            <div className={`h-7 w-24 ${BONE} bg-zinc-100`} />
+          </ReportColumn>
+        </header>
+      ) : (
+        <header className="flex h-11 shrink-0 items-center justify-between gap-1.5 border-b border-zinc-200 bg-white px-2 sm:gap-3 sm:px-3" aria-hidden="true">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
+            <span className="inline-flex h-7 shrink-0 items-center px-1.5">
+              <picture>
+                <source media="(min-width: 64rem)" srcSet="/wordmark.svg" />
+                <img src="/icon.svg" alt="" className="h-6 w-auto" />
+              </picture>
+            </span>
+            <span className="hidden shrink-0 text-zinc-300 lg:inline">/</span>
+            <div className={`h-4 w-32 ${BONE} bg-zinc-200`} />
+          </div>
+          <div className="flex shrink-0 items-center gap-1 sm:gap-2">
+            <div className={`hidden h-7 w-16 sm:block ${BONE} bg-zinc-100`} />
+            <div className={`hidden h-7 w-36 md:block ${BONE} bg-zinc-100`} />
+            <div className={`size-7 md:hidden ${BONE} bg-zinc-100`} />
+            <div className={`h-[30px] w-[104px] ${BONE} bg-zinc-100`} />
+          </div>
+        </header>
+      )}
+      <main className="flex-1 bg-zinc-50" />
     </div>
   );
 }
