@@ -378,7 +378,7 @@ export function metricLabel(m: MetricRef, field: Field | null): string {
 
 export function withCalculation(label: string, showAs: MetricCalculation | undefined): string {
   switch (showAs) {
-    case "runningTotal": return `Running total of ${label}`;
+    case "runningTotal": return `${label} (running total)`;
     case "percentOfTotal": return `${label} (% of total)`;
     case "difference": return `${label} (difference)`;
     case "percentChange": return `${label} (% change)`;
