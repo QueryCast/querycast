@@ -437,6 +437,8 @@ function shownMetric(metric: MetricRef, i: number, source: SqlSource, order: str
       const difference = `(${number} - ${previous})`;
       return metric.showAs === "difference" ? difference : `${difference} / NULLIF(ABS(${previous}), 0)`;
     }
+    default:
+      throw new Error(`Unknown metric calculation: ${String(metric.showAs)}`);
   }
 }
 
