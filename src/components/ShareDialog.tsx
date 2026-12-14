@@ -607,11 +607,11 @@ function EmbedPanel({
   const saving = action.isRunning(`embed:${link.id}`);
   const copying = action.isRunning(`copy-embed:${link.id}`);
   const url = embedUrlOf(link);
-  const code = url ? embedCode(url, {
-          width: clampPixels(width, EMBED_SIZE.width, EMBED_SIZE.minWidth),
-          height: clampPixels(height, EMBED_SIZE.height, EMBED_SIZE.minHeight),
-          title: reportName,
-        }) : null;
+  const size = {
+    width: clampPixels(width, EMBED_SIZE.width, EMBED_SIZE.minWidth),
+    height: clampPixels(height, EMBED_SIZE.height, EMBED_SIZE.minHeight),
+  };
+  const code = url ? embedCode(url, { ...size, title: reportName }) : null;
   const serverAllows = embedOrigins.length > 0;
   const allowedSites = embedOrigins.includes("*") ? "any website" : embedOrigins.join(", ");
 

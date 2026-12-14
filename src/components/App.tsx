@@ -113,8 +113,8 @@ export function App({ initialReport, shareViewOnly = false, madeWithBadge = fals
   );
 }
 
-// Opens the link's full page with the controls as the viewer has set them, outside the frame. It credits QueryCast only
-// where the server's extensions show view links the badge.
+// Opens the link's full page with the controls as the viewer has set them, outside the frame. It carries the QueryCast
+// mark only where the server's extensions show view links the badge.
 function EmbedBarActions({ madeWithBadge, abuseEmail }: { madeWithBadge: boolean; abuseEmail: string | null }) {
   const report = useDocumentStore((s) => s.report);
   const filters = useUiStore((s) => s.filters);
@@ -134,7 +134,7 @@ function EmbedBarActions({ madeWithBadge, abuseEmail }: { madeWithBadge: boolean
         className="inline-flex items-center gap-1.5 text-[var(--qc-muted)] transition-colors hover:text-[var(--qc-text)]"
       >
         {madeWithBadge ? <img src="/icon.svg" alt="" className="size-3.5" /> : <Icon name="external" size={13} />}
-        <span className="sr-only sm:not-sr-only">{madeWithBadge ? "Made with QueryCast" : "Open full report"}</span>
+        <span className="sr-only sm:not-sr-only">Open full report</span>
       </a>
     </>
   );
