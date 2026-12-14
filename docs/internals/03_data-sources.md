@@ -25,6 +25,13 @@ only the pieces that differ (quoting, date functions, casts). There is no second
 - The DuckDB dialect's output must not change by a byte unless intended: it is the local result cache key, and
   `src/query/*.test.ts` asserts it verbatim. An unexpected SQL diff is a regression, not a fixture to update.
 - Every new query feature is written and tested for every dialect.
+- A metric's **Show as** is a window over the filtered groups, computed before any row limit, page or category limit,
+  so a share is of the filtered total and a running total continues across pages. Each comparison period computes its
+  own windows before the periods are joined, which lines up only when dimensions order the rows: under a metric sort a
+  running total or change pauses the comparison. Date gaps are filled in the chart, not in SQL, so the chart holds a
+  running total through a filled bucket and a change compares with the last row that has data. A previous period's
+  categories need not be on the current axis, so its running total is read through its own dates. A totals row has no
+  groups of its own: its share sums the table's groups, which its builder must be given.
 
 ## Local sources
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Field, FilterClause, QuerySpec, SavedFilter } from "../document/types";
+import { bigqueryDialect, duckdbDialect, postgresDialect } from "./dialect";
 import { buildHeatmapQuery } from "./heatmapQuery";
 import { buildPivotQuery } from "./pivotQuery";
 import { savedFilterPredicate } from "./savedFilters";
@@ -657,5 +658,58 @@ describe("saved filter predicates", () => {
     expect(buildRangeQuery({ fieldId: "revenue" }, source, [pred])).toContain(`WHERE ${frag}`);
     expect(buildHeatmapQuery(spec, source, [pred])).toContain(`WHERE ${frag}`);
     expect(buildPivotQuery({ ...spec, pivotColumns: 1 }, source, [pred])).toContain(`WHERE ${frag}`);
+  });
+});
+
+describe("metric calculations", () => {
+  it.each([
+    { dialect: duckdbDialect, table: "sales", double: "DOUBLE" },
+    { dialect: bigqueryDialect, table: "project.dataset.sales", double: "FLOAT64" },
+    { dialect: postgresDialect, table: '"public"."sales"', double: "DOUBLE PRECISION" },
+  ])("windows filtered groups in base order before limiting ($double)", ({ dialect, table, double }) => {
+    const spec: QuerySpec = {
+      dimensions: [{ fieldId: "region" }],
+      metrics: [
+        { fieldId: "*", agg: "count", showAs: "runningTotal" },
+        { fieldId: "*", agg: "count", showAs: "percentOfTotal" },
+        { fieldId: "revenue", agg: "sum", showAs: "difference" },
+        { fieldId: "quantity", agg: "sum", showAs: "percentChange" },
+      ],
+      filters: [{ kind: "range", dimension: { fieldId: "quantity" }, from: 1 }],
+      sort: [{ column: "m0", dir: "asc" }],
+      limit: 2,
+    };
+    const sql = buildQuery(spec, { table, fields, dialect });
+    const order = "ORDER BY __base.m0 ASC NULLS LAST, __base.d0 ASC NULLS LAST";
+    expect(sql).toContain(`SUM(m0) OVER (${order} ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)`);
+    expect(sql).toContain(`CAST(m1 AS ${double}) / NULLIF(SUM(m1) OVER (), 0)`);
+    expect(sql).toContain(`- LAG(CAST(m2 AS ${double})) OVER (${order})`);
+    expect(sql).toContain(`/ NULLIF(ABS(LAG(CAST(m3 AS ${double})) OVER (${order})), 0)`);
+    expect(sql).toContain(`WHERE ${dialect.quoteIdent("quantity")} >= 1 GROUP BY ${dialect.quoteIdent("region")}) AS __base ${order} LIMIT 2`);
+
+    const [revenue, quantity] = [dialect.quoteIdent("revenue"), dialect.quoteIdent("quantity")];
+    const breakdown = buildBreakdownQuery({ ...spec, dimensions: [...spec.dimensions, { fieldId: "category" }] }, { table, fields, dialect });
+    expect(breakdown).toContain(`COUNT(*) AS __m1, SUM(${revenue}) AS __m2, SUM(${quantity}) AS __m3, SUM(COUNT(*)) OVER () AS __t1 FROM`);
+    expect(breakdown).toContain(`CAST(m1 AS ${double}) / NULLIF(__t1, 0)`);
+    expect(breakdown).toContain("OVER (PARTITION BY __brk ORDER BY __crk ROWS");
+
+    const paged = buildQuery(spec, { table, fields, dialect }, [], { limit: 10, offset: 20 });
+    expect(paged).toContain(`AS m3, __rows FROM (SELECT `);
+    expect(paged).toContain(`LEAST(COUNT(*) OVER (), 2) AS __rows FROM ${dialect.tableRef(table)} WHERE`);
+    expect(paged).toContain(`) AS __base ${order} LIMIT 10 OFFSET 20`);
+
+    const totalsSpec: QuerySpec = { dimensions: [], metrics: spec.metrics, filters: [], sort: [] };
+    const groupSums = `CROSS JOIN (SELECT SUM(__v1) AS __t1 FROM (SELECT COUNT(*) AS __v1 FROM ${dialect.tableRef(table)} GROUP BY ${dialect.quoteIdent("region")})) AS __groups`;
+    expect(buildQuery(totalsSpec, { table, fields, dialect }, [], undefined, spec.dimensions)).toBe(
+      `SELECT m0 AS m0, CAST(__t1 AS ${double}) / NULLIF(__t1, 0) AS m1, CAST(NULL AS ${double}) AS m2, CAST(NULL AS ${double}) AS m3 ` +
+        `FROM (SELECT COUNT(*) AS m0, COUNT(*) AS m1, SUM(${revenue}) AS m2, SUM(${quantity}) AS m3 FROM ${dialect.tableRef(table)}) AS __base ${groupSums}`,
+    );
+    expect(buildTableComparisonQuery(totalsSpec, { table, fields, dialect }, [], [], undefined, undefined, spec.dimensions)).toContain(`AS __base ${groupSums}), __prev AS (`);
+
+    const comparison = buildTableComparisonQuery(spec, { table, fields, dialect }, [], []);
+    const periodOrder = "ORDER BY m0 ASC NULLS LAST, d0 ASC NULLS LAST";
+    expect(comparison).toContain(`SELECT __base.*, SUM(m0) OVER (${periodOrder} ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS __shown0,`);
+    expect(comparison).toContain(`(CAST(__cur.__shown2 AS ${double}) - CAST(__prev.__shown2 AS ${double})) AS m2_delta`);
+    expect(comparison).toContain("ORDER BY __cur.m0 ASC NULLS LAST, __cur.d0 ASC NULLS LAST LIMIT 2");
   });
 });

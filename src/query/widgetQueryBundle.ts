@@ -1,7 +1,7 @@
 import type { QueryResult } from "./result";
 import type { DataWidget, DrillState, FilterClause, FilterState, MetricChoiceState, QuerySpec, TableSortState } from "../document/types";
 import { CHART_META, isChartType, pieMaxSlices } from "../widgets/meta";
-import { breakdownComparisonSuppression, planComparison, supportsComparison, type ComparisonSpec, type ComparisonStatus } from "./comparisonSpec";
+import { breakdownComparisonSuppression, calculationComparisonSuppression, planComparison, supportsComparison, type ComparisonSpec, type ComparisonStatus } from "./comparisonSpec";
 import { toIsoDate } from "./calendar";
 import { effectiveSpec } from "./effectiveSpec";
 import { buildHeatmapQuery } from "./heatmapQuery";
@@ -39,6 +39,8 @@ function buildTotalsQuery(
     { dimensions: [], metrics: spec.metrics, filters: spec.filters, sort: [] },
     source,
     extraFilters,
+    undefined,
+    spec.dimensions,
   );
 }
 
@@ -105,8 +107,11 @@ export function buildChartQueryBundle(
         ) !== null);
     // Saved filters are static (not interaction state), so planComparison never shifts or suppresses on them.
     const plan = planComparison({ mode: widget.comparison, spec: sqlSpec, extraFilters: dynamicFilters, currentPeriod, calendar: anchors.calendar, customPeriod });
+    const calculationPaused = calculationComparisonSuppression(spec, source.fields, hasBreakdown(widget.type, spec));
     if ("suppressed" in plan) {
       comparisonStatus = { state: "suppressed", ...plan.suppressed };
+    } else if (calculationPaused) {
+      comparisonStatus = { state: "suppressed", ...calculationPaused };
     } else if (widget.type === "table") {
       const status: ComparisonStatus = { state: "on", offset: plan.offset, dateFieldId: plan.dateFieldId };
       if (spec.metrics.length === 0) {
@@ -129,6 +134,9 @@ export function buildChartQueryBundle(
             source,
             filters,
             prevFilters,
+            undefined,
+            undefined,
+            spec.dimensions,
           )
         : null;
       return {
@@ -148,10 +156,15 @@ export function buildChartQueryBundle(
       } else {
         comparisonPlan = plan;
         const prevFilters = withSaved(plan.extraFilters);
+        // A running total along dates reads the earlier period through its last date the axis reaches, so a category
+        // limit must not cut that period's later dates.
+        const throughDates =
+          plan.spec.metrics.some((m) => m.showAs === "runningTotal") &&
+          source.fields.find((f) => f.id === plan.spec.dimensions[0]?.fieldId)?.type === "date";
         // Both periods show the current period's Top N breakdown values, so the comparison ranks them over the current rows.
         comparison = breakdown
-          ? buildBreakdownQuery(plan.spec, source, prevFilters, filters)
-          : buildQuery(plan.spec, source, prevFilters);
+          ? buildBreakdownQuery(plan.spec, source, prevFilters, filters, throughDates)
+          : buildQuery(throughDates ? { ...plan.spec, limit: undefined } : plan.spec, source, prevFilters);
         comparisonStatus = { state: "on", offset: plan.offset, dateFieldId: plan.dateFieldId };
       }
     }

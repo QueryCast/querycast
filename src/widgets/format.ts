@@ -1,4 +1,4 @@
-import type { DimensionRef, Field, Granularity, MetricRef, NumberFormatSettings } from "../document/types";
+import type { DimensionRef, Field, Granularity, MetricCalculation, MetricRef, NumberFormatSettings } from "../document/types";
 import { isCoordinateSemantic, semanticNumberFormat, semanticOf } from "../document/fieldSemantics";
 import { fiscalPeriodOf, fiscalQuarterOf, fiscalYearOf } from "../query/calendar";
 
@@ -7,7 +7,7 @@ function fieldNumberFormat(field: Field): NumberFormatSettings | null {
   return semanticNumberFormat(field) ?? (isCoordinate(field) ? {} : null);
 }
 
-const isCount = (metric: Pick<MetricRef, "agg"> | undefined): boolean => metric?.agg === "count" || metric?.agg === "count_distinct";
+export const isCount = (metric: Pick<MetricRef, "agg"> | undefined): boolean => metric?.agg === "count" || metric?.agg === "count_distinct";
 
 // A count or distinct count is a number of rows or values, not an amount of the field, so it never takes the field's
 // format.
@@ -15,12 +15,16 @@ export function metricUsesFieldFormat(metric: Pick<MetricRef, "agg"> | undefined
   return !!field && !isCount(metric) && fieldNumberFormat(field) !== null;
 }
 
+export const isPercentCalculation = (showAs: MetricCalculation | undefined) =>
+  showAs === "percentOfTotal" || showAs === "percentChange";
+
 export function resolveMetricFormat(
   metric: MetricRef | undefined,
   field: Field | null,
   fallback: NumberFormatSettings,
 ): NumberFormatSettings {
   if (metric?.numberFormat !== undefined) return metric;
+  if (isPercentCalculation(metric?.showAs)) return { numberFormat: "percent" };
   // A coordinate (avg latitude) keeps its 4 decimals over the chart's format, which `formatValue` applies to `{}`.
   if (field && metricUsesFieldFormat(metric, field)) return fieldNumberFormat(field)!;
   // A count of a coordinate field is a plain count, not a coordinate.
@@ -369,8 +373,20 @@ export function dimensionLabel(d: DimensionRef | undefined, field: Field | null)
 }
 
 export function metricLabel(m: MetricRef, field: Field | null): string {
-  const custom = customLabel(m);
-  if (custom) return custom;
+  return customLabel(m) ?? withCalculation(baseMetricLabel(m, field), m.showAs);
+}
+
+export function withCalculation(label: string, showAs: MetricCalculation | undefined): string {
+  switch (showAs) {
+    case "runningTotal": return `${label} (running total)`;
+    case "percentOfTotal": return `${label} (% of total)`;
+    case "difference": return `${label} (difference)`;
+    case "percentChange": return `${label} (% change)`;
+    case undefined: return label;
+  }
+}
+
+function baseMetricLabel(m: MetricRef, field: Field | null): string {
   if (m.fieldId === "*") return "Record count";
   const base = field?.name ?? m.fieldId;
   switch (m.agg) {

@@ -3,7 +3,7 @@ import type {
   LineSeriesOption,
   PieSeriesOption,
 } from "echarts/charts";
-import type { ChartType, LegendPosition, MissingDataPolicy, ScalarValue, Theme } from "../../document/types";
+import type { ChartType, LegendPosition, MetricRef, MissingDataPolicy, ScalarValue, Theme } from "../../document/types";
 import {
   formatAxisValue,
   formatDimensionAxisValue,
@@ -272,12 +272,13 @@ export function cartesianData(type: CartesianChartType, { widget: { query, style
   const filled = granularity && dimensionFields[0]?.type === "date"
     ? fillDateGaps(ownCategories, granularity, calendar)
     : { categories: ownCategories, sourceIndex: ownCategories.map((_, i) => i) };
+  const onFilled = (values: (number | null)[], mIdx: number) => holdRunningTotal(valuesOnFilled(values, filled.sourceIndex, "gap"), query.metrics[mIdx]);
   return {
     pivot,
     policy,
     rawCategories: filled.categories,
-    remap: (values: (number | null)[]) => valuesOnFilled(values, filled.sourceIndex, policy),
-    blanks: (values: (number | null)[]) => valuesOnFilled(values, filled.sourceIndex, "gap").map((v) => v === null),
+    remap: (values: (number | null)[], mIdx: number) => fillMissing(onFilled(values, mIdx), query.metrics[mIdx], policy),
+    blanks: (values: (number | null)[], mIdx: number) => onFilled(values, mIdx).map((v) => v === null),
   };
 }
 
@@ -339,6 +340,19 @@ function tooltipSeriesLabel(def: BreakdownSeriesDef | undefined, seriesName: str
 const COMPARISON_OPACITY = 0.4;
 const COMPARISON_LINE_OPACITY = 0.65;
 
+// A calculation the data leaves undefined stays blank: a zero would read as a real result. Running totals are already
+// carried through categories without rows.
+function fillMissing(values: (number | null)[], metric: MetricRef | undefined, policy: MissingDataPolicy): (number | null)[] {
+  return metric?.showAs ? values : zeroMissing(values, policy);
+}
+
+// A running total keeps its value through a category with no rows of its own.
+function holdRunningTotal(values: (number | null)[], metric: MetricRef | undefined): (number | null)[] {
+  if (metric?.showAs !== "runningTotal") return values;
+  let last: number | null = null;
+  return values.map((v) => (last = v ?? last));
+}
+
 function comparisonSeriesDefs(
   props: CartesianModelProps,
   current: BreakdownSeriesDef[],
@@ -355,7 +369,8 @@ function comparisonSeriesDefs(
     d0Field?.type === "date" && comparisonStatus.offset !== undefined && comparisonStatus.dateFieldId === d0Field.id
       ? { offset: comparisonStatus.offset, granularity, calendar }
       : undefined;
-  const aligned = alignComparison({ categories, comparison, metricCount: widget.query.metrics.length, breakdown, date });
+  const runningTotals = widget.query.metrics.map((m) => m.showAs === "runningTotal");
+  const aligned = alignComparison({ categories, comparison, metricCount: widget.query.metrics.length, breakdown, date, runningTotals });
   const periodLabels = aligned.sources.map((source) => (source === undefined || !date ? "" : formatDimensionValue(source, d0Field, granularity, fiscalStart)));
   const suffix = COMPARISON_SERIES_SUFFIX[widget.comparison];
   return current.flatMap((def) => {
@@ -742,7 +757,7 @@ export function buildBarModel(props: CartesianModelProps): CartesianChartModel {
 
   type BarSeriesDef = BreakdownSeriesDef & { stack: string | undefined };
   const currentDefs: BarSeriesDef[] = pivot
-    ? breakdownSeriesDefs(pivot, props, palette).map((def) => ({ ...def, values: remap(def.values), blank: blanks(def.values), stack: stacked ? `m${def.mIdx}` : undefined }))
+    ? breakdownSeriesDefs(pivot, props, palette).map((def) => ({ ...def, values: remap(def.values, def.mIdx), blank: blanks(def.values, def.mIdx), stack: stacked ? `m${def.mIdx}` : undefined }))
     : query.metrics.map((_, mIdx) => {
         const mCol = resolveColumnIndex(result.columns, `m${mIdx}`, dimCount + mIdx);
         return {
@@ -750,14 +765,14 @@ export function buildBarModel(props: CartesianModelProps): CartesianChartModel {
           color: palette[mIdx % palette.length] ?? theme.accent,
           mIdx,
           stack: stacked ? "total" : undefined,
-          values: remap(result.rows.map((row) => toNumericValue(row[mCol]))),
+          values: remap(result.rows.map((row) => toNumericValue(row[mCol])), mIdx),
           key: seriesKey(null, false),
         };
       });
   // Comparison bars sit next to the current ones: their own stacks when Stacked, their own bars otherwise.
   const comparisonDefs: BarSeriesDef[] = comparisonSeriesDefs(props, currentDefs, rawCategories, pivot !== null).map((def) => ({
     ...def,
-    values: zeroMissing(def.values, policy),
+    values: fillMissing(def.values, query.metrics[def.mIdx], policy),
     blank: pivot ? def.values.map((v) => v === null) : undefined,
     stack: stacked ? `cmp:${pivot ? `m${def.mIdx}` : "total"}` : undefined,
   }));
@@ -1071,8 +1086,8 @@ export function buildLineModel(props: CartesianModelProps): CartesianChartModel 
   const currentDefs: LineSeriesDef[] = pivot
     ? breakdownSeriesDefs(pivot, props, palette).map((def) => ({
         ...def,
-        values: remap(def.values),
-        blank: blanks(def.values),
+        values: remap(def.values, def.mIdx),
+        blank: blanks(def.values, def.mIdx),
         stack: stacked ? `m${def.mIdx}` : undefined,
         dash: metricCount > 1 ? METRIC_DASHES[def.mIdx % METRIC_DASHES.length] : undefined,
       }))
@@ -1084,14 +1099,14 @@ export function buildLineModel(props: CartesianModelProps): CartesianChartModel 
           mIdx,
           stack: stacked ? "total" : undefined,
           dash: undefined,
-          values: remap(result.rows.map((row) => toNumericValue(row[mCol]))),
+          values: remap(result.rows.map((row) => toNumericValue(row[mCol])), mIdx),
           key: seriesKey(null, false),
         };
       });
   // Comparison lines are dashed copies of the current ones, stacked among themselves.
   const comparisonDefs: LineSeriesDef[] = comparisonSeriesDefs(props, currentDefs, rawCategories, pivot !== null).map((def) => ({
     ...def,
-    values: zeroMissing(def.values, policy),
+    values: fillMissing(def.values, query.metrics[def.mIdx], policy),
     blank: pivot ? def.values.map((v) => v === null) : undefined,
     stack: stacked ? `cmp:${pivot ? `m${def.mIdx}` : "total"}` : undefined,
     dash: "dashed" as const,

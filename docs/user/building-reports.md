@@ -52,6 +52,36 @@ The **Style** tab sets the title, legend, data labels, axes, number format and o
 example stacked or horizontal bars, trend lines and reference lines on bar and line charts, a sparkline on a
 scorecard, and a totals row, heatmap colours and conditional formatting on a table.
 
+### Running totals, shares and changes
+
+On a table, bar, line, area or combo chart, open a metric's **⋯** in the **Data** tab and choose **Show as**.
+Choose **Normal** to return to the original values.
+
+- **Running total** adds each group's value to the ones before it. For year-to-date sales, filter to the year and
+  sort the months from earliest to latest.
+- **Percent of total** divides each value by the sum of all the filtered groups, including those beyond the row or
+  category limit. If you show the top five products, their shares can add up to less than 100%.
+- **Difference from previous** subtracts the preceding value. **Percent change from previous** divides that difference
+  by the absolute value of the preceding value. The first row has no change. Division by zero gives a blank.
+
+Filters and drill-down apply first. The sort uses the original values, with dimensions breaking ties. A new table
+sort recalculates the rows. Pages continue where the last page ended. On a chart with a breakdown, running totals and
+changes run along each series, including **Others**, and a share is of every filtered category and breakdown value, so a
+stacked bar shows its category's share of the total. A running total keeps its value through a date or category with no
+data, and a change compares with the previous one that has data. A calculation with no value, such as the first change,
+stays blank on a chart, even when missing data is treated as zero.
+
+Each comparison period calculates independently before matching rows. On a chart, the earlier period's running total
+follows its own dates; along other categories, a category that the earlier period doesn't have is blank, as in a table.
+Running totals and changes compare periods only when you sort by a dimension, such as the date: sorted by a metric, each
+period would put its rows in a different order, so the comparison pauses. Without a sort, a table or chart whose first
+dimension isn't a date sorts by its first metric, so it pauses too. Sorting by a comparison column keeps the sort behind
+it and reorders the finished results.
+The table's totals row uses the original aggregate over all filtered records for a running total, shows a share as 100%,
+or blank when the groups add up to zero, and leaves changes from the previous row blank.
+
+Both percentage calculations default to **Percent**. A number format you set on the metric overrides that default.
+
 ### Number formats
 
 A number format is **Auto**, **Compact** (1.2K), **Integer** (1,235), **2 decimals** (1,234.57), **Percent** (12.3%) or

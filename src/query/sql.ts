@@ -354,13 +354,12 @@ export function validateLimit(limit: number, what = "LIMIT"): number {
   return limit;
 }
 
-type OrderBy = { clause: string; /** The output aliases the ORDER BY sorts on. */ aliases: ReadonlySet<string> };
+const BASE_COLUMN = /^[dm]\d+$/;
 
-function buildOrderByClause(
-  spec: QuerySpec,
-  source: SqlSource,
-  validAliases: ReadonlySet<string>,
-): OrderBy | null {
+/** A grouped column, as opposed to a comparison column such as `m0_prev` that exists only after the periods join. */
+export const isBaseColumn = (column: string): boolean => BASE_COLUMN.test(column);
+
+function sortKeys(spec: QuerySpec, fields: readonly Field[], validAliases: ReadonlySet<string>): SortSpec[] {
   const seenCols = new Set<string>();
   const validSorts: SortSpec[] = [];
 
@@ -375,43 +374,44 @@ function buildOrderByClause(
     }
   }
 
-  if (validSorts.length > 0) {
-    const terms = validSorts.map((s) => `${s.column} ${s.dir.toUpperCase()} NULLS LAST`);
-    return { clause: `ORDER BY ${terms.join(", ")}`, aliases: seenCols };
+  if (!validSorts.length && spec.dimensions.length) {
+    const date = fields.find((f) => f.id === spec.dimensions[0]!.fieldId)?.type === "date";
+    validSorts.push(date || !spec.metrics.length ? { column: "d0", dir: "asc" } : { column: "m0", dir: "desc" });
   }
-
-  if (spec.dimensions.length === 0) {
-    return null;
-  }
-
-  const firstDim = spec.dimensions[0]!;
-  const firstDimField = findField(firstDim.fieldId, source);
-
-  if (firstDimField.type === "date") {
-    return { clause: "ORDER BY d0 ASC NULLS LAST", aliases: new Set(["d0"]) };
-  }
-
-  if (spec.metrics.length > 0) {
-    return { clause: "ORDER BY m0 DESC NULLS LAST", aliases: new Set(["m0"]) };
-  }
-
-  return { clause: "ORDER BY d0 ASC NULLS LAST", aliases: new Set(["d0"]) };
+  return validSorts;
 }
 
-/**
- * A page window replaces the spec's own row limit, and then every dimension breaks ties in the chosen sort so rows
- * cannot reorder between pages.
- */
-function orderAndWindowParts(spec: QuerySpec, order: OrderBy | null, page: QueryPage | undefined): string[] {
-  const parts: string[] = [];
-  let clause = order?.clause;
-  if (order && page) {
-    const tiebreakers = spec.dimensions.map((_, i) => `d${i}`).filter((alias) => !order.aliases.has(alias));
-    if (tiebreakers.length > 0) {
-      clause += `, ${tiebreakers.map((alias) => `${alias} ASC NULLS LAST`).join(", ")}`;
-    }
+function buildOrderByClause(
+  spec: QuerySpec,
+  source: SqlSource,
+  validAliases: ReadonlySet<string>,
+  stable = false,
+  basePrefix = "",
+): string {
+  const validSorts = sortKeys(spec, source.fields, validAliases);
+  // Pages and row calculations need the same deterministic order when sort keys tie.
+  if (stable) {
+    spec.dimensions.forEach((_, i) => {
+      if (!validSorts.some((s) => s.column === `d${i}`)) validSorts.push({ column: `d${i}`, dir: "asc" });
+    });
   }
-  if (clause) parts.push(clause);
+  const terms = validSorts.map(({ column, dir }) => {
+    const prefix = isBaseColumn(column) ? basePrefix : "";
+    return `${prefix}${column} ${dir.toUpperCase()} NULLS LAST`;
+  });
+  return terms.length ? `ORDER BY ${terms.join(", ")}` : "";
+}
+
+/** Whether a metric decides the row order, so two periods can put the same rows in different orders. */
+export function ordersRowsByMetric(spec: QuerySpec, fields: readonly Field[], breakdown = false): boolean {
+  // A breakdown orders its categories by d0 or a metric and ignores any other sort.
+  const dimensions = breakdown ? spec.dimensions.slice(0, 1) : spec.dimensions;
+  const aliases = new Set([...dimensions.map((_, i) => `d${i}`), ...spec.metrics.map((_, i) => `m${i}`)]);
+  return sortKeys(spec, fields, aliases).some((s) => s.column.startsWith("m"));
+}
+
+function orderAndWindowParts(spec: QuerySpec, order: string, page: QueryPage | undefined): string[] {
+  const parts = order ? [order] : [];
   if (page) {
     parts.push(`LIMIT ${validateLimit(page.limit)} OFFSET ${validateLimit(page.offset)}`);
   } else if (spec.limit !== undefined) {
@@ -420,11 +420,61 @@ function orderAndWindowParts(spec: QuerySpec, order: OrderBy | null, page: Query
   return parts;
 }
 
+function shownMetric(metric: MetricRef, i: number, source: SqlSource, order: string, partition = "", total = `SUM(m${i}) OVER ()`): string {
+  const value = `m${i}`;
+  if (!metric.showAs) return value;
+  const double = dialectOf(source).types.double;
+  const number = `CAST(${value} AS ${double})`;
+  const ordered = [partition, order].filter(Boolean).join(" ");
+  switch (metric.showAs) {
+    case "runningTotal":
+      return order ? `SUM(${value}) OVER (${ordered} ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)` : value;
+    case "percentOfTotal":
+      return `${number} / NULLIF(${total}, 0)`;
+    case "difference":
+    case "percentChange": {
+      // A table's totals row has no previous row.
+      if (!order) return `CAST(NULL AS ${double})`;
+      const previous = `LAG(${number}) OVER (${ordered})`;
+      const difference = `(${number} - ${previous})`;
+      return metric.showAs === "difference" ? difference : `${difference} / NULLIF(ABS(${previous}), 0)`;
+    }
+    default:
+      throw new Error(`Unknown metric calculation: ${String(metric.showAs)}`);
+  }
+}
+
+const shareIndices = (spec: QuerySpec) => spec.metrics.flatMap((m, i) => (m.showAs === "percentOfTotal" ? [i] : []));
+
+// Each share's denominator, `__t<i>`: its metric summed over every filtered group, so averages and distinct counts add up.
+function groupSums(shares: readonly number[], metricExprs: readonly string[], from: string, groupBy: readonly string[]): string {
+  const values = shares.map((i) => `${metricExprs[i]} AS __v${i}`).join(", ");
+  return `SELECT ${shares.map((i) => `SUM(__v${i}) AS __t${i}`).join(", ")} FROM (SELECT ${values} FROM ${from} GROUP BY ${groupBy.join(", ")})`;
+}
+
+/**
+ * A totals row's share is its groups' sum over itself, as the rows' shares add up: 100%, or blank when the groups sum
+ * to zero. Gives each share's column and the join that brings in the sums.
+ */
+function totalsShares(spec: QuerySpec, source: SqlSource, from: string, totalsOf: readonly DimensionRef[]) {
+  const shares = spec.dimensions.length === 0 && totalsOf.length > 0 ? shareIndices(spec) : [];
+  if (shares.length === 0) return { column: (): string | undefined => undefined, join: "" };
+  const double = dialectOf(source).types.double;
+  const metricExprs = spec.metrics.map((m) => metricExpr(m, source));
+  const groupBy = [...new Set(totalsOf.map((d) => dimensionExpr(d, source)))];
+  return {
+    column: (i: number) => (shares.includes(i) ? `CAST(__t${i} AS ${double}) / NULLIF(__t${i}, 0)` : undefined),
+    join: ` CROSS JOIN (${groupSums(shares, metricExprs, from, groupBy)}) AS __groups`,
+  };
+}
+
+/** `totalsOf` makes this a table's totals row: the table's dimensions, which its shares' groups need. */
 export function buildQuery(
   spec: QuerySpec,
   source: SqlSource,
   extraFilters: readonly FilterPredicate[] = [],
   page?: QueryPage,
+  totalsOf: readonly DimensionRef[] = [],
 ): string | null {
   if (spec.dimensions.length === 0 && spec.metrics.length === 0) {
     return null;
@@ -472,9 +522,19 @@ export function buildQuery(
     parts.push(`GROUP BY ${groupByExprs.join(", ")}`);
   }
 
-  parts.push(...orderAndWindowParts(spec, buildOrderByClause(spec, source, validAliases), page));
-
-  return parts.join(" ");
+  const calculate = spec.metrics.some((m) => m.showAs);
+  const order = buildOrderByClause(spec, source, validAliases, calculate || !!page, calculate ? "__base." : "");
+  let sql = parts.join(" ");
+  if (calculate) {
+    const totals = totalsShares(spec, source, `${tableRef(source)}${whereClause ? ` ${whereClause}` : ""}`, totalsOf);
+    const columns = [
+      ...spec.dimensions.map((_, i) => `d${i}`),
+      ...spec.metrics.map((m, i) => `${totals.column(i) ?? shownMetric(m, i, source, order)} AS m${i}`),
+    ];
+    if (page) columns.push(ROW_COUNT_COLUMN);
+    sql = `SELECT ${columns.join(", ")} FROM (${sql}) AS __base${totals.join}`;
+  }
+  return [sql, ...orderAndWindowParts(spec, order, page)].join(" ");
 }
 
 export type QueryPage = { limit: number; offset: number };
@@ -542,6 +602,7 @@ export function buildTableComparisonQuery(
   prevExtraFilters: readonly FilterPredicate[],
   dateAlignment?: TableDateAlignment,
   page?: QueryPage,
+  totalsOf: readonly DimensionRef[] = [],
 ): string | null {
   if (spec.dimensions.length === 0 && spec.metrics.length === 0) {
     return null;
@@ -579,15 +640,16 @@ export function buildTableComparisonQuery(
     const prevAlias = `${alias}_prev`;
     const deltaAlias = `${alias}_delta`;
     const pctAlias = `${alias}_pct`;
-    const curVal = `CAST(__cur.${alias} AS ${dialect.types.double})`;
-    const prevVal = `CAST(__prev.${alias} AS ${dialect.types.double})`;
+    const shown = metric.showAs ? `__shown${i}` : alias;
+    const curVal = `CAST(__cur.${shown} AS ${dialect.types.double})`;
+    const prevVal = `CAST(__prev.${shown} AS ${dialect.types.double})`;
 
     cteSelect.push(`${expr} AS ${alias}`);
     outerSelect.push(
-      `__cur.${alias} AS ${alias}`,
-      `__prev.${alias} AS ${prevAlias}`,
+      `__cur.${shown} AS ${alias}`,
+      `__prev.${shown} AS ${prevAlias}`,
       `(${curVal} - ${prevVal}) AS ${deltaAlias}`,
-      `CASE WHEN __cur.${alias} IS NULL OR __prev.${alias} IS NULL OR __prev.${alias} = 0 THEN NULL ELSE (${curVal} - ${prevVal}) / ABS(${prevVal}) END AS ${pctAlias}`,
+      `CASE WHEN __cur.${shown} IS NULL OR __prev.${shown} IS NULL OR __prev.${shown} = 0 THEN NULL ELSE (${curVal} - ${prevVal}) / ABS(${prevVal}) END AS ${pctAlias}`,
     );
     validAliases.add(alias);
     validAliases.add(prevAlias);
@@ -597,11 +659,22 @@ export function buildTableComparisonQuery(
 
   const table = tableRef(source);
   const groupBy = groupByExprs.length > 0 ? ` GROUP BY ${groupByExprs.join(", ")}` : "";
+  // Comparison columns only exist after the join. Each period first computes its own windows over all its groups.
+  const baseAliases = new Set([...validAliases].filter(isBaseColumn));
+  const windowOrder = buildOrderByClause(spec, source, baseAliases, true);
+  const calculate = spec.metrics.some((m) => m.showAs);
   const buildCte = (extra: readonly FilterPredicate[], countRows = false) => {
     const where = buildWhereClause(extra.length > 0 ? [...spec.filters, ...extra] : spec.filters, source);
+    const from = `${table}${where ? ` ${where}` : ""}`;
     // The current period's rows are the table's rows (the previous period only joins onto them).
     const select = countRows ? [...cteSelect, `COUNT(*) OVER () AS ${ROW_COUNT_COLUMN}`] : cteSelect;
-    return `SELECT ${select.join(", ")} FROM ${table}${where ? ` ${where}` : ""}${groupBy}`;
+    const grouped = `SELECT ${select.join(", ")} FROM ${from}${groupBy}`;
+    if (!calculate) return grouped;
+    const totals = totalsShares(spec, source, from, totalsOf);
+    const calculations = spec.metrics.flatMap((m, i) =>
+      m.showAs ? [`${totals.column(i) ?? shownMetric(m, i, source, windowOrder)} AS __shown${i}`] : [],
+    );
+    return `SELECT __base.*, ${calculations.join(", ")} FROM (${grouped}) AS __base${totals.join}`;
   };
   if (page) {
     const count = `__cur.${ROW_COUNT_COLUMN}`;
@@ -616,7 +689,8 @@ export function buildTableComparisonQuery(
       : `FROM __cur LEFT JOIN __prev ON ${joinConditions.join(" AND ")}`,
   ];
 
-  parts.push(...orderAndWindowParts(spec, buildOrderByClause(spec, source, validAliases), page));
+  const order = buildOrderByClause(spec, source, validAliases, calculate || !!page, calculate ? "__cur." : "");
+  parts.push(...orderAndWindowParts(spec, order, page));
 
   return parts.join(" ");
 }
@@ -638,7 +712,7 @@ export function buildPieQuery(
   if (grouped === null) return null;
   const n = validateLimit(maxSlices);
   const order = buildOrderByClause(spec, source, new Set(["d0", "m0"]));
-  const orderTerms = order ? order.clause.replace(/^ORDER BY /, ", ") : "";
+  const orderTerms = order.replace(/^ORDER BY /, ", ");
   return [
     `WITH pie_g AS (${grouped}),`,
     "pie_r AS (SELECT d0 AS __d0, m0 AS __m0, ROW_NUMBER() OVER (ORDER BY m0 DESC, d0 ASC NULLS LAST) AS __rk FROM pie_g WHERE m0 > 0)",
@@ -664,6 +738,8 @@ export function buildBreakdownQuery(
   source: SqlSource,
   extraFilters: readonly FilterPredicate[] = [],
   rankingFilters?: readonly FilterPredicate[],
+  /** Keep every category of this period, while the ranking still uses the limited ranking categories. */
+  allCategories = false,
 ): string | null {
   const [dim0, dim1] = spec.dimensions;
   if (!dim0 || !dim1 || spec.metrics.length === 0) return buildQuery(spec, source, extraFilters);
@@ -694,12 +770,29 @@ export function buildBreakdownQuery(
   }
   sortTerms.push("__d0 ASC NULLS LAST");
   const keepCats = spec.limit !== undefined ? `__crk <= ${validateLimit(spec.limit)}` : undefined;
-  const ranked = (selectCats: string) => {
+  const calculate = spec.metrics.some((m) => m.showAs);
+  // A share is of the sum of every filtered (category, breakdown value) group, as on a table, before any limit.
+  const shares = shareIndices(spec);
+  const ranked = (name: string, selectCats: string) => {
     const select = `SELECT __d0, ROW_NUMBER() OVER (ORDER BY ${sortTerms.join(", ")}) AS __crk FROM (${selectCats})`;
-    return keepCats === undefined ? select : dialect.qualify(select, keepCats);
+    const keep = allCategories && name === "bd_cats" ? undefined : keepCats;
+    return keep === undefined ? select : dialect.qualify(select, keep);
   };
   const others = Boolean(spec.breakdownOthers);
   const rankCats = rankingFilters === undefined ? "bd_cats" : "bd_rank_cats";
+
+  const selectSeries = (ctes: string, values: string[], from: string, shareTotals: string) => {
+    const select = `SELECT bd_cats.__d0 AS d0, bd_top.__d1 AS d1, ${values.join(", ")}` +
+      (others ? ", bd_top.__brk IS NULL AS other" : "");
+    const group = `${from} GROUP BY bd_cats.__d0, bd_cats.__crk, bd_top.__d1, bd_top.__brk`;
+    if (!calculate) return `WITH ${ctes} ${select} ${group} ORDER BY bd_cats.__crk, bd_top.__brk NULLS LAST`;
+
+    // Each series runs along its categories; the series rank tells a real NULL breakdown value from Others (no rank).
+    const totals = shares.map((i) => `, ANY_VALUE(${shareTotals}.__t${i}) AS __t${i}`).join("");
+    const grouped = `${select}, bd_cats.__crk, bd_top.__brk${totals} ${group}`;
+    const metrics = spec.metrics.map((m, i) => `${shownMetric(m, i, source, "ORDER BY __crk", "PARTITION BY __brk", `__t${i}`)} AS m${i}`);
+    return `WITH ${ctes} SELECT d0, d1, ${metrics.join(", ")}${others ? ", other" : ""} FROM (${grouped}) AS __base ORDER BY __crk, __brk NULLS LAST`;
+  };
 
   const reaggregations = spec.metrics.map((m) => reaggregation(m, source));
   if (reaggregations.every((r) => r !== null)) {
@@ -708,6 +801,7 @@ export function buildBreakdownQuery(
     reaggregations.forEach((r, i) => {
       if (r.agg === "avg") groupCols.push(`SUM(${r.col}) AS __s${i}`, `COUNT(${r.col}) AS __n${i}`);
     });
+    groupCols.push(...shares.map((i) => `SUM(${metricExprs[i]}) OVER () AS __t${i}`));
     const grouped = (name: string, whereSql: string) =>
       dialect.materializedCte(name, `SELECT ${groupCols.join(", ")} FROM ${table} ${whereSql} GROUP BY ${e0}, ${e1}`);
     const combine = (i: number, g: string) => {
@@ -725,7 +819,7 @@ export function buildBreakdownQuery(
       }
     };
     const cats = (name: string, g: string) =>
-      dialect.materializedCte(name, ranked(`SELECT __d0, ${spec.metrics.map((_, i) => `${combine(i, g)} AS __c${i}`).join(", ")} FROM ${g} GROUP BY __d0`));
+      dialect.materializedCte(name, ranked(name, `SELECT __d0, ${spec.metrics.map((_, i) => `${combine(i, g)} AS __c${i}`).join(", ")} FROM ${g} GROUP BY __d0`));
     const rankG = rankingFilters === undefined ? "bd_g" : "bd_rg";
     const ctes =
       rankingFilters === undefined
@@ -748,18 +842,18 @@ export function buildBreakdownQuery(
         ? `CASE WHEN bd_top.__brk IS NULL THEN ${combine(i, "bd_g")} ELSE ANY_VALUE(bd_g.__m${i}) END AS m${i}`
         : `ANY_VALUE(bd_g.__m${i}) AS m${i}`,
     );
-    return (
-      `WITH ${ctes.join(", ")} SELECT bd_cats.__d0 AS d0, bd_top.__d1 AS d1, ${values.join(", ")}` +
-      (others ? ", bd_top.__brk IS NULL AS other" : "") +
-      ` FROM bd_g JOIN bd_cats ON bd_g.__d0 IS NOT DISTINCT FROM bd_cats.__d0 ` +
-      `${others ? "LEFT JOIN" : "JOIN"} bd_top ON bd_g.__d1 IS NOT DISTINCT FROM bd_top.__d1 ` +
-      "GROUP BY bd_cats.__d0, bd_cats.__crk, bd_top.__d1, bd_top.__brk ORDER BY bd_cats.__crk, bd_top.__brk NULLS LAST"
+    return selectSeries(
+      ctes.join(", "),
+      values,
+      "FROM bd_g JOIN bd_cats ON bd_g.__d0 IS NOT DISTINCT FROM bd_cats.__d0 " +
+      `${others ? "LEFT JOIN" : "JOIN"} bd_top ON bd_g.__d1 IS NOT DISTINCT FROM bd_top.__d1`,
+      "bd_g",
     );
   }
 
   const categoryCols = metricExprs.map((expr, i) => `${expr} AS __c${i}`).join(", ");
   const catsCte = (name: string, whereSql: string) =>
-    dialect.materializedCte(name, ranked(`SELECT ${e0} AS __d0, ${categoryCols} FROM ${table} ${whereSql} GROUP BY ${e0}`));
+    dialect.materializedCte(name, ranked(name, `SELECT ${e0} AS __d0, ${categoryCols} FROM ${table} ${whereSql} GROUP BY ${e0}`));
   const joinCats = `JOIN bd_cats ON ${e0} IS NOT DISTINCT FROM bd_cats.__d0`;
   const joinRankCats = `JOIN ${rankCats} ON ${e0} IS NOT DISTINCT FROM ${rankCats}.__d0`;
   const cats = catsCte("bd_cats", where) + (rankingFilters === undefined ? "" : `, ${catsCte("bd_rank_cats", rankWhere)}`);
@@ -772,14 +866,11 @@ export function buildBreakdownQuery(
     ),
   );
 
-  const metricCols = metricExprs.map((expr, i) => `${expr} AS m${i}`).join(", ");
-  const select =
-    `SELECT bd_cats.__d0 AS d0, bd_top.__d1 AS d1, ${metricCols}` + (others ? ", bd_top.__brk IS NULL AS other" : "");
+  const metricCols = metricExprs.map((expr, i) => `${expr} AS m${i}`);
   const joinTop = `${others ? "LEFT JOIN" : "JOIN"} bd_top ON ${e1} IS NOT DISTINCT FROM bd_top.__d1`;
-  return (
-    `WITH ${cats}, ${top} ${select} FROM ${table} ${joinCats} ${joinTop} ${where} ` +
-    "GROUP BY bd_cats.__d0, bd_cats.__crk, bd_top.__d1, bd_top.__brk ORDER BY bd_cats.__crk, bd_top.__brk NULLS LAST"
-  );
+  if (shares.length === 0) return selectSeries(`${cats}, ${top}`, metricCols, `FROM ${table} ${joinCats} ${joinTop} ${where}`, "");
+  const share = `bd_share AS (${groupSums(shares, metricExprs, `${table} ${where}`, [e0, e1])})`;
+  return selectSeries(`${cats}, ${top}, ${share}`, metricCols, `FROM ${table} ${joinCats} ${joinTop} CROSS JOIN bd_share ${where}`, "bd_share");
 }
 
 export function buildDistinctValuesQuery(

@@ -2,8 +2,8 @@ import { useState } from "react";
 import { useDocumentStore } from "../../document/store";
 import type { Aggregation, ChartType, DataSource, DimensionRef, MetricRef, NumberFormatSettings, SortSpec, DataWidget } from "../../document/types";
 import { defaultSpecFor, dimensionFor, metricFor, RECORD_COUNT } from "../../widgets/defaults";
-import { customLabel, dimensionLabel, metricLabel, metricUsesFieldFormat } from "../../widgets/format";
-import { AGGREGATION_LABELS, AGGREGATION_SHORT, allowedAggregations, CHART_META, chartMeta, defaultAggregation, isChartType, supportsBreakdown, type ChartMeta } from "../../widgets/meta";
+import { customLabel, dimensionLabel, metricLabel, isPercentCalculation, metricUsesFieldFormat } from "../../widgets/format";
+import { AGGREGATION_LABELS, AGGREGATION_SHORT, allowedAggregations, CHART_META, chartMeta, defaultAggregation, isChartType, supportsBreakdown, supportsMetricCalculations, type ChartMeta } from "../../widgets/meta";
 import { syncDrill } from "../../widgets/drill";
 import { moveMetricStyle, removeMetricStyle } from "../../widgets/metricStyle";
 import { addBreakdown, moveSlot, moveSort, pruneSort, removeSlot } from "../../widgets/querySpec";
@@ -221,7 +221,7 @@ export function DataTab({ widget }: { widget: DataWidget }) {
                   removeMetricStyle(w, i, count);
                 })
               }
-              inheritFormatLabel={metricUsesFieldFormat(m, fields.find((f) => f.id === m.fieldId)) ? "Field default" : "Chart default"}
+              canCalculate={supportsMetricCalculations(widget.type)}
               onFormatChange={({ numberFormat, currency }, typing) => update((w) => {
                 const metric = w.query.metrics[i];
                 if (!metric) return;
@@ -275,7 +275,7 @@ export function DataTab({ widget }: { widget: DataWidget }) {
                     if (w.optionalMetrics.length === 0) delete w.optionalMetrics;
                   })
                 }
-                inheritFormatLabel={metricUsesFieldFormat(m, fields.find((f) => f.id === m.fieldId)) ? "Field default" : "Chart default"}
+                canCalculate={supportsMetricCalculations(widget.type)}
                 onFormatChange={({ numberFormat, currency }, typing) =>
                   update((w) => {
                     const metric = w.optionalMetrics?.[i];
@@ -466,14 +466,14 @@ function MetricRow({
   metric,
   optional = false,
   onChange,
-  inheritFormatLabel,
+  canCalculate,
   onFormatChange,
   ...slot
 }: SlotProps & {
   metric: MetricRef;
   optional?: boolean;
   onChange: (m: MetricRef) => void;
-  inheritFormatLabel: string;
+  canCalculate: boolean;
   onFormatChange: (next: NumberFormatSettings, typingCurrency?: boolean) => void;
 }) {
   const fields = slot.ds?.fields ?? [];
@@ -522,7 +522,13 @@ function MetricRow({
       <MetricOptionsMenu
         settings={metric}
         forLabel={`${noun.toLowerCase()} ${slot.index + 1}`}
-        inheritLabel={inheritFormatLabel}
+        inheritLabel={isPercentCalculation(metric.showAs) ? "Percent (default)" : metricUsesFieldFormat(metric, field) ? "Field default" : "Chart default"}
+        onCalculationChange={canCalculate ? (showAs) => {
+          const next = { ...metric };
+          if (showAs) next.showAs = showAs;
+          else delete next.showAs;
+          onChange(next);
+        } : undefined}
         onChange={onFormatChange}
         label={metric.label}
         defaultLabel={metricLabel(withLabel(metric, ""), field)}

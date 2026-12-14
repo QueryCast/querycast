@@ -31,7 +31,7 @@ import type { ChartQueryBundle, SparklineMeta } from "../../query/widgetQueryBun
 import { drillIntoElement, filterByBreakdown, filterByElement, handleElementClick, handleTableSort } from "../../ui/interaction";
 import { PrintTheme } from "../../ui/print";
 import { sendsDraftQueries, useUiStore } from "../../ui/store";
-import { formatDimensionValue, metricLabel } from "../../widgets/format";
+import { formatDimensionValue, isCount, metricLabel } from "../../widgets/format";
 import { canShowSparkline } from "../../widgets/charts/sparkline";
 import { chartSummary } from "../../widgets/chartSummary";
 import { CHART_META, isChartType } from "../../widgets/meta";
@@ -72,7 +72,11 @@ function onlyAddsSparkline(shown: ChartQueryBundle<string> | null | undefined, n
 function describeQuery(query: QuerySpec, fields: Field[]) {
   const byId = new Map(fields.map((f) => [f.id, f]));
   const dimensionFields = query.dimensions.map((d) => byId.get(d.fieldId) ?? null);
-  const metricFields = query.metrics.map((m) => (m.fieldId === "*" ? null : (byId.get(m.fieldId) ?? null)));
+  const metricFields = query.metrics.map((m) => {
+    const field = m.fieldId === "*" ? null : (byId.get(m.fieldId) ?? null);
+    // A count is a number, even of a boolean field.
+    return field?.type === "boolean" && isCount(m) ? { ...field, type: "number" as const } : field;
+  });
   const metricLabels = query.metrics.map((m, i) => metricLabel(m, metricFields[i] ?? null));
   return { dimensionFields, metricFields, metricLabels };
 }

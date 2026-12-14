@@ -55,6 +55,44 @@ async function run(widget: DataWidget, filters: FilterState = {}, data: Paramete
 const categories = (main: { rows: unknown[][] }) => [...new Set(main.rows.map((r) => r[0]))];
 
 describe("bar chart breakdown results", () => {
+  it("runs totals within each ranked series and Others, and takes shares of every filtered category and series", async () => {
+    const query: Partial<QuerySpec> = {
+      metrics: [
+        { fieldId: "revenue", agg: "sum", showAs: "runningTotal" },
+        { fieldId: "revenue", agg: "sum", showAs: "percentOfTotal" },
+      ],
+      sort: [{ column: "d0", dir: "asc" }],
+      limit: 2, breakdownLimit: 1, breakdownOthers: true,
+    };
+    expect((await run(bar(query))).rows).toEqual([
+      ["Q1", "NA", 5, 5 / 216, false],
+      ["Q1", null, 90, 90 / 216, true],
+      ["Q2", "NA", 95, 90 / 216, false],
+      ["Q2", null, 110, 20 / 216, true],
+    ]);
+    expect((await run(bar({ ...query, breakdownOthers: false }))).rows).toEqual([
+      ["Q1", "NA", 5, 5 / 216],
+      ["Q2", "NA", 95, 90 / 216],
+    ]);
+  });
+
+  it("takes a share of a non-additive metric over the sum of its groups, as a table does", async () => {
+    const data = [
+      { Quarter: "Q1", Region: "NA", Revenue: 100 },
+      { Quarter: "Q1", Region: "EMEA", Revenue: 20 },
+      { Quarter: "Q2", Region: "NA", Revenue: 10 },
+      { Quarter: "Q2", Region: "EMEA", Revenue: 10 },
+    ];
+    const share = (agg: "avg" | "count_distinct") => run(bar({ metrics: [{ fieldId: "revenue", agg, showAs: "percentOfTotal" }] }), {}, data);
+    expect((await share("avg")).rows).toEqual([
+      ["Q1", "NA", 100 / 140],
+      ["Q1", "EMEA", 20 / 140],
+      ["Q2", "NA", 10 / 140],
+      ["Q2", "EMEA", 10 / 140],
+    ]);
+    expect((await share("count_distinct")).rows.map((r) => r[2])).toEqual([0.25, 0.25, 0.25, 0.25]);
+  });
+
   it("splits each category by breakdown value, ordered by category total", async () => {
     const main = await run(bar());
     expect(main.columns.slice(0, 3)).toEqual(["d0", "d1", "m0"]);

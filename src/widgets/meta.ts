@@ -484,6 +484,8 @@ export type CategorySeriesChartType = { [K in ChartType]: (typeof CHART_META)[K]
 
 export const hasCategorySeries = (type: WidgetType): type is CategorySeriesChartType => isChartType(type) && chartMeta(type).categorySeries === true;
 
+export const supportsMetricCalculations = (type: WidgetType): boolean => type === "table" || hasCategorySeries(type);
+
 export type ControlMeta = { label: string; icon: IconName; hint: string; size: { w: number; h: number }; min: { w: number; h: number } };
 
 export const CONTROL_TYPES_LIST: ControlType[] = ["dropdown", "multiselect", "daterange", "fixedlist", "input", "slider", "checkbox", "parameter"];

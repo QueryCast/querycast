@@ -16,6 +16,8 @@ export type ComparisonAlignmentInput = {
    * `offset` earlier. Without it, categories are matched by value.
    */
   date?: { offset: PeriodOffset; granularity?: Granularity; calendar?: Partial<CalendarSettings> };
+  /** Per metric: a running total, read through the comparison's own dates rather than per category. */
+  runningTotals?: boolean[];
 };
 
 export type AlignedComparison = {
@@ -25,7 +27,7 @@ export type AlignedComparison = {
   series: Map<string, (number | null)[][]>;
 };
 
-export function alignComparison({ categories, comparison, metricCount, breakdown, date }: ComparisonAlignmentInput): AlignedComparison {
+export function alignComparison({ categories, comparison, metricCount, breakdown, date, runningTotals }: ComparisonAlignmentInput): AlignedComparison {
   const pivot = breakdown
     ? pivotBreakdown(comparison, metricCount)
     : pivotBreakdown(
@@ -42,23 +44,59 @@ export function alignComparison({ categories, comparison, metricCount, breakdown
     if (!indexByKey.has(key)) indexByKey.set(key, i);
   });
 
-  const lookup = (value: ScalarValue): number | undefined => {
-    if (!date) return indexByKey.get(plain(value));
+  // The comparison result's own key for each current category: a value match, or the date one offset earlier.
+  const keys = categories.map((value): string | undefined => {
+    if (!date) return plain(value);
     const iso = toIsoDate(value);
     if (iso === null) return undefined;
     const shifted = shiftDate(iso, date.offset);
-    return indexByKey.get(date.granularity ? bucketStart(shifted, date.granularity, date.calendar) : shifted);
-  };
-  const positions = categories.map(lookup);
+    return date.granularity ? bucketStart(shifted, date.granularity, date.calendar) : shifted;
+  });
+  const positions = keys.map((key) => (key === undefined ? undefined : indexByKey.get(key)));
+  const through = date && runningTotals?.some(Boolean) ? runningTotalSources(categories.map(toIsoDate), keys, pivot.categories.map(toIsoDate)) : undefined;
 
   const series = new Map<string, (number | null)[][]>();
   for (const s of pivot.series) {
     series.set(
       breakdown ? seriesKey(s.value, s.other) : seriesKey(null, false),
-      s.values.map((values) => positions.map((p) => (p === undefined ? null : (values[p] ?? null)))),
+      s.values.map((values, m) => {
+        if (!runningTotals?.[m]) return positions.map((p) => (p === undefined ? null : (values[p] ?? null)));
+        let last: number | null = null;
+        const held = values.map((v) => (last = v ?? last));
+        return (through ?? positions).map((p) => (p === undefined ? null : (held[p] ?? null)));
+      }),
     );
   }
   return { sources: positions.map((p) => (p === undefined ? undefined : pivot.categories[p])), series };
+}
+
+/**
+ * Along dates in either order, a running total is the comparison's total through its last date that the shifted one has
+ * reached, whether or not that date has rows. The current dates set the direction: shifted ones can tie, as several days
+ * fall back onto one month end. Elsewhere where a missing category falls depends on the source's collation, so only a
+ * matching category's total is known, as in a comparison table.
+ */
+function runningTotalSources(axis: (string | null)[], keys: (string | undefined)[], dates: (string | null)[]): (number | undefined)[] | undefined {
+  const runs = (list: (string | null)[], up: boolean) => {
+    const known = list.filter((d) => d !== null);
+    return known.every((d, i) => i === 0 || (up ? known[i - 1]! <= d : known[i - 1]! >= d));
+  };
+  const up = runs(axis, true) && runs(dates, true);
+  // Neither direction, or no way to tell with a single date on each side.
+  if (up === (runs(axis, false) && runs(dates, false))) return undefined;
+  // Sorted dates satisfy the test on a prefix, so a binary search finds its end.
+  const known = dates.flatMap((d, j) => (d === null ? [] : [{ d, j }]));
+  return keys.map((key) => {
+    if (key === undefined) return undefined;
+    let lo = 0;
+    let hi = known.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (up ? known[mid]!.d <= key : known[mid]!.d >= key) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo === 0 ? undefined : known[lo - 1]!.j;
+  });
 }
 
 function column(result: QueryResult, alias: string, fallback: number): number {

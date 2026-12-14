@@ -3,7 +3,7 @@
  * with a reason, so a chart never shows a misleading empty period. `spec.filters` (the author's static widget filters)
  * are left alone: they are not interaction state.
  */
-import type { CalendarSettings, ComparisonMode, FilterClause, QuerySpec, ScalarValue } from "../document/types";
+import type { CalendarSettings, ComparisonMode, Field, FilterClause, QuerySpec, ScalarValue } from "../document/types";
 import { CHART_META, isChartType } from "../widgets/meta";
 import {
   bucketStart,
@@ -17,6 +17,7 @@ import {
   type ClosedDateRange,
   type PeriodOffset,
 } from "./calendar";
+import { ordersRowsByMetric } from "./sql";
 
 export const COMPARISON_MODES: { id: ComparisonMode; label: string }[] = [
   { id: "previousPeriod", label: "Previous period" },
@@ -42,7 +43,8 @@ export type ComparisonSuppressionReason =
   | "no-current-period"
   | "open-period"
   | "unshiftable-filter"
-  | "breakdown-needs-one-metric";
+  | "breakdown-needs-one-metric"
+  | "calculation-needs-dimension-order";
 
 /** `message` is user-facing. */
 export type ComparisonSuppression = { reason: ComparisonSuppressionReason; message: string };
@@ -59,6 +61,7 @@ export const SUPPRESSION_LABELS: Record<ComparisonSuppressionReason, string> = {
   "open-period": "Needs an end date",
   "unshiftable-filter": "Comparison unavailable",
   "breakdown-needs-one-metric": "Comparison paused",
+  "calculation-needs-dimension-order": "Comparison paused",
 };
 
 export const SUPPRESSION_MESSAGES: Record<ComparisonSuppressionReason, string> = {
@@ -66,10 +69,19 @@ export const SUPPRESSION_MESSAGES: Record<ComparisonSuppressionReason, string> =
   "open-period": "Comparison needs a current period with both a start and an end date.",
   "unshiftable-filter": "Comparison is hidden because a filter on the date field can't be moved to the comparison period.",
   "breakdown-needs-one-metric": "Comparison is paused: a chart with a breakdown can compare only one metric.",
+  "calculation-needs-dimension-order":
+    "Comparison is paused: running totals and changes compare periods only when sorted by a dimension, such as the date.",
 };
 
 export function breakdownComparisonSuppression(metricCount: number): ComparisonSuppression | null {
   return metricCount === 1 ? null : { reason: "breakdown-needs-one-metric", message: SUPPRESSION_MESSAGES["breakdown-needs-one-metric"] };
+}
+
+/** Sorted by a metric, each period would run its totals and changes along its own order of the rows. */
+export function calculationComparisonSuppression(spec: QuerySpec, fields: readonly Field[], breakdown: boolean): ComparisonSuppression | null {
+  const alongRows = spec.metrics.some((m) => m.showAs !== undefined && m.showAs !== "percentOfTotal");
+  if (!alongRows || !ordersRowsByMetric(spec, fields, breakdown)) return null;
+  return { reason: "calculation-needs-dimension-order", message: SUPPRESSION_MESSAGES["calculation-needs-dimension-order"] };
 }
 
 const suppressed = (reason: ComparisonSuppressionReason): { suppressed: ComparisonSuppression } => ({

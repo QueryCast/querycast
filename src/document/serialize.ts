@@ -1,4 +1,4 @@
-import { canBeReportControl, CHART_TYPES, chartMeta, CONTROL_TYPES_LIST, isChartType } from "../widgets/meta";
+import { canBeReportControl, CHART_TYPES, chartMeta, CONTROL_TYPES_LIST, isChartType, supportsMetricCalculations } from "../widgets/meta";
 import { axisRangeIssue, MAX_CHART_METRICS, MAX_COMBO_SERIES, MAX_REFERENCE_LABEL, MAX_REFERENCE_LINES } from "./chartStyle";
 import { isColorRef } from "./colors";
 import { FIELD_SEMANTICS, MAX_DESCRIPTION_LENGTH, SEMANTIC_TYPE } from "./fieldSemantics";
@@ -56,6 +56,7 @@ import type {
   ImageFit,
   LineContent,
   LineForm,
+  MetricCalculation,
   MetricRef,
   NamedPeriod,
   NumberFormat,
@@ -589,16 +590,19 @@ function readLabel(obj: Record<string, unknown>, path: string): { label?: string
   return label.trim() ? { label } : {};
 }
 
+const METRIC_CALCULATIONS = new Set<MetricCalculation>(["runningTotal", "percentOfTotal", "difference", "percentChange"]);
+
 function validateMetricRef(raw: unknown, path: string): MetricRef {
   const obj = expectObject(raw, path);
   const fieldId = expectString(obj.fieldId, `${path}.fieldId`, true);
-  // An aggregated calculated field has no aggregation; whether the field needs one is decided at query time.
-  if (obj.agg === undefined && fieldId !== "*") return { fieldId, ...readLabel(obj, path) };
-  const agg = expectEnum<Aggregation>(obj.agg, AGGREGATIONS, `${path}.agg`);
-  if (fieldId === "*" && agg !== "count") {
+  const metric: MetricRef = { fieldId };
+  // Aggregated calculated fields carry their own aggregation.
+  if (obj.agg !== undefined) metric.agg = expectEnum<Aggregation>(obj.agg, AGGREGATIONS, `${path}.agg`);
+  if (fieldId === "*" && metric.agg !== "count") {
     fail(`${path}.agg`, 'wildcard fieldId "*" is only valid with agg "count"');
   }
-  return { fieldId, agg, ...readNumberFormat(obj, path), ...readLabel(obj, path) };
+  if (obj.showAs !== undefined) metric.showAs = expectEnum<MetricCalculation>(obj.showAs, METRIC_CALCULATIONS, `${path}.showAs`);
+  return { ...metric, ...readNumberFormat(obj, path), ...readLabel(obj, path) };
 }
 
 function validateScalarValue(v: unknown, path: string): ScalarValue {
@@ -1325,6 +1329,9 @@ function validateWidget(
       fail(`${path}.optionalMetrics`, `expected at most ${MAX_OPTIONAL_METRICS} optional metrics`);
     }
     widget.optionalMetrics = optionalRaw.map((m, i) => validateMetricRef(m, `${path}.optionalMetrics[${i}]`));
+  }
+  if (!supportsMetricCalculations(widget.type) && [...widget.query.metrics, ...(widget.optionalMetrics ?? [])].some((m) => m.showAs)) {
+    fail(path, `metric calculations are not allowed on a "${widget.type}" widget`);
   }
   readCommonWidgetFlags(obj, widget, path);
   if (obj.reportControl !== undefined && expectBoolean(obj.reportControl, `${path}.reportControl`)) {
