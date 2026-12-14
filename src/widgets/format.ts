@@ -373,15 +373,16 @@ export function dimensionLabel(d: DimensionRef | undefined, field: Field | null)
 }
 
 export function metricLabel(m: MetricRef, field: Field | null): string {
-  const custom = customLabel(m);
-  if (custom) return custom;
-  const label = baseMetricLabel(m, field);
-  switch (m.showAs) {
+  return customLabel(m) ?? withCalculation(baseMetricLabel(m, field), m.showAs);
+}
+
+export function withCalculation(label: string, showAs: MetricCalculation | undefined): string {
+  switch (showAs) {
     case "runningTotal": return `Running total of ${label}`;
     case "percentOfTotal": return `${label} (% of total)`;
     case "difference": return `${label} (difference)`;
     case "percentChange": return `${label} (% change)`;
-    default: return label;
+    case undefined: return label;
   }
 }
 

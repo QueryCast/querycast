@@ -145,9 +145,9 @@ export function ConditionalFormattingSection({ widget, fields }: { widget: DataW
   const updateWidget = useDocumentStore((s) => s.updateWidget);
   const rules = widget.style.conditionalFormatting ?? [];
   const columns: { id: string; label: string; rule: ConditionalFormatRule }[] = [
-    ...widget.query.metrics.map(({ fieldId, agg }, i) => ({
+    ...widget.query.metrics.map(({ fieldId, agg, showAs }, i) => ({
       id: `m${i}`,
-      label: metricLabel({ fieldId, agg }, fields.find((f) => f.id === fieldId) ?? null),
+      label: metricLabel({ fieldId, agg, showAs }, fields.find((f) => f.id === fieldId) ?? null),
       rule: {
         kind: "metric", field: { fieldId, agg }, condition: { op: "gt", value: 0 }, target: "cell",
         occurrence: widget.query.metrics.slice(0, i).filter((m) => m.fieldId === fieldId && m.agg === agg).length,
