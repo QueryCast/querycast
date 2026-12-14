@@ -442,11 +442,37 @@ function shownMetric(metric: MetricRef, i: number, source: SqlSource, order: str
   }
 }
 
+const shareIndices = (spec: QuerySpec) => spec.metrics.flatMap((m, i) => (m.showAs === "percentOfTotal" ? [i] : []));
+
+// Each share's denominator, `__t<i>`: its metric summed over every filtered group, so averages and distinct counts add up.
+function groupSums(shares: readonly number[], metricExprs: readonly string[], from: string, groupBy: readonly string[]): string {
+  const values = shares.map((i) => `${metricExprs[i]} AS __v${i}`).join(", ");
+  return `SELECT ${shares.map((i) => `SUM(__v${i}) AS __t${i}`).join(", ")} FROM (SELECT ${values} FROM ${from} GROUP BY ${groupBy.join(", ")})`;
+}
+
+/**
+ * A totals row's share is its groups' sum over itself, as the rows' shares add up: 100%, or blank when the groups sum
+ * to zero. Gives each share's column and the join that brings in the sums.
+ */
+function totalsShares(spec: QuerySpec, source: SqlSource, from: string, totalsOf: readonly DimensionRef[]) {
+  const shares = spec.dimensions.length === 0 && totalsOf.length > 0 ? shareIndices(spec) : [];
+  if (shares.length === 0) return { column: (): string | undefined => undefined, join: "" };
+  const double = dialectOf(source).types.double;
+  const metricExprs = spec.metrics.map((m) => metricExpr(m, source));
+  const groupBy = [...new Set(totalsOf.map((d) => dimensionExpr(d, source)))];
+  return {
+    column: (i: number) => (shares.includes(i) ? `CAST(__t${i} AS ${double}) / NULLIF(__t${i}, 0)` : undefined),
+    join: ` CROSS JOIN (${groupSums(shares, metricExprs, from, groupBy)}) AS __groups`,
+  };
+}
+
+/** `totalsOf` makes this a table's totals row: the table's dimensions, which its shares' groups need. */
 export function buildQuery(
   spec: QuerySpec,
   source: SqlSource,
   extraFilters: readonly FilterPredicate[] = [],
   page?: QueryPage,
+  totalsOf: readonly DimensionRef[] = [],
 ): string | null {
   if (spec.dimensions.length === 0 && spec.metrics.length === 0) {
     return null;
@@ -498,12 +524,13 @@ export function buildQuery(
   const order = buildOrderByClause(spec, source, validAliases, calculate || !!page, calculate ? "__base." : "");
   let sql = parts.join(" ");
   if (calculate) {
+    const totals = totalsShares(spec, source, `${tableRef(source)}${whereClause ? ` ${whereClause}` : ""}`, totalsOf);
     const columns = [
       ...spec.dimensions.map((_, i) => `d${i}`),
-      ...spec.metrics.map((m, i) => `${shownMetric(m, i, source, order)} AS m${i}`),
+      ...spec.metrics.map((m, i) => `${totals.column(i) ?? shownMetric(m, i, source, order)} AS m${i}`),
     ];
     if (page) columns.push(ROW_COUNT_COLUMN);
-    sql = `SELECT ${columns.join(", ")} FROM (${sql}) AS __base`;
+    sql = `SELECT ${columns.join(", ")} FROM (${sql}) AS __base${totals.join}`;
   }
   return [sql, ...orderAndWindowParts(spec, order, page)].join(" ");
 }
@@ -573,6 +600,7 @@ export function buildTableComparisonQuery(
   prevExtraFilters: readonly FilterPredicate[],
   dateAlignment?: TableDateAlignment,
   page?: QueryPage,
+  totalsOf: readonly DimensionRef[] = [],
 ): string | null {
   if (spec.dimensions.length === 0 && spec.metrics.length === 0) {
     return null;
@@ -633,15 +661,18 @@ export function buildTableComparisonQuery(
   const baseAliases = new Set([...validAliases].filter(isBaseColumn));
   const windowOrder = buildOrderByClause(spec, source, baseAliases, true);
   const calculate = spec.metrics.some((m) => m.showAs);
-  const calculations = spec.metrics.flatMap((m, i) =>
-    m.showAs ? [`${shownMetric(m, i, source, windowOrder)} AS __shown${i}`] : [],
-  );
   const buildCte = (extra: readonly FilterPredicate[], countRows = false) => {
     const where = buildWhereClause(extra.length > 0 ? [...spec.filters, ...extra] : spec.filters, source);
+    const from = `${table}${where ? ` ${where}` : ""}`;
     // The current period's rows are the table's rows (the previous period only joins onto them).
     const select = countRows ? [...cteSelect, `COUNT(*) OVER () AS ${ROW_COUNT_COLUMN}`] : cteSelect;
-    const grouped = `SELECT ${select.join(", ")} FROM ${table}${where ? ` ${where}` : ""}${groupBy}`;
-    return calculate ? `SELECT __base.*, ${calculations.join(", ")} FROM (${grouped}) AS __base` : grouped;
+    const grouped = `SELECT ${select.join(", ")} FROM ${from}${groupBy}`;
+    if (!calculate) return grouped;
+    const totals = totalsShares(spec, source, from, totalsOf);
+    const calculations = spec.metrics.flatMap((m, i) =>
+      m.showAs ? [`${totals.column(i) ?? shownMetric(m, i, source, windowOrder)} AS __shown${i}`] : [],
+    );
+    return `SELECT __base.*, ${calculations.join(", ")} FROM (${grouped}) AS __base${totals.join}`;
   };
   if (page) {
     const count = `__cur.${ROW_COUNT_COLUMN}`;
@@ -737,7 +768,7 @@ export function buildBreakdownQuery(
   const keepCats = spec.limit !== undefined ? `__crk <= ${validateLimit(spec.limit)}` : undefined;
   const calculate = spec.metrics.some((m) => m.showAs);
   // A share is of the sum of every filtered (category, breakdown value) group, as on a table, before any limit.
-  const shares = spec.metrics.flatMap((m, i) => (m.showAs === "percentOfTotal" ? [i] : []));
+  const shares = shareIndices(spec);
   const ranked = (selectCats: string) => {
     const select = `SELECT __d0, ROW_NUMBER() OVER (ORDER BY ${sortTerms.join(", ")}) AS __crk FROM (${selectCats})`;
     return keepCats === undefined ? select : dialect.qualify(select, keepCats);
@@ -833,8 +864,7 @@ export function buildBreakdownQuery(
   const metricCols = metricExprs.map((expr, i) => `${expr} AS m${i}`);
   const joinTop = `${others ? "LEFT JOIN" : "JOIN"} bd_top ON ${e1} IS NOT DISTINCT FROM bd_top.__d1`;
   if (shares.length === 0) return selectSeries(`${cats}, ${top}`, metricCols, `FROM ${table} ${joinCats} ${joinTop} ${where}`, "");
-  const groups = `SELECT ${shares.map((i) => `${metricExprs[i]} AS __v${i}`).join(", ")} FROM ${table} ${where} GROUP BY ${e0}, ${e1}`;
-  const share = `bd_share AS (SELECT ${shares.map((i) => `SUM(__v${i}) AS __t${i}`).join(", ")} FROM (${groups}))`;
+  const share = `bd_share AS (${groupSums(shares, metricExprs, `${table} ${where}`, [e0, e1])})`;
   return selectSeries(`${cats}, ${top}, ${share}`, metricCols, `FROM ${table} ${joinCats} ${joinTop} CROSS JOIN bd_share ${where}`, "bd_share");
 }
 

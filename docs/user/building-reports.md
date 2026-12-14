@@ -74,8 +74,8 @@ Each comparison period calculates independently before matching rows. Running to
 when you sort by a dimension, such as the date: sorted by a metric, each period would put its rows in a different
 order, so the comparison pauses. Without a sort, a table or chart whose first dimension isn't a date sorts by its first
 metric, so it pauses too. Sorting by a comparison column keeps the sort behind it and reorders the finished results.
-The table's totals row uses the original aggregate over all filtered records for a running total, shows 100% for a
-nonzero total and leaves changes from the previous row blank.
+The table's totals row uses the original aggregate over all filtered records for a running total, shows a share as 100%,
+or blank when the groups add up to zero, and leaves changes from the previous row blank.
 
 Both percentage calculations default to **Percent**. A number format you set on the metric overrides that default.
 

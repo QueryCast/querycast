@@ -29,7 +29,8 @@ only the pieces that differ (quoting, date functions, casts). There is no second
   so a share is of the filtered total and a running total continues across pages. Each comparison period computes its
   own windows before the periods are joined, which lines up only when dimensions order the rows: under a metric sort a
   running total or change pauses the comparison. Date gaps are filled in the chart, not in SQL, so the chart holds a
-  running total through a filled bucket and a change compares with the last row that has data.
+  running total through a filled bucket and a change compares with the last row that has data. A totals row has no
+  groups of its own: its share sums the table's groups, which its builder must be given.
 
 ## Local sources
 

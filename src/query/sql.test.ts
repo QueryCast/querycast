@@ -698,11 +698,13 @@ describe("metric calculations", () => {
     expect(paged).toContain(`LEAST(COUNT(*) OVER (), 2) AS __rows FROM ${dialect.tableRef(table)} WHERE`);
     expect(paged).toContain(`) AS __base ${order} LIMIT 10 OFFSET 20`);
 
-    const totals = buildQuery({ dimensions: [], metrics: spec.metrics, filters: [], sort: [] }, { table, fields, dialect });
-    expect(totals).toBe(
-      `SELECT m0 AS m0, CAST(m1 AS ${double}) / NULLIF(SUM(m1) OVER (), 0) AS m1, CAST(NULL AS ${double}) AS m2, CAST(NULL AS ${double}) AS m3 ` +
-        `FROM (SELECT COUNT(*) AS m0, COUNT(*) AS m1, SUM(${revenue}) AS m2, SUM(${quantity}) AS m3 FROM ${dialect.tableRef(table)}) AS __base`,
+    const totalsSpec: QuerySpec = { dimensions: [], metrics: spec.metrics, filters: [], sort: [] };
+    const groupSums = `CROSS JOIN (SELECT SUM(__v1) AS __t1 FROM (SELECT COUNT(*) AS __v1 FROM ${dialect.tableRef(table)} GROUP BY ${dialect.quoteIdent("region")})) AS __groups`;
+    expect(buildQuery(totalsSpec, { table, fields, dialect }, [], undefined, spec.dimensions)).toBe(
+      `SELECT m0 AS m0, CAST(__t1 AS ${double}) / NULLIF(__t1, 0) AS m1, CAST(NULL AS ${double}) AS m2, CAST(NULL AS ${double}) AS m3 ` +
+        `FROM (SELECT COUNT(*) AS m0, COUNT(*) AS m1, SUM(${revenue}) AS m2, SUM(${quantity}) AS m3 FROM ${dialect.tableRef(table)}) AS __base ${groupSums}`,
     );
+    expect(buildTableComparisonQuery(totalsSpec, { table, fields, dialect }, [], [], undefined, undefined, spec.dimensions)).toContain(`AS __base ${groupSums}), __prev AS (`);
 
     const comparison = buildTableComparisonQuery(spec, { table, fields, dialect }, [], []);
     const periodOrder = "ORDER BY m0 ASC NULLS LAST, d0 ASC NULLS LAST";

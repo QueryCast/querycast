@@ -87,6 +87,23 @@ describe("table period comparison (widget-results seam)", () => {
     expect(paused.comparisonStatus).toMatchObject({ state: "suppressed", reason: "calculation-needs-dimension-order" });
   });
 
+  it("takes each period's totals-row share from the sum of its own groups", async () => {
+    const table = makeTable({ style: { showTotals: true } });
+    table.query.metrics = [{ fieldId: "revenue", agg: "avg", showAs: "percentOfTotal" }];
+    table.query.sort = [{ column: "d0", dir: "asc" }];
+    // March's averages 10, -10 and 0 sum to zero; February's 10 and 30 do not.
+    const res = await run(table, {}, [
+      { Region: "A", Ordered: "2024-03-01", Revenue: 10, Cost: 0 },
+      { Region: "A", Ordered: "2024-03-02", Revenue: 10, Cost: 0 },
+      { Region: "B", Ordered: "2024-03-03", Revenue: -10, Cost: 0 },
+      { Region: "C", Ordered: "2024-03-04", Revenue: 0, Cost: 0 },
+      { Region: "A", Ordered: "2024-02-01", Revenue: 10, Cost: 0 },
+      { Region: "B", Ordered: "2024-02-02", Revenue: 30, Cost: 0 },
+    ]);
+    if (!("main" in res)) throw new Error("expected a chart result");
+    expect(res.totals?.rows).toEqual([[null, 1, null, null]]);
+  });
+
   it("keeps the base order for calculations when a header click sorts by a comparison column", async () => {
     const table = makeTable();
     table.query.metrics = [{ fieldId: "revenue", agg: "sum", showAs: "runningTotal" }];

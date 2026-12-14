@@ -78,6 +78,26 @@ describe("table totals row (widget-results seam)", () => {
     expect(result.totals?.rows).toEqual([[null, null]]);
   });
 
+  it("leaves a share's total blank when its groups sum to zero, though the overall average does not", async () => {
+    const table = makeTable({ style: { showTotals: true } });
+    table.query = {
+      dimensions: [{ fieldId: "region" }],
+      metrics: [{ fieldId: "revenue", agg: "avg", showAs: "percentOfTotal" }, { fieldId: "revenue", agg: "sum", showAs: "percentOfTotal" }],
+      filters: [],
+      sort: [{ column: "d0", dir: "asc" }],
+    };
+    const result = await runWidgetQuery({
+      report: reportWith(table),
+      widgetId: table.id,
+      interaction: { filters: {}, drill: {} },
+      // Averages 10, -10 and 0 sum to zero; the average of all four rows is 2.5.
+      rows: [{ Region: "A", Revenue: 10 }, { Region: "A", Revenue: 10 }, { Region: "B", Revenue: -10 }, { Region: "C", Revenue: 0 }],
+    });
+    if (!("main" in result)) throw new Error("expected a chart result");
+    expect(result.main.rows).toEqual([["A", null, 2], ["B", null, -1], ["C", null, 0]]);
+    expect(result.totals?.rows).toEqual([[null, 1]]);
+  });
+
   it("computes true sum, avg, and count_distinct across all rows ignoring the table row limit", async () => {
     const table = makeTable();
     const res = await runWidgetQuery({

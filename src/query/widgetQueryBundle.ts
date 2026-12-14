@@ -39,6 +39,8 @@ function buildTotalsQuery(
     { dimensions: [], metrics: spec.metrics, filters: spec.filters, sort: [] },
     source,
     extraFilters,
+    undefined,
+    spec.dimensions,
   );
 }
 
@@ -132,6 +134,9 @@ export function buildChartQueryBundle(
             source,
             filters,
             prevFilters,
+            undefined,
+            undefined,
+            spec.dimensions,
           )
         : null;
       return {
