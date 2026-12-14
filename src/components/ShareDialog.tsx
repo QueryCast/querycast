@@ -3,11 +3,14 @@ import { formatExactTime } from "../app/formatTime";
 import {
   copyTextToClipboard,
   createShareLink,
+  embedCode,
+  embedUrlOf,
   expiryInputToIso,
   listShareLinks,
   removeShareMember,
   resetShareLink,
   revokeShareLink,
+  setShareLinkEmbed,
   shareUrlOf,
   todayDateInputValue,
   type ShareLinkMember,
@@ -19,7 +22,7 @@ import { useAsyncAction } from "../hooks/useAsyncAction";
 import { buildUrlWithPresets } from "../query/urlPresets";
 import { useUiStore } from "../ui/store";
 import { ModalShell } from "./datasource/ModalShell";
-import { Segmented } from "./panel/controls";
+import { Segmented, Switch } from "./panel/controls";
 import { Button, IconButton } from "./ui/Button";
 import { Icon } from "./ui/Icon";
 import { Spinner } from "./ui/Spinner";
@@ -31,7 +34,9 @@ type ShareActionKey =
   | `copy-filters:${string}`
   | `reset:${string}`
   | `revoke:${string}`
-  | `remove:${string}`;
+  | `remove:${string}`
+  | `embed:${string}`
+  | `copy-embed:${string}`;
 
 function formatShortDate(iso: string): string {
   const date = new Date(iso);
@@ -60,8 +65,10 @@ export function ShareDialog({
   const [label, setLabel] = useState("");
   const [role, setRole] = useState<ShareLinkRole>("view");
   const [expiresDate, setExpiresDate] = useState("");
-  const [copiedTarget, setCopiedTarget] = useState<{ id: string; filtered: boolean } | null>(null);
+  const [copiedTarget, setCopiedTarget] = useState<{ id: string; filtered: boolean; embed?: boolean } | null>(null);
   const [freshLinkId, setFreshLinkId] = useState<string | null>(null);
+  const [embedOrigins, setEmbedOrigins] = useState<string[]>([]);
+  const [embedOpenId, setEmbedOpenId] = useState<string | null>(null);
   const action = useAsyncAction<ShareActionKey>();
 
   const runAction = action.run;
@@ -73,6 +80,7 @@ export function ShareDialog({
           setLoadError(null);
           setLinks(data.links);
           setMaxLinks(data.maxLinks);
+          setEmbedOrigins(data.embedOrigins);
           setLoaded(true);
         } catch (err) {
           setLoadError(err instanceof Error && err.message ? err.message : "Could not load share links.");
@@ -166,6 +174,30 @@ export function ShareDialog({
       {
         key: `revoke:${link.id}`,
         successMessage: link.role === "edit" && link.members?.length ? "Link revoked. The people who joined through it can no longer edit." : "Link revoked",
+      },
+    );
+  };
+
+  const handleSetEmbed = (link: ShareLinkSummary, embed: boolean) => {
+    void action.run(
+      async () => {
+        const updated = await setShareLinkEmbed(reportId, link.id, embed);
+        setLinks((prev) => prev.map((item) => (item.id === link.id ? { ...item, embed: updated.embed } : item)));
+      },
+      { key: `embed:${link.id}`, successMessage: embed ? "Embedding turned on" : "Embedding turned off" },
+    );
+  };
+
+  const handleCopyEmbed = (link: ShareLinkSummary, code: string) => {
+    void action.run(
+      async () => {
+        await copyTextToClipboard(code);
+        setCopiedTarget({ id: link.id, filtered: false, embed: true });
+      },
+      {
+        key: `copy-embed:${link.id}`,
+        successMessage: "Embed code copied",
+        formatError: (err) => `Could not copy embed code: ${err instanceof Error ? err.message : String(err)}`,
       },
     );
   };
@@ -343,8 +375,9 @@ export function ShareDialog({
                 const resetting = action.isRunning(`reset:${link.id}`);
                 const revoking = action.isRunning(`revoke:${link.id}`);
                 const isFresh = freshLinkId === link.id && fullUrl !== null;
-                const copiedPlain = copiedTarget?.id === link.id && !copiedTarget.filtered;
+                const copiedPlain = copiedTarget?.id === link.id && !copiedTarget.filtered && !copiedTarget.embed;
                 const copiedFiltered = copiedTarget?.id === link.id && copiedTarget.filtered;
+                const embedOpen = embedOpenId === link.id;
                 const missingTokenTip = "Reset link to get a copyable URL";
 
                 return (
@@ -370,6 +403,9 @@ export function ShareDialog({
                           </span>
                         ) : (
                           <span className="text-xs text-zinc-400">No expiry</span>
+                        )}
+                        {link.embed && (
+                          <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700">Embeddable</span>
                         )}
                       </div>
 
@@ -417,6 +453,17 @@ export function ShareDialog({
                                 <Icon name="filter" size={13} className="shrink-0" /> Copy link with current filters
                               </>
                             )}
+                          </Button>
+                        )}
+                        {link.role === "view" && (
+                          <Button
+                            variant="secondary"
+                            active={embedOpen}
+                            aria-expanded={embedOpen}
+                            aria-controls={`share-embed-${link.id}`}
+                            onClick={() => setEmbedOpenId(embedOpen ? null : link.id)}
+                          >
+                            <Icon name="code" size={13} className="shrink-0" /> Embed
                           </Button>
                         )}
                         <Button
@@ -469,6 +516,18 @@ export function ShareDialog({
                       </div>
                     ) : (
                       <p className="text-xs text-zinc-500">Reset link to get a copyable URL.</p>
+                    )}
+
+                    {embedOpen && (
+                      <EmbedPanel
+                        link={link}
+                        reportName={reportName}
+                        embedOrigins={embedOrigins}
+                        action={action}
+                        copied={copiedTarget?.id === link.id && copiedTarget.embed === true}
+                        onSetEmbed={(embed) => handleSetEmbed(link, embed)}
+                        onCopy={(code) => handleCopyEmbed(link, code)}
+                      />
                     )}
                   </li>
                 );
@@ -534,6 +593,102 @@ function LinkMembers({
           );
         })}
       </ul>
+    </div>
+  );
+}
+
+const EMBED_SIZE = { width: 800, height: 600 };
+const pixels = (value: string, fallback: number) => {
+  const n = Math.round(Number(value));
+  return Number.isFinite(n) && n >= 100 ? Math.min(n, 4000) : fallback;
+};
+
+function EmbedPanel({
+  link,
+  reportName,
+  embedOrigins,
+  action,
+  copied,
+  onSetEmbed,
+  onCopy,
+}: {
+  link: ShareLinkSummary;
+  reportName: string;
+  embedOrigins: string[];
+  action: ReturnType<typeof useAsyncAction<ShareActionKey>>;
+  copied: boolean;
+  onSetEmbed: (embed: boolean) => void;
+  onCopy: (code: string) => void;
+}) {
+  const [width, setWidth] = useState(String(EMBED_SIZE.width));
+  const [height, setHeight] = useState(String(EMBED_SIZE.height));
+  const saving = action.isRunning(`embed:${link.id}`);
+  const copying = action.isRunning(`copy-embed:${link.id}`);
+  const url = embedUrlOf(link);
+  const code = url ? embedCode(url, { width: pixels(width, EMBED_SIZE.width), height: pixels(height, EMBED_SIZE.height), title: reportName }) : null;
+  const serverAllows = embedOrigins.length > 0;
+  const where = embedOrigins.includes("*") ? "any website" : embedOrigins.join(", ");
+  const inputClass =
+    "h-7 w-20 rounded-md border border-input bg-white px-2 text-[13px] tabular-nums text-zinc-900 outline-none transition-colors focus:border-ring focus:ring-2 focus:ring-primary-soft";
+
+  return (
+    <div id={`share-embed-${link.id}`} className="flex flex-col gap-2.5 rounded-md border border-zinc-200 bg-zinc-50/70 p-3">
+      {serverAllows || link.embed ? (
+        <label className="flex items-center gap-2.5 text-[13px] text-zinc-800">
+          <Switch checked={link.embed} disabled={action.running} onChange={onSetEmbed} label="Allow embedding on other websites" />
+          <span>Allow embedding on other websites</span>
+          {saving && (
+            <span className="inline-flex items-center gap-1.5 text-xs text-zinc-500">
+              <Spinner size={12} className="text-indigo-600" /> Saving…
+            </span>
+          )}
+        </label>
+      ) : null}
+      <p className="text-xs leading-snug text-zinc-500">
+        {serverAllows
+          ? `This server lets ${where} embed it. Anyone who can see a page it is embedded in can open the report.`
+          : "Embedding is turned off on this server. Whoever runs it can turn it on with QUERYCAST_EMBED_ORIGINS."}
+      </p>
+      {link.embed && serverAllows && code && (
+        <>
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="flex items-center gap-1.5 text-xs font-medium text-zinc-700">
+              Width
+              <input type="number" min={100} max={4000} step={10} value={width} onChange={(e) => setWidth(e.target.value)} className={inputClass} />
+            </label>
+            <label className="flex items-center gap-1.5 text-xs font-medium text-zinc-700">
+              Height
+              <input type="number" min={100} max={4000} step={10} value={height} onChange={(e) => setHeight(e.target.value)} className={inputClass} />
+            </label>
+            <span className="text-xs text-zinc-500">pixels</span>
+          </div>
+          <textarea
+            readOnly
+            rows={4}
+            aria-label={`Embed code for ${link.label}`}
+            value={code}
+            onFocus={(e) => e.currentTarget.select()}
+            className="w-full resize-none rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-700 outline-none focus:border-ring focus:ring-2 focus:ring-primary-soft"
+          />
+          <div className="flex justify-end">
+            <Button variant="primary" disabled={action.running} aria-busy={copying || undefined} onClick={() => onCopy(code)}>
+              {copying ? (
+                <>
+                  <Spinner size={12} className="shrink-0" /> Copying…
+                </>
+              ) : copied ? (
+                <>
+                  <Icon name="check" size={13} className="shrink-0" /> Copied
+                </>
+              ) : (
+                <>
+                  <Icon name="copy" size={13} className="shrink-0" /> Copy embed code
+                </>
+              )}
+            </Button>
+          </div>
+        </>
+      )}
     </div>
   );
 }

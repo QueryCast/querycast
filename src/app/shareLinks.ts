@@ -18,6 +18,8 @@ export type ShareLinkSummary = {
   expiresAt: string | null;
   createdAt: string;
   expired: boolean;
+  /** Other sites may frame its embed page, if the server allows them. Only ever true on a view link. */
+  embed: boolean;
   url: string | null;
   members?: ShareLinkMember[];
 };
@@ -25,6 +27,8 @@ export type ShareLinkSummary = {
 export type ShareLinkListResponse = {
   links: ShareLinkSummary[];
   maxLinks: number;
+  /** The sites the server lets embed links, `*` for any. Empty: embedding is off on this server. */
+  embedOrigins: string[];
 };
 
 export type ShareLinkCreated = {
@@ -67,6 +71,18 @@ export function shareLinkUrl(token: string, origin?: string): string {
 export function shareUrlOf(link: Pick<ShareLinkSummary, "url">, origin?: string): string | null {
   if (!link.url) return null;
   return `${origin ?? (typeof window !== "undefined" ? window.location.origin : "")}${link.url}`;
+}
+
+export function embedUrlOf(link: Pick<ShareLinkSummary, "url">, origin?: string): string | null {
+  const token = link.url ? parseShareRouteToken(link.url) : null;
+  if (token === null) return null;
+  return `${origin ?? (typeof window !== "undefined" ? window.location.origin : "")}/e/${encodeURIComponent(token)}`;
+}
+
+const attribute = (value: string) => value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+
+export function embedCode(url: string, { width, height, title }: { width: number; height: number; title: string }): string {
+  return `<iframe src="${attribute(url)}" width="${width}" height="${height}" title="${attribute(title)}" style="border:0" loading="lazy"></iframe>`;
 }
 
 export function viewLinkBaseUrl(location: Pick<Location, "origin" | "pathname">): string {
@@ -136,6 +152,16 @@ export async function createShareLink(
   );
   if (!res.ok) throw new Error(await readErrorMessage(res, "Could not create share link"));
   return (await res.json()) as ShareLinkCreated;
+}
+
+export async function setShareLinkEmbed(reportId: string, linkId: string, embed: boolean, opts?: ShareClientOptions): Promise<ShareLinkSummary> {
+  const res = await request(
+    `/api/reports/${enc(reportId)}/links/${enc(linkId)}`,
+    { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify({ embed }) },
+    opts,
+  );
+  if (!res.ok) throw new Error(await readErrorMessage(res, embed ? "Could not turn on embedding" : "Could not turn off embedding"));
+  return ((await res.json()) as { link: ShareLinkSummary }).link;
 }
 
 export async function removeShareMember(reportId: string, userId: string, opts?: ShareClientOptions): Promise<void> {

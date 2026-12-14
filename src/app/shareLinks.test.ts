@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import { createEmptyReport } from "../document/factory";
 import {
   createShareLink,
+  embedCode,
+  embedUrlOf,
   expiryInputToIso,
   joinEditLink,
   listShareLinks,
@@ -99,6 +101,10 @@ describe("shareLinks client helpers", () => {
     );
     expect(shareUrlOf(created.link, origin)).toBe("https://studio.example.com/s/tok_v1");
     expect(shareLinkUrl("tok_v1", origin)).toBe("https://studio.example.com/s/tok_v1");
+    expect(embedUrlOf(created.link, origin)).toBe("https://studio.example.com/e/tok_v1");
+    expect(embedCode("https://studio.example.com/e/tok_v1", { width: 800, height: 600, title: `Q4 "Board" <pack> & co` })).toBe(
+      `<iframe src="https://studio.example.com/e/tok_v1" width="800" height="600" title="Q4 &quot;Board&quot; &lt;pack> &amp; co" style="border:0" loading="lazy"></iframe>`,
+    );
 
     const reset = await resetShareLink("rep_1", "link_1", {
       fetch: async () => jsonResponse({ link: { ...link, url: "/s/tok_v2" }, token: "tok_v2", url: "/s/tok_v2" }),
@@ -110,6 +116,7 @@ describe("shareLinks client helpers", () => {
       fetch: async () => jsonResponse({ links: [{ ...link, url: "/s/tok_v2" }, old], maxLinks: 20 }),
     });
     expect(listed.links.map((l) => shareUrlOf(l, origin))).toEqual(["https://studio.example.com/s/tok_v2", null]);
+    expect(embedUrlOf(old, origin)).toBeNull();
 
     await revokeShareLink("rep_1", "link_1", { fetch: async () => new Response(null, { status: 204 }) });
 

@@ -1,6 +1,7 @@
 import { useEffectEvent, useLayoutEffect } from "react";
 import { bootApp } from "../app/boot";
 import { parseShareRouteToken, parseVersionRoute, type InitialReportLoad } from "../app/earlyStart";
+import { viewLinkBaseUrl } from "../app/shareLinks";
 import { useHistoryShortcuts } from "../hooks/useHistoryShortcuts";
 import { useImagePaste } from "../hooks/useImagePaste";
 import { usePanelLayout } from "../hooks/usePanelLayout";
@@ -9,6 +10,7 @@ import { useDocumentStore } from "../document/store";
 import { serializeReport } from "../document/serialize";
 import { useLiveQueryStore } from "../data/liveQuery";
 import { useDataStatus } from "../data/status";
+import { buildUrlWithPresets } from "../query/urlPresets";
 import { usePrintStore } from "../ui/print";
 import { useUiStore } from "../ui/store";
 import { Canvas } from "./Canvas";
@@ -31,6 +33,8 @@ type AppProps = {
   madeWithBadge?: boolean;
   /** Set by the server's operator; view links show a "Report abuse" link to it. */
   abuseEmail?: string | null;
+  /** A view link's embed page: no top bar, and one bar at the bottom for pages and a link to the full report. */
+  embedded?: boolean;
 };
 
 function reportAbuseHref(email: string): string {
@@ -39,7 +43,7 @@ function reportAbuseHref(email: string): string {
   return `mailto:${email}?subject=${subject}&body=${body}`;
 }
 
-export function App({ initialReport, shareViewOnly = false, madeWithBadge = false, abuseEmail = null }: AppProps = {}) {
+export function App({ initialReport, shareViewOnly = false, madeWithBadge = false, abuseEmail = null, embedded = false }: AppProps = {}) {
   useWidgetShortcuts();
   usePanelLayout();
   useImagePaste();
@@ -79,16 +83,16 @@ export function App({ initialReport, shareViewOnly = false, madeWithBadge = fals
         ...(editing ? null : { background: "var(--qc-bg)", color: "var(--qc-text)", fontFamily: "var(--qc-font)" }),
       }}
     >
-      <TopBar />
+      {!embedded && <TopBar />}
       <div className="relative flex min-h-0 flex-1">
-        <Canvas key={`canvas:${reportId}`} />
+        <Canvas key={`canvas:${reportId}`} embedBar={embedded ? <EmbedLinks abuseEmail={abuseEmail} /> : undefined} />
         {editing && hasSource && inspectorOpen && <PropertyPanel />}
       </div>
       {editing && <EditorActions />}
       {printing && <PrintView />}
       <ConflictDialog />
       {!shareViewOnly && <ReplaceGoogleAccountPrompt />}
-      {shareViewOnly && (madeWithBadge || abuseEmail) && (
+      {shareViewOnly && !embedded && (madeWithBadge || abuseEmail) && (
         <div className="fixed right-3 bottom-3 z-10 flex items-center gap-2 rounded-full border border-zinc-200 bg-white/90 px-2.5 py-1 text-xs font-medium text-zinc-600 shadow-xs backdrop-blur-sm">
           {madeWithBadge && (
             <a href="/" target="_blank" rel="noopener" className="inline-flex items-center gap-1.5 hover:text-foreground">
@@ -105,6 +109,32 @@ export function App({ initialReport, shareViewOnly = false, madeWithBadge = fals
         </div>
       )}
     </div>
+  );
+}
+
+// Opens the link's full page with the controls as the viewer has set them, outside the frame.
+function EmbedLinks({ abuseEmail }: { abuseEmail: string | null }) {
+  const report = useDocumentStore((s) => s.report);
+  const filters = useUiStore((s) => s.filters);
+  const fullReport = buildUrlWithPresets(viewLinkBaseUrl(window.location), report, filters);
+  return (
+    <>
+      {abuseEmail && (
+        <a href={reportAbuseHref(abuseEmail)} target="_blank" rel="noopener" className="text-[var(--qc-muted)] transition-colors hover:text-[var(--qc-text)]">
+          Report abuse
+        </a>
+      )}
+      <a
+        href={fullReport}
+        target="_blank"
+        rel="noopener"
+        title="Open the full report in a new tab"
+        className="inline-flex items-center gap-1.5 text-[var(--qc-muted)] transition-colors hover:text-[var(--qc-text)]"
+      >
+        <img src="/icon.svg" alt="" className="size-3.5" />
+        Made with QueryCast
+      </a>
+    </>
   );
 }
 

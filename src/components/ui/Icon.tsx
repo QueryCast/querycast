@@ -98,6 +98,7 @@ const PATHS = {
   alignLeft: <path d="M3.5 5.5h13M3.5 9.5h9M3.5 13.5h11" />,
   alignCenter: <path d="M3.5 5.5h13M5.5 9.5h9M4.5 13.5h11" />,
   alignRight: <path d="M3.5 5.5h13M7.5 9.5h9M5.5 13.5h11" />,
+  code: <path d="M7 6 3 10l4 4M13 6l4 4-4 4" />,
   printer: <path d="M6 8V3.5h8V8M6 14H4.5A1.5 1.5 0 0 1 3 12.5v-3A1.5 1.5 0 0 1 4.5 8h11A1.5 1.5 0 0 1 17 9.5v3a1.5 1.5 0 0 1-1.5 1.5H14M6 11.5h8v5H6z" />,
   eye: (
     <g>

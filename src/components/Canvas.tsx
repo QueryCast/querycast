@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { formatExactTime, formatRelativeTime } from "../app/formatTime";
 import { useElementSize } from "../hooks/useElementSize";
 import { resolvePage } from "../document/selectors";
@@ -40,7 +40,8 @@ function advanceFieldsFeedback(feedback: FieldsFeedback, statuses: Record<string
   return next;
 }
 
-export function Canvas() {
+/** `embedBar`: on a view link's embed page, page navigation always sits in one bottom bar that ends with this. */
+export function Canvas({ embedBar }: { embedBar?: ReactNode }) {
   const sources = useDocumentStore((s) => s.report.dataSources);
   const pages = useDocumentStore((s) => s.report.pages);
   const navigation = useDocumentStore((s) => s.report.layout?.navigation ?? "tabs");
@@ -93,7 +94,7 @@ export function Canvas() {
   }
   const canEditFields = editing && !shareViewOnly;
   const notices = sources.filter((source) => hasNotice(statuses[source.id]) || (canEditFields && fieldsFeedback.has(source.id)));
-  const viewNav = navigation === "left" && mainWidth > 0 && mainWidth < VIEW_THRESHOLDS.mediumMin ? "top" : navigation;
+  const viewNav = embedBar ? "tabs" : navigation === "left" && mainWidth > 0 && mainWidth < VIEW_THRESHOLDS.mediumMin ? "top" : navigation;
   return (
     <main ref={mainRef} className="flex min-w-0 flex-1 flex-col">
       {editing && <CanvasToolbar />}
@@ -164,7 +165,7 @@ export function Canvas() {
           <CanvasNoticePill />
         </div>
       </div>
-      {(editing || viewNav === "tabs") && <PageTabs placement="bottom" />}
+      {(editing || viewNav === "tabs") && <PageTabs placement="bottom" trailing={embedBar} />}
     </main>
   );
 }

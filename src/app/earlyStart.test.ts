@@ -9,6 +9,7 @@ import { resolveCalendar, todayIso } from "../query/calendar";
 import { filtersFromDefaults } from "../query/interaction";
 import { projectWidgetForQuery, scopeWidgetInteraction } from "../query/liveProtocol";
 import {
+  isEmbedRoute,
   loadInitialReport,
   parseReportRouteId,
   parseShareRouteToken,
@@ -36,15 +37,19 @@ describe("parseReportRouteId", () => {
   });
 });
 
-describe("parseShareRouteToken", () => {
-  it("recognizes /s/:token with optional trailing slash", () => {
+describe("parseShareRouteToken / isEmbedRoute", () => {
+  it("recognizes /s/:token and its embed page /e/:token, with optional trailing slash", () => {
     expect(parseShareRouteToken("/s/abc_123-XYZ")).toBe("abc_123-XYZ");
     expect(parseShareRouteToken("/s/abc_123-XYZ/")).toBe("abc_123-XYZ");
+    expect(isEmbedRoute("/s/abc_123-XYZ")).toBe(false);
+    expect(parseShareRouteToken("/e/abc_123-XYZ")).toBe("abc_123-XYZ");
+    expect(isEmbedRoute("/e/abc_123-XYZ/")).toBe(true);
   });
 
   it("rejects non-share routes and malformed percent-encoding", () => {
-    for (const p of ["/", "/r/123", "/s", "/s/", "/s/a/b", "/s/%E0%A4%A"]) {
+    for (const p of ["/", "/r/123", "/s", "/s/", "/s/a/b", "/s/%E0%A4%A", "/e/", "/e/a/b", "/x/abc"]) {
       expect(parseShareRouteToken(p)).toBeNull();
+      expect(isEmbedRoute(p)).toBe(false);
     }
   });
 });

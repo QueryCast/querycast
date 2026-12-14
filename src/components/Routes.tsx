@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  isEmbedRoute,
   loadInitialReport,
   parseReportRouteId,
   parseShareRouteToken,
@@ -37,7 +38,15 @@ import { NotAllowedPage, SetPasswordPage, SignInPage } from "./SignInPage";
 type Page =
   | { kind: "loading" }
   | ({ kind: "library" } & LibraryContents)
-  | { kind: "report"; initialReport: InitialReportLoad; shareViewOnly: boolean; versionPreview?: ReportVersion; madeWithBadge?: boolean; abuseEmail?: string | null }
+  | {
+      kind: "report";
+      initialReport: InitialReportLoad;
+      shareViewOnly: boolean;
+      versionPreview?: ReportVersion;
+      madeWithBadge?: boolean;
+      abuseEmail?: string | null;
+      embedded?: boolean;
+    }
   | { kind: "share-expired" }
   | { kind: "share-removed" }
   | { kind: "share-inactive" }
@@ -97,6 +106,7 @@ async function resolveRoute(): Promise<Page | "leaving"> {
         shareViewOnly: true,
         madeWithBadge: resolved.madeWithBadge,
         abuseEmail: resolved.abuseEmail,
+        embedded: isEmbedRoute(window.location.pathname),
       };
     } else {
       setActiveShareToken(null);
@@ -187,7 +197,15 @@ export function Routes() {
   };
 
   if (page.kind === "report") {
-    return <App initialReport={page.initialReport} shareViewOnly={page.shareViewOnly} madeWithBadge={page.madeWithBadge} abuseEmail={page.abuseEmail} />;
+    return (
+      <App
+        initialReport={page.initialReport}
+        shareViewOnly={page.shareViewOnly}
+        madeWithBadge={page.madeWithBadge}
+        abuseEmail={page.abuseEmail}
+        embedded={page.embedded}
+      />
+    );
   }
   if (page.kind === "loading") {
     const { pathname } = window.location;
