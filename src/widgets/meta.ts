@@ -527,6 +527,9 @@ export function isChartType(type: string): type is ChartType {
   return Object.hasOwn(CHART_META, type);
 }
 
+/** Drawn on a canvas, so it has no text of its own for screen readers. */
+export const isDrawnChart = (type: string): boolean => isChartType(type) && CHART_META[type].echarts;
+
 export const AGGREGATION_LABELS: Record<Aggregation, string> = {
   sum: "Sum",
   avg: "Average",

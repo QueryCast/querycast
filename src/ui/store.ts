@@ -43,11 +43,14 @@ type UiState = InteractionState & {
   versionPreview: ReportVersion | null;
   /** False on an edit-share link; rename and share links are owner-only (enforced server-side too). */
   canManage: boolean;
+  /** The chart whose View data dialog is open. */
+  viewDataWidgetId: string | null;
 
   setMode: (mode: Mode) => void;
   setVersionPreview: (version: ReportVersion | null) => void;
   setShareViewOnly: (shareViewOnly: boolean) => void;
   setCanManage: (canManage: boolean) => void;
+  setViewDataWidget: (id: string | null) => void;
   selectWidget: (id: string | null) => void;
   selectWidgets: (ids: readonly string[], primaryId?: string | null) => void;
   toggleWidgetSelection: (id: string) => void;
@@ -172,6 +175,7 @@ export const useUiStore = create<UiState>()((set) => ({
   shareViewOnly: false,
   versionPreview: null,
   canManage: true,
+  viewDataWidgetId: null,
   filters: {},
   drill: {},
   drillMode: new Set(),
@@ -187,8 +191,8 @@ export const useUiStore = create<UiState>()((set) => ({
       if (next === s) return s;
       const scroll = { canvasScrollEpoch: s.canvasScrollEpoch + 1 };
       return mode === "view"
-        ? { ...next, selectedWidgetId: null, selectedWidgetIds: [], activeDataSourceId: null, dataPanelOpen: false, inspectorOverlay: false, ...scroll }
-        : { ...next, ...scroll };
+        ? { ...next, selectedWidgetId: null, selectedWidgetIds: [], activeDataSourceId: null, dataPanelOpen: false, inspectorOverlay: false, viewDataWidgetId: null, ...scroll }
+        : { ...next, viewDataWidgetId: null, ...scroll };
     }),
   setShareViewOnly: (shareViewOnly) =>
     set((s) => {
@@ -203,10 +207,12 @@ export const useUiStore = create<UiState>()((set) => ({
         activeDataSourceId: null,
         dataPanelOpen: false,
         inspectorOverlay: false,
+        viewDataWidgetId: null,
       };
     }),
   setCanManage: (canManage) => set((s) => (s.canManage === canManage ? s : { canManage })),
   setVersionPreview: (versionPreview) => set({ versionPreview }),
+  setViewDataWidget: (viewDataWidgetId) => set({ viewDataWidgetId }),
   selectWidget: (selectedWidgetId) => set((s) => applySelection(s, selectedWidgetId === null ? [] : [selectedWidgetId], selectedWidgetId)),
   selectWidgets: (ids, primaryId) => set((s) => applySelection(s, ids, primaryId)),
   toggleWidgetSelection: (id) =>
@@ -225,7 +231,7 @@ export const useUiStore = create<UiState>()((set) => ({
   showCanvasNotice: (message) => set({ canvasNotice: { id: ++noticeSeq, message } }),
   clearCanvasNotice: (id) =>
     set((s) => (!s.canvasNotice || (id !== undefined && s.canvasNotice.id !== id) ? s : { canvasNotice: null })),
-  setActivePage: (activePageId) => set({ activePageId, selectedWidgetId: null, selectedWidgetIds: [], inspectorOverlay: false }),
+  setActivePage: (activePageId) => set({ activePageId, selectedWidgetId: null, selectedWidgetIds: [], inspectorOverlay: false, viewDataWidgetId: null }),
   setRightPanelTab: (rightPanelTab) => set({ rightPanelTab }),
   toggleDataPanel: () =>
     set((s) => {

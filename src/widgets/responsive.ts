@@ -49,7 +49,7 @@ const FULL_WIDTH_FROM = (GRID_COLS * 3) / 4;
 const clamp = (n: number, [lo, hi]: readonly [number, number]) => Math.min(hi, Math.max(lo, n));
 
 // Ids break exact ties so the result never depends on input order.
-function readingOrder<T extends LayoutItem>(items: readonly T[]): T[] {
+export function readingOrder<T extends Pick<LayoutItem, "id" | "layout">>(items: readonly T[]): T[] {
   return [...items].sort((a, b) => a.layout.y - b.layout.y || a.layout.x - b.layout.x || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 

@@ -1,0 +1,77 @@
+import { describe, expect, it } from "vitest";
+import type { DataWidget, Field } from "../document/types";
+import { chartData, type ChartDataInput } from "./chartData";
+
+const region: Field = { id: "region", sourceName: "region", name: "Region", type: "text", role: "dimension" };
+const city: Field = { id: "city", sourceName: "city", name: "City", type: "text", role: "dimension" };
+const date: Field = { id: "date", sourceName: "order_date", name: "Order Date", type: "date", role: "dimension" };
+const revenue: Field = { id: "revenue", sourceName: "revenue", name: "Revenue", type: "number", role: "metric", semantic: "currency", currency: "USD" };
+
+function input(widget: Pick<DataWidget, "type" | "query"> & Partial<DataWidget>, rest: Omit<ChartDataInput, "widget">): ChartDataInput {
+  return { widget: { id: "w", dataSourceId: "ds", layout: { x: 0, y: 0, w: 12, h: 12 }, style: {}, ...widget }, ...rest };
+}
+
+const sumRevenue = { fieldId: "revenue", agg: "sum" as const };
+
+describe("chartData", () => {
+  it("lines each row up with its comparison period, under the chart's own labels and formats", () => {
+    const data = chartData(
+      input(
+        { type: "line", comparison: "previousPeriod", query: { dimensions: [{ fieldId: "date", granularity: "month" }], metrics: [sumRevenue], filters: [], sort: [] } },
+        {
+          result: { columns: ["d0", "m0"], rows: [["2024-03-01", 1000], ["2024-04-01", 2500]] },
+          comparison: { columns: ["d0", "m0"], rows: [["2024-03-01", 900]] },
+          comparisonStatus: { state: "on", offset: { months: -1 }, dateFieldId: "date" },
+          dimensionFields: [date],
+          metricFields: [revenue],
+          metricLabels: ["Revenue"],
+        },
+      ),
+    );
+    expect(data.columns).toEqual([
+      { label: "Order Date", numeric: false },
+      { label: "Revenue", numeric: true },
+      { label: "Revenue (previous period)", numeric: true },
+    ]);
+    expect(data.rows).toEqual([
+      { cells: ["Mar 2024", "$1,000.00", ""], element: { value: "2024-03-01" } },
+      { cells: ["Apr 2024", "$2,500.00", "$900.00"], element: { value: "2024-04-01" } },
+    ]);
+  });
+
+  it("matches a breakdown's comparison by category and series, and filters an Others row by its category only", () => {
+    const data = chartData(
+      input(
+        { type: "bar", comparison: "previousPeriod", query: { dimensions: [{ fieldId: "region" }, { fieldId: "city" }], metrics: [sumRevenue], filters: [], sort: [] } },
+        {
+          result: { columns: ["d0", "d1", "m0", "other"], rows: [["EMEA", "Paris", 10, false], ["EMEA", null, 5, true], ["APAC", "Tokyo", 7, false]] },
+          comparison: { columns: ["d0", "d1", "m0", "other"], rows: [["APAC", "Tokyo", 6, false], ["EMEA", null, 4, true], ["EMEA", "Paris", 8, false]] },
+          comparisonStatus: { state: "on" },
+          dimensionFields: [region, city],
+          metricFields: [revenue],
+          metricLabels: ["Revenue"],
+        },
+      ),
+    );
+    expect(data.rows).toEqual([
+      { cells: ["EMEA", "Paris", "$10.00", "$8.00"], element: { value: "EMEA", second: "Paris" } },
+      { cells: ["EMEA", "Others", "$5.00", "$4.00"], element: { value: "EMEA" } },
+      { cells: ["APAC", "Tokyo", "$7.00", "$6.00"], element: { value: "APAC", second: "Tokyo" } },
+    ]);
+  });
+
+  it("offers no filter on a pie's Other slice", () => {
+    const data = chartData(
+      input(
+        { type: "pie", query: { dimensions: [{ fieldId: "region" }], metrics: [sumRevenue], filters: [], sort: [] } },
+        {
+          result: { columns: ["d0", "m0", "other"], rows: [["EMEA", 10, false], [null, 3, true]] },
+          dimensionFields: [region],
+          metricFields: [revenue],
+          metricLabels: ["Revenue"],
+        },
+      ),
+    );
+    expect(data.rows).toEqual([{ cells: ["EMEA", "$10.00"], element: { value: "EMEA" } }, { cells: ["Other", "$3.00"] }]);
+  });
+});
