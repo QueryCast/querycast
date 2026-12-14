@@ -99,7 +99,7 @@ export function ViewDataDialog({
           <div className="flex items-start justify-between gap-3 border-b border-border px-5 py-3.5">
             <div className="min-w-0">
               <h2 className="truncate text-sm font-semibold text-foreground">{title}</h2>
-              {data && <p className="mt-0.5 text-xs text-muted-foreground">{formatRowCount(data.rows.length)}, as the chart shows them</p>}
+              {data && <p className="mt-0.5 text-xs text-muted-foreground">{formatRowCount(data.rows.length)}, as shown on the chart</p>}
             </div>
             <IconButton label="Close" onClick={onClose}>
               <Icon name="x" size={16} />
