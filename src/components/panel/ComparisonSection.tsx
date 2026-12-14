@@ -26,7 +26,7 @@ export function ComparisonSection({ widget, fields, update }: {
   const mode = widget.comparison;
   const unavailable = mode !== undefined && !hasCurrentPeriod(widget, fields, filters, namedPeriods);
   const paused = mode !== undefined && !unavailable
-    ? (calculationComparisonSuppression(widget.query, fields) ??
+    ? (calculationComparisonSuppression(widget.query, fields, hasBreakdown(widget.type, widget.query)) ??
       (hasBreakdown(widget.type, widget.query) ? breakdownComparisonSuppression(widget.query.metrics.length) : null))
     : null;
 

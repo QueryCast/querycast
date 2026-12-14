@@ -403,8 +403,10 @@ function buildOrderByClause(
 }
 
 /** Whether a metric decides the row order, so two periods can put the same rows in different orders. */
-export function ordersRowsByMetric(spec: QuerySpec, fields: readonly Field[]): boolean {
-  const aliases = new Set([...spec.dimensions.map((_, i) => `d${i}`), ...spec.metrics.map((_, i) => `m${i}`)]);
+export function ordersRowsByMetric(spec: QuerySpec, fields: readonly Field[], breakdown = false): boolean {
+  // A breakdown orders its categories by d0 or a metric and ignores any other sort.
+  const dimensions = breakdown ? spec.dimensions.slice(0, 1) : spec.dimensions;
+  const aliases = new Set([...dimensions.map((_, i) => `d${i}`), ...spec.metrics.map((_, i) => `m${i}`)]);
   return sortKeys(spec, fields, aliases).some((s) => s.column.startsWith("m"));
 }
 
@@ -736,6 +738,8 @@ export function buildBreakdownQuery(
   source: SqlSource,
   extraFilters: readonly FilterPredicate[] = [],
   rankingFilters?: readonly FilterPredicate[],
+  /** Keep every category of this period, while the ranking still uses the limited ranking categories. */
+  allCategories = false,
 ): string | null {
   const [dim0, dim1] = spec.dimensions;
   if (!dim0 || !dim1 || spec.metrics.length === 0) return buildQuery(spec, source, extraFilters);
@@ -769,9 +773,10 @@ export function buildBreakdownQuery(
   const calculate = spec.metrics.some((m) => m.showAs);
   // A share is of the sum of every filtered (category, breakdown value) group, as on a table, before any limit.
   const shares = shareIndices(spec);
-  const ranked = (selectCats: string) => {
+  const ranked = (name: string, selectCats: string) => {
     const select = `SELECT __d0, ROW_NUMBER() OVER (ORDER BY ${sortTerms.join(", ")}) AS __crk FROM (${selectCats})`;
-    return keepCats === undefined ? select : dialect.qualify(select, keepCats);
+    const keep = allCategories && name === "bd_cats" ? undefined : keepCats;
+    return keep === undefined ? select : dialect.qualify(select, keep);
   };
   const others = Boolean(spec.breakdownOthers);
   const rankCats = rankingFilters === undefined ? "bd_cats" : "bd_rank_cats";
@@ -814,7 +819,7 @@ export function buildBreakdownQuery(
       }
     };
     const cats = (name: string, g: string) =>
-      dialect.materializedCte(name, ranked(`SELECT __d0, ${spec.metrics.map((_, i) => `${combine(i, g)} AS __c${i}`).join(", ")} FROM ${g} GROUP BY __d0`));
+      dialect.materializedCte(name, ranked(name, `SELECT __d0, ${spec.metrics.map((_, i) => `${combine(i, g)} AS __c${i}`).join(", ")} FROM ${g} GROUP BY __d0`));
     const rankG = rankingFilters === undefined ? "bd_g" : "bd_rg";
     const ctes =
       rankingFilters === undefined
@@ -848,7 +853,7 @@ export function buildBreakdownQuery(
 
   const categoryCols = metricExprs.map((expr, i) => `${expr} AS __c${i}`).join(", ");
   const catsCte = (name: string, whereSql: string) =>
-    dialect.materializedCte(name, ranked(`SELECT ${e0} AS __d0, ${categoryCols} FROM ${table} ${whereSql} GROUP BY ${e0}`));
+    dialect.materializedCte(name, ranked(name, `SELECT ${e0} AS __d0, ${categoryCols} FROM ${table} ${whereSql} GROUP BY ${e0}`));
   const joinCats = `JOIN bd_cats ON ${e0} IS NOT DISTINCT FROM bd_cats.__d0`;
   const joinRankCats = `JOIN ${rankCats} ON ${e0} IS NOT DISTINCT FROM ${rankCats}.__d0`;
   const cats = catsCte("bd_cats", where) + (rankingFilters === undefined ? "" : `, ${catsCte("bd_rank_cats", rankWhere)}`);

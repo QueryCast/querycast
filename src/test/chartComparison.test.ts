@@ -69,6 +69,21 @@ describe("comparison series on line and bar charts", () => {
     expect(result.comparison?.rows).toEqual([["2024-02-03", 10, 1], ["2024-02-10", 20, 2], ["2024-02-15", 5, 1], ["2024-02-20", 100, 9]]);
   });
 
+  it("keeps every earlier date for a running total, past the category limit", async () => {
+    const result = await run(chart("bar", { metrics: [{ fieldId: "revenue", agg: "sum", showAs: "runningTotal" }], limit: 2 }));
+    expect(result.main.rows).toEqual([["2024-03-03", 30], ["2024-03-10", 70]]);
+    expect(result.comparison?.rows).toEqual([["2024-02-03", 10], ["2024-02-10", 30], ["2024-02-15", 35], ["2024-02-20", 135]]);
+  });
+
+  it("pauses a breakdown's running total when its sort falls back to a metric", async () => {
+    const result = await run(chart("bar", {
+      dimensions: [{ fieldId: "region" }, { fieldId: "ordered", granularity: "day" }],
+      metrics: [{ fieldId: "revenue", agg: "sum", showAs: "runningTotal" }],
+      sort: [{ column: "d1", dir: "asc" }],
+    }));
+    expect(result.comparisonStatus).toMatchObject({ state: "suppressed", reason: "calculation-needs-dimension-order" });
+  });
+
   describe("with a breakdown", () => {
     const withBreakdown = (limit: number, extra: Partial<QuerySpec> = {}) =>
       chart("bar", { dimensions: [{ fieldId: "ordered", granularity: "day" }, { fieldId: "region" }], breakdownLimit: limit, ...extra });

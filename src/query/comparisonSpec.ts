@@ -78,9 +78,9 @@ export function breakdownComparisonSuppression(metricCount: number): ComparisonS
 }
 
 /** Sorted by a metric, each period would run its totals and changes along its own order of the rows. */
-export function calculationComparisonSuppression(spec: QuerySpec, fields: readonly Field[]): ComparisonSuppression | null {
+export function calculationComparisonSuppression(spec: QuerySpec, fields: readonly Field[], breakdown: boolean): ComparisonSuppression | null {
   const alongRows = spec.metrics.some((m) => m.showAs !== undefined && m.showAs !== "percentOfTotal");
-  if (!alongRows || !ordersRowsByMetric(spec, fields)) return null;
+  if (!alongRows || !ordersRowsByMetric(spec, fields, breakdown)) return null;
   return { reason: "calculation-needs-dimension-order", message: SUPPRESSION_MESSAGES["calculation-needs-dimension-order"] };
 }
 
