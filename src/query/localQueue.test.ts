@@ -9,7 +9,9 @@ it("replaces pending input in place and skips unmounted widgets", async () => {
   const run = (name: string) => async () => { started.push(name); };
 
   const cancelChart = chart(run("running"));
-  const cancelCard = card(run("next"));
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => { finish = resolve; });
+  const cancelCard = card(() => pending);
   cancelChart();
   cancelCard();
   const obsolete = card(run("old"));
@@ -18,6 +20,12 @@ it("replaces pending input in place and skips unmounted widgets", async () => {
   obsolete();
   card(run("latest"));
 
-  expect(started).toEqual(["running", "next"]);
-  await vi.waitFor(() => expect(started).toEqual(["running", "next", "latest", "chart"]));
+  await Promise.resolve();
+  expect(started).toEqual(["running"]);
+  finish();
+  await vi.waitFor(() => expect(started).toEqual(["running", "latest", "chart"]));
+
+  chart(run("idle"));
+  card(run("direct"));
+  expect(started.slice(-2)).toEqual(["idle", "direct"]);
 });

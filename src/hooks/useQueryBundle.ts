@@ -37,13 +37,20 @@ export function useQueryBundle(queries: ChartQueryBundle<string> | null) {
       if (active && queries !== null) setCompleted({ queries, epoch, attempt, outcome });
     }
 
+    const submitted: Promise<unknown>[] = [];
     const run = () => runChartQueryBundle(queries, async (sql) => {
-      const entry = await runQuery(sql);
+      const pending = runQuery(sql);
+      submitted.push(pending);
+      const entry = await pending;
       if (entry.status === "ready") return entry.result;
       throw new Error(entry.error);
     }).then(
       (results) => publish({ status: "ready", results }),
-      (error: unknown) => publish({ status: "error", error: error instanceof Error ? error.message : String(error) }),
+      async (error: unknown) => {
+        publish({ status: "error", error: error instanceof Error ? error.message : String(error) });
+        // Promise.all fails fast, but companion queries still occupy the worker.
+        await Promise.allSettled(submitted);
+      },
     );
     const cancel = enqueue(run);
     return () => {
