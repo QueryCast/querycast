@@ -33,7 +33,7 @@ import {
 } from "../../document/richText";
 import type { HeadingLevel, TextAlign, TextBlock, TextContent, TextRun, Theme } from "../../document/types";
 import { useAnchorGeometry } from "../../hooks/useAnchorGeometry";
-import { isShortcut } from "../../ui/shortcuts";
+import { APPLE, isShortcut } from "../../ui/shortcuts";
 import { Icon } from "../ui/Icon";
 import { RichTextBlocks } from "./RichTextView";
 
@@ -655,7 +655,8 @@ function FormattingToolbar({
                 if (e.key === "Enter") {
                   e.preventDefault();
                   onApplyLink();
-                } else if (e.key === "Escape" || isShortcut(e.nativeEvent, "link")) {
+                } else if (e.key === "Escape" || (isShortcut(e.nativeEvent, "link") && !(APPLE && e.ctrlKey))) {
+                  // ⌃K in a Mac text field deletes to the end of the line, so only ⌘K closes the link bar there.
                   e.preventDefault();
                   e.stopPropagation();
                   onCloseLink();

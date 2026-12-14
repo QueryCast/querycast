@@ -31,6 +31,8 @@ export type PaletteActions = {
   copyLink: (withFilters: boolean) => void;
 };
 
+const inspectorShown = (s: ReturnType<typeof useUiStore.getState>) => (s.windowNarrow ? s.inspectorOverlay : s.inspectorOpen);
+
 function usePaletteState() {
   return {
     doc: useDocumentStore(useShallow((s) => ({ report: s.report, canUndo: s.canUndo, canRedo: s.canRedo }))),
@@ -42,7 +44,7 @@ function usePaletteState() {
         selectedWidgetIds: s.selectedWidgetIds,
         clipboardWidgets: s.clipboardWidgets,
         dataPanelOpen: s.dataPanelOpen,
-        panelOpen: s.windowNarrow ? s.inspectorOverlay : s.inspectorOpen,
+        panelOpen: inspectorShown(s),
         versionPreview: s.versionPreview,
         shareViewOnly: s.shareViewOnly,
       })),
@@ -186,7 +188,8 @@ function editCommands({ doc, ui, device, actions, showShortcuts }: PaletteInput)
     disabledReason: hasData ? undefined : NEEDS_DATA,
     run: () => {
       useUiStore.getState().selectWidget(null);
-      if (!ui.panelOpen) useUiStore.getState().toggleInspector();
+      // On a narrow window, clearing the selection closes the inspector too.
+      if (!inspectorShown(useUiStore.getState())) useUiStore.getState().toggleInspector();
     },
   });
   if (hasData) {
