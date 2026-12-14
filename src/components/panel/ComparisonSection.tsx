@@ -1,6 +1,6 @@
 import { useDocumentStore } from "../../document/store";
 import type { DataWidget, DeltaDisplay, Field, ComparisonMode, TableComparisonDisplay } from "../../document/types";
-import { breakdownComparisonSuppression, COMPARISON_MODE_NOTES, COMPARISON_MODES, SUPPRESSION_MESSAGES, supportsComparison } from "../../query/comparisonSpec";
+import { breakdownComparisonSuppression, calculationComparisonSuppression, COMPARISON_MODE_NOTES, COMPARISON_MODES, SUPPRESSION_MESSAGES, supportsComparison } from "../../query/comparisonSpec";
 import { hasBreakdown } from "../../query/sql";
 import { hasCurrentPeriod } from "../../query/widgetDateRange";
 import { useUiStore } from "../../ui/store";
@@ -25,6 +25,10 @@ export function ComparisonSection({ widget, fields, update }: {
 
   const mode = widget.comparison;
   const unavailable = mode !== undefined && !hasCurrentPeriod(widget, fields, filters, namedPeriods);
+  const paused = mode !== undefined && !unavailable
+    ? (calculationComparisonSuppression(widget.query, fields) ??
+      (hasBreakdown(widget.type, widget.query) ? breakdownComparisonSuppression(widget.query.metrics.length) : null))
+    : null;
 
   return (
     <Section title="Comparison">
@@ -44,9 +48,7 @@ export function ComparisonSection({ widget, fields, update }: {
       {unavailable && (
         <p role="note" className="text-xs leading-snug text-amber-700">{SUPPRESSION_MESSAGES["no-current-period"]}</p>
       )}
-      {!unavailable && mode !== undefined && hasBreakdown(widget.type, widget.query) && breakdownComparisonSuppression(widget.query.metrics.length) && (
-        <p role="note" className="text-xs leading-snug text-amber-700">{SUPPRESSION_MESSAGES["breakdown-needs-one-metric"]}</p>
-      )}
+      {paused && <p role="note" className="text-xs leading-snug text-amber-700">{paused.message}</p>}
       {mode !== undefined && widget.type === "scorecard" && (
         <SubOptions label="Comparison options">
           <Row label="Show change as" stacked>

@@ -66,17 +66,24 @@ function run(
 }
 
 describe("table period comparison (widget-results seam)", () => {
-  it("calculates each period before aligning rows and comparing their results", async () => {
+  it("calculates each period over all its groups before comparing, and pauses when a metric orders the rows", async () => {
     const table = makeTable({ style: { showTotals: true } });
     table.query.metrics = [
       { fieldId: "revenue", agg: "sum", showAs: "runningTotal" },
       { fieldId: "revenue", agg: "sum", showAs: "percentOfTotal" },
     ];
-    table.query.limit = 1;
-    const res = await run(table, {}, [...rows, { Region: "Old", Ordered: "2024-02-10", Revenue: 300, Cost: 50 }]);
+    table.query.sort = [{ column: "d0", dir: "asc" }];
+    table.query.limit = 3;
+    const withOld = [...rows, { Region: "Old", Ordered: "2024-02-10", Revenue: 300, Cost: 50 }];
+    const res = await run(table, {}, withOld);
     if (!("main" in res)) throw new Error("expected a chart result");
-    expect(res.main.rows[0]!.slice(0, 7)).toEqual(["South", 160, 500, -340, -0.68, 160 / 490, 200 / 620]);
+    // The previous period runs through Old, which has no current row; shares include the rows past the limit.
+    expect(res.main.rows[2]!.slice(0, 7)).toEqual(["South", 370, 620, -250, -250 / 620, 160 / 490, 200 / 620]);
     expect(res.totals?.rows).toEqual([[490, 620, -130, -130 / 620, 1, 1, 0, 0]]);
+
+    table.query.sort = [{ column: "m0", dir: "desc" }];
+    const paused = await run(table, {}, withOld);
+    expect(paused.comparisonStatus).toMatchObject({ state: "suppressed", reason: "calculation-needs-dimension-order" });
   });
 
   it("computes previous, absolute delta, and percent delta per metric for every row", async () => {

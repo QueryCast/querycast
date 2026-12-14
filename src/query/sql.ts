@@ -354,13 +354,10 @@ export function validateLimit(limit: number, what = "LIMIT"): number {
   return limit;
 }
 
-function buildOrderByClause(
-  spec: QuerySpec,
-  source: SqlSource,
-  validAliases: ReadonlySet<string>,
-  stable = false,
-  basePrefix = "",
-): string {
+/** A grouped column, as opposed to a comparison column such as `m0_prev` that exists only after the periods join. */
+const BASE_COLUMN = /^[dm]\d+$/;
+
+function sortKeys(spec: QuerySpec, fields: readonly Field[], validAliases: ReadonlySet<string>): SortSpec[] {
   const seenCols = new Set<string>();
   const validSorts: SortSpec[] = [];
 
@@ -376,23 +373,37 @@ function buildOrderByClause(
   }
 
   if (!validSorts.length && spec.dimensions.length) {
-    const date = findField(spec.dimensions[0]!.fieldId, source).type === "date";
-    const first: SortSpec = date || !spec.metrics.length ? { column: "d0", dir: "asc" } : { column: "m0", dir: "desc" };
-    validSorts.push(first);
-    seenCols.add(first.column);
+    const date = fields.find((f) => f.id === spec.dimensions[0]!.fieldId)?.type === "date";
+    validSorts.push(date || !spec.metrics.length ? { column: "d0", dir: "asc" } : { column: "m0", dir: "desc" });
   }
+  return validSorts;
+}
 
+function buildOrderByClause(
+  spec: QuerySpec,
+  source: SqlSource,
+  validAliases: ReadonlySet<string>,
+  stable = false,
+  basePrefix = "",
+): string {
+  const validSorts = sortKeys(spec, source.fields, validAliases);
   // Pages and row calculations need the same deterministic order when sort keys tie.
   if (stable) {
     spec.dimensions.forEach((_, i) => {
-      if (!seenCols.has(`d${i}`)) validSorts.push({ column: `d${i}`, dir: "asc" });
+      if (!validSorts.some((s) => s.column === `d${i}`)) validSorts.push({ column: `d${i}`, dir: "asc" });
     });
   }
   const terms = validSorts.map(({ column, dir }) => {
-    const prefix = column.includes("_") ? "" : basePrefix;
+    const prefix = BASE_COLUMN.test(column) ? basePrefix : "";
     return `${prefix}${column} ${dir.toUpperCase()} NULLS LAST`;
   });
   return terms.length ? `ORDER BY ${terms.join(", ")}` : "";
+}
+
+/** Whether a metric decides the row order, so two periods can put the same rows in different orders. */
+export function ordersRowsByMetric(spec: QuerySpec, fields: readonly Field[]): boolean {
+  const aliases = new Set([...spec.dimensions.map((_, i) => `d${i}`), ...spec.metrics.map((_, i) => `m${i}`)]);
+  return sortKeys(spec, fields, aliases).some((s) => s.column.startsWith("m"));
 }
 
 function orderAndWindowParts(spec: QuerySpec, order: string, page: QueryPage | undefined): string[] {
@@ -614,7 +625,7 @@ export function buildTableComparisonQuery(
   const table = tableRef(source);
   const groupBy = groupByExprs.length > 0 ? ` GROUP BY ${groupByExprs.join(", ")}` : "";
   // Comparison columns only exist after the join. Each period first computes its own windows over all its groups.
-  const baseAliases = new Set([...validAliases].filter((a) => !a.includes("_")));
+  const baseAliases = new Set([...validAliases].filter((a) => BASE_COLUMN.test(a)));
   const windowOrder = buildOrderByClause(spec, source, baseAliases, true);
   const calculations = spec.metrics.flatMap((m, i) =>
     m.showAs ? [`${shownMetric(m, i, source, windowOrder)} AS __shown${i}`] : [],

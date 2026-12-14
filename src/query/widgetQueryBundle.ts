@@ -1,7 +1,7 @@
 import type { QueryResult } from "./result";
 import type { DataWidget, DrillState, FilterClause, FilterState, MetricChoiceState, QuerySpec, TableSortState } from "../document/types";
 import { CHART_META, isChartType, pieMaxSlices } from "../widgets/meta";
-import { breakdownComparisonSuppression, planComparison, supportsComparison, type ComparisonSpec, type ComparisonStatus } from "./comparisonSpec";
+import { breakdownComparisonSuppression, calculationComparisonSuppression, planComparison, supportsComparison, type ComparisonSpec, type ComparisonStatus } from "./comparisonSpec";
 import { toIsoDate } from "./calendar";
 import { effectiveSpec } from "./effectiveSpec";
 import { buildHeatmapQuery } from "./heatmapQuery";
@@ -105,8 +105,11 @@ export function buildChartQueryBundle(
         ) !== null);
     // Saved filters are static (not interaction state), so planComparison never shifts or suppresses on them.
     const plan = planComparison({ mode: widget.comparison, spec: sqlSpec, extraFilters: dynamicFilters, currentPeriod, calendar: anchors.calendar, customPeriod });
+    const calculationPaused = calculationComparisonSuppression(spec, source.fields);
     if ("suppressed" in plan) {
       comparisonStatus = { state: "suppressed", ...plan.suppressed };
+    } else if (calculationPaused) {
+      comparisonStatus = { state: "suppressed", ...calculationPaused };
     } else if (widget.type === "table") {
       const status: ComparisonStatus = { state: "on", offset: plan.offset, dateFieldId: plan.dateFieldId };
       if (spec.metrics.length === 0) {
