@@ -688,8 +688,8 @@ describe("metric calculations", () => {
     expect(sql).toContain(`WHERE ${dialect.quoteIdent("quantity")} >= 1 GROUP BY ${dialect.quoteIdent("region")}) AS __base ${order} LIMIT 2`);
 
     const breakdown = buildBreakdownQuery({ ...spec, dimensions: [...spec.dimensions, { fieldId: "category" }] }, { table, fields, dialect });
-    expect(breakdown).toContain(`CAST(m1 AS ${double}) / NULLIF((SELECT SUM(__c1) FROM bd_cats), 0)`);
+    expect(breakdown).toContain("SELECT __d0, SUM(__c1) OVER () AS __t1, ROW_NUMBER() OVER (");
+    expect(breakdown).toContain(`CAST(m1 AS ${double}) / NULLIF(__t1, 0)`);
     expect(breakdown).toContain("OVER (PARTITION BY __brk ORDER BY __crk ROWS");
-    expect(breakdown).toContain("AS __shown WHERE __crk <= 2");
   });
 });

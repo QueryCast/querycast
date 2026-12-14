@@ -719,34 +719,27 @@ export function buildBreakdownQuery(
   sortTerms.push("__d0 ASC NULLS LAST");
   const keepCats = spec.limit !== undefined ? `__crk <= ${validateLimit(spec.limit)}` : undefined;
   const calculate = spec.metrics.some((m) => m.showAs);
-  const allCategories = spec.metrics.some((m) => m.showAs === "percentOfTotal");
-  const totals = allCategories ? spec.metrics.map((_, i) => `__c${i}, `).join("") : "";
+  const shares = spec.metrics.flatMap((m, i) => (m.showAs === "percentOfTotal" ? [i] : []));
+  // A share is of every filtered category and breakdown value: its window runs before the category limit.
+  const shareTotals = shares.map((i) => `SUM(__c${i}) OVER () AS __t${i}, `).join("");
   const ranked = (selectCats: string) => {
-    const select = `SELECT __d0, ${totals}ROW_NUMBER() OVER (ORDER BY ${sortTerms.join(", ")}) AS __crk FROM (${selectCats})`;
-    return allCategories || keepCats === undefined ? select : dialect.qualify(select, keepCats);
+    const select = `SELECT __d0, ${shareTotals}ROW_NUMBER() OVER (ORDER BY ${sortTerms.join(", ")}) AS __crk FROM (${selectCats})`;
+    return keepCats === undefined ? select : dialect.qualify(select, keepCats);
   };
   const others = Boolean(spec.breakdownOthers);
   const rankCats = rankingFilters === undefined ? "bd_cats" : "bd_rank_cats";
 
-  // Rank series over the visible categories as usual, but keep every category for the share's total.
-  const rankLimit = allCategories && keepCats ? ` AND ${rankCats}.${keepCats}` : "";
-  const finish = (ctes: string, values: string[], from: string) => {
+  const selectSeries = (ctes: string, values: string[], from: string) => {
     const select = `SELECT bd_cats.__d0 AS d0, bd_top.__d1 AS d1, ${values.join(", ")}` +
       (others ? ", bd_top.__brk IS NULL AS other" : "");
     const group = `${from} GROUP BY bd_cats.__d0, bd_cats.__crk, bd_top.__d1, bd_top.__brk`;
     if (!calculate) return `WITH ${ctes} ${select} ${group} ORDER BY bd_cats.__crk, bd_top.__brk NULLS LAST`;
 
     // Each series runs along its categories; the series rank tells a real NULL breakdown value from Others (no rank).
-    // A share is of every filtered category and breakdown value, so a stack shows its category's share.
-    const metrics = spec.metrics.map((m, i) =>
-      `${shownMetric(m, i, source, "ORDER BY __crk", "PARTITION BY __brk", `(SELECT SUM(__c${i}) FROM bd_cats)`)} AS m${i}`,
-    );
-    const grouped = `${select}, bd_cats.__crk, bd_top.__brk ${group}`;
-    const projected = `d0, d1, ${metrics.join(", ")}${others ? ", other" : ""}`;
-    const windows = `SELECT ${projected}, __crk, __brk FROM (${grouped}) AS __base`;
-    const columns = `d0, d1, ${spec.metrics.map((_, i) => `m${i}`).join(", ")}${others ? ", other" : ""}`;
-    const limit = allCategories && keepCats ? ` WHERE ${keepCats}` : "";
-    return `WITH ${ctes} SELECT ${columns} FROM (${windows}) AS __shown${limit} ORDER BY __crk, __brk NULLS LAST`;
+    const totals = shares.map((i) => `, ANY_VALUE(bd_cats.__t${i}) AS __t${i}`).join("");
+    const grouped = `${select}, bd_cats.__crk, bd_top.__brk${totals} ${group}`;
+    const metrics = spec.metrics.map((m, i) => `${shownMetric(m, i, source, "ORDER BY __crk", "PARTITION BY __brk", `__t${i}`)} AS m${i}`);
+    return `WITH ${ctes} SELECT d0, d1, ${metrics.join(", ")}${others ? ", other" : ""} FROM (${grouped}) AS __base ORDER BY __crk, __brk NULLS LAST`;
   };
 
   const reaggregations = spec.metrics.map((m) => reaggregation(m, source));
@@ -785,7 +778,7 @@ export function buildBreakdownQuery(
         dialect.qualify(
           `SELECT __d1, ROW_NUMBER() OVER (ORDER BY __v DESC NULLS LAST, __d1 ASC NULLS LAST) AS __brk ` +
             `FROM (SELECT ${rankG}.__d1 AS __d1, ${combine(0, rankG)} AS __v FROM ${rankG} ` +
-            `JOIN ${rankCats} ON ${rankG}.__d0 IS NOT DISTINCT FROM ${rankCats}.__d0${rankLimit} GROUP BY ${rankG}.__d1)`,
+            `JOIN ${rankCats} ON ${rankG}.__d0 IS NOT DISTINCT FROM ${rankCats}.__d0 GROUP BY ${rankG}.__d1)`,
           `__brk <= ${topN}`,
         ),
       ),
@@ -796,7 +789,7 @@ export function buildBreakdownQuery(
         ? `CASE WHEN bd_top.__brk IS NULL THEN ${combine(i, "bd_g")} ELSE ANY_VALUE(bd_g.__m${i}) END AS m${i}`
         : `ANY_VALUE(bd_g.__m${i}) AS m${i}`,
     );
-    return finish(
+    return selectSeries(
       ctes.join(", "),
       values,
       "FROM bd_g JOIN bd_cats ON bd_g.__d0 IS NOT DISTINCT FROM bd_cats.__d0 " +
@@ -808,7 +801,7 @@ export function buildBreakdownQuery(
   const catsCte = (name: string, whereSql: string) =>
     dialect.materializedCte(name, ranked(`SELECT ${e0} AS __d0, ${categoryCols} FROM ${table} ${whereSql} GROUP BY ${e0}`));
   const joinCats = `JOIN bd_cats ON ${e0} IS NOT DISTINCT FROM bd_cats.__d0`;
-  const joinRankCats = `JOIN ${rankCats} ON ${e0} IS NOT DISTINCT FROM ${rankCats}.__d0${rankLimit}`;
+  const joinRankCats = `JOIN ${rankCats} ON ${e0} IS NOT DISTINCT FROM ${rankCats}.__d0`;
   const cats = catsCte("bd_cats", where) + (rankingFilters === undefined ? "" : `, ${catsCte("bd_rank_cats", rankWhere)}`);
   const top = dialect.materializedCte(
     "bd_top",
@@ -821,7 +814,7 @@ export function buildBreakdownQuery(
 
   const metricCols = metricExprs.map((expr, i) => `${expr} AS m${i}`);
   const joinTop = `${others ? "LEFT JOIN" : "JOIN"} bd_top ON ${e1} IS NOT DISTINCT FROM bd_top.__d1`;
-  return finish(`${cats}, ${top}`, metricCols, `FROM ${table} ${joinCats} ${joinTop} ${where}`);
+  return selectSeries(`${cats}, ${top}`, metricCols, `FROM ${table} ${joinCats} ${joinTop} ${where}`);
 }
 
 export function buildDistinctValuesQuery(
