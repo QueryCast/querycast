@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { produce } from "immer";
 import { newId } from "./ids";
 import { canvasWidgets, isDataWidget, isDecoration, isReportControl } from "./selectors";
-import type { CalendarSettings, DataSnapshot, DataSource, DataWidget, DecorationWidget, Field, NamedPeriod, Page, PageNavigation, PageWidth, Parameter, Report, SavedFilter, TextContent, Theme, Widget, WidgetLayout } from "./types";
+import type { CalendarSettings, DataSnapshot, DataSource, DataWidget, DecorationWidget, Field, NamedPeriod, Page, PageNavigation, PageWidth, Parameter, Report, SavedFilter, TextContent, Theme, Widget, WidgetLayout, WidgetStyle } from "./types";
 import { canRedo, canUndo, createHistory, pushState, redo, undo, type History } from "./history";
 import { createEmptyReport, createPage } from "./factory";
 import { resolveCalendar } from "../query/calendar";
@@ -19,6 +19,14 @@ import {
   type DecorationOrderOp,
 } from "../widgets/canvasTools";
 import { placeReportControls, widgetsOnPage } from "../widgets/reportControls";
+
+function pruneUnknownPeriodAnnotations(style: WidgetStyle, periods: readonly NamedPeriod[] | undefined): void {
+  if (!Array.isArray(style.periodAnnotations)) return;
+  const known = new Set(periods?.map((p) => p.id) ?? []);
+  const kept = style.periodAnnotations.filter((id) => known.has(id));
+  if (kept.length === 0) delete style.periodAnnotations;
+  else if (kept.length !== style.periodAnnotations.length) style.periodAnnotations = kept;
+}
 
 export type Recipe = (draft: Report) => void;
 export type ApplyOptions = { coalesceKey?: string };
@@ -562,6 +570,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
           if (!patch) continue;
           matched = true;
           if (patch.kind === "chart" && isDataWidget(w)) {
+            pruneUnknownPeriodAnnotations(patch.style, r.namedPeriods);
             w.style = patch.style;
           } else if (patch.kind === "shape" && isDecoration(w)) {
             w.shape = patch.shape;
@@ -590,6 +599,9 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
     });
     if (created.length === 0) return [];
     get().apply((r) => {
+      for (const w of created) {
+        if (isDataWidget(w)) pruneUnknownPeriodAnnotations(w.style, r.namedPeriods);
+      }
       r.pages.find((p) => p.id === pageId)?.widgets.push(...created);
     });
     return created.map((w) => w.id);
@@ -704,6 +716,11 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
             if (fieldId) {
               w.defaultFilter = { kind: "range", dimension: { fieldId }, from: period.from, to: period.to };
             }
+          }
+          if (Array.isArray(w.style.periodAnnotations) && w.style.periodAnnotations.includes(id)) {
+            const remaining = w.style.periodAnnotations.filter((pid) => pid !== id);
+            if (remaining.length === 0) delete w.style.periodAnnotations;
+            else w.style.periodAnnotations = remaining;
           }
         }
       }

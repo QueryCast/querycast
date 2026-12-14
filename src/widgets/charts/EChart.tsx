@@ -15,6 +15,7 @@ import type {
   GeoComponentOption,
   GridComponentOption,
   LegendComponentOption,
+  MarkAreaComponentOption,
   MarkLineComponentOption,
   TitleComponentOption,
   TooltipComponentOption,
@@ -50,6 +51,7 @@ export type ChartOption = ComposeOption<
   | TitleComponentOption
   | VisualMapComponentOption
   | GeoComponentOption
+  | MarkAreaComponentOption
   | MarkLineComponentOption
 >;
 
@@ -99,6 +101,7 @@ function loadECharts(): Promise<EChartsModule> {
         components.TitleComponent,
         components.VisualMapComponent,
         components.GeoComponent,
+        components.MarkAreaComponent,
         components.MarkLineComponent,
         renderers.CanvasRenderer,
         renderers.SVGRenderer,

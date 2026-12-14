@@ -141,4 +141,27 @@ describe("named periods store actions and undo", () => {
     expect("namedPeriods" in doc().report).toBe(false);
     expect(parseReport(serializeReport(doc().report)).ok).toBe(true);
   });
+
+  it("removeNamedPeriod strips deleted ids from widget periodAnnotations in one undo step", () => {
+    doc().addNamedPeriod(promo);
+    doc().addNamedPeriod(winter);
+    doc().updateWidget("card1", (w) => {
+      w.style.periodAnnotations = [promo.id, winter.id];
+    });
+    const beforeDelete = structuredClone(doc().report);
+    const stepsBefore = doc().history.past.length;
+
+    doc().removeNamedPeriod(promo.id);
+    expect(doc().history.past).toHaveLength(stepsBefore + 1);
+    expect(dataWidgetsOf(doc().report.pages[0]!)[0]?.style.periodAnnotations).toEqual([winter.id]);
+    expect(parseReport(serializeReport(doc().report)).ok).toBe(true);
+
+    doc().removeNamedPeriod(winter.id);
+    expect(dataWidgetsOf(doc().report.pages[0]!)[0]?.style.periodAnnotations).toBeUndefined();
+    expect(parseReport(serializeReport(doc().report)).ok).toBe(true);
+
+    doc().undo();
+    doc().undo();
+    expect(doc().report).toStrictEqual(beforeDelete);
+  });
 });

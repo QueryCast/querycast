@@ -243,6 +243,7 @@ export type WidgetStyle = NumberFormatSettings & {
   percentStacked?: boolean;
   comboSeries?: ComboSeries[];
   referenceLines?: ReferenceLine[];
+  periodAnnotations?: PeriodAnnotations;
   axisMin?: number;
   axisMax?: number;
   /** Combo's right axis or scatter's X axis. */
@@ -260,6 +261,8 @@ export type ReferenceLine = {
   color?: ColorRef;
   dashed?: boolean;
 };
+
+export type PeriodAnnotations = "all" | string[];
 
 export type LegendPosition = "top" | "bottom" | "left" | "right";
 export type MissingDataPolicy = "gap" | "zero" | "connect";

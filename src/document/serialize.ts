@@ -49,6 +49,7 @@ import type {
   ComboSeries,
   ReferenceLine,
   ReferenceLineKind,
+  PeriodAnnotations,
   Granularity,
   HeadingLevel,
   ImageContent,
@@ -774,7 +775,7 @@ function validateConditionalFormatRule(raw: unknown, path: string): ConditionalF
   };
 }
 
-function validateWidgetStyle(raw: unknown, path: string): WidgetStyle {
+function validateWidgetStyle(raw: unknown, path: string, knownPeriodIds: ReadonlySet<string>): WidgetStyle {
   const obj = expectObject(raw, path);
   const style: WidgetStyle = {};
 
@@ -872,6 +873,9 @@ function validateWidgetStyle(raw: unknown, path: string): WidgetStyle {
     if (lines.length > MAX_REFERENCE_LINES) fail(`${path}.referenceLines`, `expected at most ${MAX_REFERENCE_LINES} lines`);
     style.referenceLines = lines.map((raw, i) => validateReferenceLine(raw, `${path}.referenceLines[${i}]`));
   }
+  if (obj.periodAnnotations !== undefined) {
+    style.periodAnnotations = validatePeriodAnnotations(obj.periodAnnotations, `${path}.periodAnnotations`, knownPeriodIds);
+  }
   for (const [minKey, maxKey] of [["axisMin", "axisMax"], ["axisMin2", "axisMax2"]] as const) {
     if (obj[minKey] !== undefined) style[minKey] = expectFiniteNumber(obj[minKey], `${path}.${minKey}`);
     if (obj[maxKey] !== undefined) style[maxKey] = expectFiniteNumber(obj[maxKey], `${path}.${maxKey}`);
@@ -915,6 +919,20 @@ function validateReferenceLine(raw: unknown, path: string): ReferenceLine {
   if (obj.color !== undefined) line.color = expectColor(obj.color, `${path}.color`);
   if (obj.dashed !== undefined) line.dashed = expectBoolean(obj.dashed, `${path}.dashed`);
   return line;
+}
+
+function validatePeriodAnnotations(raw: unknown, path: string, knownPeriodIds: ReadonlySet<string>): PeriodAnnotations {
+  if (raw === "all") return "all";
+  if (!Array.isArray(raw)) fail(path, 'expected "all" or an array of named period ids');
+  if (raw.length > MAX_NAMED_PERIODS) fail(path, `expected at most ${MAX_NAMED_PERIODS} named periods`);
+  const seen = new Set<string>();
+  return raw.map((item, i) => {
+    const id = expectString(item, `${path}[${i}]`, true);
+    if (!knownPeriodIds.has(id)) fail(`${path}[${i}]`, `unknown named period "${id}"`);
+    if (seen.has(id)) fail(`${path}[${i}]`, `duplicate named period "${id}"`);
+    seen.add(id);
+    return id;
+  });
 }
 
 const GAUGE_DISPLAYS: ReadonlySet<string> = new Set<GaugeDisplay>(["gauge", "bullet"]);
@@ -1259,7 +1277,7 @@ function validateWidget(
     dataSourceId: expectString(obj.dataSourceId, `${path}.dataSourceId`),
     layout: validateWidgetLayout(obj.layout, `${path}.layout`),
     query: validateQuerySpec(obj.query, `${path}.query`),
-    style: obj.style === undefined ? {} : validateWidgetStyle(obj.style, `${path}.style`),
+    style: obj.style === undefined ? {} : validateWidgetStyle(obj.style, `${path}.style`, knownPeriodIds),
   };
 
   if (obj.drill !== undefined) {
