@@ -405,7 +405,7 @@ function orderAndWindowParts(spec: QuerySpec, order: string, page: QueryPage | u
   return parts;
 }
 
-function shownMetric(metric: MetricRef, i: number, source: SqlSource, order: string, partition = ""): string {
+function shownMetric(metric: MetricRef, i: number, source: SqlSource, order: string, partition = "", total = `SUM(m${i}) OVER ()`): string {
   const value = `m${i}`;
   if (!metric.showAs) return value;
   const number = `CAST(${value} AS ${dialectOf(source).types.double})`;
@@ -414,7 +414,7 @@ function shownMetric(metric: MetricRef, i: number, source: SqlSource, order: str
     case "runningTotal":
       return order ? `SUM(${value}) OVER (${ordered} ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)` : value;
     case "percentOfTotal":
-      return `${number} / NULLIF(SUM(${value}) OVER (${partition}), 0)`;
+      return `${number} / NULLIF(${total}, 0)`;
     case "difference":
     case "percentChange": {
       // A table's totals row has no previous row.
@@ -720,14 +720,15 @@ export function buildBreakdownQuery(
   const keepCats = spec.limit !== undefined ? `__crk <= ${validateLimit(spec.limit)}` : undefined;
   const calculate = spec.metrics.some((m) => m.showAs);
   const allCategories = spec.metrics.some((m) => m.showAs === "percentOfTotal");
+  const totals = allCategories ? spec.metrics.map((_, i) => `__c${i}, `).join("") : "";
   const ranked = (selectCats: string) => {
-    const select = `SELECT __d0, ROW_NUMBER() OVER (ORDER BY ${sortTerms.join(", ")}) AS __crk FROM (${selectCats})`;
+    const select = `SELECT __d0, ${totals}ROW_NUMBER() OVER (ORDER BY ${sortTerms.join(", ")}) AS __crk FROM (${selectCats})`;
     return allCategories || keepCats === undefined ? select : dialect.qualify(select, keepCats);
   };
   const others = Boolean(spec.breakdownOthers);
   const rankCats = rankingFilters === undefined ? "bd_cats" : "bd_rank_cats";
 
-  // Rank series over the visible categories as usual, but keep every category for the series denominator.
+  // Rank series over the visible categories as usual, but keep every category for the share's total.
   const rankLimit = allCategories && keepCats ? ` AND ${rankCats}.${keepCats}` : "";
   const finish = (ctes: string, values: string[], from: string) => {
     const select = `SELECT bd_cats.__d0 AS d0, bd_top.__d1 AS d1, ${values.join(", ")}` +
@@ -735,8 +736,11 @@ export function buildBreakdownQuery(
     const group = `${from} GROUP BY bd_cats.__d0, bd_cats.__crk, bd_top.__d1, bd_top.__brk`;
     if (!calculate) return `WITH ${ctes} ${select} ${group} ORDER BY bd_cats.__crk, bd_top.__brk NULLS LAST`;
 
-    // The series rank distinguishes a real NULL breakdown value from Others (which has no rank).
-    const metrics = spec.metrics.map((m, i) => `${shownMetric(m, i, source, "ORDER BY __crk", "PARTITION BY __brk")} AS m${i}`);
+    // Each series runs along its categories; the series rank tells a real NULL breakdown value from Others (no rank).
+    // A share is of every filtered category and breakdown value, so a stack shows its category's share.
+    const metrics = spec.metrics.map((m, i) =>
+      `${shownMetric(m, i, source, "ORDER BY __crk", "PARTITION BY __brk", `(SELECT SUM(__c${i}) FROM bd_cats)`)} AS m${i}`,
+    );
     const grouped = `${select}, bd_cats.__crk, bd_top.__brk ${group}`;
     const projected = `d0, d1, ${metrics.join(", ")}${others ? ", other" : ""}`;
     const windows = `SELECT ${projected}, __crk, __brk FROM (${grouped}) AS __base`;
