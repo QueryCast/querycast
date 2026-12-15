@@ -18,7 +18,7 @@ export function NewDataPill() {
   }, [generation, clearOutcome]);
 
   const onUpdate = () => {
-    void action.run(() => applyBoundUpdates(), {
+    void action.run(async () => applyBoundUpdates(), {
       successMessage: (res) => (res.updated > 0 ? (res.asOf ? `Updated to ${formatClockTime(res.asOf)}` : "Updated") : null),
       formatError: () => "Couldn't load new data",
     });

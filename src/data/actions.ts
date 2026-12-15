@@ -4,7 +4,7 @@ import { isAggregatedField, isCalculatedField } from "../query/formula";
 import { bigQueryTablePath, liveQuerySchemaSignature } from "../query/liveProtocol";
 import { useQueryStore } from "../query/store";
 import { initInteractionState } from "../ui/interaction";
-import { useUiStore } from "../ui/store";
+import { queriesOnServer, useUiStore } from "../ui/store";
 import { chooseWorkbookSheet } from "../ui/workbookSheetPrompt";
 import { isLiveSource, type DataSource, type Report } from "../document/types";
 import { mergeBigQueryFields, type ParsedBigQueryRef } from "./bigquery";
@@ -34,7 +34,6 @@ import {
   googleConnectionDeps,
   libraryMode,
   postgresOffered,
-  readCachedFile,
   snapshotLimitMb,
   snapshotsEnabled,
   storeFile,
@@ -53,14 +52,12 @@ import {
   type ServerSnapshot,
 } from "../app/sheetBindings";
 import { createInFlightGuard } from "../app/inFlight";
-import { attachCsv, attachTypedSnapshot, hasRawTable, loadCsv, rawEpoch, rebuildTypedTable, inferRawFields, sampleRawColumn, typedTableInfo } from "./csv";
+import { attachCsv, loadCsv, rawEpoch, rebuildTypedTable, inferRawFields, sampleRawColumn, typedTableInfo } from "./csv";
 import { exec, getDb, query } from "./duckdb";
-import { ensureRawTable } from "./rawTable";
-import { readDataSnapshot, storedSourceDeps } from "./storedFiles";
-import { exportRawTableAsParquet, exportTypedTableAsParquet } from "./snapshotEngine";
+import { fetchColumnSample, fetchDetectedFields } from "./sourceQueries";
+import { exportRawTableAsParquet } from "./snapshotEngine";
 import { fileFormatOf } from "./fileFormats";
 import { asUserFile, isSnapshotFile, snapshotMissing, SnapshotTooLargeError, uploadSnapshot } from "./snapshots";
-import { isTypedSnapshotFile, readStoredSourceFile, typedSignature, typedSignatureOf, typedSnapshotFileId, uploadTypedSnapshot, usableTypedSnapshot } from "./typedSnapshot";
 import {
   fetchPrivateSheetWithAuth,
   getCachedGoogleToken,
@@ -112,13 +109,6 @@ const built = new Map<string, string>();
 let queue: Promise<void> = Promise.resolve();
 let reportSession = 0;
 const snapshotGeneration = new Map<string, number>();
-/**
- * The data snapshot the loaded rows came from; none while they are a fetched or uploaded copy not stored yet. Only this says
- * which rows are on screen: a server snapshot is adopted (and a typed snapshot labelled) against this, never against the
- * report's snapshot reference.
- */
-const loadedHash = new Map<string, string>();
-
 function markBuilt(ds: Pick<DataSource, "id" | "fields">) {
   built.set(ds.id, schemaSignature(ds.fields));
 }
@@ -128,15 +118,6 @@ const isSnapshotSource = (ds: DataSource): boolean => ds.kind === "csv" || ds.sh
 const snapshotsInFlight = new Map<string, Promise<void>>();
 /** Refused by the server as too large: not exported again until the file is re-attached. */
 const snapshotRefused = new Set<string>();
-const typedInFlight = new Map<string, Promise<void>>();
-const typedGeneration = new Map<string, number>();
-const typedTimers = new Map<string, ReturnType<typeof setTimeout>>();
-/** Gave up this session, so a failing server is not retried on every save. */
-const typedFailed = new Set<string>();
-/** Stored typed snapshot turned out unreadable: the next save regenerates it even though its signature matches. */
-const typedUnusable = new Set<string>();
-/** The export blocks queries, so wait for field edits to pause before storing a new typed snapshot. */
-const TYPED_SNAPSHOT_DELAY_MS = 3000;
 const refreshFieldsGuard = createInFlightGuard();
 const refreshSheetGuard = createInFlightGuard();
 const attachFileGuard = createInFlightGuard();
@@ -155,116 +136,6 @@ function scheduleFeedbackClear(key: string, clear: () => void, ms = 4000): void 
   );
 }
 
-/** Runs `job` after everything queued so far, so it never sees a table half-rebuilt. */
-function inQueue<T>(job: () => Promise<T>): Promise<T> {
-  const result = queue.then(job);
-  queue = result.then(
-    () => undefined,
-    () => undefined,
-  );
-  return result;
-}
-
-/**
- * Typed snapshots are an optimisation: the reference is recorded only once the file is stored, any failure clears it (the
- * report then opens from the data snapshot), and nothing is shown to the user beyond a console warning. Never throws.
- */
-function scheduleTypedSnapshot(dsId: string, delayMs = 0): void {
-  if (!snapshotsEnabled() || useUiStore.getState().shareViewOnly) return;
-  clearTimeout(typedTimers.get(dsId));
-  typedTimers.delete(dsId);
-  if (delayMs > 0) {
-    typedTimers.set(
-      dsId,
-      setTimeout(() => {
-        typedTimers.delete(dsId);
-        void makeTypedSnapshot(dsId);
-      }, delayMs),
-    );
-    return;
-  }
-  void makeTypedSnapshot(dsId);
-}
-
-function makeTypedSnapshot(dsId: string): Promise<void> {
-  const session = reportSession;
-  const start = doc().report.dataSources.find((d) => d.id === dsId);
-  const hasPhysicalFields = start?.fields.some((f) => !isCalculatedField(f));
-  if (!snapshotsEnabled() || !start?.snapshot || !hasPhysicalFields || !isSnapshotSource(start)) return Promise.resolve();
-  // Rebuilding or reloading: whatever finishes that schedules a fresh run. A data snapshot being made: it schedules ours.
-  if (status().sources[dsId]?.state !== "ready" || snapshotsInFlight.has(dsId)) return Promise.resolve();
-  // The typed table is labelled with the data it was built from: rows not loaded from the recorded snapshot get no typed snapshot.
-  const rawHash = loadedHash.get(dsId);
-  if (rawHash !== start.snapshot.hash) return Promise.resolve();
-  const generation = (typedGeneration.get(dsId) ?? 0) + 1;
-  typedGeneration.set(dsId, generation);
-  const current = () => session === reportSession && typedGeneration.get(dsId) === generation;
-  let schema: string | undefined;
-  let signature: string | undefined;
-  const clearReference = () => {
-    const latest = doc().report.dataSources.find((d) => d.id === dsId);
-    if (!latest?.snapshot?.typed) return;
-    const { typed: _stale, ...bare } = latest.snapshot;
-    doc().setDataSourceSnapshot(dsId, bare);
-    flushAutosave();
-  };
-  const done = (async () => {
-    try {
-      // Edited and then undone before the run came round: the stored typed snapshot already is this table.
-      const builtNow = built.get(dsId);
-      if (builtNow !== undefined && !typedUnusable.has(dsId) && start.snapshot?.typed?.signature === (await typedSignatureOf(builtNow))) return;
-      const hash = await uploadTypedSnapshot(
-        { id: dsId, name: start.name },
-        {
-          exportParquet: () =>
-            inQueue(async () => {
-              if (!current() || loadedHash.get(dsId) !== rawHash) throw new Error("Typed snapshot superseded");
-              schema = built.get(dsId);
-              if (schema === undefined) throw new Error("The typed table is not built.");
-              signature = await typedSignatureOf(schema);
-              const fields = doc().report.dataSources.find((d) => d.id === dsId)?.fields;
-              const statsFields = hasRawTable(dsId) && fields && schemaSignature(fields) === schema ? fields : undefined;
-              // The raw header it records is the file's: placeholder columns would hide a "columns differ" notice on reopen.
-              const columns = fileColumns(dsId);
-              return exportTypedTableAsParquet(dsId, { signature, rawHash, ...(columns && { columns }) }, statsFields);
-            }),
-          store: (file) => (current() ? storeFile(typedSnapshotFileId(dsId), file) : Promise.reject(new Error("Typed snapshot superseded"))),
-          limitMb: snapshotLimitMb(),
-        },
-      );
-      if (!current()) return;
-      const latest = doc().report.dataSources.find((d) => d.id === dsId);
-      // Changed while uploading: a later run covers it.
-      if (!latest?.snapshot || latest.snapshot.hash !== rawHash || built.get(dsId) !== schema) return;
-      doc().setDataSourceSnapshot(dsId, { ...latest.snapshot, typed: { hash, signature: signature! } });
-      typedUnusable.delete(dsId);
-      flushAutosave();
-    } catch (e) {
-      if (!current()) return;
-      typedFailed.add(dsId);
-      console.warn("[querycast] typed snapshot not stored; reports open from the data snapshot:", e);
-      clearReference();
-    } finally {
-      if (typedGeneration.get(dsId) === generation) typedInFlight.delete(dsId);
-    }
-  })();
-  typedInFlight.set(dsId, done);
-  return done;
-}
-
-/** Runs only on an author's save, so merely opening a report never writes. */
-async function upgradeTypedSnapshots(): Promise<void> {
-  if (!snapshotsEnabled()) return;
-  for (const ds of doc().report.dataSources) {
-    if (!ds.snapshot || !isSnapshotSource(ds) || status().sources[ds.id]?.state !== "ready") continue;
-    if (typedFailed.has(ds.id) || typedInFlight.has(ds.id) || typedTimers.has(ds.id) || snapshotsInFlight.has(ds.id)) continue;
-    const schema = built.get(ds.id);
-    if (schema === undefined || !typedTableInfo(ds.id)) continue;
-    const upToDate = ds.snapshot.typed?.signature === (await typedSignatureOf(schema)) && !typedUnusable.has(ds.id);
-    if (!upToDate) scheduleTypedSnapshot(ds.id);
-  }
-}
-
 function startSnapshot(ds: DataSource): Promise<void> {
   const session = reportSession;
   const generation = (snapshotGeneration.get(ds.id) ?? 0) + 1;
@@ -275,7 +146,6 @@ function startSnapshot(ds: DataSource): Promise<void> {
     if (cur) status().setSource(ds.id, { state: cur.state, snapshotting });
   };
   setSnapshotting(true);
-  let recorded = false;
   const done = (async () => {
     try {
       const snapshot = await uploadSnapshot(
@@ -284,9 +154,7 @@ function startSnapshot(ds: DataSource): Promise<void> {
       );
       if (!currentGeneration()) return;
       doc().setDataSourceSnapshot(ds.id, snapshot);
-      loadedHash.set(ds.id, snapshot.hash);
       flushAutosave();
-      recorded = true;
       const current = status().sources[ds.id];
       if (current?.snapshotError) status().setSource(ds.id, { ...current, state: current.state, snapshotError: undefined });
     } catch (e) {
@@ -300,9 +168,6 @@ function startSnapshot(ds: DataSource): Promise<void> {
       if (snapshotGeneration.get(ds.id) === generation) {
         snapshotsInFlight.delete(ds.id);
         if (session === reportSession) setSnapshotting(false);
-        // Not gated on `session`: recording the reference above is a document change, which in a session with no edits yet
-        // counts as "a report was loaded".
-        if (recorded) scheduleTypedSnapshot(ds.id);
       }
     }
   })();
@@ -317,14 +182,11 @@ function keepAttachedData(ds: DataSource, file: File): void {
     return;
   }
   snapshotRefused.delete(ds.id);
-  typedFailed.delete(ds.id);
-  typedUnusable.delete(ds.id);
   void startSnapshot(ds);
 }
 
 export function snapshotUnsnapshottedSources(): Promise<void> {
   if (useUiStore.getState().shareViewOnly) return Promise.resolve();
-  void upgradeTypedSnapshots().catch(() => undefined);
   return snapshotMissing(doc().report.dataSources, {
     snapshotsEnabled: snapshotsEnabled(),
     isEligible: (ds) => isSnapshotSource(ds) && !snapshotRefused.has(ds.id),
@@ -472,7 +334,7 @@ function bindToServer(dsId: string): Promise<void> {
         return;
       }
       useBoundSources.getState().mark(dsId, true, { freshnessSeconds: result.freshnessSeconds, failure: failureFromBind(result.refreshReason) });
-      if (result.snapshot) await adoptServerSnapshot(dsId, result.snapshot);
+      if (result.snapshot) adoptServerSnapshot(dsId, result.snapshot);
       if (result.refreshError) setSnapshotting(false, { snapshotError: `The server couldn't read this sheet yet: ${result.refreshError}`, bindError: undefined });
       else setSnapshotting(false, { snapshotError: undefined, bindError: undefined });
     } catch (e) {
@@ -505,32 +367,16 @@ function unbindFromServer(dsId: string): void {
   void unbindSheetSource(googleConnectionDeps(), reportId, dsId).catch(() => undefined);
 }
 
-/**
- * A report never records a snapshot against rows that are not its rows, so the server's snapshot is attached here first
- * unless the loaded rows came from it. The server never builds typed snapshots; this browser does.
- */
-async function adoptServerSnapshot(dsId: string, server: ServerSnapshot): Promise<void> {
-  const stillOpen = sameReport();
-  const ds = doc().report.dataSources.find((d) => d.id === dsId);
-  if (!ds) return;
-  const snapshot = { hash: server.hash, rowCount: server.rowCount, createdAt: server.asOf };
-  if (loadedHash.get(dsId) !== server.hash) {
-    const file = await readDataSnapshot(doc().report, { id: dsId, snapshot });
-    if (!file) throw new Error("The refreshed data could not be downloaded. Try again.");
-    if (!stillOpen()) return;
-    await attachFile({ ...ds, snapshot }, file);
-    const after = status().sources[dsId];
-    if (after?.error || after?.state === "needs-file") throw new Error(after.error ?? "The refreshed data could not be opened.");
-    if (loadedHash.get(dsId) !== server.hash) throw new Error("The refreshed data could not be opened.");
-  }
-  if (!stillOpen() || !doc().report.dataSources.some((d) => d.id === dsId)) return;
-  const current = doc().report.dataSources.find((d) => d.id === dsId);
-  const typed = current?.snapshot?.hash === server.hash ? current.snapshot.typed : undefined;
-  doc().setDataSourceSnapshot(dsId, { ...snapshot, ...(typed && { typed }) });
+function adoptServerSnapshot(dsId: string, server: ServerSnapshot): void {
+  if (!doc().report.dataSources.some((d) => d.id === dsId)) return;
+  doc().setDataSourceSnapshot(dsId, { hash: server.hash, rowCount: server.rowCount, createdAt: server.asOf });
   doc().setDataSourceRowCount(dsId, server.rowCount);
+  showServerSource(dsId);
   flushAutosave();
-  if (!typed) scheduleTypedSnapshot(dsId);
 }
+
+/** The server answers for the source from now on, so there is nothing to load. */
+const showServerSource = (dsId: string) => status().setSource(dsId, { state: "ready", error: undefined, warning: undefined, needsAuth: undefined, needsGrant: undefined, noAccess: undefined, refreshError: undefined });
 
 async function refreshThroughServer(dsId: string, interactive: boolean, hadData: boolean): Promise<RefreshSheetOutcome> {
   const stillOpen = sameReport();
@@ -561,21 +407,13 @@ async function refreshThroughServer(dsId: string, interactive: boolean, hadData:
     finish({ kind: "ok", message: "Already refreshing. The new data shows next time the report opens." });
     return { ok: true };
   }
-  try {
-    await adoptServerSnapshot(dsId, result.snapshot);
-  } catch (e) {
-    finish({ kind: "error", message: message(e) });
-    return { ok: false, error: message(e) };
-  }
+  adoptServerSnapshot(dsId, result.snapshot);
   useBoundSources.getState().update(dsId, { refreshing: false, pendingUpdate: null, failure: undefined });
   finish(result.outcome === "unchanged" ? { kind: "ok", message: "Already up to date" } : { kind: "ok", rowCount: result.snapshot.rowCount });
   return { ok: true, rowCount: result.snapshot.rowCount };
 }
 
-/**
- * New data of a source a view link queries on the server, which answers from it already: every chart asks again at once,
- * so one page never mixes old and new numbers.
- */
+/** New data of a source a view link shows: every chart asks again at once, so one page never mixes old and new numbers. */
 export function showNewServerData(dsId: string, update: { hash: string; asOf: string | null }): void {
   const ds = doc().report.dataSources.find((d) => d.id === dsId);
   if (!ds) return;
@@ -583,57 +421,22 @@ export function showNewServerData(dsId: string, update: { hash: string; asOf: st
   status().setSource(dsId, { state: "ready" });
 }
 
-const updateBoundGuard = createInFlightGuard();
-
-export type ApplyBoundUpdatesResult = { updated: number; asOf: string | null };
-
-/**
- * Keeps the current page, control values, drill state and cross-filters intact because snapshot and row-count patches
- * never bump `loadEpoch`.
- */
-export function applyBoundUpdates(): Promise<ApplyBoundUpdatesResult> {
-  return updateBoundGuard.run("bound-update", async () => {
-    const stillOpen = sameReport();
-    const bound = useBoundSources.getState().bound;
-    const targets = Object.entries(bound)
-      .filter(([, state]) => state.pendingUpdate !== null)
-      .map(([dsId, state]) => ({ dsId, pending: state.pendingUpdate! }));
-    let updated = 0;
-    let latestAsOf: string | null = null;
-    for (const { dsId, pending } of targets) {
-      if (!stillOpen()) return { updated, asOf: latestAsOf };
-      const ds = doc().report.dataSources.find((d) => d.id === dsId);
-      if (!ds) continue;
-      const asOf = pending.asOf ?? new Date().toISOString();
-      if (loadedHash.get(dsId) !== pending.hash) {
-        const placeholder = { hash: pending.hash, rowCount: ds.rowCount ?? 0, createdAt: asOf };
-        const file = await readDataSnapshot(doc().report, { id: dsId, snapshot: placeholder });
-        if (!file) throw new Error("Couldn't load the new data. Try again.");
-        if (!stillOpen()) return { updated, asOf: latestAsOf };
-        await attachFile({ ...ds, snapshot: placeholder }, file);
-        if (!stillOpen()) return { updated, asOf: latestAsOf };
-        const after = status().sources[dsId];
-        if (after?.error || after?.state === "needs-file" || loadedHash.get(dsId) !== pending.hash) throw new Error("Couldn't load the new data. Try again.");
-      }
-      if (!stillOpen()) return { updated, asOf: latestAsOf };
-      const current = doc().report.dataSources.find((d) => d.id === dsId);
-      if (!current) continue;
-      const rowCount = current.rowCount ?? ds.rowCount ?? 0;
-      const typed = current.snapshot?.hash === pending.hash ? current.snapshot.typed : undefined;
-      doc().setDataSourceSnapshot(dsId, { hash: pending.hash, rowCount, createdAt: asOf, ...(typed && { typed }) });
-      if (useUiStore.getState().mode === "edit" && !useUiStore.getState().shareViewOnly) {
-        flushAutosave();
-        if (!typed) scheduleTypedSnapshot(dsId);
-      }
-      // Only clear if an even newer hash didn't arrive while this one was downloading.
-      if (useBoundSources.getState().bound[dsId]?.pendingUpdate?.hash === pending.hash) {
-        useBoundSources.getState().update(dsId, { pendingUpdate: null });
-      }
-      updated++;
-      if (!latestAsOf || Date.parse(asOf) >= Date.parse(latestAsOf)) latestAsOf = asOf;
-    }
-    return { updated, asOf: latestAsOf };
-  });
+/** Shows the newest data the server has. The page, control values, drill state and cross-filters all stay as they are. */
+export function applyBoundUpdates(): { updated: number; asOf: string | null } {
+  let updated = 0;
+  let latest: string | null = null;
+  for (const [dsId, { pendingUpdate }] of Object.entries(useBoundSources.getState().bound)) {
+    const ds = pendingUpdate && doc().report.dataSources.find((d) => d.id === dsId);
+    if (!ds) continue;
+    const asOf = pendingUpdate.asOf ?? new Date().toISOString();
+    doc().setDataSourceSnapshot(dsId, { hash: pendingUpdate.hash, rowCount: ds.rowCount ?? 0, createdAt: asOf });
+    showServerSource(dsId);
+    useBoundSources.getState().update(dsId, { pendingUpdate: null });
+    updated++;
+    if (!latest || Date.parse(asOf) >= Date.parse(latest)) latest = asOf;
+  }
+  if (updated > 0 && useUiStore.getState().mode === "edit" && !useUiStore.getState().shareViewOnly) flushAutosave();
+  return { updated, asOf: latest };
 }
 
 /** Saved on the server's binding only, not in the report: no undo step, never exported or duplicated. */
@@ -716,12 +519,8 @@ async function addSource(
       cacheFile(finalDs.id, file);
       flushAutosave();
     }
-    if (finalDs.snapshot) loadedHash.set(id, finalDs.snapshot.hash);
     status().bumpVersion(id);
     status().setSource(id, { state: "ready", error: undefined, phase: undefined, snapshotError });
-    typedFailed.delete(id);
-    typedUnusable.delete(id);
-    if (finalDs.snapshot) scheduleTypedSnapshot(id);
     const ui = useUiStore.getState();
     if (opts.openEditor !== false && ui.mode === "edit") ui.openDataSource(id);
     return id;
@@ -763,7 +562,7 @@ export function reconnectBoundSheet(dsId: string): Promise<RefreshSheetOutcome> 
       // The server cleared the connection failures of every source on this connection.
       useBoundSources.getState().clearReconnected();
       useBoundSources.getState().mark(dsId, true, { freshnessSeconds: result.freshnessSeconds, failure: failureFromBind(result.refreshReason) });
-      if (result.snapshot) await adoptServerSnapshot(dsId, result.snapshot);
+      if (result.snapshot) adoptServerSnapshot(dsId, result.snapshot);
       if (result.refreshError) {
         const cur = status().sources[dsId];
         if (cur) status().setSource(dsId, { ...cur, state: cur.state, snapshotError: result.refreshError, bindError: undefined });
@@ -957,82 +756,6 @@ export async function openSheet(
   await refreshSheet(ds.id, { ...normalized, interactive: false });
 }
 
-// A source opened from a typed snapshot has no raw table; editors preload it once the report settles so it never holds up a
-// first paint. Keyed by report id, not `reportSession`: that also moves on row-count and snapshot-reference patches while the
-// history is empty, which would cancel a warmup for no reason.
-const warmups = new Map<string, string>();
-const WARMUP_QUIET_MS = 300;
-/** A source that never leaves "none" (a bug elsewhere) must not keep editors waiting for ever. */
-const WARMUP_MAX_WAIT_MS = 30_000;
-
-function reportSettled(): boolean {
-  if (Object.values(useQueryStore.getState().entries).some((entry) => entry.status === "loading")) return false;
-  const sources = status().sources;
-  return doc().report.dataSources.every((ds) => {
-    const source = sources[ds.id];
-    const state = source?.state ?? "none";
-    // A live sheet with no cached copy reads as needs-file while its first fetch runs: that is still opening.
-    if (state === "needs-file" && source?.refreshingSheet) return false;
-    return state !== "none" && state !== "loading" && state !== "rebuilding";
-  });
-}
-
-function whenReportSettles(quietMs = WARMUP_QUIET_MS): Promise<void> {
-  return new Promise((resolve) => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const cap = setTimeout(() => done(), WARMUP_MAX_WAIT_MS);
-    const done = () => {
-      clearTimeout(timer);
-      clearTimeout(cap);
-      unsubscribeQueries();
-      unsubscribeStatus();
-      unsubscribeDocument();
-      resolve();
-    };
-    const check = () => {
-      clearTimeout(timer);
-      if (reportSettled()) timer = setTimeout(done, quietMs);
-    };
-    const unsubscribeQueries = useQueryStore.subscribe(check);
-    const unsubscribeStatus = useDataStatus.subscribe(check);
-    const unsubscribeDocument = useDocumentStore.subscribe(check); // a source still opening may be removed
-    check();
-  });
-}
-
-function warmupWanted(dsId: string, reportId: string): boolean {
-  const ds = doc().report.dataSources.find((d) => d.id === dsId);
-  return (
-    ds !== undefined &&
-    !isLiveSource(ds) &&
-    doc().report.id === reportId &&
-    useUiStore.getState().mode === "edit" &&
-    !hasRawTable(dsId) &&
-    status().sources[dsId]?.state === "ready"
-  );
-}
-
-function scheduleRawWarmup(dsId: string): void {
-  const ds = doc().report.dataSources.find((d) => d.id === dsId);
-  if (!ds || isLiveSource(ds)) return;
-  const reportId = doc().report.id;
-  if (useUiStore.getState().mode !== "edit" || hasRawTable(dsId) || warmups.get(dsId) === reportId) return;
-  warmups.set(dsId, reportId);
-  void whenReportSettles().then(() => {
-    if (warmups.get(dsId) === reportId) warmups.delete(dsId);
-    if (!warmupWanted(dsId, reportId)) return;
-    queue = queue
-      .then(() => (warmupWanted(dsId, reportId) ? ensureRawTable(dsId) : undefined))
-      .catch((e) => console.warn("[querycast] original columns not preloaded; they load when first needed:", e));
-  });
-}
-
-export function warmRawTables(): void {
-  for (const ds of doc().report.dataSources) {
-    if (!isLiveSource(ds) && status().sources[ds.id]?.state === "ready") scheduleRawWarmup(ds.id);
-  }
-}
-
 export function attachFile(ds: DataSource, file: File): Promise<void> {
   return attachFileGuard.run(ds.id, () => {
     const session = reportSession;
@@ -1040,24 +763,13 @@ export function attachFile(ds: DataSource, file: File): Promise<void> {
     status().setSource(ds.id, { state: "loading", fileName: file.name, phase: "reading", startedAt: Date.now() });
     queue = queue.then(async () => {
       if (session !== reportSession) return;
-      // A fresh attach is a fresh start for the typed snapshot too: a run waiting on edits is for data that is being replaced.
-      clearTimeout(typedTimers.get(ds.id));
-      typedTimers.delete(ds.id);
-      typedFailed.delete(ds.id);
-      typedUnusable.delete(ds.id);
       try {
-        // Opening a stored source with a typed snapshot that matches its fields, but given its data snapshot: the typed file could
-        // not be read (gone, e.g. a restored version whose typed file was collected). Have the next save replace it.
-        if (isSnapshotFile(file) && !isTypedSnapshotFile(file) && (await usableTypedSnapshot(ds))) typedUnusable.add(ds.id);
         await ensureEngine();
-        const { warning, rowCount } = await (isTypedSnapshotFile(file) ? attachWithTypedSnapshot(ds, file, session) : attachWithSavedFields(ds, file, session));
+        const { warning, rowCount } = await attachWithSavedFields(ds, file, session);
         if (session !== reportSession) return;
         // The row total of the fresh copy (a refreshed sheet may have grown or shrunk) is data, not an undo step.
         doc().setDataSourceRowCount(ds.id, rowCount);
         markBuilt(ds);
-        // A stored snapshot (or the typed one made from it) is the snapshot `ds` names; a fetched or uploaded copy is none yet.
-        if (isSnapshotFile(file) && ds.snapshot) loadedHash.set(ds.id, ds.snapshot.hash);
-        else loadedHash.delete(ds.id);
         const source = doc().report.dataSources.find((item) => item.id === ds.id);
         if (source) keepAttachedData({ ...source, rowCount }, file);
         status().bumpVersion(ds.id);
@@ -1065,9 +777,7 @@ export function attachFile(ds: DataSource, file: File): Promise<void> {
         status().setSource(ds.id, { state: "ready", warning, error: undefined, phase: undefined });
         const current = doc().report.dataSources.find((source) => source.id === ds.id);
         if (current && current.fields !== ds.fields) scheduleRebuild(ds.id);
-        scheduleRawWarmup(ds.id); // opened from a typed snapshot in edit mode: load the raw table once the widgets have their data
       } catch (e) {
-        loadedHash.delete(ds.id);
         if (session === reportSession) status().setSource(ds.id, { state: "needs-file", error: message(e) });
       }
     }).catch(() => {});
@@ -1076,7 +786,7 @@ export function attachFile(ds: DataSource, file: File): Promise<void> {
 }
 
 /** Header case alone is no difference: attaching matches names ignoring case. */
-function columnsWarning(columns: readonly string[], savedNames: ReadonlySet<string>): string | undefined {
+export function columnsWarning(columns: readonly string[], savedNames: ReadonlySet<string>): string | undefined {
   const byKey = (names: Iterable<string>) => new Map([...names].map((name) => [name.toLowerCase(), name]));
   const inFile = byKey(columns);
   const saved = byKey(savedNames);
@@ -1088,33 +798,7 @@ function columnsWarning(columns: readonly string[], savedNames: ReadonlySet<stri
   return `The file's columns differ from the saved fields (${parts.join("; ")}). Matching columns were attached by name.`;
 }
 
-const savedColumnNames = (ds: DataSource) => new Set(ds.fields.filter((field) => !isCalculatedField(field)).map((field) => field.sourceName));
-
-async function attachWithTypedSnapshot(
-  ds: DataSource,
-  file: File,
-  session: number,
-): Promise<{ warning: string | undefined; rowCount: number }> {
-  try {
-    const typed = ds.snapshot?.typed;
-    if (!typed || !ds.snapshot) throw new Error("The report has no typed snapshot for this source.");
-    if (typed.signature !== (await typedSignature(ds.fields))) throw new Error("The typed snapshot was built from other field types.");
-    if (session === reportSession) status().setSource(ds.id, { state: "loading", phase: "building" });
-    const { rowCount, columns } = await attachTypedSnapshot(ds, file, { signature: typed.signature, rawHash: ds.snapshot.hash });
-    return { warning: columnsWarning(columns, savedColumnNames(ds)), rowCount };
-  } catch (e) {
-    console.warn("[querycast] typed snapshot not used; opening the data snapshot instead:", e);
-    typedUnusable.add(ds.id);
-    const raw = await readDataSnapshot(doc().report, ds);
-    if (!raw) throw new Error("This source's stored data could not be opened. Re-attach the file.");
-    return attachWithSavedFields(ds, raw, session);
-  }
-}
-
-export function readStoredSource(report: Pick<Report, "id">, ds: DataSource): Promise<File | null> {
-  if (libraryMode() !== "server") return readCachedFile(report, ds.id);
-  return readStoredSourceFile(ds, storedSourceDeps(report));
-}
+export const savedColumnNames = (ds: DataSource) => new Set(ds.fields.filter((field) => !isCalculatedField(field)).map((field) => field.sourceName));
 
 async function attachWithSavedFields(
   ds: DataSource,
@@ -1169,7 +853,7 @@ function fileColumns(dsId: string): string[] | undefined {
   return placeholders.size > 0 ? columns.filter((column) => !placeholders.has(column)) : undefined;
 }
 
-export type RefreshFieldsData = "fetched" | "reloaded" | "last-copy";
+export type RefreshFieldsData = "fetched" | "last-copy";
 
 export type RefreshFieldsOutcome =
   | { ok: true; changed: number; data?: RefreshFieldsData }
@@ -1185,32 +869,17 @@ function currentPlaceholders(dsId: string): ReadonlySet<string> {
 }
 
 /** Placeholder columns are not inferred back as fields, but stay in the raw table so an Undo still finds its fields' columns. */
-async function inferWithRawTable(dsId: string): Promise<Field[]> {
-  await ensureRawTable(dsId);
+async function detectFields(dsId: string): Promise<Field[]> {
+  const ds = doc().report.dataSources.find((d) => d.id === dsId);
+  if (ds && queriesOnServer(ds, useUiStore.getState())) return fetchDetectedFields(ds);
   const placeholders = currentPlaceholders(dsId);
   return (await inferRawFields(dsId)).filter((field) => !placeholders.has(field.sourceName));
 }
 
-/**
- * "Refresh fields" infers from the source's current data: a bound source's recorded snapshot (read again if not loaded), an
- * unbound sheet fetched first, anything else the rows already loaded (`undefined`: nothing to wait for).
- */
+/** "Refresh fields" fetches a sheet the server doesn't keep up to date first; `undefined`: nothing to wait for. */
 function currentDataForFields(dsId: string): Promise<RefreshFieldsData> | undefined {
   const ds = doc().report.dataSources.find((d) => d.id === dsId);
   if (!ds) return undefined;
-  if (isBoundSource(dsId) && ds.snapshot) {
-    const snapshot = ds.snapshot;
-    if (loadedHash.get(dsId) === snapshot.hash) return undefined;
-    return (async () => {
-      const file = await readDataSnapshot(doc().report, ds);
-      if (!file) throw new Error("This source's stored data could not be read back. Try Refresh now.");
-      // A Refresh now that landed meanwhile loaded and recorded a newer snapshot: those rows are current, not these.
-      if (doc().report.dataSources.find((d) => d.id === dsId)?.snapshot?.hash !== snapshot.hash) return "reloaded" as const;
-      await attachFile(ds, file);
-      if (loadedHash.get(dsId) !== snapshot.hash) throw new Error(status().sources[dsId]?.error ?? "This source's stored data could not be opened.");
-      return "reloaded" as const;
-    })();
-  }
   if (ds.kind === "sheets" && ds.sheet && !isBoundSource(dsId)) {
     return refreshSheet(dsId, { interactive: true }).then((outcome) => (outcome?.ok ? "fetched" : "last-copy"));
   }
@@ -1236,7 +905,7 @@ export function refreshDataSourceFields(
       const fetching = currentDataForFields(dsId);
       const data = fetching && (await fetching);
       if (session !== reportSession) return null;
-      const inferred = await (opts.infer ?? inferWithRawTable)(ds.id);
+      const inferred = await (opts.infer ?? detectFields)(ds.id);
       const current = doc().report.dataSources.find((d) => d.id === dsId);
       if (session !== reportSession || !current) return null;
       const merged = mergeInferredFields(current.fields, inferred);
@@ -1286,8 +955,9 @@ export async function changeFieldTypeOption(dsId: string, fieldId: string, optio
   let sample: (string | null)[] = [];
   if (!calculated && (typeOptionPatch(option).type !== field.type || option === "currency")) {
     try {
-      await ensureRawTable(ds.id);
-      sample = await sampleRawColumn(ds.id, field.sourceName, ds.rowCount ?? 0);
+      sample = queriesOnServer(ds, useUiStore.getState())
+        ? await fetchColumnSample(ds, field.sourceName)
+        : await sampleRawColumn(ds.id, field.sourceName, ds.rowCount ?? 0);
     } catch {
       // Without a sample the defaults are the plain ones (decimal point, USD).
     }
@@ -1589,8 +1259,7 @@ async function rebuildIfStale(dsId: string) {
   const session = reportSession;
   if (status().sources[dsId]?.state !== "ready") return;
   const ds = doc().report.dataSources.find((d) => d.id === dsId);
-  // A live source has no local DuckDB table: field edits only change the spec/SQL on the server.
-  if (!ds || isLiveSource(ds)) return;
+  if (!ds || queriesOnServer(ds, useUiStore.getState())) return;
   const sig = schemaSignature(ds.fields);
   // The fields may no longer match the file's columns, or match them again (Refresh fields undone or redone).
   const warning = () => {
@@ -1605,12 +1274,10 @@ async function rebuildIfStale(dsId: string) {
   status().setSource(dsId, { state: "rebuilding", error: undefined });
   try {
     const t0 = performance.now();
-    await ensureRawTable(dsId); // a source opened from a typed snapshot reads its data snapshot back now
     try {
       await rebuildTypedTable(ds);
     } catch (e) {
-      // A field whose column the file lacks (an undone Refresh fields on a raw table read back from the data snapshot)
-      // comes back as a NULL column, as on attach.
+      // A field whose column the file lacks (an undone Refresh fields) comes back as a NULL column, as on attach.
       const { columns } = await query(`SELECT * FROM ${quoteIdent(rawTableFor(dsId))} LIMIT 0`);
       if (!(await addPlaceholderColumns(ds, columns))) throw e;
       await rebuildTypedTable(ds);
@@ -1621,8 +1288,6 @@ async function rebuildIfStale(dsId: string) {
     status().bumpVersion(dsId);
     useQueryStore.getState().invalidateAll();
     status().setSource(dsId, { state: "ready", error: undefined, ...warning() });
-    // The stored typed snapshot no longer matches these fields: replace it once the edits settle.
-    scheduleTypedSnapshot(dsId, TYPED_SNAPSHOT_DELAY_MS);
   } catch (e) {
     // Keep the previous typed table; surface the reason (e.g. an invalid custom date format).
     if (session === reportSession) status().setSource(dsId, { state: "ready", error: message(e) });
@@ -1638,8 +1303,6 @@ export function startSchemaSync(): void {
     if (state.report === prev.report) return;
     if (state.loadEpoch !== prev.loadEpoch) {
       reportSession++;
-      // Another report (a copy keeps the source ids): nothing it names is loaded until its sources are attached.
-      loadedHash.clear();
       clearLiveQueryCache();
       return;
     }

@@ -127,17 +127,22 @@ export type LiveTarget = {
   table: string;
   /** Everything besides the statement that changes how it runs (a billing project, a byte cap), so equal runs share. */
   runKey: string;
-  run(sql: string): Promise<LiveStart>;
+  /** `signal`: the caller has gone, so a source that can stop the statement may, until it becomes a job. */
+  run(sql: string, signal?: AbortSignal): Promise<LiveStart>;
 };
 
 /** The report as its row holds it, never as a caller sent it. */
 export type SavedReport = { report: Report; workspaceId: string };
 
+/** What a signed-in editor's unsaved report says about a source. It never says which data the source may read. */
+export type SourceDraft = { fields?: Field[]; snapshot?: string };
+
 export type LiveBackend = {
   readonly dialect: SqlDialect;
   /** Replaces the shared limits for a source whose queries cost nothing per statement. */
   readonly rateLimiter?: BigQueryRateLimiter;
-  find(reportId: string, dataSourceId: string, saved: SavedReport): Promise<LiveTarget | null>;
+  /** `draft` is `null` for a viewer. */
+  find(reportId: string, dataSourceId: string, saved: SavedReport, draft: SourceDraft | null): Promise<LiveTarget | null>;
   /** A refusal before anything runs, such as a connection whose account was replaced. */
   refuse?(binding: LiveBinding, isEditor: boolean): LiveServiceResponse | null;
   getCached(key: LiveCacheKey, now: Date): Promise<QueryResult | null>;
@@ -235,7 +240,7 @@ export class OwnerCannotEdit extends Error {
 }
 
 export type LiveService = {
-  executeQuery(reportId: string, request: LiveQueryRequest, caller: LiveCaller): Promise<LiveServiceResponse>;
+  executeQuery(reportId: string, request: LiveQueryRequest, caller: LiveCaller, signal?: AbortSignal): Promise<LiveServiceResponse>;
   pollJob(reportId: string, jobId: string, caller: LiveCaller): Promise<LiveServiceResponse>;
   cancelJob(reportId: string, jobId: string, caller: LiveCaller): Promise<void>;
   pendingJobCount(): number;
@@ -290,6 +295,19 @@ function viewerDimensionOf(widget: DataWidget, ds: DataSource, kind: "range" | "
     return field && { fieldId: field.id };
   }
   return undefined;
+}
+
+const FIELD_TYPES: ReadonlySet<unknown> = new Set(["text", "number", "date", "boolean"]);
+const optionalText = (value: unknown) => value === undefined || typeof value === "string";
+
+/** `undefined` when none were sent, `null` when they are not fields: what a field says about parsing goes into a statement. */
+export function checkedFields(raw: unknown): Field[] | undefined | null {
+  if (raw === undefined || (Array.isArray(raw) && raw.length === 0)) return undefined;
+  if (!Array.isArray(raw)) return null;
+  const valid = raw.every((f: Partial<Field> | null) =>
+    f && typeof f === "object" && typeof f.id === "string" && typeof f.sourceName === "string" && FIELD_TYPES.has(f.type)
+    && optionalText(f.formula) && optionalText(f.dateFormat) && optionalText(f.nativeType) && (f.decimalSeparator === undefined || f.decimalSeparator === "." || f.decimalSeparator === ","));
+  return valid ? (raw as Field[]) : null;
 }
 
 type MayFilter = (clause: FilterClause) => boolean;
@@ -485,10 +503,13 @@ function sanitizeInteraction(
   };
 }
 
-function clampLimit(limit: number | undefined): number {
+/** The check of which of a column's places the maps know reads more values than a list of options shows. */
+const EDITOR_VALUES_LIMIT = 5000;
+
+function clampLimit(limit: number | undefined, most = OPTION_LIMIT): number {
   if (limit === undefined) return OPTION_LIMIT;
   if (!Number.isInteger(limit) || limit < 0) throw new SpecError("Invalid limit.", 400, "invalid_spec");
-  return Math.min(limit, OPTION_LIMIT);
+  return Math.min(limit, most);
 }
 
 function splitRowCount(page: QueryResult): { main: QueryResult; rowCount?: QueryResult } {
@@ -793,7 +814,7 @@ function compileRequest(
   if (request.kind === "distinctValues") {
     return {
       kind: "single",
-      sql: buildDistinctValuesQuery(dim, source, predicates, clampLimit(request.limit)),
+      sql: buildDistinctValuesQuery(dim, source, predicates, clampLimit(request.limit, isEditor ? EDITOR_VALUES_LIMIT : OPTION_LIMIT)),
     };
   }
   throw new SpecError("Unsupported query kind.", 400, "invalid_spec");
@@ -948,6 +969,7 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
     bypassCache: boolean;
     viewLinkKey?: string;
     ownerStillEdits?: () => Promise<boolean>;
+    signal?: AbortSignal;
   };
   type StartOutcome =
     | { kind: "ready"; result: QueryResult }
@@ -968,7 +990,7 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
       freshnessSeconds: binding.freshnessSeconds,
     };
     try {
-      const started = await ctx.target.run(sql);
+      const started = await ctx.target.run(sql, ctx.signal);
       if (started.status === "ready") {
         acquired.release();
         if (cacheTarget.freshnessSeconds > 0) {
@@ -1001,7 +1023,12 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
   /** `led`: this caller owns the new execution's first hold. A joiner takes its own hold when the start settles. */
   async function startOrJoin(sql: string, sqlHash: string, key: string, ctx: ExecCtx): Promise<{ outcome: StartOutcome; led: boolean }> {
     const existing = starting.get(key);
-    if (existing) return { outcome: await existing, led: false };
+    if (existing) {
+      // Its starter may have left and stopped it: then this caller starts its own.
+      const joined = await existing.catch(() => null);
+      if (joined) return { outcome: joined, led: false };
+      return startOrJoin(sql, sqlHash, key, ctx);
+    }
     const start = startExecution(sql, sqlHash, key, ctx);
     starting.set(key, start);
     const done = () => {
@@ -1157,7 +1184,7 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
   }
 
   return {
-    async executeQuery(reportId, request, caller) {
+    async executeQuery(reportId, request, caller, signal) {
       sweepExpiredJobs();
       if (!request || typeof request !== "object" || typeof request.dataSourceId !== "string" || !request.dataSourceId) {
         return { status: 400, body: { status: "error", error: "Invalid query request.", code: "invalid_spec" } };
@@ -1167,17 +1194,30 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
       if (!reportRow) {
         return { status: 404, body: { status: "error", error: "Report not found.", code: "invalid_spec" } };
       }
-      const parsedReport = parseReport(reportRow.json);
+      const versionId = caller.isEditor && typeof request.versionId === "string" ? request.versionId : undefined;
+      const versionRow = versionId !== undefined
+        ? await db.selectFrom("report_versions").select("json").where("id", "=", versionId).where("report_id", "=", reportId).executeTakeFirst()
+        : undefined;
+      if (versionId !== undefined && !versionRow) {
+        return { status: 404, body: { status: "error", error: "This version no longer exists.", code: "invalid_spec" } };
+      }
+      const parsedReport = parseReport((versionRow ?? reportRow).json);
       if (!parsedReport.ok) {
         return { status: 500, body: { status: "error", error: "Saved report could not be read.", code: "invalid_spec" } };
       }
 
+      let draft: SourceDraft | null = null;
+      if (caller.isEditor) {
+        const fields = checkedFields(request.fields);
+        if (fields === null) return { status: 400, body: { status: "error", error: "Invalid fields.", code: "invalid_spec" } };
+        draft = { ...(fields && { fields }), ...(typeof request.snapshot === "string" && { snapshot: request.snapshot }) };
+      }
       let found: { backend: LiveBackend; target: LiveTarget } | null = null;
       const saved = parsedReport.report.dataSources.find((source) => source.id === request.dataSourceId);
       for (const backend of deps.backends) {
         // A binding can outlive the kind of source it was made for, and a viewer gets only what the report shows now.
         if (!caller.isEditor && saved && !backend.serves(saved)) continue;
-        const target = await backend.find(reportId, request.dataSourceId, { report: parsedReport.report, workspaceId: reportRow.workspace_id });
+        const target = await backend.find(reportId, request.dataSourceId, { report: parsedReport.report, workspaceId: reportRow.workspace_id }, draft);
         if (target) {
           found = { backend, target };
           break;
@@ -1219,6 +1259,7 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
         target,
         bypassCache,
         viewLinkKey: caller.viewLinkKey,
+        signal,
         ownerStillEdits: () =>
           (ownerEditCheck ??= ownerStillEdits(binding, reportRow.workspace_id)),
       };

@@ -4,15 +4,12 @@ import { useDataStatus } from "../data/status";
 import { findDataWidget, resolvePage } from "../document/selectors";
 import { useDocumentStore } from "../document/store";
 import type { DataWidget } from "../document/types";
+import { withSource } from "../data/sourceRequest";
 import { sqlSourceFor } from "../hooks/useSqlSource";
 import { downloadBlob } from "../persistence/fileIO";
 import { resolveCalendar, todayIso } from "../query/calendar";
 import {
-  liveQuerySchemaSignature,
-  projectFieldsForQuery,
-  projectParametersForQuery,
   projectWidgetForQuery,
-  resolveSourceParameters,
   scopeWidgetInteraction,
   type LiveWidgetQueryRequest,
 } from "../query/liveProtocol";
@@ -71,14 +68,8 @@ export async function downloadWidgetData(widgetId: string): Promise<WidgetDownlo
 
   let result: QueryResult;
   if (live) {
-    // Signed-in editors send their unsaved fields and parameters, like the chart's own query; the server ignores them from viewers.
-    const draft = !ui.shareViewOnly;
-    const parameters = resolveSourceParameters(ds, ui.parameters);
-    const sourceParameters = draft ? projectParametersForQuery(ds.parameters) : undefined;
-    const request: LiveWidgetQueryRequest = {
-      kind: "widget",
-      dataSourceId: ds.id,
-      sourceRevision: liveQuerySchemaSignature(ds),
+    const request: LiveWidgetQueryRequest = withSource(ds, ui, {
+      kind: "widget" as const,
       widgetId: widget.id,
       widget: projectWidgetForQuery(widget),
       calendar,
@@ -86,11 +77,8 @@ export async function downloadWidgetData(widgetId: string): Promise<WidgetDownlo
       download: true,
       ...(savedFilters.length > 0 && { savedFilters: savedFilters.map((p) => p.filter) }),
       ...(report.namedPeriods && report.namedPeriods.length > 0 && { namedPeriods: report.namedPeriods }),
-      ...(parameters && { parameters }),
-      ...(draft && { fields: projectFieldsForQuery(ds.fields) }),
-      ...(sourceParameters && { sourceParameters }),
       today,
-    };
+    });
     const response = await runLiveQuery(request);
     if (!response.results.main) throw new Error("This chart has no data to download yet.");
     result = response.results.main;

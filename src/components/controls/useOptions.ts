@@ -3,14 +3,12 @@ import { useDocumentStore } from "../../document/store";
 import type { DataSource, DataWidget, FilterState, ScalarValue } from "../../document/types";
 import { useDebouncedValue } from "../../hooks/useDebouncedValue";
 import { useSavedFilters, useShownPageId } from "../../hooks/useSavedFilters";
-import { useSourceParameters, useSqlSource } from "../../hooks/useSqlSource";
+import { useSourceRequest } from "../../hooks/useSourceRequest";
+import { useSqlSource } from "../../hooks/useSqlSource";
 import { resolveCalendar, toIsoDate, type DateBounds } from "../../query/calendar";
 import type { NumberBounds } from "../../query/controlClauses";
 import { filtersFromOtherWidgets } from "../../query/effectiveSpec";
 import {
-  liveQuerySchemaSignature,
-  projectFieldsForQuery,
-  projectParametersForQuery,
   projectWidgetForQuery,
   scopeControlFilters,
   type LiveControlOptionsRequest,
@@ -82,10 +80,7 @@ export function useOptions(ds: DataSource | undefined, widget: DataWidget, searc
   const savedCalendar = useDocumentStore((s) => s.report.calendar);
   const calendar = resolveCalendar({ calendar: savedCalendar });
   const sendsDrafts = useUiStore(sendsDraftQueries);
-  const liveParams = useSourceParameters(ds);
-  const sourceRevision = live ? liveQuerySchemaSignature(ds) : "";
-  const draftFields = live && ds && sendsDrafts ? projectFieldsForQuery(ds.fields) : undefined;
-  const draftSourceParams = live && ds && sendsDrafts ? projectParametersForQuery(ds.parameters) : undefined;
+  const asked = useSourceRequest(ds);
   const sf = savedFilters.map((p) => p.filter);
 
   // Local planning validates dialect compatibility for live sources too (e.g. DialectError) without sending SQL.
@@ -93,21 +88,16 @@ export function useOptions(ds: DataSource | undefined, widget: DataWidget, searc
 
   const duckBase = useQuery(!live ? basePlan.sql : null);
   const liveBaseRequest: LiveControlOptionsRequest | null =
-    live && ds && basePlan.sql !== null
-      ? {
-          kind: "controlOptions",
-          dataSourceId: ds.id,
-          sourceRevision,
+    asked && basePlan.sql !== null
+      ? asked({
+          kind: "controlOptions" as const,
           widgetId: widget.id,
           widget: projectWidgetForQuery(widget),
           calendar,
           filters: scopeControlFilters(widget, filters),
           ...(pageId && { pageId }),
           ...(sf.length > 0 && { savedFilters: sf }),
-          ...(liveParams && { parameters: liveParams }),
-          ...(draftFields && { fields: draftFields }),
-          ...(draftSourceParams && { sourceParameters: draftSourceParams }),
-        }
+        })
       : null;
   const liveBase = useLiveQuery(liveBaseRequest);
 
@@ -133,11 +123,9 @@ export function useOptions(ds: DataSource | undefined, widget: DataWidget, searc
     ...(sendsDrafts ? widget.query.filters : []),
   ];
   const liveSearchRequest: LiveOptionsSearchRequest | null =
-    live && ds && dimension && searchPlan.sql !== null
-      ? {
-          kind: "optionsSearch",
-          dataSourceId: ds.id,
-          sourceRevision,
+    asked && dimension && searchPlan.sql !== null
+      ? asked({
+          kind: "optionsSearch" as const,
           widgetId: widget.id,
           dimension,
           search: needle,
@@ -146,10 +134,7 @@ export function useOptions(ds: DataSource | undefined, widget: DataWidget, searc
           ...(dynamic.length > 0 && { filters: dynamic }),
           ...(pageId && { pageId }),
           ...(sf.length > 0 && { savedFilters: sf }),
-          ...(liveParams && { parameters: liveParams }),
-          ...(draftFields && { fields: draftFields }),
-          ...(draftSourceParams && { sourceParameters: draftSourceParams }),
-        }
+        })
       : null;
   const liveFound = useLiveQuery(liveSearchRequest);
 
@@ -190,10 +175,7 @@ function useRangeQuery(ds: DataSource | undefined, widget: DataWidget, enabled: 
   const savedCalendar = useDocumentStore((s) => s.report.calendar);
   const calendar = resolveCalendar({ calendar: savedCalendar });
   const sendsDrafts = useUiStore(sendsDraftQueries);
-  const liveParams = useSourceParameters(enabled ? ds : undefined);
-  const sourceRevision = live && enabled ? liveQuerySchemaSignature(ds) : "";
-  const draftFields = live && enabled && ds && sendsDrafts ? projectFieldsForQuery(ds.fields) : undefined;
-  const draftSourceParams = live && enabled && ds && sendsDrafts ? projectParametersForQuery(ds.parameters) : undefined;
+  const asked = useSourceRequest(enabled ? ds : undefined);
   const sf = savedFilters.map((p) => p.filter);
 
   const plan =
@@ -203,11 +185,9 @@ function useRangeQuery(ds: DataSource | undefined, widget: DataWidget, enabled: 
 
   const duckEntry = useQuery(!live && enabled ? plan.sql : null);
   const liveRequest: LiveRangeRequest | null =
-    live && enabled && ds && dimension && plan.sql !== null
-      ? {
-          kind: "range",
-          dataSourceId: ds.id,
-          sourceRevision,
+    asked && dimension && plan.sql !== null
+      ? asked({
+          kind: "range" as const,
           widgetId: widget.id,
           dimension: { fieldId: dimension.fieldId },
           calendar,
@@ -215,10 +195,7 @@ function useRangeQuery(ds: DataSource | undefined, widget: DataWidget, enabled: 
           ...(sendsDrafts && widget.query.filters.length > 0 && { filters: widget.query.filters }),
           ...(pageId && { pageId }),
           ...(sf.length > 0 && { savedFilters: sf }),
-          ...(liveParams && { parameters: liveParams }),
-          ...(draftFields && { fields: draftFields }),
-          ...(draftSourceParams && { sourceParameters: draftSourceParams }),
-        }
+        })
       : null;
   const liveEntry = useLiveQuery(liveRequest);
 

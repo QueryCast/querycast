@@ -3,18 +3,13 @@ import { useLiveQuery } from "../../data/liveQuery";
 import { useDataStatus } from "../../data/status";
 import { newId } from "../../document/ids";
 import { useDocumentStore, type FilterAttachmentTarget } from "../../document/store";
-import { isLiveSource, type DataSource, type Field, type FilterConditionOp, type SavedFilter, type ScalarValue } from "../../document/types";
+import type { DataSource, Field, FilterConditionOp, SavedFilter, ScalarValue } from "../../document/types";
 import { useDebouncedValue } from "../../hooks/useDebouncedValue";
-import { useSourceParameters, useSqlSource } from "../../hooks/useSqlSource";
+import { useSourceRequest } from "../../hooks/useSourceRequest";
+import { useSqlSource } from "../../hooks/useSqlSource";
 import { resolveCalendar } from "../../query/calendar";
 import { sameScalar } from "../../query/effectiveSpec";
-import {
-  liveQuerySchemaSignature,
-  projectFieldsForQuery,
-  projectParametersForQuery,
-  type LiveDistinctValuesRequest,
-  type LiveOptionsSearchRequest,
-} from "../../query/liveProtocol";
+import type { LiveDistinctValuesRequest, LiveOptionsSearchRequest } from "../../query/liveProtocol";
 import { buildOptionsSearchQuery, OPTION_LIMIT } from "../../query/options";
 import { MAX_FILTER_CONDITIONS } from "../../query/savedFilters";
 import { buildDistinctValuesQuery, type SqlSource } from "../../query/sql";
@@ -665,33 +660,25 @@ function optionsSearchSql(source: SqlSource, fieldId: string, needle: string): s
 }
 
 function useFieldDistinctValues(ds: DataSource | undefined, field: Field, search: string) {
-  const live = isLiveSource(ds);
   const dataState = useDataStatus((s) => (ds ? s.sources[ds.id]?.state : undefined));
   const ready = dataState === "ready";
   const source = useSqlSource(ready ? ds : undefined);
   const savedCalendar = useDocumentStore((s) => s.report.calendar);
   const calendar = resolveCalendar({ calendar: savedCalendar });
-  const liveParams = useSourceParameters(ready && live ? ds : undefined);
-  const sourceRevision = live && ready ? liveQuerySchemaSignature(ds) : "";
-  const draftFields = live && ready && ds ? projectFieldsForQuery(ds.fields) : undefined;
-  const draftSourceParams = live && ready && ds ? projectParametersForQuery(ds.parameters) : undefined;
+  const asked = useSourceRequest(ready ? ds : undefined);
+  const live = asked !== null;
 
   const baseSql = source ? distinctValuesSql(source, field.id) : null;
 
   const duckBase = useQuery(!live ? baseSql : null);
   const liveBaseRequest: LiveDistinctValuesRequest | null =
-    live && ready && ds && baseSql !== null
-      ? {
-          kind: "distinctValues",
-          dataSourceId: ds.id,
-          sourceRevision,
+    asked && baseSql !== null
+      ? asked({
+          kind: "distinctValues" as const,
           dimension: { fieldId: field.id },
           limit: OPTION_LIMIT,
           calendar,
-          ...(liveParams && { parameters: liveParams }),
-          ...(draftFields && { fields: draftFields }),
-          ...(draftSourceParams && { sourceParameters: draftSourceParams }),
-        }
+        })
       : null;
   const liveBase = useLiveQuery(liveBaseRequest);
 
@@ -711,19 +698,14 @@ function useFieldDistinctValues(ds: DataSource | undefined, field: Field, search
 
   const duckFound = useQuery(!live ? searchSql : null);
   const liveSearchRequest: LiveOptionsSearchRequest | null =
-    live && ready && ds && searchSql !== null
-      ? {
-          kind: "optionsSearch",
-          dataSourceId: ds.id,
-          sourceRevision,
+    asked && searchSql !== null
+      ? asked({
+          kind: "optionsSearch" as const,
           dimension: { fieldId: field.id },
           search: needle,
           limit: OPTION_LIMIT,
           calendar,
-          ...(liveParams && { parameters: liveParams }),
-          ...(draftFields && { fields: draftFields }),
-          ...(draftSourceParams && { sourceParameters: draftSourceParams }),
-        }
+        })
       : null;
   const liveFound = useLiveQuery(liveSearchRequest);
 

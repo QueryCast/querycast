@@ -4,6 +4,7 @@ import { downloadBlob } from "../persistence/fileIO";
 import type { Report } from "../document/types";
 import { ensureEngine } from "./actions";
 import { exportFileAsParquet, exportRawTableAsParquet } from "./snapshotEngine";
+import { queriesOnServer, useUiStore } from "../ui/store";
 import { useDataStatus } from "./status";
 
 /**
@@ -14,6 +15,8 @@ export async function exportReportWithData(report: Report): Promise<string[]> {
   const { bytes, missing } = await buildBundle(report, {
     readFile: (fileId) => readReportFile(report, fileId),
     exportParquet: async (source, cached) => {
+      // The server stores what it answers from, and that is the file in hand, or it is gone.
+      if (queriesOnServer(source, useUiStore.getState())) return null;
       const state = useDataStatus.getState().sources[source.id]?.state;
       try {
         if (state === "ready" || state === "rebuilding") {

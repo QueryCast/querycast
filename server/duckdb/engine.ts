@@ -1,7 +1,7 @@
 /**
- * Native DuckDB for local sources a view link reads. Each data snapshot becomes one DuckDB file holding its typed table,
- * attached read-only to a single instance, so many reports share one memory limit. The files are a cache: the folder is
- * emptied on first use, and a table is rebuilt from its data snapshot whenever it is missing.
+ * DuckDB for local sources. Each data snapshot is kept as the Parquet file it is stored as, and each set of field types
+ * over it as a DuckDB file holding the typed table, attached read-only to a single instance, so many reports share one
+ * memory limit. The files are a cache: the folder is emptied on first use, and one that is missing is made again.
  */
 import { mkdir, rename, rm, stat } from "node:fs/promises";
 import { availableParallelism } from "node:os";
@@ -31,11 +31,18 @@ export class SnapshotQueryError extends Error {
   }
 }
 
-export type SnapshotTable = {
-  /** Names the table's content: the same key always holds the same rows and types. */
+/** A data snapshot: its columns as text, before any field types apply. */
+export type Snapshot = {
+  /** Names the content: the same key always holds the same rows. */
   key: string;
   /** Writes the data snapshot's bytes to `path`, or answers false when it is not stored. */
   download(path: string, signal: AbortSignal): Promise<boolean>;
+};
+
+export type SnapshotTable = {
+  /** Names the table's content: the same key always holds the same rows and types. */
+  key: string;
+  snapshot: Snapshot;
   /** The data snapshot's columns the table reads. One it no longer has reads as NULL, as in the browser. */
   columns: string[];
   /** Creates the typed table from the view `rawTable`, which reads the data snapshot. */
@@ -47,16 +54,19 @@ export type RunningQuery = { result: Promise<QueryResult>; cancel(): void };
 
 export type SnapshotEngine = {
   query(table: SnapshotTable, sql: string): RunningQuery;
+  /** Queries the data snapshot's text columns; `sql` gets what to select from. */
+  queryRaw(snapshot: Snapshot, sql: (from: string) => string): RunningQuery;
   close(): Promise<void>;
 };
 
 export type SnapshotEngineOptions = { dir: string; memoryMb: number; diskMb: number; log: Logger; buildTimeoutMs?: number };
 
 type Api = typeof import("@duckdb/node-api") & { bindings: typeof import("@duckdb/node-bindings") };
-type Attached = { alias: string; path: string; bytes: number; users: number; ready: Promise<void> };
+/** `alias`: the name a typed table's file is attached under; a data snapshot's own file has none. */
+type Cached = { path: string; alias?: string; bytes: number; users: number; ready: Promise<void> };
 type Waiting = { key: string; start: (connection: DuckDBConnection) => void };
-/** `leave` takes a statement that is still waiting out of the queue; set only while it waits. */
-type Ticket = { stopped: SnapshotQueryErrorKind | null; leave: (() => void) | null };
+/** `halted` rejects when the statement is stopped; `leave` takes it out of the queue, and is set only while it waits there. */
+type Ticket = { stopped: SnapshotQueryErrorKind | null; halted: Promise<never>; leave: (() => void) | null };
 
 async function within<T>(ms: number, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const controller = new AbortController();
@@ -104,7 +114,7 @@ export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEn
     // Without this a few slow statements keep every thread until they finish.
     scheduler_process_partial: "true",
   };
-  const tables = new Map<string, Attached>();
+  const cache = new Map<string, Cached>();
   const running = new Map<string, number>();
   const waiting: Waiting[] = [];
   let sequence = 0;
@@ -112,6 +122,13 @@ export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEn
   let started: Promise<Engine> | null = null;
 
   type Engine = { api: Api; instance: DuckDBInstance; admin: DuckDBConnection; idle: DuckDBConnection[] };
+
+  /** The planner builds every statement; this keeps other files and the network out of reach should one ever go wrong. */
+  async function confine(connection: DuckDBConnection): Promise<void> {
+    await connection.run(`SET allowed_directories = [${quoteLiteral(join(dir, "tables"))}]`);
+    await connection.run("SET enable_external_access = false");
+    await connection.run("SET lock_configuration = true");
+  }
 
   async function start(): Promise<Engine> {
     await rm(dir, { recursive: true, force: true });
@@ -123,11 +140,8 @@ export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEn
       temp_directory: join(dir, "spill"),
     });
     const admin = await instance.connect();
-    // The planner builds every statement; this keeps files and the network out of reach should one ever go wrong.
-    await admin.run(`SET allowed_directories = [${quoteLiteral(join(dir, "tables"))}]`);
-    await admin.run("SET enable_external_access = false");
-    await admin.run("SET lock_configuration = true");
     await mkdir(join(dir, "tables"));
+    await confine(admin);
     const idle = await Promise.all(Array.from({ length: CONNECTIONS }, () => instance.connect()));
     return { api, instance, admin, idle };
   }
@@ -141,12 +155,9 @@ export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEn
   }
 
   /** An instance of its own, closed with the build, so a large one never holds memory afterwards. */
-  async function build({ api }: Engine, table: SnapshotTable, path: string): Promise<void> {
-    const raw = `${path}.parquet`;
+  async function build({ api }: Engine, table: SnapshotTable, raw: string, path: string): Promise<void> {
     const partial = `${path}.partial`;
     try {
-      const timeoutMs = options.buildTimeoutMs ?? BUILD_TIMEOUT_MS;
-      if (!(await within(timeoutMs, (signal) => table.download(raw, signal)))) throw new SnapshotQueryError("missing");
       const instance = await api.DuckDBInstance.create(partial, {
         ...limits,
         temp_directory: `${path}.spill`,
@@ -156,8 +167,9 @@ export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEn
       const timer = setTimeout(() => {
         late = true;
         connection.interrupt();
-      }, timeoutMs);
+      }, options.buildTimeoutMs ?? BUILD_TIMEOUT_MS);
       try {
+        await confine(connection);
         const source = `read_parquet(${quoteLiteral(raw)})`;
         const stored = new Set((await connection.run(`SELECT * FROM ${source} LIMIT 0`)).columnNames().map((name) => name.toLowerCase()));
         const missing = new Map(table.columns.filter((name) => !stored.has(name.toLowerCase())).map((name) => [name.toLowerCase(), name]));
@@ -174,57 +186,89 @@ export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEn
       }
       await rename(partial, path);
     } finally {
-      await Promise.all([raw, partial, `${partial}.wal`, `${path}.spill`].map((file) => rm(file, { recursive: true, force: true })));
+      await Promise.all([partial, `${partial}.wal`, `${path}.spill`].map((file) => rm(file, { recursive: true, force: true })));
     }
   }
 
   /** Least recently used first, never one a statement is reading. */
   async function evict({ admin }: Engine): Promise<void> {
-    let total = [...tables.values()].reduce((sum, table) => sum + table.bytes, 0);
-    for (const [key, table] of tables) {
+    let total = [...cache.values()].reduce((sum, entry) => sum + entry.bytes, 0);
+    for (const [key, entry] of cache) {
       if (total <= options.diskMb * MB) return;
-      if (table.users > 0 || table.bytes === 0) continue;
-      tables.delete(key);
-      total -= table.bytes;
-      await admin.run(`DETACH ${quoteIdent(table.alias)}`);
-      await rm(table.path, { force: true });
+      if (entry.users > 0 || entry.bytes === 0) continue;
+      cache.delete(key);
+      total -= entry.bytes;
+      if (entry.alias) await admin.run(`DETACH ${quoteIdent(entry.alias)}`);
+      await rm(entry.path, { force: true });
     }
   }
 
-  function attach(current: Engine, table: SnapshotTable): Attached {
-    const alias = `snapshot_${++sequence}`;
-    const path = join(dir, "tables", `${alias}.duckdb`);
-    const entry: Attached = { alias, path, bytes: 0, users: 0, ready: Promise.resolve() };
-    // One at a time: a build may use the whole memory limit.
-    entry.ready = builds.then(async () => {
-      const startedAt = performance.now();
-      await build(current, table, path);
-      await current.admin.run(`ATTACH ${quoteLiteral(path)} AS ${quoteIdent(alias)} (READ_ONLY)`);
-      entry.bytes = (await stat(path)).size;
-      options.log.debug(`prepared a data snapshot for view links in ${Math.round(performance.now() - startedAt)} ms`);
-      await evict(current);
-    });
-    builds = entry.ready.catch(async (error: unknown) => {
-      await rm(path, { force: true }).catch(() => undefined);
+  function add(key: string, entry: Cached, make: () => Promise<void>): Cached {
+    entry.ready = make();
+    entry.ready.catch(async (error: unknown) => {
       // One that took too long would again: keep refusing it instead of holding up everyone's builds each time.
-      if (error instanceof SnapshotQueryError && error.kind === "too-large") return;
-      if (tables.get(table.key) === entry) tables.delete(table.key);
+      if (!(error instanceof SnapshotQueryError && error.kind === "too-large") && cache.get(key) === entry) cache.delete(key);
+      await rm(entry.path, { force: true }).catch(() => undefined);
     });
     return entry;
   }
 
-  async function withTable<T>(current: Engine, table: SnapshotTable, use: (alias: string) => Promise<T>): Promise<T> {
-    const entry = tables.get(table.key) ?? attach(current, table);
-    tables.delete(table.key);
-    tables.set(table.key, entry);
+  function fetchSnapshot(current: Engine, snapshot: Snapshot): Cached {
+    const path = join(dir, "tables", `raw_${++sequence}.parquet`);
+    const entry: Cached = { path, bytes: 0, users: 0, ready: Promise.resolve() };
+    return add(snapshot.key, entry, async () => {
+      if (!(await within(options.buildTimeoutMs ?? BUILD_TIMEOUT_MS, (signal) => snapshot.download(path, signal)))) throw new SnapshotQueryError("missing");
+      entry.bytes = (await stat(path)).size;
+      await evict(current);
+    });
+  }
+
+  function buildTable(current: Engine, table: SnapshotTable): Cached {
+    const alias = `snapshot_${++sequence}`;
+    const path = join(dir, "tables", `${alias}.duckdb`);
+    const entry: Cached = { alias, path, bytes: 0, users: 0, ready: Promise.resolve() };
+    return add(table.key, entry, () =>
+      withSnapshot(current, table.snapshot, null, async (raw) => {
+        // One at a time: a build may use the whole memory limit.
+        const turn = builds;
+        const done = Promise.withResolvers<void>();
+        builds = done.promise;
+        await turn;
+        try {
+          // Everyone who asked has gone, as when an editor changes a type again while this one was waiting.
+          if (entry.users === 0) {
+            cache.delete(table.key);
+            throw new SnapshotQueryError("cancelled");
+          }
+          const startedAt = performance.now();
+          await build(current, table, raw, path);
+          await current.admin.run(`ATTACH ${quoteLiteral(path)} AS ${quoteIdent(alias)} (READ_ONLY)`);
+          entry.bytes = (await stat(path)).size;
+          options.log.debug(`prepared a data snapshot in ${Math.round(performance.now() - startedAt)} ms`);
+          await evict(current);
+        } finally {
+          done.resolve();
+        }
+      }),
+    );
+  }
+
+  async function withCached<T>(key: string, ticket: Ticket | null, make: () => Cached, use: (entry: Cached) => Promise<T>): Promise<T> {
+    let entry = cache.get(key);
+    if (entry) cache.delete(key);
+    else entry = make();
+    cache.set(key, entry);
     entry.users += 1;
     try {
-      await entry.ready;
-      return await use(entry.alias);
+      await (ticket ? Promise.race([entry.ready, ticket.halted]) : entry.ready);
+      return await use(entry);
     } finally {
       entry.users -= 1;
     }
   }
+
+  const withSnapshot = <T>(current: Engine, snapshot: Snapshot, ticket: Ticket | null, use: (path: string) => Promise<T>): Promise<T> =>
+    withCached(snapshot.key, ticket, () => fetchSnapshot(current, snapshot), (entry) => use(entry.path));
 
   /** The waiting statement whose snapshot has the fewest running goes first, so one busy report can't hold up the rest. */
   function next(current: Engine): void {
@@ -265,45 +309,55 @@ export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEn
     }
   }
 
+  /** `prepare` makes ready what the statement reads and passes on the statement to run on `alias`, or on no database. */
+  function startStatement(key: string, prepare: (current: Engine, ticket: Ticket, run: (sql: string, alias?: string) => Promise<QueryResult>) => Promise<QueryResult>): RunningQuery {
+    const halt = Promise.withResolvers<never>();
+    halt.promise.catch(() => undefined);
+    const ticket: Ticket = { stopped: null, halted: halt.promise, leave: null };
+    let active: DuckDBConnection | null = null;
+    const stop = (kind: SnapshotQueryErrorKind) => {
+      ticket.stopped ??= kind;
+      halt.reject(new SnapshotQueryError(ticket.stopped));
+      active?.interrupt();
+      ticket.leave?.();
+    };
+    const statement = async ({ api }: Engine, connection: DuckDBConnection, sql: string, alias?: string): Promise<QueryResult> => {
+      if (ticket.stopped) throw new SnapshotQueryError(ticket.stopped);
+      active = connection;
+      const timer = setTimeout(() => stop("timeout"), STATEMENT_TIMEOUT_MS);
+      try {
+        if (alias) await connection.run(`USE ${quoteIdent(alias)}`);
+        // The whole result is held in memory before it is read, so the cap has to be in the statement.
+        const capped = `SELECT * FROM (${sql}) LIMIT ${MAX_ROWS + 1}`;
+        const reader = new api.DuckDBResultReader(await execute(api, connection, capped, () => ticket.stopped !== null));
+        await reader.readAll();
+        const rows = reader.getRows();
+        const truncated = rows.length > MAX_ROWS;
+        return {
+          columns: reader.columnNames(),
+          rows: rows.slice(0, MAX_ROWS).map((row) => row.map((value) => plainValue(api, value))),
+          ...(truncated && { truncated }),
+        };
+      } catch (error) {
+        throw ticket.stopped ? new SnapshotQueryError(ticket.stopped) : error;
+      } finally {
+        clearTimeout(timer);
+        active = null;
+        if (alias) await connection.run("USE memory").catch(() => undefined);
+      }
+    };
+    const result = engine().then((current) =>
+      prepare(current, ticket, (sql, alias) => withConnection(current, key, ticket, (connection) => statement(current, connection, sql, alias))),
+    );
+    return { result, cancel: () => stop("cancelled") };
+  }
+
   return {
-    query(table, sql) {
-      const ticket: Ticket = { stopped: null, leave: null };
-      let active: DuckDBConnection | null = null;
-      const stop = (kind: SnapshotQueryErrorKind) => {
-        ticket.stopped ??= kind;
-        active?.interrupt();
-        ticket.leave?.();
-      };
-      const run = async ({ api }: Engine, connection: DuckDBConnection, alias: string): Promise<QueryResult> => {
-        if (ticket.stopped) throw new SnapshotQueryError(ticket.stopped);
-        active = connection;
-        const timer = setTimeout(() => stop("timeout"), STATEMENT_TIMEOUT_MS);
-        try {
-          await connection.run(`USE ${quoteIdent(alias)}`);
-          // The whole result is held in memory before it is read, so the cap has to be in the statement.
-          const capped = `SELECT * FROM (${sql}) LIMIT ${MAX_ROWS + 1}`;
-          const reader = new api.DuckDBResultReader(await execute(api, connection, capped, () => ticket.stopped !== null));
-          await reader.readAll();
-          const rows = reader.getRows();
-          const truncated = rows.length > MAX_ROWS;
-          return {
-            columns: reader.columnNames(),
-            rows: rows.slice(0, MAX_ROWS).map((row) => row.map((value) => plainValue(api, value))),
-            ...(truncated && { truncated }),
-          };
-        } catch (error) {
-          throw ticket.stopped ? new SnapshotQueryError(ticket.stopped) : error;
-        } finally {
-          clearTimeout(timer);
-          active = null;
-          await connection.run("USE memory").catch(() => undefined);
-        }
-      };
-      const result = engine().then((current) =>
-        withTable(current, table, (alias) => withConnection(current, table.key, ticket, (connection) => run(current, connection, alias))),
-      );
-      return { result, cancel: () => stop("cancelled") };
-    },
+    query: (table, sql) =>
+      startStatement(table.key, (current, ticket, run) => withCached(table.key, ticket, () => buildTable(current, table), (entry) => run(sql, entry.alias))),
+
+    queryRaw: (snapshot, sql) =>
+      startStatement(snapshot.key, (current, ticket, run) => withSnapshot(current, snapshot, ticket, (path) => run(sql(`read_parquet(${quoteLiteral(path)})`)))),
 
     async close() {
       if (!started) return;

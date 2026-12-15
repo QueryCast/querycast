@@ -1,4 +1,4 @@
-import { addSampleReport, attachFile, ensureEngine, openSheet, readStoredSource, snapshotUnsnapshottedSources, startSchemaSync, warmRawTables } from "../data/actions";
+import { addSampleReport, attachFile, ensureEngine, openSheet, snapshotUnsnapshottedSources, startSchemaSync } from "../data/actions";
 import { SAMPLE_REPORT_HASH } from "../data/sampleReport";
 import { useDataStatus } from "../data/status";
 import { useDocumentStore } from "../document/store";
@@ -16,7 +16,7 @@ import { preloadECharts } from "../widgets/charts/EChart";
 import { reportHasECharts, resolveBootReport, type InitialReportLoad } from "./earlyStart";
 import { releaseImageUrlsExcept } from "./imageUrls";
 import { createInFlightGuard } from "./inFlight";
-import { bindingStatusDeps, fileRepository, libraryMode, notifyReportClosed, registerAutosaveFlush, reportRepository, reportSession, warmGoogleConnect } from "./library";
+import { bindingStatusDeps, fileRepository, libraryMode, notifyReportClosed, readCachedFile, registerAutosaveFlush, reportRepository, reportSession, warmGoogleConnect } from "./library";
 import { loadBigQueryBindingsFor, useBigQueryBindings } from "./bigqueryBindings";
 import { loadPostgresBindingsFor, usePostgresBindings } from "./postgresBindings";
 import { startUrlPresetSync } from "./urlPresetSync";
@@ -173,7 +173,7 @@ async function rehydrate(report: Report) {
     if (queriesOnServer(ds, ui())) continue;
     const sheetWithoutSnapshot = libraryMode() === "server" && ds.sheet?.private && !ds.snapshot;
     // A view link gets no stored files: a public sheet comes straight from Google.
-    const file = sheetWithoutSnapshot || !sendsDraftQueries(ui()) ? null : await readStoredSource(report, ds);
+    const file = sheetWithoutSnapshot || !sendsDraftQueries(ui()) ? null : await readCachedFile(report, ds.id);
     if (session !== reportCounter) return;
     const current = doc().report.dataSources.find((source) => source.id === ds.id) ?? ds;
     if (current.kind === "sheets") void openSheet(current, file); // cached copy first, then a refresh; do not hold up other sources
@@ -240,7 +240,6 @@ export function changeMode(mode: Mode): void {
   if (ui().shareViewOnly && mode !== "view") return;
   ui().setMode(mode);
   setViewModeHash(mode === "view");
-  if (mode === "edit") warmRawTables();
 }
 
 export function bootApp(preloaded?: InitialReportLoad, opts: { shareViewOnly?: boolean } = {}): void {
@@ -267,9 +266,7 @@ export function bootApp(preloaded?: InitialReportLoad, opts: { shareViewOnly?: b
     });
 
     const syncMode = () => {
-      const mode = isViewMode() ? "view" : "edit";
-      ui().setMode(mode);
-      if (mode === "edit") warmRawTables();
+      ui().setMode(isViewMode() ? "view" : "edit");
     };
     syncMode();
     window.addEventListener("hashchange", syncMode);

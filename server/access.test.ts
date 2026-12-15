@@ -112,6 +112,13 @@ const ROUTES: Record<string, RouteCase> = {
     view: 400,
     edit: 400,
   },
+  // "edit" is past the guard: this report has no such source.
+  ...Object.fromEntries(
+    ["profile", "cardinalities", "sample", "fields"].map((what) => [
+      `POST /api/reports/:reportId/sources/:dataSourceId/${what}`,
+      { call: (s: Setup) => s.server.request(`/api/reports/${s.report.id}/sources/none/${what}`, { method: "POST", body: "{}", headers: OWN_PAGE }), none: 404, view: 403, edit: 404 },
+    ]),
+  ),
   "GET /api/reports/:reportId/live/jobs/:jobId": { call: (s) => s.server.request(`/api/reports/${s.report.id}/live/jobs/none`), none: 404, view: 404, edit: 404 },
   "DELETE /api/reports/:reportId/live/jobs/:jobId": {
     call: (s) => s.server.request(`/api/reports/${s.report.id}/live/jobs/none`, { method: "DELETE", headers: OWN_PAGE }),

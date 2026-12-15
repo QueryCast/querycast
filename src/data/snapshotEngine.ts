@@ -1,7 +1,6 @@
 import type { DataSource } from "../document/types";
 import { createRawTable, dropDataSourceTables, writeTypedSnapshot } from "./csv";
 import { exec, getDb, query } from "./duckdb";
-import { ensureRawTable } from "./rawTable";
 import { quoteIdent, quoteLiteral, rawTableFor } from "./tables";
 
 /**
@@ -9,7 +8,6 @@ import { quoteIdent, quoteLiteral, rawTableFor } from "./tables";
  * identically.
  */
 export async function exportRawTableAsParquet(dataSourceId: string): Promise<Uint8Array> {
-  await ensureRawTable(dataSourceId); // a source opened from a typed snapshot has no raw table until now
   const db = await getDb();
   const name = `snapshot_${dataSourceId}.parquet`;
   await exec(`COPY ${quoteIdent(rawTableFor(dataSourceId))} TO ${quoteLiteral(name)} (FORMAT PARQUET, COMPRESSION ZSTD)`);

@@ -24,6 +24,7 @@ import type { SnapshotEngine } from "./duckdb/engine";
 import type { ServerExtensions } from "./extensions";
 import { meRoutes } from "./routes/me";
 import { reportRoutes } from "./routes/reports";
+import { sourceRoutes } from "./routes/sources";
 import type { Settings } from "./settings";
 
 /** Facts about the connection that a `Request` does not carry. */
@@ -77,7 +78,7 @@ export type AppDeps = {
   googleConnect?: GoogleConnectDeps;
   /** Absent (no credentials key): PostgreSQL sources are hidden and their routes answer 404. */
   postgres?: PostgresDeps;
-  /** Answers view links' queries on local sources. Absent only in tests that don't need it. */
+  /** Answers queries on local sources. Absent only in tests that don't need it. */
   snapshots?: SnapshotEngine;
   /** `null` serves the API alone. */
   assets: AssetSource | null;
@@ -122,6 +123,7 @@ export function createApp(options: AppOptions): Hono<AppBindings> {
   app.route("/", bigqueryRoutes(deps));
   app.route("/", postgresRoutes(deps));
   app.route("/", liveRoutes(deps));
+  app.route("/", sourceRoutes(deps));
   app.route("/", reportRoutes(deps));
   app.route("/", linkRoutes(deps));
   app.route("/", blobRoutes(deps));

@@ -1,4 +1,4 @@
-/** View links on local sources: results come from the server, and only what the saved report shows. */
+/** Local sources: an editor's drafts are answered from data recorded for the source, a view link only as the saved report shows. */
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { readdir, stat, writeFile } from "node:fs/promises";
@@ -43,7 +43,7 @@ function widget(id: string, type: DataWidget["type"], query: Partial<DataWidget[
     type,
     dataSourceId: "ds",
     layout: { x: 0, y: 0, w: 4, h: 4 },
-    query: { dimensions: [], metrics: [], filters: [], sorts: [], ...query } as DataWidget["query"],
+    query: { dimensions: [], metrics: [], filters: [], sort: [], ...query } as DataWidget["query"],
     style: {},
   };
 }
@@ -90,7 +90,7 @@ async function shared(report?: (hash: string) => Report) {
     );
     return { status: res.status, body: (await res.json()) as Record<string, any> };
   };
-  return { server, ask, cookie, hash, reportId: created.id };
+  return { server, ask, cookie, hash, viewer, reportId: created.id };
 }
 
 const REGION_IS = (value: string) => ({
@@ -162,11 +162,66 @@ describe("a view link on a local source", () => {
     expect((await ask({ kind: "widget", widgetId: "by_region" })).body.results.main.rows).toEqual([["EMEA", 300.5], ["APAC", 50]]);
   });
 
-  it("reads only a data snapshot stored for its own workspace, and leaves editors to their browser", async () => {
+  it("reads only a data snapshot stored for its own workspace", async () => {
     const unknown = await shared(() => payroll("a".repeat(64)));
     expect((await unknown.ask({ kind: "widget", widgetId: "by_region" })).status).toBe(404);
-    const known = await shared();
-    expect((await known.ask({ kind: "widget", widgetId: "by_region" }, { cookie: known.cookie })).status).toBe(400);
+  });
+
+  it("can't see rows, detected fields or distinct values, pick another data snapshot, or read an older version", async () => {
+    const { server, ask, reportId, viewer, hash } = await shared();
+    for (const path of ["profile", "cardinalities", "sample", "fields"]) {
+      const res = await server.request(
+        `/api/reports/${reportId}/sources/ds/${path}`,
+        json("POST", { fields: FIELDS, column: "person", fieldIds: ["person"], snapshot: hash }, { origin: "http://querycast.test", "x-requested-with": "QueryCast", ...viewer }),
+      );
+      expect(res.status, path).toBe(403);
+    }
+    const draft = { fields: [field("region", "text"), { ...field("salary", "text"), sourceName: "person" }], snapshot: "b".repeat(64), versionId: "nope" };
+    const answer = await ask({ kind: "widget", widgetId: "by_region", ...draft });
+    expect(answer.body.results.main.rows).toEqual([["EMEA", 300.5], ["APAC", 50]]);
+  });
+});
+
+describe("an editor on a local source", () => {
+  it("gets answers for an unsaved chart with unsaved field types, but only from data recorded for the source", async () => {
+    const { server, ask, cookie, hash, reportId } = await shared();
+    const other = parquet([["SECRET", "Eve", "1", "2024-01-01"]]);
+    const otherHash = sha256(other);
+    await server.blobs.put({ workspaceId: DEFAULT_WORKSPACE_ID, sha256: otherHash }, other);
+    const blob = { workspace_id: DEFAULT_WORKSPACE_ID, sha256: otherHash, size: other.byteLength, kind: "snapshot" as const, created_at: new Date().toISOString() };
+    await server.database.db.insertInto("blobs").values(blob).execute();
+    const draft = {
+      kind: "widget",
+      widget: widget("draft", "bar", { dimensions: [{ fieldId: "person" }], metrics: [{ fieldId: "salary", agg: "count_distinct" }] }),
+      fields: [field("person", "text"), field("salary", "text")],
+    };
+    const mine = await ask({ ...draft, snapshot: otherHash }, { cookie });
+    expect(mine.status, JSON.stringify(mine.body)).toBe(200);
+    expect(mine.body.results.main.rows.map((row: unknown[]) => row[0]).sort()).toEqual(["Ada", "Alan", "Grace"]);
+
+    // Recorded for this source, as an upload the saved report doesn't name yet: the draft picks which of the two it shows.
+    const file = { workspace_id: DEFAULT_WORKSPACE_ID, report_id: reportId, file_id: "ds", name: "new", type: "application/vnd.apache.parquet", size: 1, sha256: otherHash, created_at: "" };
+    await server.database.db.insertInto("report_files").values(file).execute();
+    expect((await ask({ ...draft, snapshot: otherHash }, { cookie })).body.results.main.rows).toEqual([["Eve", 1]]);
+    expect((await ask({ ...draft, snapshot: hash }, { cookie })).body.results.main.rows).toHaveLength(3);
+  });
+
+  it("sees a preview, parse failures, detected fields and a sample", async () => {
+    const { server, cookie, reportId } = await shared();
+    const post = async (path: string, body: object) => {
+      const res = await server.request(`/api/reports/${reportId}/sources/ds/${path}`, json("POST", body, { origin: "http://querycast.test", "x-requested-with": "QueryCast", cookie }));
+      return (await res.json()) as Record<string, any>;
+    };
+    const profile = await post("profile", { fields: [field("region", "text"), { ...field("person", "number"), id: "as_number" }, field("gone", "number")] });
+    expect(profile.preview.rows).toHaveLength(3);
+    expect(profile.parseStats).toEqual({
+      region: { nonNullRaw: 3, nonNullTyped: 3 },
+      as_number: { nonNullRaw: 3, nonNullTyped: 0 },
+      gone: { nonNullRaw: 0, nonNullTyped: 0 },
+    });
+    expect((await post("fields", {})).fields.map((f: Field) => [f.sourceName, f.type])).toEqual([["region", "text"], ["person", "text"], ["salary", "number"], ["started", "date"]]);
+    expect(await post("sample", { column: "salary" })).toEqual({ values: ["100.5", "200", "50"] });
+    expect(await post("cardinalities", { fields: FIELDS, fieldIds: ["region"] })).toEqual({ counts: { region: 2 } });
   });
 });
 
@@ -182,10 +237,13 @@ describe("the snapshot engine", () => {
       rawTable: "raw_snapshot",
       columns: [],
       createSql: typedTableSql({ id: "snapshot", fields: FIELDS }),
-      download: async (path: string) => {
-        downloads += 1;
-        await writeFile(path, parquet());
-        return true;
+      snapshot: {
+        key: `raw ${key}`,
+        download: async (path: string) => {
+          downloads += 1;
+          await writeFile(path, parquet());
+          return true;
+        },
       },
     });
     const count = async (key: string) => (await engine.query(table(key), 'SELECT count(*) AS n FROM "ds_snapshot"').result).rows;
@@ -214,10 +272,13 @@ describe("the snapshot engine", () => {
       rawTable: "raw_snapshot",
       columns: [],
       createSql,
-      download: async (path: string) => {
-        downloads += 1;
-        await writeFile(path, parquet());
-        return true;
+      snapshot: {
+        key: `raw ${key}`,
+        download: async (path: string) => {
+          downloads += 1;
+          await writeFile(path, parquet());
+          return true;
+        },
       },
     });
     try {
@@ -238,7 +299,7 @@ describe("the snapshot engine", () => {
       for (let attempt = 0; attempt < 2; attempt++) await expect(engine.query(huge, "SELECT 1").result).rejects.toMatchObject({ kind: "too-large" });
       expect(downloads).toBe(1);
 
-      const stalled = engine.query({ ...table("stalled"), download: () => new Promise(() => undefined) }, "SELECT 1");
+      const stalled = engine.query({ ...table("stalled"), snapshot: { key: "raw stalled", download: () => new Promise(() => undefined) } }, "SELECT 1");
       const behind = engine.query(table("b"), "SELECT 1");
       await expect(stalled.result).rejects.toMatchObject({ kind: "busy" });
       expect((await behind.result).rows).toEqual([[1]]);

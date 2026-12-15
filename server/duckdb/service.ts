@@ -1,71 +1,114 @@
-/**
- * Local sources for view links: the same queries an editor's browser runs on the data snapshot, answered here so the
- * rows never leave the server. The shared query path is `server/live/service.ts`.
- */
+/** Local sources: DuckDB answers from the data snapshot. The shared query path is `server/live/service.ts`. */
 import { createHash } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { typedTableSql } from "../../src/data/cast";
 import { rawTableFor, tableFor } from "../../src/data/tables";
-import { isLiveSource } from "../../src/document/types";
+import { isLiveSource, type Field } from "../../src/document/types";
 import { isCalculatedField } from "../../src/query/formula";
 import { bindingFor } from "../bindings/store";
 import { createBigQueryRateLimiter } from "../bigquery/rateLimit";
 import type { BlobStore } from "../blobs/blobStore";
 import { registered } from "../blobs/refs";
 import type { Db } from "../db/schema";
-import { SOURCE_UNAVAILABLE, type LiveBackend } from "../live/service";
+import { SOURCE_UNAVAILABLE, type LiveBackend, type SavedReport } from "../live/service";
 import { startWithin } from "../live/start";
-import { SnapshotQueryError, type SnapshotEngine } from "./engine";
+import { SnapshotQueryError, type Snapshot, type SnapshotEngine, type SnapshotTable } from "./engine";
 import { nativeDuckdbDialect } from "./values";
 
 /** Every table file names its one table the same, whichever source it came from. */
 const SOURCE_ID = "snapshot";
-/** Everyone on a link shares its budget, and these queries cost only this server's time, which the engine shares out. */
+/** Everyone on a link shares its budget, and everyone on a source that source's. These queries cost only this server's time, which the engine shares out. */
 const LIMITS = { viewLinkPerMin: 6_000, viewLinkPerHour: 60_000, bindingPerMin: 12_000, bindingPerHour: 120_000, bindingMaxInFlight: 64, viewLinkMaxInFlight: 64 };
-const EDITORS_QUERY_LOCALLY = "Editors query this data source in the browser.";
 
-export function snapshotBackend(deps: { db: Db; blobs: Pick<BlobStore, "stream">; engine: SnapshotEngine; now: () => Date }): LiveBackend {
-  const { db, blobs, engine } = deps;
+type Deps = { db: Db; blobs: Pick<BlobStore, "stream">; engine: SnapshotEngine; now: () => Date };
+
+/**
+ * The data snapshot a source reads: only ever one this server recorded for it, never one a request names. A signed-in
+ * editor's draft may be ahead of the saved report (`report_files` has the newest upload) or behind its binding (new data
+ * they haven't applied yet), so `wanted` picks among those records and is ignored when it is none of them.
+ */
+export async function snapshotHashOf(
+  db: Db,
+  reportId: string,
+  dataSourceId: string,
+  { report, workspaceId }: SavedReport,
+  editor: { wanted?: string | undefined } | null,
+): Promise<string | undefined> {
+  const bound = (await bindingFor(db, reportId, dataSourceId))?.snapshotHash;
+  const named = report.dataSources.find((source) => source.id === dataSourceId)?.snapshot?.hash;
+  const saved = async () => (named ? (await registered(db, workspaceId, [named]))[0] : undefined);
+  if (!editor) return bound ?? (await saved());
+  const file = await db
+    .selectFrom("report_files")
+    .innerJoin("blobs", (join) => join.onRef("blobs.workspace_id", "=", "report_files.workspace_id").onRef("blobs.sha256", "=", "report_files.sha256"))
+    .select("report_files.sha256")
+    .where("report_files.workspace_id", "=", workspaceId)
+    .where("report_files.report_id", "=", reportId)
+    .where("report_files.file_id", "=", dataSourceId)
+    .where("blobs.kind", "=", "snapshot")
+    .executeTakeFirst();
+  const known = [bound, await saved(), file?.sha256].filter((hash): hash is string => Boolean(hash));
+  return known.find((hash) => hash === editor.wanted) ?? known[0];
+}
+
+export function snapshotOf(blobs: Pick<BlobStore, "stream">, workspaceId: string, sha256: string): Snapshot {
+  return {
+    key: `${workspaceId}/${sha256}`,
+    async download(path, signal) {
+      const bytes = await blobs.stream({ workspaceId, sha256 });
+      if (!bytes) return false;
+      signal.throwIfAborted();
+      await pipeline(Readable.from(bytes as unknown as AsyncIterable<Uint8Array>), createWriteStream(path), { signal });
+      return true;
+    },
+  };
+}
+
+/** The table of `snapshot` with its columns read as `fields` say. */
+export function typedTableOf(snapshot: Snapshot, fields: readonly Field[]): SnapshotTable {
+  const createSql = typedTableSql({ id: SOURCE_ID, fields: [...fields] });
+  return {
+    key: createHash("sha256").update(`${snapshot.key}\0${createSql}`).digest("hex"),
+    snapshot,
+    createSql,
+    rawTable: rawTableFor(SOURCE_ID),
+    columns: fields.filter((field) => !isCalculatedField(field)).map((field) => field.sourceName),
+  };
+}
+
+/** What is wrong with an editor's formula, types or date format, when that is why a statement failed. */
+export function draftProblem(error: unknown): string | undefined {
+  if (!(error instanceof Error)) return undefined;
+  const format = /Failed to parse format specifier (.+?): /.exec(error.message);
+  if (format) return `The date format "${format[1]}" isn't one QueryCast can read.`;
+  return /^(?:Binder|Conversion|Invalid Input|Out of Range|Parser) Error: (.+)/.exec(error.message)?.[1];
+}
+
+export const SNAPSHOT_TABLE = tableFor(SOURCE_ID);
+
+export function snapshotBackend({ db, blobs, engine, now }: Deps): LiveBackend {
   return {
     dialect: nativeDuckdbDialect,
-    rateLimiter: createBigQueryRateLimiter(LIMITS, () => deps.now().getTime()),
+    rateLimiter: createBigQueryRateLimiter(LIMITS, () => now().getTime()),
     ownerCannotEditMessage: SOURCE_UNAVAILABLE,
     serves: (source) => !isLiveSource(source),
 
-    async find(reportId, dataSourceId, { report, workspaceId }) {
-      const ds = report.dataSources.find((source) => source.id === dataSourceId);
-      if (!ds || isLiveSource(ds)) return null;
-      const bound = (await bindingFor(db, reportId, dataSourceId))?.snapshotHash;
-      const saved = ds.snapshot?.hash;
-      const sha256 = bound ?? (saved && (await registered(db, workspaceId, [saved]))[0]);
+    async find(reportId, dataSourceId, saved, draft) {
+      const ds = saved.report.dataSources.find((source) => source.id === dataSourceId);
+      const fields = draft?.fields ?? ds?.fields;
+      if (!fields || isLiveSource(ds)) return null;
+      const sha256 = await snapshotHashOf(db, reportId, dataSourceId, saved, draft && { wanted: draft.snapshot });
       if (!sha256) return null;
-      const createSql = typedTableSql({ id: SOURCE_ID, fields: ds.fields });
-      const key = createHash("sha256").update(`${workspaceId}\0${sha256}\0${createSql}`).digest("hex");
-      const table = {
-        key,
-        createSql,
-        rawTable: rawTableFor(SOURCE_ID),
-        columns: ds.fields.filter((field) => !isCalculatedField(field)).map((field) => field.sourceName),
-        async download(path: string, signal: AbortSignal) {
-          const bytes = await blobs.stream({ workspaceId, sha256 });
-          if (!bytes) return false;
-          signal.throwIfAborted();
-          await pipeline(Readable.from(bytes as unknown as AsyncIterable<Uint8Array>), createWriteStream(path), { signal });
-          return true;
-        },
-      };
+      const table = typedTableOf(snapshotOf(blobs, saved.workspaceId, sha256), fields);
       return {
         binding: { reportId, dataSourceId, credentialOwner: null, revision: 0, freshnessSeconds: 0, lastErrorReason: null },
-        table: tableFor(SOURCE_ID),
-        runKey: key,
-        run: (sql) => startWithin(engine.query(table, sql)),
+        table: SNAPSHOT_TABLE,
+        runKey: table.key,
+        run: (sql, signal) => startWithin(engine.query(table, sql), signal),
       };
     },
-
-    refuse: (_binding, isEditor) =>
-      isEditor ? { status: 400, body: { status: "error", error: EDITORS_QUERY_LOCALLY, code: "invalid_spec" } } : null,
 
     // `freshnessSeconds: 0` turns the result cache off: DuckDB answers again in milliseconds.
     getCached: async () => null,
@@ -76,18 +119,20 @@ export function snapshotBackend(deps: { db: Db; blobs: Pick<BlobStore, "stream">
 
     errorResponse(error, fail, log, context) {
       if (!(error instanceof SnapshotQueryError)) {
+        const problem = draftProblem(error);
+        if (problem) return fail(400, "invalid_spec", problem, SOURCE_UNAVAILABLE);
         log.error(`Data snapshot ${context} failed: ${error instanceof Error ? error.message : String(error)}`);
         return fail(502, "timeout", "The query failed.", "This visualization couldn't be loaded. Try again.");
       }
       switch (error.kind) {
         case "missing":
-          return fail(404, "no_access", "The stored data is missing.", SOURCE_UNAVAILABLE);
+          return fail(404, "no_access", "This source's stored data is missing. Add its file again.", SOURCE_UNAVAILABLE);
         case "too-large":
-          return fail(400, "timeout", "The data is too large to query here.", "This data source is too large to show through a view link.");
+          return fail(400, "timeout", "This data source is too large for this server to query.", "This data source is too large to show through a view link.");
         case "timeout":
-          return fail(400, "timeout", "The query took too long.", "This visualization took too long to load. Try narrowing your filters.");
+          return fail(400, "timeout", "This took too long to load. Try narrowing your filters.", "This visualization took too long to load. Try narrowing your filters.");
         case "busy":
-          return fail(429, "rate_limited", "The server is busy.", "This data source is temporarily busy. Try again in a moment.", 5);
+          return fail(429, "rate_limited", "The server is busy. Try again in a moment.", "This data source is temporarily busy. Try again in a moment.", 5);
         case "cancelled":
           return fail(404, "job_not_found", "The query was cancelled.", "The query was cancelled. Please try again.");
       }

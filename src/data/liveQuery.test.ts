@@ -16,7 +16,7 @@ import {
   type LiveRangeRequest,
   type LiveWidgetQueryRequest,
 } from "../query/liveProtocol";
-import { startSchemaSync, warmRawTables } from "./actions";
+import { startSchemaSync } from "./actions";
 import {
   clearLiveQueryCache,
   consumeOneShotRetry,
@@ -605,9 +605,6 @@ describe("live-source scan guards", () => {
       dataSources: [bqSource],
     });
     markServerSourcesReady(useDocumentStore.getState().report);
-
-    warmRawTables();
-    expect(duckdbQuery).not.toHaveBeenCalled();
 
     let calls = 0;
     setLiveQueryReportIdResolver(() => "rep_live_sync");

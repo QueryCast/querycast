@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { libraryMode } from "../app/library";
 import { useDocumentStore } from "../document/store";
 import { isLiveSource, type ActiveFilter, type DataSource, type FilterState, type ScalarValue, type SortSpec, type Widget } from "../document/types";
 import type { ReportVersion } from "../persistence/repositories";
@@ -14,11 +15,12 @@ export type RightPanelTab = "setup" | "style";
 export const sendsDraftQueries = (s: Pick<UiState, "shareViewOnly" | "versionPreview">): boolean => !s.shareViewOnly || s.versionPreview !== null;
 
 /**
- * Whether the server answers this source's queries: always for a live source, and through a view link for a local one
- * too, whose rows a viewer never downloads. A public sheet stays in the browser, which reads it straight from Google.
+ * Whether the server answers this source's queries: always for a live source, and for a local one whose data it stores.
+ * A public sheet stays in the browser, which reads it straight from Google.
  */
 export const queriesOnServer = (ds: DataSource | undefined, s: Pick<UiState, "shareViewOnly" | "versionPreview">): boolean =>
-  isLiveSource(ds) || (ds !== undefined && !sendsDraftQueries(s) && (!ds.sheet || ds.sheet.private === true));
+  isLiveSource(ds)
+  || (ds !== undefined && libraryMode() === "server" && (!ds.sheet || ds.sheet.private === true) && (ds.snapshot !== undefined || !sendsDraftQueries(s)));
 
 type UiState = InteractionState & {
   sparklineTooSmall: Record<string, true>;
