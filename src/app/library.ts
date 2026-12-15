@@ -190,10 +190,6 @@ export const libraryMode = (): LibraryMode => chosen.mode;
 
 export const serverConfig = (): ServerConfig | null => chosen.config;
 
-export const snapshotsEnabled = (): boolean => chosen.mode === "server";
-
-export const snapshotLimitMb = (): number | null => chosen.config?.maxSnapshotMb ?? null;
-
 export const fileRepository: FileRepository = {
   put: (reportId, fileId, file) => chosen.files.put(reportId, fileId, file),
   get: (reportId, fileId) => chosen.files.get(reportId, fileId),
@@ -248,10 +244,6 @@ export const legacyFileCache = createLegacyFileCache(idbFiles);
 
 export function cacheFile(fileId: string, file: File, report: Report = useDocumentStore.getState().report): void {
   void reportSession.cacheFile(report, fileId, file).catch(() => undefined);
-}
-
-export function storeFile(fileId: string, file: File, report: Report = useDocumentStore.getState().report): Promise<void> {
-  return reportSession.cacheFile(report, fileId, file);
 }
 
 export function readCachedFile(report: Pick<Report, "id">, fileId: string): Promise<File | null> {

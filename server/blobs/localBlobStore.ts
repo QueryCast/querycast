@@ -128,6 +128,20 @@ export function createLocalBlobStore(options: LocalBlobStoreOptions): LocalBlobS
     }
   }
 
+  async function store(key: BlobKey, write: (partial: string) => Promise<void>): Promise<void> {
+    // Storing it again is a use, so an old unreferenced copy is not collected before it is registered.
+    if ((await head(key)) && (await markUsed(key))) return;
+    await mkdir(join(dir, key.workspaceId), { recursive: true });
+    const partial = `${fileOf(key)}.${randomBytes(6).toString("hex")}.partial`;
+    try {
+      await write(partial);
+    } catch (err) {
+      await rm(partial, { force: true });
+      throw err;
+    }
+    await rename(partial, fileOf(key));
+  }
+
   const routes = new Hono();
   const keyOfRequest = (workspaceId: string, sha256: string): BlobKey => ({ workspaceId, sha256 });
 
@@ -176,17 +190,12 @@ export function createLocalBlobStore(options: LocalBlobStoreOptions): LocalBlobS
     async put(key, bytes) {
       assertKey(key);
       if (createHash("sha256").update(bytes).digest("hex") !== key.sha256) throw new Error("The bytes do not match the sha256 they are stored under");
-      // Storing it again is a use, so an old unreferenced copy is not collected before it is registered.
-      if ((await head(key)) && (await markUsed(key))) return;
-      await mkdir(join(dir, key.workspaceId), { recursive: true });
-      const partial = `${fileOf(key)}.${randomBytes(6).toString("hex")}.partial`;
-      try {
-        await writeFile(partial, bytes);
-      } catch (err) {
-        await rm(partial, { force: true });
-        throw err;
-      }
-      await rename(partial, fileOf(key));
+      await store(key, (partial) => writeFile(partial, bytes));
+    },
+
+    async putFile(key, path) {
+      assertKey(key);
+      await store(key, (partial) => copyFile(path, partial));
     },
 
     async read(key) {

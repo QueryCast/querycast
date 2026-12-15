@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { parseBackupArgs, runBackup } from "./backup";
 import { embeddedAssets } from "./embedded-assets";
+import { READ_WORKBOOK_COMMAND, runReadWorkbook } from "./duckdb/workbook";
 import type { ExtensionsFactory } from "./extensions";
 import { createLogger } from "./log";
 import { runGc } from "./jobs/gc";
@@ -14,6 +15,7 @@ import { helpText, resolveSettings } from "./settings";
 
 /** The `querycast` command. The hosted service runs it with its own `extensions`; `main.ts` runs it without. */
 export async function runCli(rawArgs: readonly string[], options: { extensions?: ExtensionsFactory } = {}): Promise<void> {
+  if (rawArgs[0] === READ_WORKBOOK_COMMAND) return runReadWorkbook(rawArgs.slice(1));
   const command =
     rawArgs[0] === "migrate"
       ? "migrate"

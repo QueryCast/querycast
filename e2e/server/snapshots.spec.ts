@@ -68,40 +68,30 @@ test("saving a CSV stores one data snapshot, which the server queries for a fres
   await other.close();
 });
 
-test("a save snapshots a source whose snapshot could not be stored when the file was attached", async ({ page, request }) => {
+test("an interrupted upload says so and adds nothing, and adding the file again works", async ({ page, request }) => {
   const id = await newReport(page);
-  const failed = page.waitForEvent("requestfailed", (req) => req.url().includes("/api/blobs/uploads"));
-  await page.route("**/api/blobs/uploads", (route) => route.abort("connectionrefused"));
-  await attach(page, small);
-  await failed;
-  expect((await stored(request, id)).report.dataSources[0]?.snapshot).toBeUndefined();
+  await page.route("**/upload?**", (route) => route.abort("connectionrefused"));
+  await page.getByLabel("Choose CSV files").setInputFiles(small);
+  await expect(page.getByText("The upload was interrupted. Check your connection and try again.").first()).toBeVisible();
+  expect((await stored(request, id)).report.dataSources).toEqual([]);
 
   await page.unrouteAll({ behavior: "ignoreErrors" });
-  await page.getByLabel("Report name").fill(`Snapshot on save ${Date.now()}`);
-  await page.getByLabel("Report name").blur();
-  const snapshot = await snapshotOf(request, id);
-  expect(snapshot).toMatchObject({ rowCount: 3, hash: expect.stringMatching(/^[0-9a-f]{64}$/) });
+  await attach(page, small);
+  expect(await snapshotOf(request, id)).toMatchObject({ rowCount: 3 });
   const dsId = (await stored(request, id)).report.dataSources[0]!.id;
-  const files = (await (await request.get(`/api/reports/${encodeURIComponent(id)}/files`)).json()) as string[];
-  expect(files).toEqual([dsId]);
+  expect(await (await request.get(`/api/reports/${encodeURIComponent(id)}/files`)).json()).toEqual([dsId]);
 });
 
-test("an oversized snapshot shows the limit and is not uploaded", async ({ page, request }) => {
-  await page.route("**/api/config", (route) =>
-    route.fulfill({ json: { server: true, auth: "none", maxSnapshotMb: 0.0001 } }),
-  );
+test("a file over the limit is refused before it is sent", async ({ page }) => {
+  await page.route("**/api/config", (route) => route.fulfill({ json: { server: true, auth: "none", maxSnapshotMb: 0.00001 } }));
   const uploads: string[] = [];
   page.on("request", (req) => {
-    if (req.url().includes("/api/blobs/uploads") || req.url().includes("/blobs/")) uploads.push(req.url());
+    if (req.url().includes("/upload?")) uploads.push(req.url());
   });
-  const id = await newReport(page);
-  await attach(page, csv("APAC,1\nEMEA,2\n"));
-
-  await expect(page.getByRole("status").filter({ hasText: "0.0001 MB limit" })).toBeVisible();
-  await expect(page.getByRole("status").filter({ hasText: "attach the file themselves" })).toBeVisible();
+  await newReport(page);
+  await page.getByLabel("Choose CSV files").setInputFiles(small);
+  await expect(page.getByText(/this server can read/).first()).toBeVisible();
   expect(uploads).toEqual([]);
-  expect((await stored(request, id)).report.dataSources[0]?.snapshot).toBeUndefined();
-  expect(await (await request.get(`/api/reports/${encodeURIComponent(id)}/files`)).json()).toEqual([]);
 });
 
 test("a report without a snapshot reference still opens with the reattach flow", async ({ page, browser, request }, info) => {

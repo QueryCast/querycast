@@ -79,16 +79,37 @@ export function writeZip(entries: ZipEntry[]): Uint8Array {
   return out;
 }
 
-async function inflateRaw(data: Uint8Array): Promise<Uint8Array> {
-  const stream = new Blob([data as BlobPart]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+export class ZipTooLargeError extends Error {
+  override name = "ZipTooLargeError";
+}
+
+/** Counts what comes out rather than trusting the size the archive states. */
+async function inflateRaw(data: Uint8Array, maxBytes: number): Promise<Uint8Array> {
+  const reader = new Blob([data as BlobPart]).stream().pipeThrough(new DecompressionStream("deflate-raw")).getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (let part = await reader.read(); !part.done; part = await reader.read()) {
+    size += part.value.length;
+    if (size > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      throw new ZipTooLargeError("This archive unpacks to more than can be read.");
+    }
+    chunks.push(part.value);
+  }
+  const out = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return out;
 }
 
 export const looksLikeZip = (bytes: Uint8Array): boolean =>
   bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
 
-/** `include` picks entries by name; the others are never inflated. */
-export async function readZip(bytes: Uint8Array, include: (name: string) => boolean = () => true): Promise<ZipEntry[]> {
+/** `include` picks entries by name; the others are never inflated. `maxBytes` bounds what the picked ones unpack to together. */
+export async function readZip(bytes: Uint8Array, include: (name: string) => boolean = () => true, maxBytes = Infinity): Promise<ZipEntry[]> {
   const notZip = () => new Error("This file is not a valid zip archive.");
   if (bytes.length < 22) throw notZip();
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -104,6 +125,7 @@ export async function readZip(bytes: Uint8Array, include: (name: string) => bool
   let cursor = view.getUint32(end + 16, true);
   const decoder = new TextDecoder();
   const entries: ZipEntry[] = [];
+  let left = maxBytes;
 
   for (let i = 0; i < count; i++) {
     if (cursor + 46 > bytes.length || view.getUint32(cursor, true) !== CENTRAL_SIGNATURE) throw notZip();
@@ -126,9 +148,10 @@ export async function readZip(bytes: Uint8Array, include: (name: string) => bool
     const raw = bytes.subarray(dataStart, dataStart + compressedSize);
     let data: Uint8Array;
     if (method === 0) data = raw.slice();
-    else if (method === 8) data = await inflateRaw(raw);
+    else if (method === 8) data = await inflateRaw(raw, left);
     else throw new Error(`The zip entry ${name} uses an unsupported compression method.`);
     if (crc32(data) !== crc) throw new Error(`The zip entry ${name} is corrupt (checksum mismatch).`);
+    left -= data.length;
     entries.push({ name, data });
   }
   return entries;

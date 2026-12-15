@@ -8,6 +8,7 @@ import type { Db } from "./db/schema";
 import type { ExtensionsFactory } from "./extensions";
 import { pruneExpiredLiveCaches } from "./live/cache";
 import { join } from "node:path";
+import { UNPACKED_PER_SNAPSHOT } from "../src/data/sourceProfile";
 import { createSnapshotEngine } from "./duckdb/engine";
 import { collectGarbage } from "./jobs/gc";
 import type { Logger } from "./log";
@@ -86,8 +87,8 @@ export async function startServer(settings: Settings, log: Logger, assets: Asset
   const app = createApp({ db: database.db, settings, log, assets, auth, blobs, googleConnect, postgres, snapshots, ...(extensions && { extensions }) });
   let server;
   try {
-    // Bun refuses request bodies over 128 MB by default; a data snapshot may be as large as the configured limit.
-    const maxRequestBodySize = Math.max(128, Math.ceil(settings.maxSnapshotMb) + 1) * 1024 * 1024;
+    // Bun refuses request bodies over 128 MB by default, which is too little for an uploaded file.
+    const maxRequestBodySize = Math.max(128, Math.ceil(settings.maxSnapshotMb * UNPACKED_PER_SNAPSHOT) + 1) * 1024 * 1024;
     server = Bun.serve({ hostname: settings.host, port: settings.port, fetch: (request, bunServer) => app.fetch(request, { clientAddress: bunServer.requestIP(request)?.address } satisfies AppEnv), maxRequestBodySize, idleTimeout: SERVER_IDLE_TIMEOUT_SECONDS });
   } catch (err) {
     await database.close();

@@ -178,7 +178,7 @@ export const SETTINGS: readonly SettingDef[] = [
     flag: "max-snapshot-mb",
     env: "QUERYCAST_MAX_SNAPSHOT_MB",
     defaultText: "500",
-    description: "Largest data snapshot, in MB. Bigger files are refused before they are uploaded.",
+    description: "Largest data snapshot, in MB: what a file's data takes once stored, which is usually much less than the file. A file over 4 times this is refused unread.",
     validate: (value) => (/^\d+(\.\d+)?$/.test(value) && Number(value) > 0 ? null : "must be a number of megabytes greater than 0"),
   },
   {

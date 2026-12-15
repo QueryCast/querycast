@@ -109,11 +109,11 @@ export function createLimits(db: Db, settings: Pick<Settings, "maxSnapshotMb">, 
     },
 
     /** One file's size: a file that is already stored needs no room, so `refuseStorage` is a separate step. */
-    async refuseUploadSize(workspaceId: string, bytes: number): Promise<Refusal | null> {
+    async refuseUploadSize(workspaceId: string, bytes: number, what = "This file is"): Promise<Refusal | null> {
       const own = await limits(workspaceId);
       if (bytes <= own.maxUploadBytes) return null;
       const limit = own.maxUploadBytes < serverCap ? `this workspace's ${mb(own.maxUploadBytes)} limit for one file` : `the ${mb(own.maxUploadBytes)} limit this server accepts`;
-      return refusal(413, `This file is ${mb(bytes)}, over ${limit}.`, { limitMb: own.maxUploadBytes / MB });
+      return refusal(413, `${what} ${mb(bytes)}, over ${limit}.`, { limitMb: own.maxUploadBytes / MB });
     },
 
     refuseStorage,

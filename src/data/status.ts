@@ -11,12 +11,14 @@ export type SourceState =
   | "error"
   | "needs-file";
 
-export type LoadPhaseLabel = "reading" | "inferring" | "building" | "saving";
+export type LoadPhaseLabel = "uploading" | "waiting" | "reading" | "inferring" | "building";
 
 export type SourceStatus = {
   state: SourceState;
   fileName?: string;
   phase?: LoadPhaseLabel;
+  /** From 0 to 1, while uploading. */
+  progress?: number;
   startedAt?: number;
   /** A failed rebuild keeps state "ready" with the previous table. */
   error?: string;
@@ -66,7 +68,7 @@ export const useDataStatus = create<DataStatusState>()((set) => ({
     set((s) => {
       const prev = s.sources[id];
       const base =
-        patch.state === "loading"
+        patch.state === "loading" && prev?.state !== "loading"
           ? {
               ...(prev?.refreshingSheet ? { refreshingSheet: true } : {}),
               ...(prev?.snapshotting ? { snapshotting: true } : {}),

@@ -33,6 +33,8 @@ export interface BlobStore {
   list(): Promise<BlobInfo[]>;
   /** Throws, storing nothing, when the bytes don't hash to `key.sha256`. Readers never see half the bytes. */
   put(key: BlobKey, bytes: Uint8Array): Promise<void>;
+  /** `put` for bytes in a file. The caller hashed them, so they are not read again to check. */
+  putFile(key: BlobKey, path: string): Promise<void>;
   /** Loads the whole blob in memory. */
   read(key: BlobKey): Promise<Uint8Array | null>;
   stream(key: BlobKey): Promise<ReadableStream<Uint8Array> | null>;

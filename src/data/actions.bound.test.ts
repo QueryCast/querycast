@@ -8,7 +8,6 @@ import { startInteractionSync } from "../ui/interaction";
 import { useUiStore } from "../ui/store";
 import {
   applyBoundUpdates,
-  attachFile,
   changeBindingFreshness,
   changeSheetTab,
   reconnectBoundSheet,
@@ -32,9 +31,6 @@ vi.mock("../app/library", async (importOriginal) => {
     reportSession: { ...actual.reportSession, activeId: () => "r1" },
   };
 });
-// The source's rows are loaded from its snapshot (attached below), without a real engine.
-vi.mock("./duckdb", () => ({ getDb: async () => ({}), exec: async () => undefined, query: async () => ({ columns: ["region"], rows: [[2]] }) }));
-vi.mock("./csv", async (importOriginal) => ({ ...(await importOriginal<typeof import("./csv")>()), attachCsv: async () => 2 }));
 
 const HASH = "a".repeat(64);
 
@@ -60,14 +56,11 @@ function deferred<T>() {
 const answer = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 let fetchMock: ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<Response>>>;
-beforeEach(async () => {
+beforeEach(() => {
   const report = createEmptyReport("Test");
   report.dataSources = [boundSheet()];
   useDocumentStore.getState().loadReport(report);
-  useDataStatus.setState({ engine: "ready", sources: {}, versions: {} });
-  // Opened from its data snapshot, as boot does: the rows on screen are snapshot HASH.
-  await attachFile(useDocumentStore.getState().report.dataSources[0]!, new File(["PAR1"], "ds_bound.parquet", { type: "application/vnd.apache.parquet" }));
-  expect(useDataStatus.getState().sources.ds_bound?.state).toBe("ready");
+  useDataStatus.setState({ engine: "ready", sources: { ds_bound: { state: "ready" } }, versions: {} });
   useBoundSources.getState().reset({ ds_bound: { snapshot: null, refreshing: false, freshnessSeconds: 3600 } });
   fetchMock = vi.fn();
   vi.stubGlobal("fetch", fetchMock);

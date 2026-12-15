@@ -6,6 +6,7 @@
  */
 
 import { createHash } from "node:crypto";
+import { openAsBlob } from "node:fs";
 import {
   DEFAULT_SIGNED_URL_SECONDS,
   isBlobKey,
@@ -71,7 +72,7 @@ export function createS3BlobStore(options: S3BlobStoreOptions): BlobStore {
   };
   const objectUrl = (key: BlobKey) => new URL(`${endpoint}/${bucket}/${key.workspaceId}/${key.sha256}`);
 
-  async function call(method: string, url: URL, init: { headers?: Record<string, string>; body?: Uint8Array; payloadHash?: string } = {}) {
+  async function call(method: string, url: URL, init: { headers?: Record<string, string>; body?: Uint8Array | Blob; payloadHash?: string } = {}) {
     const headers = signHeaders({ method, url, headers: init.headers, payloadHash: init.payloadHash ?? EMPTY_SHA256, date: new Date(), credentials });
     try {
       return await doFetch(url.toString(), { method, headers, body: init.body as BodyInit | undefined });
@@ -153,6 +154,16 @@ export function createS3BlobStore(options: S3BlobStoreOptions): BlobStore {
     };
   };
 
+  async function store(key: BlobKey, body: Uint8Array | Blob): Promise<void> {
+    const held = await head(key);
+    // Storing it again is a use: an old unreferenced copy must not be collected before it is registered.
+    if (held && (await markUsed(key, held, new Date(now())))) return;
+    // The payload hash is signed in, so the bucket refuses anything else (and S3 writes are all-or-nothing).
+    const res = await call("PUT", objectUrl(key), { body, payloadHash: key.sha256 });
+    if (!res.ok) throw await failure(res, `storing ${key.workspaceId}/${key.sha256}`);
+    await res.body?.cancel();
+  }
+
   return {
     async signUpload(key, opts) {
       assertKey(key);
@@ -193,13 +204,12 @@ export function createS3BlobStore(options: S3BlobStoreOptions): BlobStore {
     async put(key, bytes) {
       assertKey(key);
       if (createHash("sha256").update(bytes).digest("hex") !== key.sha256) throw new Error("The bytes do not match the sha256 they are stored under");
-      const held = await head(key);
-      // Storing it again is a use: an old unreferenced copy must not be collected before it is registered.
-      if (held && (await markUsed(key, held, new Date(now())))) return;
-      // The payload hash is signed in, so the bucket refuses anything else (and S3 writes are all-or-nothing).
-      const res = await call("PUT", objectUrl(key), { body: bytes, payloadHash: key.sha256 });
-      if (!res.ok) throw await failure(res, `storing ${key.workspaceId}/${key.sha256}`);
-      await res.body?.cancel();
+      await store(key, bytes);
+    },
+
+    async putFile(key, path) {
+      assertKey(key);
+      await store(key, await openAsBlob(path));
     },
 
     async read(key) {

@@ -3,15 +3,16 @@ import { useElapsed } from "../hooks/useElapsed";
 import { Spinner } from "./ui/Spinner";
 
 const PHASES: Record<LoadPhaseLabel, string> = {
+  uploading: "Uploading",
+  waiting: "Waiting for the server",
   reading: "Reading file",
   inferring: "Detecting field types",
   building: "Building typed table",
-  saving: "Saving data snapshot",
 };
 
 export function LoadingCard({ status, compact = false }: { status: SourceStatus; compact?: boolean }) {
   const elapsed = useElapsed(status.startedAt);
-  const phase = PHASES[status.phase ?? "reading"];
+  const phase = `${PHASES[status.phase ?? "reading"]}${status.progress ? ` ${Math.round(status.progress * 100)}%` : ""}`;
   if (compact) {
     return (
       <div className="flex items-center gap-2 rounded-md bg-zinc-50 px-2 py-1.5 text-xs text-zinc-600">

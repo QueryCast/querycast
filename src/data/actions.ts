@@ -34,9 +34,6 @@ import {
   googleConnectionDeps,
   libraryMode,
   postgresOffered,
-  snapshotLimitMb,
-  snapshotsEnabled,
-  storeFile,
   reportSession as librarySession,
 } from "../app/library";
 import { BIGQUERY_READONLY_SCOPE, connectGoogle, loadGoogleConnection, pickerAccessToken } from "../app/googleConnection";
@@ -55,9 +52,9 @@ import { createInFlightGuard } from "../app/inFlight";
 import { attachCsv, loadCsv, rawEpoch, rebuildTypedTable, inferRawFields, sampleRawColumn, typedTableInfo } from "./csv";
 import { exec, getDb, query } from "./duckdb";
 import { fetchColumnSample, fetchDetectedFields } from "./sourceQueries";
-import { exportRawTableAsParquet } from "./snapshotEngine";
 import { fileFormatOf } from "./fileFormats";
-import { asUserFile, isSnapshotFile, snapshotMissing, SnapshotTooLargeError, uploadSnapshot } from "./snapshots";
+import { asUserFile, isSnapshotFile } from "./snapshots";
+import { uploadFile } from "./uploadFile";
 import {
   fetchPrivateSheetWithAuth,
   getCachedGoogleToken,
@@ -108,16 +105,13 @@ function message(e: unknown): string {
 const built = new Map<string, string>();
 let queue: Promise<void> = Promise.resolve();
 let reportSession = 0;
-const snapshotGeneration = new Map<string, number>();
 function markBuilt(ds: Pick<DataSource, "id" | "fields">) {
   built.set(ds.id, schemaSignature(ds.fields));
 }
 
-const isSnapshotSource = (ds: DataSource): boolean => ds.kind === "csv" || ds.sheet?.private === true;
+/** The server reads files and private sheets into data snapshots. A public sheet's rows are only ever in this browser. */
+const readByServer = (ds: Pick<DataSource, "sheet">): boolean => libraryMode() === "server" && (!ds.sheet || ds.sheet.private === true);
 
-const snapshotsInFlight = new Map<string, Promise<void>>();
-/** Refused by the server as too large: not exported again until the file is re-attached. */
-const snapshotRefused = new Set<string>();
 const refreshFieldsGuard = createInFlightGuard();
 const refreshSheetGuard = createInFlightGuard();
 const attachFileGuard = createInFlightGuard();
@@ -134,66 +128,6 @@ function scheduleFeedbackClear(key: string, clear: () => void, ms = 4000): void 
       clear();
     }, ms),
   );
-}
-
-function startSnapshot(ds: DataSource): Promise<void> {
-  const session = reportSession;
-  const generation = (snapshotGeneration.get(ds.id) ?? 0) + 1;
-  snapshotGeneration.set(ds.id, generation);
-  const currentGeneration = () => session === reportSession && snapshotGeneration.get(ds.id) === generation;
-  const setSnapshotting = (snapshotting: boolean) => {
-    const cur = status().sources[ds.id];
-    if (cur) status().setSource(ds.id, { state: cur.state, snapshotting });
-  };
-  setSnapshotting(true);
-  const done = (async () => {
-    try {
-      const snapshot = await uploadSnapshot(
-        { id: ds.id, name: ds.name, rowCount: ds.rowCount ?? 0 },
-        { exportParquet: exportRawTableAsParquet, store: (parquet) => currentGeneration() ? storeFile(ds.id, parquet) : Promise.reject(new Error("Snapshot superseded")), limitMb: snapshotLimitMb(), now: () => new Date() },
-      );
-      if (!currentGeneration()) return;
-      doc().setDataSourceSnapshot(ds.id, snapshot);
-      flushAutosave();
-      const current = status().sources[ds.id];
-      if (current?.snapshotError) status().setSource(ds.id, { ...current, state: current.state, snapshotError: undefined });
-    } catch (e) {
-      if (!currentGeneration()) return;
-      if (e instanceof SnapshotTooLargeError) snapshotRefused.add(ds.id);
-      const current = status().sources[ds.id];
-      if (current) status().setSource(ds.id, { ...current, state: current.state, snapshotError: message(e) });
-      // The old snapshot (if any) no longer matches the data on screen: do not leave a stale reference behind.
-      doc().setDataSourceSnapshot(ds.id, undefined);
-    } finally {
-      if (snapshotGeneration.get(ds.id) === generation) {
-        snapshotsInFlight.delete(ds.id);
-        if (session === reportSession) setSnapshotting(false);
-      }
-    }
-  })();
-  snapshotsInFlight.set(ds.id, done);
-  return done;
-}
-
-function keepAttachedData(ds: DataSource, file: File): void {
-  if (isSnapshotFile(file) || useUiStore.getState().shareViewOnly) return;
-  if (!snapshotsEnabled() || !isSnapshotSource(ds)) {
-    cacheFile(ds.id, file);
-    return;
-  }
-  snapshotRefused.delete(ds.id);
-  void startSnapshot(ds);
-}
-
-export function snapshotUnsnapshottedSources(): Promise<void> {
-  if (useUiStore.getState().shareViewOnly) return Promise.resolve();
-  return snapshotMissing(doc().report.dataSources, {
-    snapshotsEnabled: snapshotsEnabled(),
-    isEligible: (ds) => isSnapshotSource(ds) && !snapshotRefused.has(ds.id),
-    isLoaded: (ds) => status().sources[ds.id]?.state === "ready",
-    pending: (ds) => snapshotsInFlight.get(ds.id),
-    snapshot: startSnapshot,
-  });
 }
 
 /** A workbook with several sheets asks which one to read first; cancelling adds nothing. */
@@ -449,10 +383,41 @@ export async function changeBindingFreshness(dsId: string, freshnessSeconds: num
   if (stillOpen()) useBoundSources.getState().update(dsId, { freshnessSeconds: result.freshnessSeconds });
 }
 
+type SourceIdentity = NonNullable<Parameters<typeof loadCsv>[3]>;
+
+const showPhase = (dsId: string, session: number) => (phase: Pick<SourceStatus, "phase" | "progress">) => {
+  if (session === reportSession) status().setSource(dsId, { state: "loading", ...phase });
+};
+
+async function loadInBrowser(id: string, file: File, identity: SourceIdentity): Promise<DataSource> {
+  const show = showPhase(id, reportSession);
+  await ensureEngine();
+  const ds = await loadCsv(id, file, (phase) => show({ phase }), identity);
+  markBuilt(ds);
+  return ds;
+}
+
+async function uploadNewSource(id: string, file: File, identity: SourceIdentity): Promise<DataSource> {
+  const onPhase = showPhase(id, reportSession);
+  const reportId = await savedReportId("Could not save the report before adding data.");
+  const { fields, snapshot } = await uploadFile({ reportId, dataSourceId: id }, file, { sheet: identity.workbookSheet, onPhase });
+  return { id, name: file.name.replace(/\.[^.]+$/, ""), kind: "csv", fileName: file.name, rowCount: snapshot.rowCount, fields, ...identity, snapshot };
+}
+
+/** Data is stored with a report the server has, so one that was never saved is saved first. */
+async function savedReportId(problem: string): Promise<string> {
+  const open = librarySession.activeId();
+  if (open) return open;
+  const saved = await librarySession.save(doc().report);
+  const reportId = saved.ok && librarySession.activeId();
+  if (!reportId) throw new Error((!saved.ok && saved.error) || problem);
+  return reportId;
+}
+
 async function addSource(
   label: string,
   getFile: () => Promise<File>,
-  identity: Parameters<typeof loadCsv>[3],
+  identity: SourceIdentity,
   opts: { openEditor?: boolean; layOut?: (draft: Report, dataSourceId: string) => void },
 ): Promise<string | undefined> {
   const session = reportSession;
@@ -468,59 +433,16 @@ async function addSource(
   status().setSource(id, { state: "loading", fileName: label, phase: "reading", startedAt: Date.now() });
   try {
     const file = await getFile();
-    await ensureEngine();
-    const ds = await loadCsv(
-      id,
-      file,
-      (phase) => {
-        if (session === reportSession) status().setSource(id, { state: "loading", phase });
-      },
-      identity,
-    );
+    const ds = readByServer(identity) ? await uploadNewSource(id, file, identity) : await loadInBrowser(id, file, identity);
     if (session !== reportSession) {
       status().removeSource(id);
       return undefined;
     }
-    markBuilt(ds);
-    let finalDs = ds;
-    let snapshotError: string | undefined;
-    if (snapshotsEnabled() && isSnapshotSource(ds)) {
-      snapshotRefused.delete(ds.id);
-      status().setSource(id, { state: "loading", phase: "saving" });
-      try {
-        const reportWithDs = { ...doc().report, dataSources: [...doc().report.dataSources, ds] };
-        const snapshot = await uploadSnapshot(
-          { id: ds.id, name: ds.name, rowCount: ds.rowCount ?? 0 },
-          {
-            exportParquet: exportRawTableAsParquet,
-            store: (parquet) =>
-              session === reportSession ? storeFile(ds.id, parquet, reportWithDs) : Promise.reject(new Error("Snapshot superseded")),
-            limitMb: snapshotLimitMb(),
-            now: () => new Date(),
-          },
-        );
-        if (session !== reportSession) {
-          status().removeSource(id);
-          return undefined;
-        }
-        finalDs = { ...ds, snapshot };
-      } catch (e) {
-        if (session !== reportSession) {
-          status().removeSource(id);
-          return undefined;
-        }
-        if (e instanceof SnapshotTooLargeError) snapshotRefused.add(ds.id);
-        snapshotError = message(e);
-      }
-      addToReport(finalDs);
-      flushAutosave();
-    } else {
-      addToReport(finalDs);
-      cacheFile(finalDs.id, file);
-      flushAutosave();
-    }
+    addToReport(ds);
+    if (!ds.snapshot) cacheFile(ds.id, file);
+    flushAutosave();
     status().bumpVersion(id);
-    status().setSource(id, { state: "ready", error: undefined, phase: undefined, snapshotError });
+    status().setSource(id, { state: "ready", error: undefined, phase: undefined });
     const ui = useUiStore.getState();
     if (opts.openEditor !== false && ui.mode === "edit") ui.openDataSource(id);
     return id;
@@ -640,9 +562,6 @@ export function refreshSheet(
       if (!current) return null;
       // attachFile starts from a clean status (while keeping refreshingSheet), which clears refreshError and needsAuth.
       await attach(current, sheetFile(csv));
-      // If refreshing an owner's-credentials private sheet triggered a server re-snapshot, wait for it so feedback covers it.
-      const pendingSnapshot = snapshotsInFlight.get(dsId);
-      if (pendingSnapshot) await pendingSnapshot;
       if (session !== reportSession) return null;
       const after = doc().report.dataSources.find((d) => d.id === dsId);
       const latestStatus = status().sources[dsId];
@@ -764,25 +683,42 @@ export function attachFile(ds: DataSource, file: File): Promise<void> {
     queue = queue.then(async () => {
       if (session !== reportSession) return;
       try {
+        if (readByServer(ds)) {
+          await attachByUpload(ds, file, session);
+          return;
+        }
         await ensureEngine();
         const { warning, rowCount } = await attachWithSavedFields(ds, file, session);
         if (session !== reportSession) return;
         // The row total of the fresh copy (a refreshed sheet may have grown or shrunk) is data, not an undo step.
         doc().setDataSourceRowCount(ds.id, rowCount);
         markBuilt(ds);
-        const source = doc().report.dataSources.find((item) => item.id === ds.id);
-        if (source) keepAttachedData({ ...source, rowCount }, file);
+        if (!isSnapshotFile(file) && !useUiStore.getState().shareViewOnly) cacheFile(ds.id, file);
         status().bumpVersion(ds.id);
         useQueryStore.getState().invalidateAll();
         status().setSource(ds.id, { state: "ready", warning, error: undefined, phase: undefined });
         const current = doc().report.dataSources.find((source) => source.id === ds.id);
         if (current && current.fields !== ds.fields) scheduleRebuild(ds.id);
       } catch (e) {
-        if (session === reportSession) status().setSource(ds.id, { state: "needs-file", error: message(e) });
+        // The server keeps the data from before until a new file is read.
+        if (session === reportSession) status().setSource(ds.id, { state: readByServer(ds) && ds.snapshot ? "ready" : "needs-file", error: message(e), phase: undefined });
       }
     }).catch(() => {});
     return queue;
   });
+}
+
+async function attachByUpload(ds: DataSource, file: File, session: number): Promise<void> {
+  const reportId = await savedReportId("Could not save the report before adding data.");
+  const { columns, snapshot } = await uploadFile({ reportId, dataSourceId: ds.id }, file, { sheet: ds.workbookSheet, onPhase: showPhase(ds.id, session) });
+  if (session !== reportSession) return;
+  const current = doc().report.dataSources.find((source) => source.id === ds.id);
+  if (!current) return;
+  // New rows are data, not an undo step.
+  doc().setDataSourceSnapshot(ds.id, snapshot);
+  doc().setDataSourceRowCount(ds.id, snapshot.rowCount);
+  status().setSource(ds.id, { state: "ready", warning: columnsWarning(columns, savedColumnNames(current)), error: undefined, phase: undefined });
+  flushAutosave();
 }
 
 /** Header case alone is no difference: attaching matches names ignoring case. */
@@ -1000,7 +936,6 @@ export type AddBigQueryOutcome = {
   skipped: SkippedColumn[];
 };
 
-/** Saves a never-saved report first so the binding has an authoritative report row. */
 export async function addBigQuerySource(
   ref: ParsedBigQueryRef,
   opts: { name?: string; openEditor?: boolean } = {},
@@ -1009,13 +944,7 @@ export async function addBigQuerySource(
     throw new Error("BigQuery requires a server with Google connection enabled.");
   }
   const stillOpen = sameReport();
-  let reportId = librarySession.activeId();
-  if (!reportId) {
-    const saved = await librarySession.save(doc().report);
-    if (!saved.ok) throw new Error(saved.error || "Could not save the report before connecting BigQuery.");
-    reportId = librarySession.activeId();
-    if (!reportId) throw new Error("Could not save the report before connecting BigQuery.");
-  }
+  const reportId = await savedReportId("Could not save the report before connecting BigQuery.");
 
   const id = newId("");
   const result = await bindBigQueryTable(googleConnectionDeps(), reportId, {
@@ -1143,7 +1072,6 @@ export async function updateBigQuerySourceSettings(dsId: string, patch: UpdateBi
   }
 }
 
-/** Saves a never-saved report first so the binding has an authoritative report row. */
 export async function addPostgresSource(connectionId: string, relation: PostgresRelation): Promise<AddBigQueryOutcome> {
   if (libraryMode() !== "server" || !postgresOffered()) throw new Error("PostgreSQL sources need a QueryCast server.");
   const stillOpen = sameReport();

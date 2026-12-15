@@ -10,23 +10,26 @@ export type FileFormat = {
   label: string;
   extensions: readonly string[];
   mimeTypes: readonly string[];
-  /** A bundled DuckDB extension `select` needs, loaded the first time a file of this format is read. */
+  /** A bundled DuckDB-WASM extension `select` needs, loaded the first time a file of this format is read. */
   extension?: "json";
-  /** A DuckDB query over the registered file that returns every column as VARCHAR. */
-  select(fileKey: string): string;
-  /** Turns the file into one `select` can read, for formats DuckDB-WASM has no reader for. */
+  /**
+   * A DuckDB query over the file that returns every column as VARCHAR. `oneThread` reads CSV in a single pass, the only
+   * way DuckDB pads short rows in a file that also has line breaks inside quotes.
+   */
+  select(fileKey: string, opts?: { oneThread?: boolean }): string;
+  /** Turns the file into one `select` can read, for formats DuckDB has no reader for. */
   prepare?(file: File, opts: { sheet?: string }): Promise<File>;
 };
 
-const readCsv = (fileKey: string, dialect = "") =>
-  `SELECT * FROM read_csv(${quoteLiteral(fileKey)}, header = true, all_varchar = true, null_padding = true${dialect})`;
+const readCsv = (fileKey: string, oneThread = false, dialect = "") =>
+  `SELECT * FROM read_csv(${quoteLiteral(fileKey)}, header = true, all_varchar = true, null_padding = true${oneThread ? ", parallel = false" : ""}${dialect})`;
 
 const CSV: FileFormat = {
   id: "csv",
   label: "CSV",
   extensions: [".csv", ".txt"],
   mimeTypes: ["text/csv", "text/plain"],
-  select: (fileKey) => readCsv(fileKey),
+  select: (fileKey, opts) => readCsv(fileKey, opts?.oneThread),
 };
 
 export const FILE_FORMATS: readonly FileFormat[] = [
@@ -36,7 +39,7 @@ export const FILE_FORMATS: readonly FileFormat[] = [
     label: "TSV",
     extensions: [".tsv", ".tab"],
     mimeTypes: ["text/tab-separated-values"],
-    select: (fileKey) => readCsv(fileKey, ", delim = '\\t'"),
+    select: (fileKey, opts) => readCsv(fileKey, opts?.oneThread, ", delim = '\\t'"),
   },
   {
     id: "excel",
@@ -44,7 +47,7 @@ export const FILE_FORMATS: readonly FileFormat[] = [
     extensions: [".xlsx", ".xlsm", ".xls"],
     mimeTypes: ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
     // The converted sheet is CSV this module wrote, so its dialect is known rather than sniffed.
-    select: (fileKey) => readCsv(fileKey, `, delim = ',', quote = '"', escape = '"'`),
+    select: (fileKey, opts) => readCsv(fileKey, opts?.oneThread, `, delim = ',', quote = '"', escape = '"'`),
     async prepare(file, { sheet }) {
       const { workbookSheetToCsv } = await import("./xlsx");
       const { csv } = await workbookSheetToCsv(file, sheet);

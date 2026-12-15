@@ -70,7 +70,7 @@ Run `querycast --help` for current options. Flags take precedence over environme
 | `--microsoft-client-id` | `QUERYCAST_MICROSOFT_CLIENT_ID` | unset (sign in with Microsoft) |
 | `--microsoft-client-secret` | `QUERYCAST_MICROSOFT_CLIENT_SECRET` | unset (required with `--microsoft-client-id`) |
 | `--microsoft-tenant` | `QUERYCAST_MICROSOFT_TENANT` | `common` (any Microsoft account; set your tenant ID to allow only your organisation) |
-| `--max-snapshot-mb` | `QUERYCAST_MAX_SNAPSHOT_MB` | `500` (data snapshots over this size are refused, before they are uploaded) |
+| `--max-snapshot-mb` | `QUERYCAST_MAX_SNAPSHOT_MB` | `500` (what a file's data takes once stored, usually much less than the file; a file over 4 times this is refused unread) |
 | `--max-refresh-mb` | `QUERYCAST_MAX_REFRESH_MB` | `50` (a private sheet the server refreshes is refused when Google's answer runs over this size) |
 | `--query-memory-mb` | `QUERYCAST_QUERY_MEMORY_MB` | `1024` (memory for answering view links' queries on files and sheets) |
 | `--query-cache-mb` | `QUERYCAST_QUERY_CACHE_MB` | `5120` (disk in the data dir for prepared copies of that data, rebuilt when needed) |

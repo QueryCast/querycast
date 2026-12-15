@@ -106,9 +106,11 @@ export function createApp(options: AppOptions): Hono<AppBindings> {
     return c.json({ error: "Internal server error" }, 500);
   });
   app.use("*", securityHeaders(deps.settings));
-  // Bun accepts bodies as large as a data snapshot, which only the signed blob routes need; JSON is read whole.
+  // Bun accepts bodies as large as a data snapshot, which only the signed blob routes and file
+  // uploads need; JSON is read whole.
   app.use(`${AUTH_BASE_PATH}/*`, bodyLimit({ maxSize: 64 * 1024, onError: tooLarge }));
-  app.use("/api/*", bodyLimit({ maxSize: 10 * 1024 * 1024, onError: tooLarge }));
+  const jsonLimit = bodyLimit({ maxSize: 10 * 1024 * 1024, onError: tooLarge });
+  app.use("/api/*", (c, next) => (/^\/api\/reports\/[^/]+\/sources\/[^/]+\/upload$/.test(c.req.path) ? next() : jsonLimit(c, next)));
   app.route("/", authRoutes(deps));
   app.use("*", async (c, next) => {
     const principal = c.get("principal");

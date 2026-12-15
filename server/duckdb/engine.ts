@@ -3,6 +3,7 @@
  * over it as a DuckDB file holding the typed table, attached read-only to a single instance, so many reports share one
  * memory limit. The files are a cache: the folder is emptied on first use, and one that is missing is made again.
  */
+import { statSync } from "node:fs";
 import { mkdir, rename, rm, stat } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import { join, resolve } from "node:path";
@@ -56,6 +57,10 @@ export type SnapshotEngine = {
   query(table: SnapshotTable, sql: string): RunningQuery;
   /** Queries the data snapshot's text columns; `sql` gets what to select from. */
   queryRaw(snapshot: Snapshot, sql: (from: string) => string): RunningQuery;
+  /** An empty folder for one uploaded file, where `toParquet` may read. The caller removes it. */
+  scratch(): Promise<string>;
+  /** Writes what `select` reads to `to`. Both stay inside `folder`, which is all the statement can reach. */
+  toParquet(folder: string, select: string, to: string, maxBytes: number): Promise<void>;
   close(): Promise<void>;
 };
 
@@ -124,8 +129,8 @@ export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEn
   type Engine = { api: Api; instance: DuckDBInstance; admin: DuckDBConnection; idle: DuckDBConnection[] };
 
   /** The planner builds every statement; this keeps other files and the network out of reach should one ever go wrong. */
-  async function confine(connection: DuckDBConnection): Promise<void> {
-    await connection.run(`SET allowed_directories = [${quoteLiteral(join(dir, "tables"))}]`);
+  async function confine(connection: DuckDBConnection, folder = join(dir, "tables")): Promise<void> {
+    await connection.run(`SET allowed_directories = [${quoteLiteral(folder)}]`);
     await connection.run("SET enable_external_access = false");
     await connection.run("SET lock_configuration = true");
   }
@@ -358,6 +363,34 @@ export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEn
 
     queryRaw: (snapshot, sql) =>
       startStatement(snapshot.key, (current, ticket, run) => withSnapshot(current, snapshot, ticket, (path) => run(sql(`read_parquet(${quoteLiteral(path)})`)))),
+
+    async scratch() {
+      await engine();
+      const folder = join(dir, "uploads", String(++sequence));
+      await mkdir(folder, { recursive: true });
+      return folder;
+    },
+
+    async toParquet(folder, select, to, maxBytes) {
+      const { api } = await engine();
+      // Half the memory, so an upload leaves room for the charts being drawn meanwhile.
+      const instance = await api.DuckDBInstance.create(":memory:", { ...limits, memory_limit: `${Math.max(1, Math.floor(options.memoryMb / 2))}MB`, temp_directory: join(folder, "spill") });
+      const connection = await instance.connect();
+      const startedAt = performance.now();
+      let stopped = false;
+      try {
+        await confine(connection, folder);
+        await execute(api, connection, `COPY (${select}) TO ${quoteLiteral(to)} (FORMAT PARQUET, COMPRESSION ZSTD)`, () => {
+          stopped ||= performance.now() - startedAt > (options.buildTimeoutMs ?? BUILD_TIMEOUT_MS) || (statSync(to, { throwIfNoEntry: false })?.size ?? 0) > maxBytes;
+          return stopped;
+        });
+      } catch (error) {
+        throw stopped ? new SnapshotQueryError("too-large") : error;
+      } finally {
+        connection.closeSync();
+        instance.closeSync();
+      }
+    },
 
     async close() {
       if (!started) return;

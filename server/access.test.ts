@@ -119,6 +119,12 @@ const ROUTES: Record<string, RouteCase> = {
       { call: (s: Setup) => s.server.request(`/api/reports/${s.report.id}/sources/none/${what}`, { method: "POST", body: "{}", headers: OWN_PAGE }), none: 404, view: 403, edit: 404 },
     ]),
   ),
+  "POST /api/reports/:reportId/sources/:dataSourceId/upload": {
+    call: (s) => s.server.request(`/api/reports/${s.report.id}/sources/new/upload?name=a.csv`, { method: "POST", body: "a\n1\n", headers: OWN_PAGE }),
+    none: 404,
+    view: 403,
+    edit: 200,
+  },
   "GET /api/reports/:reportId/live/jobs/:jobId": { call: (s) => s.server.request(`/api/reports/${s.report.id}/live/jobs/none`), none: 404, view: 404, edit: 404 },
   "DELETE /api/reports/:reportId/live/jobs/:jobId": {
     call: (s) => s.server.request(`/api/reports/${s.report.id}/live/jobs/none`, { method: "DELETE", headers: OWN_PAGE }),

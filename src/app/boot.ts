@@ -1,4 +1,4 @@
-import { addSampleReport, attachFile, ensureEngine, openSheet, snapshotUnsnapshottedSources, startSchemaSync } from "../data/actions";
+import { addSampleReport, attachFile, ensureEngine, openSheet, startSchemaSync } from "../data/actions";
 import { SAMPLE_REPORT_HASH } from "../data/sampleReport";
 import { useDataStatus } from "../data/status";
 import { useDocumentStore } from "../document/store";
@@ -81,10 +81,7 @@ const LOCAL_AUTOSAVE_MS = 500;
 
 function autosave(): AutosaveHandle {
   const handle = startAutosave(useDocumentStore.subscribe, () => doc().report, libraryMode() === "server" ? SERVER_AUTOSAVE_MS : LOCAL_AUTOSAVE_MS, {
-    save: (report) => {
-      void snapshotUnsnapshottedSources();
-      return reportSession.save(report);
-    },
+    save: (report) => reportSession.save(report),
     onUnload: (report) => reportSession.flushOnUnload(report),
     // Offline is not an error to dismiss: the indicator says it and the change is kept on this device.
     // A conflict is the "Changed elsewhere" dialog, not a toast.
