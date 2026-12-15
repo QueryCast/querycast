@@ -3,11 +3,9 @@ import { createEmptyReport } from "../document/factory";
 import { fileToDataUrl, IMAGE_MAX_BYTES } from "../document/images";
 import { isDecoration } from "../document/selectors";
 import { parseReport, serializeReport } from "../document/serialize";
-import type { DecorationWidget, Report } from "../document/types";
+import type { DataSource, DecorationWidget, Report } from "../document/types";
 import { serializeReportForExport } from "./fileIO";
-import { createMemoryStore } from "./kvStore";
-import { createLocalFileRepository, type FileRecord } from "./localFiles";
-import { createLocalReportRepository, type StoredReportRecord } from "./localReports";
+import { createMemoryRepositories } from "../test/memoryRepositories";
 import {
   detachEmbeddedImages,
   hasEmbeddedImages,
@@ -15,14 +13,6 @@ import {
   inlineReportImages,
   migrateReportImages,
 } from "./reportImages";
-
-function setup() {
-  const reportStore = createMemoryStore<StoredReportRecord>();
-  const fileStore = createMemoryStore<FileRecord>();
-  const files = createLocalFileRepository(fileStore);
-  const reports = createLocalReportRepository({ store: reportStore, files });
-  return { reportStore, fileStore, files, reports };
-}
 
 function makeBytes(size: number, seed: number) {
   const bytes = new Uint8Array(size);
@@ -38,7 +28,7 @@ function imageWidgets(report: Report): DecorationWidget[] {
 
 describe("images in the file store", () => {
   it("keeps the saved report document under 50 KB with five 500 KB images", async () => {
-    const { reportStore, files, reports } = setup();
+    const { reportStore, files, reports } = createMemoryRepositories();
     const report = createEmptyReport("Five large images");
     const originals: Uint8Array[] = [];
 
@@ -72,7 +62,7 @@ describe("images in the file store", () => {
   });
 
   it("migrates embedded images into the file store when opened, and is idempotent on re-open", async () => {
-    const { reportStore, files, reports } = setup();
+    const { reportStore, files, reports } = createMemoryRepositories();
     const pngBytes = makeBytes(4096, 7);
     const webpBytes = makeBytes(2048, 19);
     const pngUrl = await fileToDataUrl(new File([pngBytes], "a.png", { type: "image/png" }));
@@ -112,7 +102,7 @@ describe("images in the file store", () => {
   });
 
   it("inlines images on export and round-trips export -> import byte-identically", async () => {
-    const { files, reports } = setup();
+    const { files, reports } = createMemoryRepositories();
     const payloads = [
       { bytes: makeBytes(1024, 1), type: "image/png" as const, fit: "fit" as const, alt: "First" },
       { bytes: makeBytes(1025, 2), type: "image/jpeg" as const, fit: "fill" as const, alt: "Second" },
@@ -147,7 +137,7 @@ describe("images in the file store", () => {
     expect(exportedJson).toContain("data:image/webp;base64,");
     expect(exportedJson).toContain("data:image/gif;base64,");
 
-    const dest = setup();
+    const dest = createMemoryRepositories();
     const parsed = parseReport(exportedJson);
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;
@@ -167,8 +157,17 @@ describe("images in the file store", () => {
     expect(reExportedJson).toBe(exportedJson);
   });
 
+  it("drops a snapshot the server lacks from an imported report, so the source asks for its file", async () => {
+    const { files, reports } = createMemoryRepositories();
+    const report = createEmptyReport("From elsewhere");
+    const source = (id: string, hash: string): DataSource => ({ id, name: id, kind: "csv", fileName: `${id}.csv`, fields: [], snapshot: { hash, rowCount: 1, createdAt: "2026-01-01T00:00:00Z" } });
+    report.dataSources.push(source("here", "a".repeat(64)), source("elsewhere", "b".repeat(64)));
+    const imported = await importReportWithImages(report, { reports, files: { ...files, has: async (hash) => hash.startsWith("a") } });
+    expect(imported.report.dataSources.map((ds) => ds.snapshot?.hash)).toEqual(["a".repeat(64), undefined]);
+  });
+
   it("keeps images independent when importing a report whose id is already in the library", async () => {
-    const { files, reports } = setup();
+    const { files, reports } = createMemoryRepositories();
     const bytesA = makeBytes(64, 10);
     const bytesB = makeBytes(64, 20);
     const urlA = await fileToDataUrl(new File([bytesA], "a.png", { type: "image/png" }));
@@ -184,7 +183,6 @@ describe("images in the file store", () => {
     });
 
     const first = await importReportWithImages(base, { reports, files });
-    await files.put(first.id, "ds_1", new File(["a\n1\n"], "sales.csv", { type: "text/csv" }));
 
     const secondSource: Report = {
       ...base,
@@ -200,7 +198,6 @@ describe("images in the file store", () => {
     const second = await importReportWithImages(secondSource, { reports, files });
 
     expect(second.id).not.toBe(first.id);
-    expect(await (await files.get(second.id, "ds_1"))?.text()).toBe("a\n1\n");
     const firstFileId = imageWidgets(first.report)[0]!.image!.fileId!;
     const secondFileId = imageWidgets(second.report)[0]!.image!.fileId!;
     expect(new Uint8Array(await (await files.get(first.id, firstFileId))!.arrayBuffer())).toStrictEqual(bytesA);

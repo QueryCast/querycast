@@ -13,7 +13,7 @@ refreshes are the exception: they replace a snapshot under `--max-refresh-mb` al
 limits, so a bound sheet can grow a workspace past its storage limit.
 
 JSON request bodies are capped at 10 MB, and sign-in bodies at 64 KB, before they are read: Bun accepts a body as large as
-a data snapshot, which only the signed blob upload needs. The page's CSP lets scripts load only from the app's own origin
+a data snapshot, which only file uploads and the signed blob upload need. The page's CSP lets scripts load only from the app's own origin
 and Google sign-in and the Picker, so a feature that loads a script from anywhere else adds its origin there.
 
 ## Database
@@ -39,34 +39,36 @@ conflict dialog on its next save.
 ## Blob store
 
 Data snapshots and images live in a blob store (`server/blobs/blobStore.ts`): local disk by default, or an S3-compatible
-bucket. Bytes never pass through the JSON API.
+bucket. The browser moves images and exported snapshots straight to and from it. A file someone adds is the exception:
+it goes through the server, which has to read it.
 
 - Keys are `<workspace id>/<sha256>`. Identical bytes are stored once per workspace, and a hash is never readable from
   another workspace.
-- A caller asks for a signed URL and uploads or downloads directly. A signed URL grants one method on one key until it
+- A caller asks for a signed URL and uploads or downloads with it. A signed URL grants one method on one key until it
   expires. An upload is refused unless it is exactly the signed size and its SHA-256 matches the key. Every implementation
   passes `blobStoreContract.ts`.
 - On local disk, signed URLs point at a route on the server itself, so the client code is the same.
 - A blob stays alive while something references it: a `blob_refs` row (written whenever a report or version is saved),
   a `report_files` row, or a sheet binding's snapshot hash (`server/blobs/refs.ts`).
 
-## DuckDB for view links
+## DuckDB
 
-View links' queries on files and private sheets run in DuckDB inside the server (`server/duckdb/engine.ts`). It starts on
-the first such query. One instance answers every report within `--query-memory-mb`; building a table takes a second,
-short-lived one under the same limit, one build at a time, so DuckDB can briefly use twice that.
+Files and sheets are read and queried by DuckDB inside the server (`server/duckdb/engine.ts`). It starts on the first such
+request. One instance answers every report within `--query-memory-mb`. Building a typed table takes a second, short-lived
+one under the same limit, and reading an uploaded file a third under half of it, one of each at a time, so DuckDB can
+briefly use two and a half times the setting.
 
-- `<data dir>/query-cache` holds one DuckDB file per data snapshot and field definition. It is only a cache: emptied when
+- `<data dir>/query-cache` holds each data snapshot in use and one DuckDB file per snapshot and set of field types. It is only a cache: emptied when
   the engine starts, rebuilt from the blob store on demand, and trimmed to `--query-cache-mb`, least recently used first.
   A build's own files and spilled queries come on top, each within the same limit again. A data snapshot that takes two
   minutes to build is refused until the server restarts. Two servers can't share a data directory.
 - Statements run on DuckDB's own threads, and the server only polls for the result. The client library's `run` waits on a
   thread Bun shares with file access and password hashing, so as many slow charts as there are cores would stall
   every request.
-- Statements come only from the planner. The instance also has no access to the network, to extensions or to files
+- Statements come only from the planner and `server/duckdb/`. The instance also has no access to the network, to extensions or to files
   outside the cache, as a second barrier.
 - `scripts/compile-server.mjs` puts DuckDB's native library inside the compiled binary, which unpacks it into the cache
-  folder on first use. `bun build --compile` alone makes a binary whose view links fail, so anything that compiles its own
+  folder on first use. `bun build --compile` alone makes a binary that can't read or query any file, so anything that compiles its own
   entry point uses the script too.
 
 ## Garbage collection

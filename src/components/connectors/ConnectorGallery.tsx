@@ -1,10 +1,9 @@
 import { useRef, useState, type KeyboardEvent } from "react";
-import { libraryMode } from "../../app/library";
 import { ModalShell } from "../datasource/ModalShell";
 import { IconButton } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { ConnectorTile, moveBetweenTiles, TILE_GRID } from "./ConnectorTile";
-import { CATEGORIES, CONNECTORS, filePrivacyNote, searchConnectors, type Connector, type ConnectorCategory } from "./registry";
+import { CATEGORIES, CONNECTORS, FILE_PRIVACY_NOTE, searchConnectors, type Connector, type ConnectorCategory } from "./registry";
 import { closeConnectors, connectorEnv, startConnector } from "./store";
 
 /** "Add data": every connector, searchable and grouped by category. The empty state and the Data menu both open it. */
@@ -104,7 +103,7 @@ export function ConnectorGallery() {
       </div>
       <div className="flex shrink-0 items-center gap-2 border-t border-border-subtle bg-canvas px-5 py-2.5 text-xs text-muted-foreground">
         <Icon name="lock" size={13} className="shrink-0 text-subtle-foreground" />
-        <span className="min-w-0">{filePrivacyNote(libraryMode())}</span>
+        <span className="min-w-0">{FILE_PRIVACY_NOTE}</span>
       </div>
     </ModalShell>
   );

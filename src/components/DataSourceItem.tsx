@@ -85,7 +85,7 @@ export function DataSourceItem({ ds }: { ds: DataSource }) {
               <span className="sr-only">Can't refresh</span>
             </span>
           )}
-          {(state === "rebuilding" || (state === "loading" && !refreshingSheet)) && <Spinner size={11} className="shrink-0 text-indigo-600" />}
+          {state === "loading" && !refreshingSheet && <Spinner size={11} className="shrink-0 text-indigo-600" />}
         </button>
         <span className={`hidden text-[11px] tabular-nums text-zinc-400 ${refreshingSheet ? "" : "lg:block lg:group-hover:hidden"}`}>
           {ds.rowCount !== undefined ? compact(ds.rowCount) : ""}

@@ -1,8 +1,11 @@
 #!/usr/bin/env node
-// Usage: node scripts/perf-1m.mjs [--csv path] [--rows 1000000] [--runs 12] [--url url] [--prod] [--no-breakdown] [--verbose] [--json out.json] [--trace trace.json] [--cpuprofile out.cpuprofile]
-// Measures 1M-row filter/cross-filter latency (target ~200 ms) until every widget query settles and paints twice.
+// Usage: node scripts/perf-1m.mjs [--csv path] [--rows 1000000] [--runs 5] [--delay 0] [--mbps 100] [--url url] [--json out.json]
+// Uploads a generated file to a server with throwaway data, then times edits and filters on a page of eight widgets until
+// every result is in. `--delay` adds that many ms to each round trip. `--url` measures a running server, whose app must be
+// built with VITE_PERF_HANDLE=1.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium } from "playwright";
@@ -13,41 +16,54 @@ const flag = (name, fallback) => {
   return i >= 0 ? args[i + 1] : fallback;
 };
 const rows = Number(flag("rows", "1000000"));
-const runs = Number(flag("runs", "12"));
+const runs = Number(flag("runs", "5"));
+const delay = Number(flag("delay", "0"));
+const bytesPerSecond = (Number(flag("mbps", "100")) * 1e6) / 8;
 const csv = resolve(flag("csv", join(tmpdir(), `querycast-perf-${rows}.csv`)));
-const prod = args.includes("--prod");
 let url = flag("url", undefined);
+
+function run(command, commandArgs, env = {}) {
+  const { status } = spawnSync(command, commandArgs, { stdio: ["ignore", "ignore", "inherit"], env: { ...process.env, ...env } });
+  if (status !== 0) process.exit(1);
+}
 
 if (!existsSync(csv)) {
   console.error(`generating ${csv}`);
-  const gen = spawnSync("node", ["scripts/gen-csv.mjs", csv, "--rows", String(rows), "--numbers", "plain", "--end", "2024-12-30"], { stdio: "inherit" });
-  if (gen.status !== 0) process.exit(1);
+  run("node", ["scripts/gen-csv.mjs", csv, "--rows", String(rows), "--numbers", "plain", "--end", "2024-12-30"]);
 }
 
 let server;
+let dataDir;
 if (!url) {
   const port = process.env.PERF_PORT ?? "5719";
   url = `http://localhost:${port}`;
-  if (prod) {
-    const outDir = mkdtempSync(join(tmpdir(), "querycast-perf-dist-"));
-    console.error(`building into ${outDir}`);
-    const build = spawnSync("bunx", ["vite", "build", "--outDir", outDir, "--emptyOutDir"], {
-      stdio: ["ignore", "ignore", "inherit"],
-      env: { ...process.env, VITE_PERF_HANDLE: "1" },
-    });
-    if (build.status !== 0) process.exit(1);
-    server = spawn("bunx", ["vite", "preview", "--outDir", outDir, "--port", port, "--strictPort"], { stdio: "ignore", detached: true });
-  } else {
-    server = spawn("bun", ["run", "dev", "--port", port, "--strictPort"], { stdio: "ignore", detached: true });
-  }
+  console.error("building");
+  run("bunx", ["vite", "build"], { VITE_PERF_HANDLE: "1" });
+  dataDir = mkdtempSync(join(tmpdir(), "querycast-perf-"));
+  server = spawn("bun", ["server/main.ts", "--port", port, "--data-dir", dataDir], { stdio: ["ignore", "ignore", "inherit"] });
   for (let i = 0; ; i++) {
-    try {
-      if ((await fetch(url)).ok) break;
-    } catch {
-    }
-    if (i > 100) throw new Error("server did not start");
-    await new Promise((r) => setTimeout(r, 300));
+    if (server.exitCode !== null || i > 100) throw new Error("server did not start");
+    if (await fetch(`${url}/healthz`).then((res) => res.ok, () => false)) break;
+    await new Promise((r) => setTimeout(r, 100));
   }
+}
+
+// Chromium's own latency setting is the least a response may take, so it would hide the server's time.
+let proxy;
+if (delay > 0) {
+  const target = new URL(url);
+  if (target.protocol !== "http:") throw new Error("--delay needs an http:// --url");
+  proxy = createServer((client) => {
+    const upstream = connect(Number(target.port || 80), target.hostname);
+    for (const [from, to] of [[client, upstream], [upstream, client]]) {
+      from.setNoDelay(true);
+      from.on("data", (bytes) => setTimeout(() => to.writable && to.write(bytes), delay / 2));
+      from.on("end", () => setTimeout(() => to.end(), delay / 2));
+      from.on("error", () => to.destroy());
+    }
+  });
+  await new Promise((r) => proxy.listen(0, "127.0.0.1", r));
+  url = `http://localhost:${proxy.address().port}`;
 }
 
 const browser = await chromium.launch(process.env.PW_CHROMIUM ? { executablePath: process.env.PW_CHROMIUM } : {});
@@ -55,195 +71,115 @@ try {
   const page = await browser.newPage({ viewport: { width: 1480, height: 1100 } });
   page.on("pageerror", (e) => console.error("page error:", e.message));
   await page.goto(url);
-  const t0 = Date.now();
-  await page.locator("aside input[type=file]").setInputFiles(csv);
-  await page.getByRole("button", { name: "Add", exact: true }).first().waitFor({ state: "visible" });
-  await page.waitForFunction(() => window.__qc?.doc.getState().report.dataSources.length === 1, null, { timeout: 600_000 });
-  await page.getByRole("button", { name: "Close", exact: true }).click({ timeout: 600_000 });
-  console.log(`${server ? (prod ? "production build" : "dev build") : url}: loaded ${rows.toLocaleString()} rows in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+  await page.getByRole("button", { name: /New report/ }).first().click();
+  await page.locator("#add-data-heading").waitFor();
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Network.enable");
+  await cdp.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: bytesPerSecond, uploadThroughput: bytesPerSecond });
 
-  const trace = flag("trace", undefined);
-  if (trace) {
-    await browser.startTracing(page, {
-      path: trace,
-      categories: ["devtools.timeline", "blink.user_timing", "v8.execute", "disabled-by-default-devtools.timeline"],
-    });
-  }
-  const cpuprofile = flag("cpuprofile", undefined);
-  const cdp = cpuprofile ? await page.context().newCDPSession(page) : null;
-  if (cdp) {
-    await cdp.send("Profiler.enable");
-    await cdp.send("Profiler.setSamplingInterval", { interval: 100 });
-    await cdp.send("Profiler.start");
-  }
-  const result = await page.evaluate(async ({ runs, breakdown }) => {
+  const started = Date.now();
+  await page.locator('input[type=file][accept*="csv"]').first().setInputFiles(csv);
+  await page.waitForFunction(() => Object.values(window.__qc?.dataStatus.getState().sources ?? {}).some((s) => s.state === "ready"), null, { timeout: 600_000 });
+  console.log(`uploaded ${rows.toLocaleString()} rows in ${((Date.now() - started) / 1000).toFixed(1)} s`);
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+
+  const result = await page.evaluate(async (runs) => {
     const qc = window.__qc;
-    const doc = qc.doc.getState();
-    const ds = doc.report.dataSources[0];
+    const doc = () => qc.doc.getState();
+    const ds = doc().report.dataSources[0];
+    const pageId = doc().report.pages[0].id;
     const id = (sourceName) => ds.fields.find((f) => f.sourceName === sourceName).id;
-    // Positions below are on the old 24-column, 36 px-row grid; convert them as the v2 -> v3 report migration does.
-    const layout = (x, y, w, h) => ({ x: x * 2, y: Math.ceil(y * 1.5), w: w * 2, h: Math.ceil((y + h) * 1.5) - Math.ceil(y * 1.5) });
-    const base = (wid, type, l, query, extra = {}) => ({
-      id: wid, type, dataSourceId: ds.id, layout: l, style: {},
+    const dim = (name, extra) => ({ fieldId: id(name), ...extra });
+    const sum = (name) => ({ fieldId: id(name), agg: "sum" });
+    const widget = (wid, type, [x, y, w, h], query, extra) => ({
+      id: wid, type, dataSourceId: ds.id, layout: { x, y, w, h }, style: {},
       query: { dimensions: [], metrics: [], filters: [], sort: [], ...query }, ...extra,
     });
-    const range = { kind: "relative", preset: "last90", anchor: "latest" };
-    const sum = (name) => ({ fieldId: id(name), agg: "sum" });
-    const widgets = [
-      base("p-card", "scorecard", layout(0, 2, 6, 4), { metrics: [sum("revenue")] }, { dateRange: range, comparison: "previousPeriod" }),
-      base("p-bar", "bar", layout(6, 2, 9, 7), { dimensions: [{ fieldId: id("category") }, ...(breakdown ? [{ fieldId: id("channel") }] : [])], metrics: [sum("revenue")] }, { dateRange: range, comparison: "previousPeriod" }),
-      base("p-line", "line", layout(15, 2, 9, 7), { dimensions: [{ fieldId: id("date"), granularity: "week" }], metrics: [sum("revenue")] }, { dateRange: range, comparison: "previousPeriod" }),
-      base("p-table", "table", layout(0, 9, 15, 8), { dimensions: [{ fieldId: id("country") }, { fieldId: id("product") }], metrics: [sum("units"), sum("revenue")], sort: [{ column: "m1", dir: "desc" }] }, { dateRange: range, comparison: "previousPeriod", style: { showTotals: true, pageSize: 10 } }),
-      base("p-pie", "pie", layout(15, 9, 9, 8), { dimensions: [{ fieldId: id("category") }], metrics: [sum("revenue")] }, { dateRange: range }),
-      base("c-region", "fixedlist", layout(0, 0, 6, 2), { dimensions: [{ fieldId: id("region") }] }),
-      base("c-channel", "fixedlist", layout(6, 0, 6, 2), { dimensions: [{ fieldId: id("channel") }] }),
-      base("c-date", "daterange", layout(12, 0, 8, 2), { dimensions: [{ fieldId: id("date") }] }),
-    ];
-    const pageId = doc.report.pages[0].id;
-    for (const w of widgets) doc.addWidget(pageId, w);
 
-    const events = new Map(); // key -> { sql, start, end }
-    qc.query.subscribe((state) => {
-      const now = performance.now();
-      for (const [key, e] of Object.entries(state.entries)) {
-        const ev = events.get(key);
-        if (e.status === "loading" && (!ev || ev.end !== undefined)) events.set(key, { sql: e.sql, start: now });
-        else if (e.status !== "loading" && ev && ev.end === undefined) ev.end = now;
-      }
-    });
-    let calls = 0;
-    const callLog = [];
-    const realRunQuery = qc.query.getState().runQuery;
-    qc.query.setState({ runQuery: (sql, opts) => {
-      calls++;
-      const e = qc.query.getState().entries;
-      callLog.push({ at: performance.now(), sql: sql.slice(0, 120), had: Object.values(e).some((x) => x.sql === sql) });
-      return realRunQuery(sql, opts);
-    } });
-    window.__callLog = callLog;
-
+    // Settled: no query is running and none started for a while, since a chart may ask again once its first answer is in.
     const frame = () => new Promise((r) => requestAnimationFrame(() => r()));
-    const entries = () => qc.query.getState().entries;
-    // Settled = every query done and still so after two more painted frames (widgets send their queries at different
-    // times, so a quiet moment between them is not the end).
-    const settle = async (before, requireFresh = true) => {
-      const started = performance.now();
-      const idle = () => Object.values(entries()).every((e) => e.status !== "loading");
-      for (;;) {
+    const entries = () => [...qc.queries.getState().entries.values()];
+    const loading = () => entries().some((e) => e.status === "loading") || document.querySelector('[aria-busy="true"]') !== null;
+    const settled = async () => {
+      const from = performance.now();
+      let quietSince = 0;
+      for (let quiet = 0; quiet < 18; ) {
         await frame();
-        const fresh = Object.keys(entries()).some((k) => !before.has(k));
-        if ((fresh || !requireFresh) && idle()) {
-          const callsAt = calls;
-          await frame();
-          await frame();
-          if (idle() && calls === callsAt) break;
-        }
-        if (performance.now() - started > 20_000) {
-          const now = Object.values(entries());
-          const errors = now.filter((e) => e.status === "error").map((e) => `${e.error} :: ${e.sql.slice(0, 160)}`);
-          throw new Error(`no settle: ${now.length} entries, fresh=${fresh}, errors=${JSON.stringify(errors.slice(0, 3))}`);
-        }
+        if (loading()) quiet = 0;
+        else if (quiet++ === 0) quietSince = performance.now();
+        if (performance.now() - from > 60_000) throw new Error("queries did not settle");
       }
+      const failed = entries().find((e) => e.status === "error");
+      if (failed) throw new Error(`a query failed: ${failed.error}`);
+      return quietSince;
     };
-    const set = (key, clause) => qc.ui.getState().setFilter(key, { dataSourceId: ds.id, sourceWidgetId: key.replace(/^xf:/, ""), clause });
-    const inClause = (name, values) => ({ kind: "in", dimension: { fieldId: id(name) }, values });
-    const dateClause = (from, to) => ({ kind: "range", dimension: { fieldId: id("date") }, from, to });
-    const iso = (d) => d.toISOString().slice(0, 10);
-    const regions = ["EMEA", "Americas", "APAC"];
-    const channels = ["Online", "Retail", "Wholesale", "Marketplace", "Partner"];
-    const categories = ["Electronics", "Home", "Outdoor", "Office"];
-
-    async function timed(action, requireFresh = true) {
-      const before = new Set(Object.keys(entries()));
-      const callsBefore = calls;
-      const t = performance.now();
+    const timed = async (action) => {
+      const from = performance.now();
       action();
-      await settle(before, requireFresh);
-      const end = performance.now();
-      performance.measure("interaction", { start: t, end }); // marks the window in a --trace
-      const fresh = [...events.entries()]
-        .filter(([k, e]) => !before.has(k) && e.start >= t && e.end !== undefined)
-        .map(([, e]) => e)
-        .sort((a, b) => a.end - b.end);
-      // The worker runs one query at a time: a query executes from when it was sent or the previous one finished.
-      let prevEnd = t;
-      let worker = 0;
-      const detail = fresh.map((e) => {
-        const exec = e.end - Math.max(e.start, prevEnd);
-        prevEnd = e.end;
-        worker += exec;
-        return { exec, sql: e.sql };
-      });
-      const first = fresh.length ? Math.min(...fresh.map((e) => e.start)) : end;
-      const last = fresh.length ? fresh[fresh.length - 1].end : end;
-      return {
-        total: end - t,
-        pre: first - t,
-        worker,
-        idle: last - first - worker,
-        post: end - last,
-        queries: fresh.length,
-        calls: calls - callsBefore,
-        detail,
-        log: callLog.slice(callsBefore).map((c) => ({ ...c, at: c.at - t })),
-      };
-    }
-
-    await new Promise((r) => setTimeout(r, 1500)); // widgets mount and start their first queries
-    await timed(() => {}, false);
-    await timed(() => set("c-region", inClause("region", ["APAC", "EMEA", "Americas"]))); // warm-up: all queries run once, cold
-
-    // Every value of an interaction is new (a repeat would be served from the query cache and measure nothing).
-    const subsets = (list) => Array.from({ length: 2 ** list.length - 1 }, (_, m) => list.filter((_, b) => ((m + 1) >> b) & 1));
-    const interactions = {
-      "region control": subsets(regions).filter((values) => values.length < regions.length).map((values) => () => set("c-region", inClause("region", values))),
-      "channel control": subsets(channels).map((values) => () => set("c-channel", inClause("channel", values))),
-      "date range control": Array.from({ length: 31 }, (_, i) => () => set("c-date", dateClause(iso(new Date(Date.UTC(2023, i % 12, 1 + i))), iso(new Date(Date.UTC(2023, (i % 12) + 2, 20 + i)))))),
-      "bar cross-filter": subsets(categories).map((values) => () => set("xf:p-bar", inClause("category", values))),
+      return (await settled()) - from;
     };
+
+    const last90 = { dateRange: { kind: "fixed", from: "2024-10-02", to: "2024-12-30" } };
+    const compared = { ...last90, comparison: "previousPeriod" };
     const out = {};
+    out["first dashboard"] = [await timed(() => {
+      for (const w of [
+        widget("p-card", "scorecard", [0, 3, 12, 6], { metrics: [sum("revenue")] }, compared),
+        widget("p-bar", "bar", [12, 3, 18, 11], { dimensions: [dim("category"), dim("channel")], metrics: [sum("revenue")] }, compared),
+        widget("p-line", "line", [30, 3, 18, 11], { dimensions: [dim("date", { granularity: "week" })], metrics: [sum("revenue")] }, compared),
+        widget("p-table", "table", [0, 14, 30, 12], { dimensions: [dim("country"), dim("product")], metrics: [sum("units"), sum("revenue")], sort: [{ column: "m1", dir: "desc" }] }, { ...compared, style: { showTotals: true, pageSize: 10 } }),
+        widget("p-pie", "pie", [30, 14, 18, 12], { dimensions: [dim("category")], metrics: [sum("revenue")] }, last90),
+        widget("c-region", "fixedlist", [0, 0, 12, 3], { dimensions: [dim("region")] }),
+        widget("c-channel", "fixedlist", [12, 0, 12, 3], { dimensions: [dim("channel")] }),
+        widget("c-date", "daterange", [24, 0, 16, 3], { dimensions: [dim("date")] }),
+      ]) doc().addWidget(pageId, w);
+    })];
+    // An empty chart is quick to answer, so it would make every number here look good.
+    if (entries().some((e) => e.status === "ready" && e.response.results?.main?.rows.length === 0)) throw new Error("a chart has no data");
+
+    const filter = (key, clause) => qc.ui.getState().setFilter(key, { dataSourceId: ds.id, sourceWidgetId: key.replace(/^xf:/, ""), clause });
+    const oneOf = (name, values) => ({ kind: "in", dimension: dim(name), values });
+    const day = (month, date) => new Date(Date.UTC(2023, month, date)).toISOString().slice(0, 10);
+    const subsets = (list) => Array.from({ length: 2 ** list.length - 2 }, (_, m) => list.filter((_, b) => ((m + 1) >> b) & 1));
+    const calculated = { id: "perf-calc", name: "Per unit", sourceName: "", type: "number", role: "metric" };
+    doc().apply((r) => { r.dataSources[0].fields.push({ ...calculated, formula: `[${id("revenue")}] * 2` }); });
+
+    // A repeated value would be answered from the browser's cache, so each action is new.
+    const interactions = {
+      "control filter": subsets(["Online", "Retail", "Wholesale", "Marketplace", "Partner"]).map((v) => () => filter("c-channel", oneOf("channel", v))),
+      "cross-filter": subsets(["Electronics", "Home", "Outdoor", "Office"]).map((v) => () => filter("xf:p-bar", oneOf("category", v))),
+      "date range": Array.from({ length: 12 }, (_, i) => () => filter("c-date", { kind: "range", dimension: dim("date"), from: day(i, 1), to: day(i + 2, 20) })),
+      "add a chart": ["country", "product", "region", "channel", "category"].map((name, i) => () => doc().addWidget(pageId, widget(`p-new-${i}`, "bar", [(i % 2) * 24, 30 + (i >> 1) * 10, 24, 10], { dimensions: [dim(name)], metrics: [sum("units")] }))),
+      "change a metric": ["avg", "min", "max", "count", "median"].map((agg) => () => doc().updateWidget("p-bar", (w) => { w.query.metrics[0] = { fieldId: id("units"), agg }; })),
+      "edit a formula": Array.from({ length: 12 }, (_, i) => () => doc().apply((r) => {
+        r.dataSources[0].fields.find((f) => f.id === calculated.id).formula = `[${id("revenue")}] * ${i + 3}`;
+        r.pages[0].widgets.find((w) => w.id === "p-bar").query.metrics[0] = { fieldId: calculated.id, agg: "sum" };
+      })),
+      // Each leaves a set of types not seen before, which is a new table on the server.
+      "change a type": [["returned", "text"], ["returned", "number"], ["country", "number"], ["product", "number"], ["channel", "number"]].map(([name, type]) => () => doc().updateField(ds.id, id(name), { type, typeOverridden: true })),
+    };
     for (const [name, actions] of Object.entries(interactions)) {
-      const samples = [];
-      for (const action of actions.slice(0, runs)) samples.push(await timed(action));
-      out[name] = samples;
+      out[name] = [];
+      for (const action of actions.slice(0, runs)) out[name].push(await timed(action));
+      qc.ui.getState().clearAllFilters();
+      await settled();
     }
     return out;
-  }, { runs, breakdown: !args.includes("--no-breakdown") });
-  if (trace) await browser.stopTracing();
-  if (cdp) writeFileSync(cpuprofile, JSON.stringify((await cdp.send("Profiler.stop")).profile));
+  }, runs);
 
-  const pct = (xs, p) => [...xs].sort((a, b) => a - b)[Math.min(xs.length - 1, Math.floor(p * xs.length))];
-  const med = (xs) => pct(xs, 0.5);
-  const f = (n, w = 5) => n.toFixed(0).padStart(w);
-  const shape = (sql) => sql.replace(/'[^']*'/g, "?").replace(/\b\d+(\.\d+)?\b/g, "#").replace(/\s+/g, " ");
-  if (args.includes("--verbose")) {
-    for (const [name, samples] of Object.entries(result)) {
-      console.log(`\n${name}: median execution time per query shape (ms), runs it appeared in`);
-      const groups = new Map();
-      for (const s of samples) for (const q of s.detail) {
-        const k = shape(q.sql);
-        if (!groups.has(k)) groups.set(k, []);
-        groups.get(k).push(q.exec);
-      }
-      for (const [k, xs] of [...groups].sort((a, b) => med(b[1]) - med(a[1]))) {
-        console.log(`  ${f(med(xs))}  x${String(xs.length).padEnd(3)} ${k.slice(0, 170)}`);
-      }
-    }
-  }
-  console.log(`\nper interaction, ${runs} runs each (ms): total = change -> all queries settled and painted twice; split by medians`);
+  console.log(`\nms until every result is in, with ${delay} ms of network delay:`);
   for (const [name, samples] of Object.entries(result)) {
-    const col = (k) => samples.map((s) => s[k]);
-    const totals = col("total");
-    console.log(
-      `${name.padEnd(20)} median ${f(med(totals))}  p95 ${f(pct(totals, 0.95))}  max ${f(Math.max(...totals))}` +
-        `   pre ${f(med(col("pre")), 3)}  worker ${f(med(col("worker")), 3)}  idle ${f(med(col("idle")), 3)}  post ${f(med(col("post")), 3)}` +
-        `   queries ${med(col("queries"))} of ${med(col("calls"))} calls`,
-    );
+    const sorted = samples.toSorted((a, b) => a - b);
+    console.log(`${name.padEnd(18)} median ${sorted[sorted.length >> 1].toFixed(0).padStart(5)}   max ${sorted.at(-1).toFixed(0).padStart(5)}`);
   }
   const json = flag("json", undefined);
   if (json) writeFileSync(json, JSON.stringify(result, null, 1));
 } finally {
   await browser.close();
-  // bun/bunx run the server as a child: stop the whole process group.
-  if (server) process.kill(-server.pid);
+  proxy?.close();
+  if (server && server.exitCode === null) {
+    server.kill();
+    await new Promise((r) => server.once("exit", r));
+  }
+  if (dataDir) rmSync(dataDir, { recursive: true, force: true });
 }

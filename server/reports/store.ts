@@ -213,7 +213,7 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
       };
       const copiedJson = serializeReport(document);
       // Only what the report references now: a copy never holds bytes its maker could not have read through the original.
-      const { hashes, fileIds } = referencesOf(copiedJson, { derived: true });
+      const { hashes, fileIds } = referencesOf(copiedJson);
       const files =
         fileIds.length === 0
           ? []

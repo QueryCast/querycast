@@ -1,15 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createEmptyReport } from "../document/factory";
 import { createMemoryStore } from "../persistence/kvStore";
-import { createLocalFileRepository, type FileRecord } from "../persistence/localFiles";
-import { createLocalReportRepository, type StoredReportRecord } from "../persistence/localReports";
+import { createMemoryRepositories } from "../test/memoryRepositories";
 import type { ReportRepository, SaveResult } from "../persistence/repositories";
 import { createUnsavedBuffer, type UnsavedRecord } from "../persistence/unsavedBuffer";
 import { createReportSession, type SaveStatus } from "./session";
 
 function setup() {
-  const files = createLocalFileRepository(createMemoryStore<FileRecord>());
-  const real = createLocalReportRepository({ store: createMemoryStore<StoredReportRecord>(), files });
+  const { files, reports: real } = createMemoryRepositories();
   const net = { down: false, saveCalls: 0 };
   const reports: ReportRepository = {
     ...real,
@@ -24,7 +22,7 @@ function setup() {
     },
   };
   const buffer = createUnsavedBuffer(createMemoryStore<UnsavedRecord>());
-  const session = createReportSession({ reports, files, buffer: () => buffer, retryDelayMs: () => 1000 });
+  const session = createReportSession({ reports, files, buffer, retryDelayMs: () => 1000 });
   const statuses: SaveStatus[] = [];
   session.subscribeStatus((s) => statuses.push(s));
   return { real, reports, buffer, session, net, statuses };
@@ -119,7 +117,7 @@ describe("replay", () => {
 
     env.net.down = false;
     const again = await env.real.get(stored.id);
-    const fresh = createReportSession({ reports: env.reports, files: createLocalFileRepository(createMemoryStore<FileRecord>()), buffer: () => env.buffer });
+    const fresh = createReportSession({ reports: env.reports, files: createMemoryRepositories().files, buffer: env.buffer });
     expect(again?.name).toBe(stored.name);
     const recovered = await fresh.recover(again!);
     expect(recovered?.report.name).toBe("lost on reload?");
@@ -137,7 +135,7 @@ describe("replay", () => {
     await env.session.save({ ...stored.report, name: "written offline" });
 
     env.session.activate(null);
-    const fresh = createReportSession({ reports: env.reports, files: createLocalFileRepository(createMemoryStore<FileRecord>()), buffer: () => env.buffer, retryDelayMs: () => 1000 });
+    const fresh = createReportSession({ reports: env.reports, files: createMemoryRepositories().files, buffer: env.buffer, retryDelayMs: () => 1000 });
     await expect(env.reports.get(stored.id)).rejects.toThrow();
     const recovered = await fresh.recoverOffline(stored.id);
     expect(recovered).toMatchObject({ id: stored.id, name: "written offline", rev: stored.rev });
@@ -215,31 +213,6 @@ describe("conflicts are reported, never swallowed or overwritten", () => {
   });
 });
 
-describe("without a buffer (the static app)", () => {
-  it("saves exactly as before and does not retry", async () => {
-    const files = createLocalFileRepository(createMemoryStore<FileRecord>());
-    const real = createLocalReportRepository({ store: createMemoryStore<StoredReportRecord>(), files });
-    const session = createReportSession({ reports: real, files });
-    const stored = await real.create(createEmptyReport("L"));
-    session.activate(stored);
-    expect(await session.save({ ...stored.report, name: "x" })).toEqual({ ok: true });
-    expect(await session.replay()).toBeNull();
-  });
-
-  it("reports a failed write as an error, not as offline (nothing is kept to retry)", async () => {
-    const files = createLocalFileRepository(createMemoryStore<FileRecord>());
-    const real = createLocalReportRepository({ store: createMemoryStore<StoredReportRecord>(), files });
-    const reports: ReportRepository = { ...real, save: async () => ({ ok: false, reason: "error", error: "Browser storage is full" }) };
-    const session = createReportSession({ reports, files });
-    const stored = await real.create(createEmptyReport("L"));
-    session.activate(stored);
-    expect(await session.save({ ...stored.report, name: "x" })).toMatchObject({ ok: false, reason: "error" });
-    expect(session.status()).toBe("error");
-    const calls = vi.getTimerCount();
-    expect(calls).toBe(0);
-  });
-});
-
 describe("quick reload & unreferenced-file cleanup protection", () => {
   const parquet = () => new File(["PAR1"], "sales.parquet", { type: "application/vnd.apache.parquet" });
   const withSource = (report: ReturnType<typeof createEmptyReport>, dsId: string) => ({
@@ -248,8 +221,7 @@ describe("quick reload & unreferenced-file cleanup protection", () => {
   });
 
   it("buffers the document referencing a new file before registering the file", async () => {
-    const files = createLocalFileRepository(createMemoryStore<FileRecord>());
-    const real = createLocalReportRepository({ store: createMemoryStore<StoredReportRecord>(), files });
+    const { files, reports: real } = createMemoryRepositories();
     const buffer = createUnsavedBuffer(createMemoryStore<UnsavedRecord>());
     const events: string[] = [];
     const trackedBuffer = {
@@ -266,7 +238,7 @@ describe("quick reload & unreferenced-file cleanup protection", () => {
         return files.put(reportId, fileId, file);
       },
     };
-    const session = createReportSession({ reports: real, files: trackedFiles, buffer: () => trackedBuffer });
+    const session = createReportSession({ reports: real, files: trackedFiles, buffer: trackedBuffer });
     const stored = await real.create(createEmptyReport("Fresh"));
     session.activate(stored);
 
@@ -278,10 +250,9 @@ describe("quick reload & unreferenced-file cleanup protection", () => {
   });
 
   it("pruneFiles never deletes a file referenced by a pending buffered save", async () => {
-    const files = createLocalFileRepository(createMemoryStore<FileRecord>());
-    const real = createLocalReportRepository({ store: createMemoryStore<StoredReportRecord>(), files });
+    const { files, reports: real } = createMemoryRepositories();
     const buffer = createUnsavedBuffer(createMemoryStore<UnsavedRecord>());
-    const session = createReportSession({ reports: real, files, buffer: () => buffer });
+    const session = createReportSession({ reports: real, files, buffer });
     const stored = await real.create(createEmptyReport("Pending"));
     session.activate(stored);
 
@@ -295,8 +266,7 @@ describe("quick reload & unreferenced-file cleanup protection", () => {
   });
 
   it("flushOnUnload buffers immediately and triggers a keepalive save without waiting for queued work", async () => {
-    const files = createLocalFileRepository(createMemoryStore<FileRecord>());
-    const real = createLocalReportRepository({ store: createMemoryStore<StoredReportRecord>(), files });
+    const { files, reports: real } = createMemoryRepositories();
     const buffer = createUnsavedBuffer(createMemoryStore<UnsavedRecord>());
     let releaseFilePut!: () => void;
     const blockingFiles = {
@@ -311,7 +281,7 @@ describe("quick reload & unreferenced-file cleanup protection", () => {
         return real.save(id, report, baseRev, options);
       },
     };
-    const session = createReportSession({ reports, files: blockingFiles, buffer: () => buffer });
+    const session = createReportSession({ reports, files: blockingFiles, buffer });
     const stored = await real.create(createEmptyReport("Unload"));
     session.activate(stored);
 

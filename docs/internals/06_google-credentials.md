@@ -1,7 +1,7 @@
 # Google credentials and server-side data access
 
-Private Google Sheets on a server and every live source run on a credential the server stores. This
-page is the trust model for both.
+Private Google Sheets the server keeps fresh and every live source run on a credential the server stores. This
+page is the trust model for both, and for public sheets, which need none.
 
 ## One encrypted credential per user
 
@@ -30,7 +30,8 @@ A binding row (`sheet_bindings`, `bigquery_bindings`, `postgres_bindings`) links
 connection and the exact thing to read: a file id and grid range, a project, dataset and table, or a schema and table. Anyone who can edit or import a report could change its JSON, so
 the server never trusts ids from it. Only the credential's user changes what a binding points at; any editor changes its
 data freshness. Bindings never travel: import, export, duplicate and Save a copy leave them behind. A duplicate or copy
-gets each bound sheet's latest snapshot in its JSON instead, so it still opens.
+gets each bound sheet's latest snapshot in its JSON instead, so it still opens. A public sheet is bound again when an
+editor opens the copy, since that takes nobody's credential.
 
 ## Refresh on view
 
@@ -43,11 +44,19 @@ in the background (`server/bindings/refresh.ts`).
 - Every refresh goes through `server/bindings/refresh.ts`. Don't bypass its limits: the size cap is checked while
   streaming (never after buffering the whole response), only a few refreshes run at once per instance, Google's 429s
   are honoured, and "Refresh now" has a cooldown.
-- Without a credentials key or a Google client secret, the feature is hidden and private sheets refresh when their author
-  opens the report.
+- Without a credentials key or a Google client secret, the connection is hidden: the author's browser reads a private
+  sheet with a token of its own and sends the server the rows, again each time they choose **Refresh sheet**.
 
-The server never writes typed snapshots: DuckDB-WASM would have to read what a newer DuckDB wrote. A refreshed source
-opens from its data snapshot.
+## Public sheets
+
+A sheet anyone with the link can open, or one published to the web, is a binding with no credential
+(`credential_user_id` is `public`), read by `server/google/publicSheet.ts` and refreshed like any other.
+
+- **It can only ever read a Google Sheet.** The address is built from a checked id and tab number, never taken from the
+  caller, and a redirect is followed only to Google's download hosts. Keep it that way: an editor chooses the sheet, so a
+  looser reader would let them probe the network the server runs in.
+- **It can't be used to flood Google.** Adding and refreshing are limited per person, and reads per server.
+- Any editor may point it at another sheet, since no one's access is being lent.
 
 ## Google's rules we depend on
 

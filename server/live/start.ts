@@ -5,7 +5,10 @@ import type { LiveStart } from "./service";
 const START_WAIT_MS = 5_000;
 
 /** For an engine that runs a statement in this process, so polling only looks at whether it has settled. */
-export async function startWithin(running: { result: Promise<QueryResult>; cancel(): void }): Promise<LiveStart> {
+export async function startWithin(running: { result: Promise<QueryResult>; cancel(): void }, signal?: AbortSignal): Promise<LiveStart> {
+  if (signal?.aborted) running.cancel();
+  const stop = () => running.cancel();
+  signal?.addEventListener("abort", stop, { once: true });
   let outcome: { ok: true; result: QueryResult } | { ok: false; error: unknown } | undefined;
   const settled = running.result.then(
     (result) => {
@@ -19,7 +22,11 @@ export async function startWithin(running: { result: Promise<QueryResult>; cance
   const wait = new Promise<void>((resolve) => {
     timer = setTimeout(resolve, START_WAIT_MS);
   });
-  await Promise.race([settled, wait]).finally(() => clearTimeout(timer));
+  await Promise.race([settled, wait]).finally(() => {
+    clearTimeout(timer);
+    // From here on it is a job, which others may share and which is cancelled by its id.
+    signal?.removeEventListener("abort", stop);
+  });
   const ready = () => {
     if (!outcome) return null;
     if (!outcome.ok) throw outcome.error;

@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { bigQueryFailureText, useBigQueryBindings } from "../../app/bigqueryBindings";
 import { formatExactTime, formatRelativeTime } from "../../app/formatTime";
-import { googleConnectOffered, libraryMode } from "../../app/library";
+import { googleConnectOffered } from "../../app/library";
 import { reconnectBigQuerySource, refreshLiveSource, updateBigQuerySourceSettings } from "../../data/actions";
 import {
   BIGQUERY_FRESHNESS_OPTIONS,
@@ -77,7 +77,7 @@ export function BigQuerySection({ ds }: { ds: DataSource }) {
 
   const tablePath = bigQueryTablePath(ds.bigquery);
   const location = binding?.location ?? ds.bigquery.location ?? null;
-  const canEdit = !shareViewOnly && libraryMode() === "server" && googleConnectOffered();
+  const canEdit = !shareViewOnly && googleConnectOffered();
   const canRebind = binding ? binding.canRebind : true;
   // Live (no cache) bills every view to the owner's account: only they may switch it on.
   const freshnessOptions =

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { QueryResult } from "../../data/duckdb";
+import type { QueryResult } from "../../query/result";
 import { themeById } from "../../document/themes";
 import type { DataWidget, Field, WidgetStyle } from "../../document/types";
 import type { ChartRendererProps } from "../types";

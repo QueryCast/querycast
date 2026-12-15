@@ -4,7 +4,6 @@ import {
   parseReportRouteId,
   parseShareRouteToken,
   parseVersionRoute,
-  prepareLibrary,
   type InitialReportLoad,
 } from "../app/earlyStart";
 import { createInFlightGuard } from "../app/inFlight";
@@ -12,8 +11,7 @@ import {
   accountJustDeleted,
   canSaveCopies,
   hasSignIn,
-  hasVersionHistory,
-  libraryMode,
+  initLibrary,
   loadLibrary,
   reportRepository,
   reportSession,
@@ -68,7 +66,7 @@ async function joinThroughEditLink(token: string, reportName: string): Promise<P
 }
 
 async function resolveRoute(): Promise<Page | "leaving"> {
-  await prepareLibrary();
+  await initLibrary();
   if (window.location.pathname === "/set-password" && serverConfig()?.auth === "accounts") return { kind: "set-password" };
   const shareToken = parseShareRouteToken(window.location.pathname);
   if (shareToken === null) {
@@ -78,35 +76,30 @@ async function resolveRoute(): Promise<Page | "leaving"> {
   const reportId = parseReportRouteId(window.location.pathname);
   let next: Page;
   if (shareToken !== null) {
-    if (libraryMode() !== "server") {
+    const resolved = await resolveShareLink(shareToken);
+    if (resolved.kind === "edit") {
       setActiveShareToken(null);
-      next = { kind: "share-inactive" };
+      return joinThroughEditLink(shareToken, resolved.name);
+    }
+    if (resolved.kind === "ok") {
+      setActiveShareToken(shareToken);
+      next = {
+        kind: "report",
+        initialReport: { stored: resolved.report, offline: false },
+        shareViewOnly: true,
+        madeWithBadge: resolved.madeWithBadge,
+        abuseEmail: resolved.abuseEmail,
+      };
     } else {
-      const resolved = await resolveShareLink(shareToken);
-      if (resolved.kind === "edit") {
-        setActiveShareToken(null);
-        return joinThroughEditLink(shareToken, resolved.name);
-      }
-      if (resolved.kind === "ok") {
-        setActiveShareToken(shareToken);
-        next = {
-          kind: "report",
-          initialReport: { stored: resolved.report, offline: false },
-          shareViewOnly: true,
-          madeWithBadge: resolved.madeWithBadge,
-          abuseEmail: resolved.abuseEmail,
-        };
-      } else {
-        setActiveShareToken(null);
-        next = { kind: `share-${resolved.kind}` };
-      }
+      setActiveShareToken(null);
+      next = { kind: `share-${resolved.kind}` };
     }
   } else {
     setActiveShareToken(null);
     useUiStore.getState().setShareViewOnly(false);
     const versionRoute = parseVersionRoute(window.location.pathname);
     if (versionRoute !== null) {
-      const found = hasVersionHistory() ? await reportRepository.getVersion!(versionRoute.reportId, versionRoute.versionId) : null;
+      const found = await reportRepository.getVersion(versionRoute.reportId, versionRoute.versionId);
       if (!found) return { kind: "missing" };
       const { version, ...stored } = found;
       return { kind: "report", initialReport: { stored, offline: false }, shareViewOnly: true, versionPreview: version };
@@ -244,7 +237,7 @@ export function Routes() {
       onSaveCopy={
         canSaveCopies()
           ? async (id) => {
-              const copy = await reportRepository.saveCopy!(id);
+              const copy = await reportRepository.saveCopy(id);
               await refreshLibrary();
               return copy;
             }

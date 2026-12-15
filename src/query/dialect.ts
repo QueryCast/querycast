@@ -1,5 +1,4 @@
 /**
- * The DuckDB dialect's output must not change by a byte: it keys every cached DuckDB result and every golden test.
  * A feature one dialect cannot express throws `DialectError` while compiling; it never falls back to another query.
  */
 import type { CalendarSettings, Field, Granularity, ScalarValue } from "../document/types";
@@ -42,7 +41,7 @@ export type SqlDialect = {
   likeInsensitive(expr: string, pattern: string): string;
   /** Regular expression match anywhere in the value as text: RE2 in DuckDB and BigQuery, POSIX in Postgres. */
   regexMatch(expr: string, pattern: string): string;
-  /** A date bucket of `col` as a DATE (BigQuery) or DuckDB's date_trunc result. `kind` is the column's own date type. */
+  /** A date bucket of `col` as a DATE. `kind` is the column's own date type. */
   dateBucket(granularity: Granularity, col: string, calendar: Partial<CalendarSettings> | undefined, kind: DateKind): string;
   /** `expr <op> <date literal>`. `value` is an ISO date or date-time string. */
   dateCompare(expr: string, op: DateComparison, value: string, kind: DateKind): string;
@@ -96,23 +95,23 @@ export const duckdbDialect: SqlDialect = {
 
   /**
    * Weeks starting on another day than Monday, and fiscal years and quarters, are DuckDB's Monday weeks and calendar
-   * years and quarters of the date moved by the offset, moved back. With the default calendar it is a plain date_trunc.
+   * years and quarters of the date moved by the offset, moved back. With the default calendar nothing moves.
    */
   dateBucket(granularity, col, calendar) {
     const shifted = (unit: string, interval: string) => `CAST(date_trunc('${unit}', ${col} + ${interval}) - ${interval} AS DATE)`;
     if (granularity === "week") {
       const days = own(WEEK_SHIFT_DAYS, calendar?.weekStart) ?? 0;
-      return days === 0 ? `date_trunc('week', ${col})` : shifted("week", `INTERVAL ${days} DAY`);
+      return days === 0 ? `CAST(date_trunc('week', ${col}) AS DATE)` : shifted("week", `INTERVAL ${days} DAY`);
     }
     if (granularity === "fiscalYear" || granularity === "fiscalQuarter") {
       const start = fiscalStartMonth(calendar);
       const unit = granularity === "fiscalYear" ? "year" : "quarter";
       const months = granularity === "fiscalYear" ? start - 1 : (start - 1) % 3;
       // Subtracting the months (not adding the rest of the year) keeps a date in the fiscal year that starts before it.
-      return months === 0 ? `date_trunc('${unit}', ${col})` : `CAST(date_trunc('${unit}', ${col} - INTERVAL ${months} MONTH) + INTERVAL ${months} MONTH AS DATE)`;
+      return months === 0 ? `CAST(date_trunc('${unit}', ${col}) AS DATE)` : `CAST(date_trunc('${unit}', ${col} - INTERVAL ${months} MONTH) + INTERVAL ${months} MONTH AS DATE)`;
     }
     // A fiscal period is a calendar month; only its label differs.
-    return `date_trunc('${granularity === "fiscalPeriod" ? "month" : granularity}', ${col})`;
+    return `CAST(date_trunc('${granularity === "fiscalPeriod" ? "month" : granularity}', ${col}) AS DATE)`;
   },
 
   dateCompare(expr, op, value) {

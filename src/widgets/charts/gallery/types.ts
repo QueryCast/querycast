@@ -1,4 +1,4 @@
-import type { QueryResult } from "../../../data/duckdb";
+import type { QueryResult } from "../../../query/result";
 import type { DataWidget, Field } from "../../../document/types";
 
 export type GalleryItem = {

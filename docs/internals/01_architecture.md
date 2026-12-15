@@ -1,17 +1,14 @@
 # Architecture
 
-## Two apps, one codebase
+## One server and its browser app
 
-- **Static app.** The Vite build in `dist/`, with no server. Reports and files live in the browser's IndexedDB. Local
-  sources only.
-- **Server.** One Hono app (`server/app.ts`) that serves the API and, when built, the same `dist/`. It adds a report
-  library, data snapshots, sign-in, share links, server-side Google refresh and live sources, and answers view links'
-  queries.
+One Hono app (`server/app.ts`) serves the API and the Vite build in `dist/`: the report library, uploads, data
+snapshots, every query, sign-in, share links and Google refresh. The browser app does nothing without it. It sends
+drafts and questions and draws the answers; it holds no data source's rows and runs no query engine.
 
-Report and file storage crosses one seam: `src/persistence/repositories.ts` defines the report and file repositories,
-with an IndexedDB implementation and an HTTP one, and both must pass the same contract suite (`repositoryContract.ts`).
-Beyond that seam, the app asks `serverConfig()` only to show or hide what needs a server (sign-in, share links, Google
-refresh), never to run a different code path for the same feature.
+Report and file storage crosses one seam, `src/persistence/repositories.ts`. The HTTP implementation and the in-memory
+one unit tests use both pass `repositoryContract.ts`. The browser keeps one thing of its own: edits the server hasn't
+confirmed, in IndexedDB, so a lost connection or a closed tab loses none.
 
 ## One server for hosted and self-hosted
 
@@ -27,7 +24,8 @@ Rules that keep it one server:
   balancer. The query cache in the data directory can be deleted at any time the server is stopped. Set `QUERYCAST_AUTH_SECRET` when running several: without it, each instance generates its own session
   secret in its data directory.
 - Scheduled work is a subcommand that runs and exits (`querycast job gc`), so any scheduler can run it.
-- Long work (live source queries) runs as a job the browser checks on, never as a long HTTP request.
+- Long work never leaves an HTTP request silent: a slow query becomes a job the browser checks on, and an upload's
+  answer streams progress lines while the file is read, so proxies don't time it out.
 - The server migrates its database on startup, so an upgrade needs no separate step. On Postgres the migrations run
   in one transaction behind a transaction-scoped lock, so instances that start together wait for each other, even
   through a transaction-mode pooler. `querycast migrate` does the same for deploys that want an explicit step. Other
@@ -48,8 +46,7 @@ Each kind of state has one Zustand store. The four that matter most:
 - `src/ui/store.ts`: selection, panels and mode, plus runtime interaction state: active filters, drill paths, parameter
   values. Not saved.
 - `src/data/status.ts`: each source's loading state and data version.
-- `src/query/store.ts`: local query results keyed by a hash of the SQL. Not saved. Live query results have their own
-  cache in `src/data/liveQuery.ts`.
+- `src/data/liveQuery.ts`: query results, keyed by the request. Not saved.
 
 Smaller stores hold one feature's server state (bindings, the viewport breakpoint). Don't fold one store into another,
 and read them with narrow selectors.

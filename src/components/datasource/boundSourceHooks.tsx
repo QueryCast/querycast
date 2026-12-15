@@ -1,4 +1,4 @@
-import { googleConnectOffered, libraryMode } from "../../app/library";
+import { googleConnectOffered } from "../../app/library";
 import { failureNotice, type FailureNotice } from "../../app/refreshFailure";
 import { useBoundSources } from "../../app/sheetBindings";
 import { reconnectBoundSheet } from "../../data/actions";
@@ -25,7 +25,7 @@ export function useSourcePrompt(ds: DataSource): SourcePrompt {
   const bound = useBoundSources((s) => Boolean(s.bound[ds.id]));
   const shareViewOnly = useUiStore((s) => s.shareViewOnly);
   const status = useDataStatus((s) => s.sources[ds.id]);
-  return sourcePrompt(ds, { bound, shareViewOnly, status, serverKeepsSheets: libraryMode() === "server" && googleConnectOffered() });
+  return sourcePrompt(ds, { bound, shareViewOnly, status, serverKeepsSheets: googleConnectOffered() });
 }
 
 export function sourcePrompt(

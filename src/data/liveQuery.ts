@@ -2,8 +2,9 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { create } from "zustand";
 import { useBigQueryBindings } from "../app/bigqueryBindings";
 import { usePostgresBindings } from "../app/postgresBindings";
-import { getActiveShareToken, libraryMode, reportSession } from "../app/library";
+import { getActiveShareToken, reportSession } from "../app/library";
 import { useDocumentStore } from "../document/store";
+import { isLiveSource } from "../document/types";
 import { SHARE_TOKEN_HEADER, type FetchLike } from "../persistence/httpRepositories";
 import {
   isLiveErrorCode,
@@ -27,6 +28,8 @@ const MAX_RATE_LIMIT_WAIT_MS = 30_000;
  * in-flight cap (a chart sends up to five statements).
  */
 export const MAX_CONCURRENT_LIVE_QUERIES_PER_SOURCE = 4;
+/** The server answers for a local source itself, so a page's charts ask together: queueing would cost a round trip each time. */
+const MAX_CONCURRENT_LOCAL_QUERIES_PER_SOURCE = 16;
 
 export class LiveQueryError extends Error {
   readonly code?: LiveErrorCode;
@@ -184,16 +187,7 @@ export function setLiveQueryReportIdResolver(resolver: (() => string) | null): v
   customReportIdResolver = resolver;
 }
 
-function activeTransport(): LiveQueryTransport {
-  if (customTransport) return customTransport;
-  if (libraryMode() !== "server") {
-    return {
-      start: () => Promise.reject(new LiveQueryError("Live sources need a QueryCast server.", "server_required")),
-      poll: () => Promise.reject(new LiveQueryError("Live sources need a QueryCast server.", "server_required")),
-    };
-  }
-  return defaultHttpTransport;
-}
+const activeTransport = (): LiveQueryTransport => customTransport ?? defaultHttpTransport;
 
 function resolveReportId(): string {
   if (customReportIdResolver) return customReportIdResolver();
@@ -299,7 +293,9 @@ function acquireSourceSlot(dataSourceId: string, signal: AbortSignal): (() => vo
     if (next) next();
     else if (slots.active === 0) sourceSlots.delete(dataSourceId);
   };
-  if (slots.active < MAX_CONCURRENT_LIVE_QUERIES_PER_SOURCE) {
+  const source = useDocumentStore.getState().report.dataSources.find((ds) => ds.id === dataSourceId);
+  const most = source && !isLiveSource(source) ? MAX_CONCURRENT_LOCAL_QUERIES_PER_SOURCE : MAX_CONCURRENT_LIVE_QUERIES_PER_SOURCE;
+  if (slots.active < most) {
     slots.active += 1;
     return release;
   }

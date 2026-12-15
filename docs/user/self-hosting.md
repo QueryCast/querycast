@@ -70,9 +70,9 @@ Run `querycast --help` for current options. Flags take precedence over environme
 | `--microsoft-client-id` | `QUERYCAST_MICROSOFT_CLIENT_ID` | unset (sign in with Microsoft) |
 | `--microsoft-client-secret` | `QUERYCAST_MICROSOFT_CLIENT_SECRET` | unset (required with `--microsoft-client-id`) |
 | `--microsoft-tenant` | `QUERYCAST_MICROSOFT_TENANT` | `common` (any Microsoft account; set your tenant ID to allow only your organisation) |
-| `--max-snapshot-mb` | `QUERYCAST_MAX_SNAPSHOT_MB` | `500` (data snapshots over this size are refused, before they are uploaded) |
-| `--max-refresh-mb` | `QUERYCAST_MAX_REFRESH_MB` | `50` (a private sheet the server refreshes is refused when Google's answer runs over this size) |
-| `--query-memory-mb` | `QUERYCAST_QUERY_MEMORY_MB` | `1024` (memory for answering view links' queries on files and sheets) |
+| `--max-snapshot-mb` | `QUERYCAST_MAX_SNAPSHOT_MB` | `500` (what a file's data takes once stored, usually much less than the file; a file over 4 times this is refused unread) |
+| `--max-refresh-mb` | `QUERYCAST_MAX_REFRESH_MB` | `50` (a Google Sheet is refused when Google's answer runs over this size) |
+| `--query-memory-mb` | `QUERYCAST_QUERY_MEMORY_MB` | `1024` (memory for answering queries on files and sheets; adding a file or preparing its data briefly takes up to one and a half times as much again) |
 | `--query-cache-mb` | `QUERYCAST_QUERY_CACHE_MB` | `5120` (disk in the data dir for prepared copies of that data, rebuilt when needed) |
 | `--max-share-links` | `QUERYCAST_MAX_SHARE_LINKS` | `20` (maximum number of share links per report) |
 | `--bigquery-view-link-per-min` | `QUERYCAST_BIGQUERY_VIEW_LINK_PER_MIN` | `120` (maximum uncached BigQuery queries per minute per viewer: a view link, or a signed-in viewer who can't edit) |
@@ -165,7 +165,7 @@ also include Bun runtime notices and relinking instructions at `/bun-notices.txt
 
 ### Private Google Sheets
 
-Public and published Google Sheets work out of the box with no configuration. To let report authors sign in with Google and pick private spreadsheets, configure a Google Cloud project and give its client ID and API key to the server (or to a static build):
+Public and published Google Sheets work out of the box with no configuration. To let report authors sign in with Google and pick private spreadsheets, configure a Google Cloud project and give its client ID and API key to the server:
 
 1. **Enable APIs** in Google Cloud Console:
    - **Google Sheets API** (lists a picked sheet's tabs and reads the chosen tab and range)
@@ -176,18 +176,16 @@ Public and published Google Sheets work out of the box with no configuration. To
    - Add your QueryCast origin(s) (for example `http://localhost:5173`, `https://reports.example.com`) under **Authorized JavaScript origins**. Sign-in in the browser needs no client secret; only [server-side refresh](#keeping-private-sheets-up-to-date-on-the-server) uses one.
 4. **Create a Picker API key**:
    - Restrict the key to your HTTP referrer(s) and to the **Google Picker API**. The server serves this key to every browser that opens it (`/api/config` is public, it is how the page learns it), so the restriction is what protects it: browser keys are public by design, an unrestricted one is not safe.
-5. **Supply the client ID and API key**:
-   - **Self-hosted server**: set runtime environment variables `QUERYCAST_GOOGLE_CLIENT_ID` and `QUERYCAST_GOOGLE_API_KEY` (or `--google-client-id` / `--google-api-key`). The server exposes them via `/api/config`; when unset, the private sheets option is hidden.
-   - **Static build**: set build-time variables (see `.env.example`, or `.env.local` for local dev): `VITE_GOOGLE_CLIENT_ID`, `VITE_GOOGLE_API_KEY`, and optional `VITE_GOOGLE_APP_ID` (derived from the numeric prefix of the client ID when omitted). Release builds carry no client ID.
+5. **Supply the client ID and API key**: set `QUERYCAST_GOOGLE_CLIENT_ID` and `QUERYCAST_GOOGLE_API_KEY` (or `--google-client-id` / `--google-api-key`). The server exposes them via `/api/config`; when unset, the private sheets option is hidden.
 
 #### Behaviour notes
 
-- **Cached opening & token expiry**: Access tokens live in memory only (~1 hour) and are never saved in exported reports. When a report reopens, QueryCast opens immediately from the last cached copy in IndexedDB; if the token has expired, refreshing asks the user to sign in again.
-- **Refresh on the server**: on a server, private sheets can stay up to date for everyone. See [Keeping private sheets up to date on the server](#keeping-private-sheets-up-to-date-on-the-server).
+- **Cached opening & token expiry**: Access tokens live in memory only (~1 hour) and are never saved in exported reports. When a report reopens, QueryCast opens the data snapshot on the server; if the token has expired, refreshing asks the user to sign in again.
+- **Refresh on the server**: private sheets can stay up to date for everyone. See [Keeping private sheets up to date on the server](#keeping-private-sheets-up-to-date-on-the-server).
 
 ### Keeping private sheets up to date on the server
 
-By default a private Google Sheet refreshes only when its author opens the report. To let the server read sheets with the author's Google account, so they can stay up to date for everyone, connect Google on the server:
+By default a private Google Sheet refreshes only when an editor chooses **Refresh sheet** and signs in with Google. To let the server read sheets with the author's Google account, so they can stay up to date for everyone, connect Google on the server:
 
 1. Set up [private Google Sheets](#private-google-sheets) as above.
 2. In the OAuth client, copy the **client secret** and set `QUERYCAST_GOOGLE_CLIENT_SECRET`. The server exchanges sign-in codes and refreshes tokens with it; it never reaches the browser.
@@ -203,7 +201,7 @@ By default a private Google Sheet refreshes only when its author opens the repor
 
 Then each author opens **Google connection** in the library (in the account menu with `accounts`, in the header otherwise) and connects their Google account once. QueryCast asks only for `openid` and the per-file `drive.file` scope, so the server can read only sheets the author picked, never the rest of their Drive. With `accounts`, only the person whose Google account is connected to a source can change its sheet, tab, or range. With `none` there are no user accounts: everyone shares one Google connection and can rebind a sheet to another file, tab, or range.
 
-With no client secret or no credentials key, the Google connection is hidden and private sheets keep refreshing when their author opens them; the server warns at startup when only some of these settings are set.
+With no client secret or no credentials key, the Google connection is hidden and private sheets refresh only by hand; the server warns at startup when only some of these settings are set.
 
 **Emergency off switch**: if the database and key may have leaked, rotate the client secret in Google Cloud Console (and update `QUERYCAST_GOOGLE_CLIENT_SECRET`). Stored tokens stop working without the old secret; everyone reconnects.
 
@@ -229,7 +227,7 @@ QUERYCAST_S3_ACCESS_KEY_ID=...
 QUERYCAST_S3_SECRET_ACCESS_KEY=...                   # or QUERYCAST_S3_SECRET_ACCESS_KEY_FILE=/run/secrets/s3-secret
 ```
 
-Browsers upload and download files **straight to and from the bucket** through short-lived signed links; the server never passes the bytes through. So:
+Browsers move images and exported data **straight to and from the bucket** through short-lived signed links. A data file you add goes to the server, which reads it and stores the result. So:
 
 - **Browsers must reach the endpoint.** Use the bucket's public address (not a Docker-internal hostname), and `https://` when QueryCast itself is served over HTTPS, or browsers block the requests as mixed content.
 - **The bucket needs CORS rules** that let your QueryCast origin `PUT` and `GET` with the `x-amz-checksum-sha256` header (see below).
@@ -370,7 +368,9 @@ obvious:
 - **A PostgreSQL source cannot connect.** The server must reach the database, not your browser. On a server with
   personal workspaces, private network addresses are refused unless `QUERYCAST_POSTGRES_PRIVATE_NETWORKS=allow`. See
   [PostgreSQL sources](#postgresql-sources).
-- **Uploads fail with a bucket.** Browsers talk to the bucket directly, so its endpoint must be reachable from them and
+- **Adding a file fails behind a proxy.** The proxy must accept request bodies as large as the files people add, and pass
+  the response on as it arrives. nginx refuses bodies over 1 MB unless you raise `client_max_body_size`.
+- **Images fail with a bucket.** Browsers talk to the bucket directly, so its endpoint must be reachable from them and
   its CORS rules must allow your origin. See [Storing files in a bucket](#storing-files-in-a-bucket-minio-s3-r2).
 
 For more detail, start the server with `QUERYCAST_LOG_LEVEL=debug`. If you are still stuck, see [Support](../../SUPPORT.md).

@@ -1,9 +1,6 @@
 export const QUERYCAST_DB = "querycast";
-export const FILE_CACHE_STORE = "files";
-export const DRAFT_STORE = "drafts";
-export const REPORT_STORE = "reports";
 export const UNSAVED_STORE = "unsaved";
-export const QUERYCAST_DB_VERSION = 4;
+export const QUERYCAST_DB_VERSION = 5;
 
 let cachedDb: IDBDatabase | null = null;
 let dbPromise: Promise<IDBDatabase> | null = null;
@@ -37,18 +34,9 @@ export function openDatabase(): Promise<IDBDatabase> {
 
     req.onupgradeneeded = () => {
       const db = req.result;
-      if (!db.objectStoreNames.contains(FILE_CACHE_STORE)) {
-        db.createObjectStore(FILE_CACHE_STORE);
-      }
-      if (!db.objectStoreNames.contains(DRAFT_STORE)) {
-        db.createObjectStore(DRAFT_STORE);
-      }
-      if (!db.objectStoreNames.contains(REPORT_STORE)) {
-        db.createObjectStore(REPORT_STORE);
-      }
-      if (!db.objectStoreNames.contains(UNSAVED_STORE)) {
-        db.createObjectStore(UNSAVED_STORE);
-      }
+      // Earlier versions also kept files and whole reports here.
+      for (const name of db.objectStoreNames) if (name !== UNSAVED_STORE) db.deleteObjectStore(name);
+      if (!db.objectStoreNames.contains(UNSAVED_STORE)) db.createObjectStore(UNSAVED_STORE);
     };
 
     req.onsuccess = () => {
@@ -132,40 +120,4 @@ export function runStoreTx<T>(
     return executeTx(cachedDb, storeName, mode, op);
   }
   return openDatabase().then((db) => executeTx(db, storeName, mode, op));
-}
-
-// Atomic read-modify-write in one readwrite tx; starts synchronously when cachedDb is already open.
-export function runUpdateTx<V, R>(
-  storeName: string,
-  key: string,
-  fn: (current: V | undefined) => { write?: V; result: R },
-): Promise<R> {
-  const run = (db: IDBDatabase) =>
-    new Promise<R>((resolve, reject) => {
-      let result: R;
-      let tx: IDBTransaction;
-      try {
-        tx = db.transaction(storeName, "readwrite");
-        const store = tx.objectStore(storeName);
-        const read = store.get(key);
-        read.onsuccess = () => {
-          try {
-            const out = fn(read.result as V | undefined);
-            result = out.result;
-            if (out.write !== undefined) store.put(out.write, key);
-          } catch (err) {
-            tx.abort();
-            reject(err instanceof Error ? err : new Error(String(err)));
-          }
-        };
-      } catch (err) {
-        if (db === cachedDb) resetConnection();
-        reject(err instanceof Error ? err : new Error(String(err)));
-        return;
-      }
-      tx.oncomplete = () => resolve(result);
-      tx.onerror = () => reject(tx.error ?? new Error("IndexedDB transaction failed"));
-      tx.onabort = () => reject(tx.error ?? new Error("IndexedDB transaction aborted"));
-    });
-  return cachedDb ? run(cachedDb) : openDatabase().then(run);
 }

@@ -9,7 +9,6 @@ import {
   isDateAmbiguous,
   isIdLikeName,
   mergeInferredFields,
-  schemaSignature,
   slugify,
   uniqueSlug,
 } from "./infer";
@@ -296,7 +295,6 @@ describe("mergeInferredFields (refresh)", () => {
     const physical = [{ ...existing[2]!, id: "total", sourceName: "Total" }];
     const merged = mergeInferredFields([...existing, calculated], physical);
     expect(merged).toEqual([{ ...physical[0], id: "total_2" }, calculated]);
-    expect(schemaSignature(merged)).toBe(schemaSignature(merged.slice(0, 1)));
   });
 
   it("takes the inferred role when the type changed", () => {
@@ -305,15 +303,5 @@ describe("mergeInferredFields (refresh)", () => {
       [{ id: "x", sourceName: "X", name: "X", type: "number", role: "metric", defaultAgg: "sum" }],
     );
     expect(m[0]).toMatchObject({ type: "number", role: "metric" });
-  });
-});
-
-describe("schemaSignature", () => {
-  it("changes only with type-affecting properties", () => {
-    const f = { id: "a", sourceName: "A", name: "A", type: "date" as const, role: "dimension" as const, dateFormat: "%d/%m/%Y" };
-    const base = schemaSignature([f]);
-    expect(schemaSignature([{ ...f, name: "Renamed", role: "metric" }])).toBe(base);
-    expect(schemaSignature([{ ...f, dateFormat: "%m/%d/%Y" }])).not.toBe(base);
-    expect(schemaSignature([{ ...f, type: "text" }])).not.toBe(base);
   });
 });

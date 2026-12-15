@@ -1,4 +1,4 @@
-import type { QueryResult } from "../../data/duckdb";
+import type { QueryResult } from "../../query/result";
 import { listBuckets, toIsoDate } from "../../query/calendar";
 import type { SparklineMeta } from "../../query/sparkline";
 import { resolveColumnIndex } from "./options";

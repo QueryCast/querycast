@@ -1,7 +1,9 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
+import type { Report } from "../src/document/types";
 import { openDataPanel } from "./sampleCsv";
+import { savedJson } from "./saved";
 
 const chip = (page: Page) => page.locator("[data-filter-chip]");
 
@@ -42,103 +44,17 @@ async function clickBar(page: Page, bar: Locator) {
   await page.mouse.click(box.x + box.width * 0.53, box.y + box.height * 0.65);
 }
 
-async function readDraft(page: Page): Promise<string | null> {
-  return page.evaluate(async () => {
-    const dbs = await indexedDB.databases();
-    if (!dbs.some((db) => db.name === "querycast")) return null;
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const req = indexedDB.open("querycast");
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
-    });
-    try {
-      if (!db.objectStoreNames.contains("reports")) return null;
-      const records = await new Promise<Array<{ updatedAt: string; json: string }>>((resolve, reject) => {
-        const req = db.transaction("reports", "readonly").objectStore("reports").getAll();
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
-      });
-      records.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-      return records[0]?.json ?? null;
-    } finally {
-      db.close();
-    }
-  });
+/** What an import and a re-attach keep: everything but the new report's id and the new copy of the data. */
+function sameDocument(json: string, rowCount = 6) {
+  const { id: _, ...report } = JSON.parse(json) as Report;
+  return { ...report, dataSources: report.dataSources.map(({ snapshot: __, ...source }) => ({ ...source, rowCount })) };
 }
+const document = async (page: Page) => {
+  const json = await page.evaluate(() => window.__qc.serialize());
+  return sameDocument(json, (JSON.parse(json) as Report).dataSources[0]!.rowCount);
+};
 
-async function clearAllIndexedDb(page: Page) {
-  await page.evaluate(async () => {
-    await Promise.all((await indexedDB.databases()).map(({ name }) => new Promise<void>((resolve, reject) => {
-      if (!name) {
-        resolve();
-        return;
-      }
-      const request = indexedDB.deleteDatabase(name);
-      request.onsuccess = () => resolve();
-      request.onerror = () => reject(request.error);
-      request.onblocked = () => reject(new Error(`IndexedDB deletion blocked: ${name}`));
-    })));
-  });
-}
-
-async function clearFileCache(page: Page) {
-  await page.evaluate(async () => {
-    const dbs = await indexedDB.databases();
-    if (!dbs.some((db) => db.name === "querycast")) return;
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const req = indexedDB.open("querycast");
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
-    });
-    try {
-      if (!db.objectStoreNames.contains("files")) return;
-      await new Promise<void>((resolve, reject) => {
-        const tx = db.transaction("files", "readwrite");
-        tx.objectStore("files").clear();
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-        tx.onabort = () => reject(tx.error);
-      });
-    } finally {
-      db.close();
-    }
-  });
-}
-
-async function readIdb(page: Page, store: "reports" | "files" | "drafts"): Promise<Array<{ key: string; value: unknown }>> {
-  return page.evaluate(async (storeName) => {
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const req = indexedDB.open("querycast");
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
-    });
-    try {
-      if (!db.objectStoreNames.contains(storeName)) return [];
-      const tx = db.transaction(storeName, "readonly");
-      const objectStore = tx.objectStore(storeName);
-      const keys = await new Promise<IDBValidKey[]>((resolve, reject) => {
-        const req = objectStore.getAllKeys();
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
-      });
-      const values = await new Promise<unknown[]>((resolve, reject) => {
-        const req = objectStore.getAll();
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
-      });
-      return await Promise.all(
-        keys.map(async (key, i) => {
-          const value = values[i] as { blob?: Blob } | undefined;
-          return { key: String(key), value: value?.blob ? await value.blob.text() : value };
-        }),
-      );
-    } finally {
-      db.close();
-    }
-  }, store);
-}
-
-test("CSV dashboard exports and imports byte-identically after clearing browser storage", async ({ page }, info) => {
+test("a report file exports byte-identically, and imported where its data is missing it asks for the file again", async ({ page }, info) => {
   const { csv, bar } = await buildDashboard(page, info);
   await clickBar(page, bar);
   await expect(chip(page)).toContainText("Region");
@@ -167,15 +83,16 @@ test("CSV dashboard exports and imports byte-identically after clearing browser 
   await download.saveAs(reportFile);
   expect(await readFile(reportFile, "utf8")).toBe(before);
 
-  await expect.poll(() => readDraft(page)).toBe(before);
-  await clearAllIndexedDb(page);
-  await page.evaluate(() => localStorage.clear());
+  await expect.poll(() => savedJson(page)).toBe(before);
   await page.goto("/");
   await page.getByRole("button", { name: "New report" }).click();
   await expect(page.getByRole("heading", { name: "Add your data" })).toBeVisible();
 
   const importer = page.getByLabel("Import report file");
-  await importer.setInputFiles(reportFile);
+  // A report file carries no rows, only the fingerprint of its data: this one names data the server has never had.
+  const elsewhere = before.replace(/"hash": "[0-9a-f]{64}"/, `"hash": "${"0".repeat(64)}"`);
+  expect(elsewhere).not.toBe(before);
+  await importer.setInputFiles({ name: "elsewhere.querycast.json", mimeType: "application/json", buffer: Buffer.from(elsewhere) });
   const notices = page.getByRole("region", { name: "Data source notices" });
   const reattach = notices.getByRole("button", { name: "Re-attach sales.csv" });
   await expect(reattach).toBeVisible();
@@ -187,7 +104,7 @@ test("CSV dashboard exports and imports byte-identically after clearing browser 
   await (await picker).setFiles(csv);
   await expect(bar.locator("canvas").first()).toBeVisible();
   await expect(notices).toHaveCount(0);
-  expect(await page.evaluate(() => window.__qc.serialize())).toBe(before);
+  expect(await document(page)).toEqual(sameDocument(before));
 
   await importer.setInputFiles({ name: "broken.json", mimeType: "application/json", buffer: Buffer.from("{") });
   const error = page.getByRole("alert");
@@ -195,9 +112,7 @@ test("CSV dashboard exports and imports byte-identically after clearing browser 
   await error.getByRole("button", { name: "Dismiss import error" }).click();
   await expect(error).toHaveCount(0);
 
-  await expect.poll(() => readDraft(page)).toBe(before);
-  await clearFileCache(page);
-  await page.reload();
+  await importer.setInputFiles({ name: "elsewhere.querycast.json", mimeType: "application/json", buffer: Buffer.from(elsewhere) });
   await expect(reattach).toBeVisible();
   await notices.locator("input[type=file]").setInputFiles({
     name: "updated.csv",
@@ -206,14 +121,13 @@ test("CSV dashboard exports and imports byte-identically after clearing browser 
   });
   await expect(notices).toContainText("columns differ from the saved fields");
   await expect(bar.locator("canvas").first()).toBeVisible();
-  expect(before).toContain('"rowCount": 6');
-  expect(await page.evaluate(() => window.__qc.serialize())).toBe(before.replace('"rowCount": 6', '"rowCount": 3'));
+  expect(await document(page)).toEqual(sameDocument(before, 3));
 });
 
 test("view mode opens directly from the URL, supports filtering, and locks widgets", async ({ page }, info) => {
   const { bar } = await buildDashboard(page, info);
   const report = await page.evaluate(() => window.__qc.serialize());
-  await expect.poll(() => readDraft(page)).toBe(report);
+  await expect.poll(() => savedJson(page)).toBe(report);
   await page.goto(`${page.url()}#view`);
   await page.reload();
 
@@ -255,16 +169,15 @@ test("view mode opens directly from the URL, supports filtering, and locks widge
   const imported = await page.evaluate(() => window.__qc.serialize());
   expect(JSON.parse(imported).id).not.toBe(JSON.parse(report).id);
   expect(imported).toBe(report.replace(JSON.parse(report).id, JSON.parse(imported).id));
-  await expect.poll(async () => (await readIdb(page, "reports")).length).toBe(2);
+  await expect.poll(() => savedJson(page)).toBe(imported);
 
   await expect(page.getByRole("button", { name: "New report" })).toHaveCount(0);
   await page.goto("/");
   await page.getByRole("button", { name: "New report" }).click();
   await expect(page.getByRole("heading", { name: "Add your data" })).toBeVisible();
-  await expect.poll(async () => (await readIdb(page, "reports")).length).toBe(3);
 });
 
-test("a ~10 MB report autosaves to IndexedDB and reopens intact after reload", async ({ page }) => {
+test("a report near the 10 MB limit autosaves and reopens intact after reload", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "New report" }).click();
   await expect(page.getByRole("heading", { name: "Add your data" })).toBeVisible();
@@ -282,7 +195,7 @@ test("a ~10 MB report autosaves to IndexedDB and reopens intact after reload", a
       };
     }).__qc;
     const base = structuredClone(qc.doc.getState().report);
-    const chunk = "X".repeat(512 * 1024);
+    const chunk = "X".repeat(480 * 1024);
     base.name = "10MB Report";
     base.pages[0]!.widgets = Array.from({ length: 20 }, (_, i) => ({
       id: `w_${i}`,
@@ -295,64 +208,13 @@ test("a ~10 MB report autosaves to IndexedDB and reopens intact after reload", a
     qc.doc.getState().loadReport(base);
     return qc.serialize().length;
   });
-  expect(expectedLength).toBeGreaterThan(10 * 1024 * 1024);
+  expect(expectedLength).toBeGreaterThan(9 * 1024 * 1024);
 
-  await expect.poll(async () => (await readDraft(page))?.length ?? 0).toBe(expectedLength);
-  expect(await page.evaluate(() => localStorage.getItem("querycast:draft:v1"))).toBeNull();
+  await expect.poll(async () => (await savedJson(page))?.length ?? 0).toBe(expectedLength);
   await expect(page.getByRole("alert")).toHaveCount(0);
 
   await page.reload();
   await expect(page.getByLabel("Report library")).toBeVisible();
   await expect.poll(() => page.evaluate(() => window.__qc.serialize().length)).toBe(expectedLength);
   expect(await page.evaluate(() => window.__qc.doc.getState().report.pages[0]!.widgets.length)).toBe(20);
-});
-
-test("a failed autosave surfaces an alert to the user and clears on recovery", async ({ page }) => {
-  await page.goto("/");
-  await page.getByRole("button", { name: "New report" }).click();
-  await expect(page.getByRole("heading", { name: "Add your data" })).toBeVisible();
-
-  await page.evaluate(() => {
-    const origPut = IDBObjectStore.prototype.put;
-    const w = window as unknown as { __failPut?: boolean; __restorePut?: () => void };
-    w.__failPut = true;
-    w.__restorePut = () => {
-      IDBObjectStore.prototype.put = origPut;
-    };
-    IDBObjectStore.prototype.put = function (...args: Parameters<typeof origPut>) {
-      if (w.__failPut) {
-        throw new DOMException("Simulated storage quota exceeded", "QuotaExceededError");
-      }
-      return origPut.apply(this, args);
-    };
-    (window as unknown as { __qc: { doc: { getState(): { setReportName(name: string): void } } } }).__qc.doc
-      .getState()
-      .setReportName("Unsaved Edit");
-  });
-
-  const alert = page.getByRole("alert");
-  await expect(alert).toBeVisible();
-  await expect(alert).toContainText("Could not save draft");
-  await expect(alert).toContainText(/storage is full/i);
-
-  await alert.getByRole("button", { name: "Dismiss save error" }).click();
-  await expect(alert).toHaveCount(0);
-
-  await page.evaluate(() => {
-    (window as unknown as { __qc: { doc: { getState(): { setReportName(name: string): void } } } }).__qc.doc
-      .getState()
-      .setReportName("Still Unsaved");
-  });
-  await expect(alert).toBeVisible();
-
-  await page.evaluate(() => {
-    const w = window as unknown as { __failPut?: boolean; __restorePut?: () => void };
-    w.__failPut = false;
-    w.__restorePut?.();
-    (window as unknown as { __qc: { doc: { getState(): { setReportName(name: string): void } } } }).__qc.doc
-      .getState()
-      .setReportName("Recovered Save");
-  });
-  await expect(alert).toHaveCount(0);
-  await expect.poll(() => readDraft(page)).toContain('"name": "Recovered Save"');
 });

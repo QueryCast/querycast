@@ -7,11 +7,20 @@
 import { DRIVE_FILE_ID as FILE_ID } from "../../src/data/sheetsApi";
 import { parseA1Range } from "../../src/data/sheetValues";
 import type { GridRange } from "./google";
+import { FIRST_TAB } from "./publicSheet";
+
 const MAX_INDEX = 2 ** 31 - 1;
 const GRID_KEYS = ["startRowIndex", "endRowIndex", "startColumnIndex", "endColumnIndex"] as const;
 const isIndex = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) <= MAX_INDEX;
 
 export type SheetTarget = { fileId: string; range: GridRange };
+
+/** A public sheet's link may name no tab. */
+export function readPublicSheetTarget(body: { sheetId?: unknown }): SheetTarget | string {
+  if (body.sheetId !== undefined) return readSheetTarget(body, "a1");
+  const target = readSheetTarget({ ...body, sheetId: 0 }, "a1");
+  return typeof target === "string" ? target : { ...target, range: { ...target.range, sheetId: FIRST_TAB } };
+}
 
 /** A string is why it is refused, a sentence for the 400. */
 export function readSheetTarget(body: unknown, rangeAs: "a1" | "grid"): SheetTarget | string {

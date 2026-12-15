@@ -1,7 +1,7 @@
 # QueryCast
 
 QueryCast is a report builder: people connect data sources, place charts and controls on pages, and share the result.
-It runs as a static web app with no server, or with one server binary that hosted and self-hosted deployments share.
+It runs as one server binary that hosted and self-hosted deployments share.
 
 We like simple systems and software that feels obvious. Don't keep complexity because it already exists, and don't add
 machinery because it looks thorough. Find the real constraint, then build the smallest thing that makes the correct
@@ -16,11 +16,10 @@ it as good defaults rather than hard rules: the developer's preferences in the t
 ## What we never compromise on
 
 1. **Editor quality over feature count.** A smaller feature that feels obvious beats a larger one with rough edges.
-2. **Fast interaction on every data source.** Local sources load their rows into the editor's browser and every
-   interaction is a local DuckDB query; through a view link, the server's DuckDB answers instead, except for public
-   Google Sheets. Live sources query the data where it lives, through the server, behind a result cache and rate
-   limits. A new data source picks one of the two kinds and inherits its guarantees. See
-   [03_data-sources.md](docs/internals/03_data-sources.md).
+2. **Fast interaction on every data source.** Every query runs on the server; the browser gets results, never rows it
+   doesn't show. Local sources (files and Google Sheets) are stored as data snapshots and answered by the server's
+   DuckDB. Live sources query the data where it lives, behind a result cache and rate limits. A new data source picks
+   one of the two kinds and inherits its guarantees. See [03_data-sources.md](docs/internals/03_data-sources.md).
 3. **One server for hosted and self-hosted.** No code path in this repo exists only for one of them; configuration
    decides the difference. The hosted service's plans and billing live in a private layer that starts this server with
    `ServerExtensions` (`server/extensions.ts`); with none, nothing is limited. Never put plan names, prices or billing
@@ -34,17 +33,16 @@ data source, local and live source, data snapshot, workspace, share link and so 
 
 ## Ways to hurt yourself
 
-1. **Assuming every query runs in the browser.** Live sources compile the same query plan on the server, and so do a
-   view link's local sources other than public Google Sheets (`queriesOnServer()` in `src/ui/store.ts`). For behaviour that
-   depends on where queries run, check `queriesOnServer()`; for what differs between local and live sources, check
-   `isLiveSource()` from `src/document/types.ts`. Never check one source type such as `kind === "bigquery"`: that is
-   only for one source's own setup UI and bindings.
+1. **Checking one source type.** For what differs between local and live sources, check `isLiveSource()` from
+   `src/document/types.ts`. Never check one source type such as `kind === "bigquery"`: that is only for one source's
+   own setup UI and bindings.
    `querycast/no-source-kind-check` enforces this in `src/query`, `src/widgets` and `src/ui`.
 2. **Trusting the report JSON on the server.** Anything that reaches a data source or a credential (sheet ids, table
-   names, which widget a viewer may query) comes from server-side rows, never from report JSON a caller sent.
+   names, data snapshots, which widget a viewer may query) comes from server-side rows, never from report JSON a caller
+   sent. An editor may send an unsaved chart, but not say which data it reads.
 3. **Browser-only code in modules the server imports.** The server imports `src/document`, `src/query`,
-   `src/persistence` and a few `src/data` files (`bigquery`, `postgres`, `refreshRules`, `sheetValues`,
-   `textParquet`, `sheetsApi`, `cast`, `tables`). Keep React, UI modules and DuckDB-WASM out of them; `no-restricted-imports` enforces it.
+   `src/persistence` and some `src/data` files (the list is in `.oxlintrc.json`). Keep React and UI modules out of them;
+   `no-restricted-imports` enforces it.
    Browser-only code goes in `src/components`, `src/hooks`, `src/ui` or a `src/data` file the server doesn't import.
 4. **A document change that is not one undo step, or not serialisable.** Every change to the report goes through the
    document store; runtime interaction state (active filters, drill paths) never does.
@@ -59,7 +57,6 @@ Before calling a change done, walk this list and say which entries applied:
 
 - **Both kinds of data source.** Filters, cross-filters, drill-down, comparison periods and controls work on local and
   live sources, or fail with a clear message on the one that can't.
-- **Both apps.** The static app (no server, IndexedDB) and the server (library, share links).
 - **Edit and view mode,** including a view link opened by someone with no account.
 - **Auth modes:** `none` and `accounts` (passwords and each sign-in provider), and personal workspaces.
 - **Narrow layouts.** Reports reflow on medium and narrow widths.
@@ -123,11 +120,12 @@ Determine the next version from all changes since the last stable release.
 - `src/document`: the `Report` type (the contract between every layer and the server), its store with undo, and
   serialisation with migrations.
 - `src/query`: the query planner. Builds SQL for every chart and control from one plan, in DuckDB or BigQuery dialect.
-- `src/data`: data sources: loading, type inference, DuckDB-WASM, snapshots, Google Sheets, live queries.
-- `src/persistence`: the report and file repositories (IndexedDB locally, HTTP on a server).
+- `src/data`: data sources: adding and refreshing them, type inference, file formats, Google Sheets, asking the server for
+  results.
+- `src/persistence`: the report and file repositories, over HTTP, and the IndexedDB copy of unsaved edits.
 - `src/widgets`, `src/components`, `src/ui`, `src/hooks`, `src/app`: charts, the editor UI, runtime UI state and app wiring.
-- `server`: one Hono app (`app.ts`) with Kysely over SQLite or Postgres, a blob store, auth, share links, Google and
-  BigQuery. `main.ts` is the CLI.
+- `server`: one Hono app (`app.ts`) with Kysely over SQLite or Postgres, a blob store, DuckDB, auth, share links, Google
+  and BigQuery. `main.ts` is the CLI.
 - `e2e`: Playwright specs. `scripts`: build, release and data sync scripts.
 
 ### Internal docs by area
@@ -158,7 +156,7 @@ Read the matching doc before changing code in that area.
   `sql` only for what it can't express, and it still runs on SQLite and Postgres.
 - Errors a user sees are typed (`LiveQueryError`, `SheetError` and so on) and worded for that user. A viewer never sees
   a stack trace or a warehouse's own message.
-- React effects only sync with outside systems (DuckDB, ECharts, the DOM, the network). Derive values in render and act
+- React effects only sync with outside systems (ECharts, the DOM, the network). Derive values in render and act
   in event handlers.
 - React Compiler memoizes components and hooks; don't write `useMemo`, `useCallback` or `memo`. The build fails on a
   component it can't compile. See [01_architecture.md](docs/internals/01_architecture.md#react-compiler).

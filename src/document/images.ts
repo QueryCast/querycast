@@ -76,11 +76,8 @@ export async function fileToDataUrl(file: Blob): Promise<string> {
   return `data:${file.type};base64,${btoa(parts.join(""))}`;
 }
 
-export const typedSnapshotFileId = (dataSourceId: string): string => `${dataSourceId}.typed`;
-
 export function referencedFileIds(report: Report): Set<string> {
   const ids = new Set<string>(report.dataSources.map((source) => source.id));
-  for (const source of report.dataSources) if (source.snapshot?.typed) ids.add(typedSnapshotFileId(source.id));
   for (const page of report.pages) {
     for (const widget of page.widgets) {
       if (isDecoration(widget) && widget.kind === "image" && widget.image?.fileId) {

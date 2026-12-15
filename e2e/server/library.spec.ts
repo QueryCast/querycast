@@ -18,27 +18,6 @@ test("a report created in the app is stored on the server and reopens from it", 
     })
     .toBe(name);
 
-  const local = await page.evaluate(async () => {
-    const dbs = await indexedDB.databases();
-    if (!dbs.some((db) => db.name === "querycast")) return [];
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const req = indexedDB.open("querycast");
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
-    });
-    try {
-      if (!db.objectStoreNames.contains("reports")) return [];
-      return await new Promise<unknown[]>((resolve, reject) => {
-        const req = db.transaction("reports", "readonly").objectStore("reports").getAll();
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
-      });
-    } finally {
-      db.close();
-    }
-  });
-  expect(local).toEqual([]);
-
   await page.goto("/");
   await expect(page.getByText(name)).toBeVisible();
   // Not `.first()`: other specs run in parallel against this server and put their reports at the top of the library.

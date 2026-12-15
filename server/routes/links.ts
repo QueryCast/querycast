@@ -11,6 +11,7 @@ import { addGrant, membersByLink, removeGrant } from "../links/grants";
 import { createShareLinkStore, DEFAULT_MAX_SHARE_LINKS, principalFromShareToken, SHARE_JOIN_PATH, SHARE_TOKEN_HEADER } from "../links/store";
 import { createReportStore } from "../reports/store";
 import { FORBIDDEN, createGuard, type Scope } from "./guard";
+import { forViewer } from "../reports/forViewer";
 import { bindingsView } from "./bindings";
 
 const NOT_FOUND = { error: "Report not found" } as const;
@@ -146,7 +147,7 @@ export function linkRoutes(deps: AppDeps): Hono<AppBindings> {
     const madeWithBadge = (await deps.extensions?.showBadge?.(principal.workspaceId)) === true;
     return c.json({
       role: principal.role,
-      report,
+      report: forViewer(report),
       bindings: await bindingsView(deps, report.id, principal),
       ...(madeWithBadge && { madeWithBadge }),
       ...(settings.abuseEmail && { abuseEmail: settings.abuseEmail }),

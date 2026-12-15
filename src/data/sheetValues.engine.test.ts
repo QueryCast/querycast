@@ -1,10 +1,10 @@
 import { expect, it } from "vitest";
 import { withCatalog } from "../test/duckdbNode";
+import { fileFormatOf } from "./fileFormats";
 import { sheetValuesToTable, textTableToCsv } from "./sheetValues";
 
-// Real DuckDB-WASM, read the way createRawTable reads a CSV: the browser must end up with exactly the table the server
-// (which never runs DuckDB) builds from the same values.
-it("a sheet's CSV loads in the browser as exactly its text table", async () => {
+// The way the server reads an uploaded CSV: it must end up with exactly the table the Sheets API's values make.
+it("a sheet's CSV reads back as exactly its text table", async () => {
   const table = sheetValuesToTable([
     ["region", "", "Region", " note ", "amount"],
     ["EMEA", "x", "it's \"quoted\", ok", "line\nbreak", "1,234.50"],
@@ -13,8 +13,8 @@ it("a sheet's CSV loads in the browser as exactly its text table", async () => {
     ["日本"],
   ]);
   const read = await withCatalog(async (e) => {
-    await e.putFile("sheet.csv", new TextEncoder().encode(textTableToCsv(table)));
-    return e.query("SELECT * FROM read_csv('sheet.csv', header = true, all_varchar = true, null_padding = true)");
+    const path = await e.putFile("sheet.csv", new TextEncoder().encode(textTableToCsv(table)));
+    return e.query(fileFormatOf({ name: "sheet.csv", type: "text/csv" }).select(path, { oneThread: true }));
   });
   expect(read.columns).toEqual(["region", "column1", "Region_1", "note", "amount"]);
   expect(read.columns).toEqual(table.columns);

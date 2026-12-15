@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
-import { googleConnectOffered, libraryMode } from "../app/library";
+import { googleConnectOffered } from "../app/library";
 import { failureNotice } from "../app/refreshFailure";
 import { useBigQueryBindings } from "../app/bigqueryBindings";
 import { usePostgresBindings } from "../app/postgresBindings";
@@ -36,9 +36,9 @@ function useDataAttention(): Attention {
   const bqBindings = useBigQueryBindings((s) => s.bindings);
   const pgBindings = usePostgresBindings((s) => s.bindings);
   const shareViewOnly = useUiStore((s) => s.shareViewOnly);
-  const serverKeepsSheets = libraryMode() === "server" && googleConnectOffered();
+  const serverKeepsSheets = googleConnectOffered();
   const all = Object.values(statuses);
-  if (all.some((s) => s.state === "loading" || s.state === "rebuilding" || s.refreshingSheet)) return "busy";
+  if (all.some((s) => s.state === "loading" || s.refreshingSheet)) return "busy";
   if (all.some((s) => s.state === "needs-file" || s.state === "error" || s.refreshSheetResult?.kind === "error")) return "warning";
   for (const ds of sources) {
     const binding = bound[ds.id];

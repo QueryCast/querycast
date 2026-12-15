@@ -13,6 +13,10 @@ import type { GridRange } from "../google/google";
 import type { Db, SheetBindingsTable, SheetBindingStatus } from "../db/schema";
 import { uuidv7 } from "../ids";
 
+/** Stands in for a credential's user on a sheet anyone can open, which is read without one and is any editor's to change. */
+export const PUBLIC_SHEET = "public";
+export const isPublicSheet = (binding: Pick<Binding, "credentialUserId">): boolean => binding.credentialUserId === PUBLIC_SHEET;
+
 export type Binding = {
   id: string;
   workspaceId: string;
@@ -164,14 +168,26 @@ export type BindingTarget = {
   workspaceId: string;
   reportId: string;
   dataSourceId: string;
-  /** Always the signed-in user's own credential owner. */
+  /** Always the signed-in user's own credential owner, or `PUBLIC_SHEET`. */
   credentialUserId: string;
   fileId: string;
   range: GridRange;
 };
 
-/** The revision bumps, so a refresh that read the old binding cannot publish. */
-export async function upsertBinding(db: Db, target: BindingTarget, now: Date): Promise<Binding> {
+export function bindsTo(binding: Binding, target: BindingTarget): boolean {
+  const { range } = target;
+  return (
+    binding.credentialUserId === target.credentialUserId &&
+    binding.fileId === target.fileId &&
+    (["sheetId", "startRowIndex", "endRowIndex", "startColumnIndex", "endColumnIndex"] as const).every((key) => binding.range[key] === range[key])
+  );
+}
+
+/**
+ * Binds the source, in place of `replacing`: the binding the caller checked it may replace. `null` when another request
+ * bound it to something else meanwhile. The revision bumps, so a refresh that read the old binding cannot publish.
+ */
+export async function saveBinding(db: Db, target: BindingTarget, replacing: Binding | null, now: Date): Promise<Binding | null> {
   const at = now.toISOString();
   const where = {
     credential_user_id: target.credentialUserId,
@@ -190,12 +206,12 @@ export async function upsertBinding(db: Db, target: BindingTarget, now: Date): P
     last_failure_at: null,
     updated_at: at,
   };
-  const existing = await bindingFor(db, target.reportId, target.dataSourceId);
-  if (existing) {
+  if (replacing) {
     await db
       .updateTable("sheet_bindings")
-      .set({ ...where, revision: existing.revision + 1 })
-      .where("id", "=", existing.id)
+      .set({ ...where, revision: replacing.revision + 1 })
+      .where("id", "=", replacing.id)
+      .where("revision", "=", replacing.revision)
       .execute();
   } else {
     await db
@@ -214,9 +230,12 @@ export async function upsertBinding(db: Db, target: BindingTarget, now: Date): P
         refresh_requested_at: null,
         created_at: at,
       })
+      // Two tabs opening the report at once both bind it.
+      .onConflict((oc) => oc.columns(["report_id", "data_source_id"]).doNothing())
       .execute();
   }
-  return (await bindingFor(db, target.reportId, target.dataSourceId))!;
+  const saved = await bindingFor(db, target.reportId, target.dataSourceId);
+  return saved && bindsTo(saved, target) ? saved : null;
 }
 
 /** Not a re-bind: the revision stays, so a refresh that is running still publishes. */
@@ -429,9 +448,12 @@ export async function brokenSourcesOf(db: Db, credentialUserId: string): Promise
   return listed.map(({ order: _order, ...source }) => source);
 }
 
-/** Its lock goes with it, so no running refresh publishes. */
-export async function deleteBinding(db: Db, reportId: string, dataSourceId: string): Promise<boolean> {
-  const result = await db.deleteFrom("sheet_bindings").where("report_id", "=", reportId).where("data_source_id", "=", dataSourceId).executeTakeFirst();
+/** A source unbound and bound again starts over at revision 1, so the revision alone doesn't tell. */
+export const isSameBinding = (a: Binding | null, b: Binding): a is Binding => a?.id === b.id && a.revision === b.revision;
+
+/** Only as the caller read it: `false` when it has since been replaced. Its lock goes with it, so no running refresh publishes. */
+export async function deleteBinding(db: Db, { id, revision }: Binding): Promise<boolean> {
+  const result = await db.deleteFrom("sheet_bindings").where("id", "=", id).where("revision", "=", revision).executeTakeFirst();
   return Number(result.numDeletedRows) > 0;
 }
 
@@ -447,12 +469,11 @@ export function withBindingSnapshots(report: Report, bindings: readonly Binding[
     dataSources: report.dataSources.map((ds) => {
       const binding = bySource.get(ds.id);
       if (!binding || !binding.snapshotHash || !binding.lastCheckedAt) return ds;
-      const typed = ds.snapshot?.hash === binding.snapshotHash ? ds.snapshot.typed : undefined;
       const rowCount = binding.rowCount ?? ds.rowCount ?? 0;
       return {
         ...ds,
         rowCount,
-        snapshot: { hash: binding.snapshotHash, rowCount, createdAt: binding.lastCheckedAt, ...(typed && { typed }) },
+        snapshot: { hash: binding.snapshotHash, rowCount, createdAt: binding.lastCheckedAt },
       };
     }),
   };

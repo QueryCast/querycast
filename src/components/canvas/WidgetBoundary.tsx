@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { useDataStatus } from "../../data/status";
 import { findWidget, isDataWidget } from "../../document/selectors";
 import { useDocumentStore } from "../../document/store";
 import { useUiStore } from "../../ui/store";
@@ -12,14 +11,13 @@ export function WidgetBoundary({ id, children }: { id: string; children: ReactNo
   const widget = useDocumentStore((s) => findWidget(s.report, id));
   const dataSourceId = widget && isDataWidget(widget) ? widget.dataSourceId : undefined;
   const ds = useDocumentStore((s) => s.report.dataSources.find((d) => d.id === dataSourceId));
-  const dataVersion = useDataStatus((s) => (dataSourceId ? s.versions[dataSourceId] : undefined));
   const theme = useDocumentStore((s) => s.report.theme);
   const filters = useUiStore((s) => s.filters);
   const parameters = useUiStore((s) => s.parameters);
   const drill = useUiStore((s) => s.drill[id]);
   return (
     <ErrorBoundary
-      resetKeys={[widget, ds, theme, dataVersion, filters, parameters, drill]}
+      resetKeys={[widget, ds, theme, filters, parameters, drill]}
       fallback={(retry) => <WidgetCrash id={id} onRetry={retry} />}
     >
       {children}

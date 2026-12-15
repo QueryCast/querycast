@@ -18,7 +18,8 @@ const ASK = { reconnect: "reconnect", "pick-again": "pick it again", "pick-small
 
 export function failureNotice(failure: BoundSourceFailure, viewer: FailureViewer, now: Date = new Date(), locale?: string): FailureNotice {
   if (failure.kind === "temporary") {
-    const failedAt = `Last refresh failed at ${clock(new Date(failure.failedAt), now, locale)}`;
+    const why = failure.reason && `${reasonNotice(failure.reason, { limitMb: failure.limitMb })}. `;
+    const failedAt = `${why ?? ""}Last refresh failed at ${clock(new Date(failure.failedAt), now, locale)}`;
     if (failure.retryAfter === null) return { text: `${failedAt}. Use Refresh now to try again.`, area: "credentials", lasting: false };
     const retry = new Date(failure.retryAfter);
     const when = retry.getTime() > now.getTime() ? ` after ${clock(retry, now, locale)}` : "";

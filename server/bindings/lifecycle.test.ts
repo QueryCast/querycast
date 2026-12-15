@@ -207,11 +207,8 @@ describe("bindings never travel", () => {
     expect(opened.report.dataSources[0]!.snapshot?.hash).toBe(bound.snapshot.hash);
 
     const { bytes, missing } = await buildBundle(opened.report, {
-      readFile: async (fileId) => {
-        const ds = opened.report.dataSources.find((d) => d.id === fileId);
-        return ds?.snapshot ? files.getByHash!(ds.snapshot.hash, `${fileId}.parquet`, SNAPSHOT_TYPE, opened.id) : files.get(opened.id, fileId);
-      },
-      exportParquet: async () => null,
+      readSnapshot: (ds) => files.getByHash(ds.snapshot!.hash, `${ds.id}.parquet`, SNAPSHOT_TYPE, opened.id),
+      readImage: (fileId) => files.get(opened.id, fileId),
     });
     expect(missing).toEqual([]);
 

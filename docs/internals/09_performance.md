@@ -1,62 +1,42 @@
 # Performance
 
-Local sources keep every row in an editor's browser, so interactions run against local DuckDB-WASM. View links ask DuckDB
-on the server instead. Live sources query where the data lives, behind browser and server caches and rate limits. [03_data-sources.md](03_data-sources.md) explains the
-split.
+Every query is a round trip to the server. DuckDB there answers local sources from a data snapshot in milliseconds, so
+the network is most of the wait. Live sources query where the data lives, behind browser and server caches and rate
+limits. [03_data-sources.md](03_data-sources.md) explains the split.
 
 ## Measuring
 
 Tests never assert on wall-clock time ([07_testing.md](07_testing.md#waiting-and-flakiness)). Speed is measured with
-three opt-in checks:
+two opt-in checks:
 
 | Check                       | Run                                          | Source                                                                    |
 | :-------------------------- | :------------------------------------------- | :------------------------------------------------------------------------ |
-| Interaction latency, 1M rows | `bun run perf:1m`                            | [`perf-1m.mjs`](../../scripts/perf-1m.mjs)                                |
+| Interaction latency, 1M rows | `bun run perf:1m [--delay 100]`             | [`perf-1m.mjs`](../../scripts/perf-1m.mjs)                                |
 | Snapshot open, 1M rows       | `QUERYCAST_PERF=1`, server e2e project      | [`snapshots.spec.ts`](../../e2e/server/snapshots.spec.ts)                 |
-| Bound sheet open             | `QUERYCAST_PERF=1`, server e2e project      | [`bound-sheets.perf.spec.ts`](../../e2e/server/bound-sheets.perf.spec.ts) |
 
-`perf:1m` times filter, date-range and cross-filter interactions on a generated 1M-row report, with a fresh filter value
-each run so the query cache can't answer. The target is about 200 ms; nothing fails automatically. The script's header
-lists its flags. The snapshot open check holds the only wall-clock assertion in the repo. The bound sheet check logs
-timings and asserts which snapshot is downloaded.
+`perf:1m` uploads a generated 1M-row file to a throwaway server and times filters, new charts and edits to metrics,
+formulas and column types, with a new value each run so the browser's cache can't answer. The target is about 200 ms on a
+nearby server and 350 ms at `--delay 100`; nothing fails automatically. A new column type rebuilds the table, so it grows
+with the rows: about 0.6 s at 1M and 6 s at 10M on two cores. The snapshot open check holds the
+only wall-clock assertion in the repo.
 
-## Local-source invariants
+## Local sources
 
-Breaking any of these shows up at once in `perf:1m`:
+Breaking any of these shows up in `perf:1m`, most of them only with `--delay`:
 
-- **Load once, query locally.** Filters, cross-filters, sorting, paging and drill-down run SQL against the loaded table.
-  They never re-fetch rows or rebuild it.
-- **One serial worker.** DuckDB-WASM runs one query at a time ([`duckdb.ts`](../../src/data/duckdb.ts)), so every extra
-  statement an interaction triggers adds to the wait. An isolated interaction sends all its queries immediately. When input
-  supersedes an unfinished request, the [local queue](../../src/query/localQueue.ts) sends one job at a time until
-  the worker catches up. Each chart or control replaces its pending work in place. Moving it to the back on every
-  input would starve later charts during a drag. A longer debounce leaves the worker idle while the user waits.
+- **One request per change.** Each chart asks for everything it needs in one request, as do a source's preview, parse
+  errors and columns. A second request that waits for the first doubles the delay.
 - **Rows stay sorted by date.** `typedTableSql` ([`cast.ts`](../../src/data/cast.ts)) sorts the table by its first date
-  field, so date filters skip most row groups (about 3x faster on 1M rows). Typed snapshots keep that order on disk and
-  load without an `ORDER BY`. Don't drop the sort or reorder rows when exporting a snapshot.
-- **Low-cardinality text is a sorted ENUM.** `createEnumTypes` ([`csv.ts`](../../src/data/csv.ts)) makes ENUM order equal
-  text order, so grouping and filtering run 3 to 4x faster without changing results. A failed build falls back to
-  VARCHAR.
-- **Reopening skips the load.** A valid typed snapshot ([`typedSnapshot.ts`](../../src/data/typedSnapshot.ts)) skips
-  parsing, casting and sorting. The raw table loads only when a user edits schema or types
-  ([`rawTable.ts`](../../src/data/rawTable.ts)).
-- **Snapshots register as buffers.** Parquet makes many small reads, which cost about 0.65 s extra on 1M rows through a
-  file handle, so `shouldRegisterAsBuffer` ([`fileSource.ts`](../../src/data/fileSource.ts)) copies snapshots into
-  memory. Large local CSVs stay file handles.
-- **SQL must stay byte-stable.** Query results are cached by SQL hash ([`store.ts`](../../src/query/store.ts)), so a
-  planner change that alters SQL text for the same query makes repeated interactions miss
-  ([03_data-sources.md](03_data-sources.md#one-planner-several-dialects)).
-
-## View links on local sources
-
-The server answers in milliseconds (a few for most charts on 1M rows), so the round trip is most of the wait, and a
-viewer downloads neither the rows nor DuckDB.
-
+  field, so date filters skip most row groups (about 3x faster on 1M rows).
 - **The first query pays for the table.** It copies the data snapshot from the blob store, then casts and sorts it.
-  Everyone after that shares the table until it is evicted, the data changes or the server restarts.
-- **No result cache.** Looking one up would cost about as much as the query.
-- **Reports take turns.** The report with the fewest statements running goes next, so one busy link can't hold up the
-  rest. Its rate limits are far above a warehouse's, since a query costs only this server's time.
+  Everyone after that shares the table until it is evicted, the data changes or the server restarts. Changing a column's
+  type makes a new table; changing a formula doesn't.
+- **No result cache on the server.** Looking one up would cost about as much as the query.
+- **Superseded queries are cancelled.** A drag sends many, and the ones nobody waits for must not hold up the last.
+- **Reports take turns.** The report with the fewest statements running goes next, so one busy report or view link can't
+  hold up the rest. Rate limits are far above a warehouse's, since a query costs only this server's time.
+- **Files are compressed before they are sent**, in parts side by side. On a slow connection sending is most of an
+  upload's time.
 
 ## Live-source caching and rate limits
 

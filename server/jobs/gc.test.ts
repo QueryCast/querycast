@@ -79,60 +79,26 @@ describe("gc", () => {
     expect(await held(server)).toEqual([hash]);
   });
 
-  it("keeps the typed snapshot a live report names next to its data snapshot", async () => {
+  it("keeps the data snapshot a report version names after the report has moved on", async () => {
     const server = await start();
-    const created = await server.reports.create(createEmptyReport("Typed"));
-    const raw = new File(["PAR1-raw"], "ds_orders.parquet", { type: "application/vnd.apache.parquet" });
-    const typed = new File(["PAR1-typed"], "ds_orders.typed.parquet", { type: "application/vnd.apache.parquet" });
-    const [rawHash, typedHash] = [await hashOf(raw), await hashOf(typed)];
-    await server.files.put(created.id, "ds_orders", raw);
-    await server.files.put(created.id, "ds_orders.typed", typed);
-    const report: Report = structuredClone(created.report);
-    const signature = "f".repeat(64);
-    report.dataSources = [
-      { id: "ds_orders", name: "orders", kind: "csv", fileName: "orders.csv", rowCount: 1, fields: [], snapshot: { hash: rawHash, rowCount: 1, createdAt: "2026-01-01T00:00:00Z", typed: { hash: typedHash, signature } } },
-    ];
-    await server.reports.save(created.id, report, created.rev);
-    // Only the report's JSON names the bytes now.
-    await server.files.delete(created.id, "ds_orders");
-    await server.files.delete(created.id, "ds_orders.typed");
+    const created = await server.reports.create(createEmptyReport("History"));
+    const parquet = (text: string) => new File([text], "ds_orders.parquet", { type: "application/vnd.apache.parquet" });
+    const [older, newer] = [parquet("PAR1-old"), parquet("PAR1-new")];
+    const [olderHash, newerHash] = [await hashOf(older), await hashOf(newer)];
+    const withSnapshot = (hash: string): Report => ({
+      ...structuredClone(created.report),
+      dataSources: [
+        { id: "ds_orders", name: "orders", kind: "csv", fileName: "orders.csv", rowCount: 1, fields: [], snapshot: { hash, rowCount: 1, createdAt: "2026-01-01T00:00:00Z" } },
+      ],
+    });
+    await server.files.put(created.id, "ds_orders", older);
+    const first = await server.reports.save(created.id, withSnapshot(olderHash), created.rev);
+    if (!first.ok) throw new Error("the first save was refused");
+    await server.files.put(created.id, "ds_orders", newer);
+    expect((await server.reports.save(created.id, withSnapshot(newerHash), first.summary.rev)).ok).toBe(true);
 
     expect(await collectGarbage(server.database.db, server.blobs, later())).toBe(0);
-    expect((await held(server)).sort()).toEqual([rawHash, typedHash].sort());
-  });
-
-  it("does not keep a replaced typed snapshot alive through report versions, but keeps their data snapshot", async () => {
-    const server = await start();
-    const created = await server.reports.create(createEmptyReport("Typed history"));
-    const parquet = (text: string, name: string) => new File([text], name, { type: "application/vnd.apache.parquet" });
-    const rawOld = parquet("PAR1-raw-old", "ds_orders.parquet");
-    const rawNew = parquet("PAR1-raw-new", "ds_orders.parquet");
-    const typedOld = parquet("PAR1-typed-old", "ds_orders.typed.parquet");
-    const typedNew = parquet("PAR1-typed-new", "ds_orders.typed.parquet");
-    const [rawOldHash, rawNewHash, typedOldHash, typedNewHash] = (await Promise.all([rawOld, rawNew, typedOld, typedNew].map(hashOf))) as [string, string, string, string];
-    const withSnapshots = (rawHash: string, typedHash: string, signature: string): Report => {
-      const report: Report = structuredClone(created.report);
-      report.dataSources = [
-        { id: "ds_orders", name: "orders", kind: "csv", fileName: "orders.csv", rowCount: 1, fields: [], snapshot: { hash: rawHash, rowCount: 1, createdAt: "2026-01-01T00:00:00Z", typed: { hash: typedHash, signature } } },
-      ];
-      return report;
-    };
-    await server.files.put(created.id, "ds_orders", rawOld);
-    await server.files.put(created.id, "ds_orders.typed", typedOld);
-    // Without the data snapshot's file mapping, only the report JSON's hash names the old raw bytes, so keeping them is down to
-    // the version's hash refs. The typed mapping stays, as on a real server: the version must leave out that file id too.
-    await server.files.delete(created.id, "ds_orders");
-    const first = await server.reports.save(created.id, withSnapshots(rawOldHash, typedOldHash, "a".repeat(64)), created.rev);
-    expect(first.ok).toBe(true); // the first edit writes a version row naming both old snapshots
-    // A re-attach replaces both files under the same ids; only the version still names the old ones.
-    await server.files.put(created.id, "ds_orders", rawNew);
-    await server.files.put(created.id, "ds_orders.typed", typedNew);
-    const rev = first.ok ? first.summary.rev : 0;
-    expect((await server.reports.save(created.id, withSnapshots(rawNewHash, typedNewHash, "b".repeat(64)), rev)).ok).toBe(true);
-
-    expect(await collectGarbage(server.database.db, server.blobs, later())).toBe(1);
-    // The version keeps its data snapshot (it is the source of truth for that revision), not its derived typed one.
-    expect((await held(server)).sort()).toEqual([rawOldHash, rawNewHash, typedNewHash].sort());
+    expect((await held(server)).sort()).toEqual([olderHash, newerHash].sort());
   });
 
   it("deletes an old unreferenced blob and keeps a recent one", async () => {

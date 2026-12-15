@@ -17,7 +17,7 @@ are billed at a multiple of Linux minutes.
 `.github/workflows/smoke.yml` builds and smoke-tests the Linux binary on every ready PR and every push to `main`, as a
 cheaper check.
 
-Release binaries are unsigned. The static build, standalone server and Docker image serve the core license
+Release binaries are unsigned. The standalone server and Docker image serve the core license
 at `/LICENSE.txt` and bundled dependency notices at `/third-party-licenses.txt`. The release workflow
 uploads standalone executables with separate notice files. Each embeds [Bun 1.4.0 notices](../bun-notices.txt) at `/bun-notices.txt`.
 When updating Bun, update both build workflows and the notices together.

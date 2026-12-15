@@ -2,7 +2,7 @@
  * Reads one sheet of an Excel workbook (.xlsx) into CSV text, so it loads through the same CSV reader, header rules and
  * type inference as any CSV. Cell values come through as text; date-formatted numbers become ISO dates.
  */
-import { looksLikeZip, readZip } from "../persistence/zip";
+import { looksLikeZip, readZip, ZipTooLargeError } from "../persistence/zip";
 
 export class WorkbookError extends Error {
   constructor(message: string) {
@@ -84,6 +84,14 @@ const relsPath = (part: string) => {
   return `${part.slice(0, slash + 1)}_rels/${part.slice(slash + 1)}.rels`;
 };
 
+/** What a sheet, its shared text and its styles may unpack to: they are read whole. */
+const MAX_UNPACKED_BYTES = 256 * 1024 * 1024;
+/** Excel's own last column, XFD. */
+const MAX_COLUMNS = 16_384;
+/** Counting the empty ones that make every row as wide as the widest: a few bytes of XML can ask for billions. */
+const MAX_CELLS = 100_000_000;
+const tooLarge = () => new WorkbookError("This sheet is too large to read as Excel. Save it as CSV, then add that file instead.");
+
 async function readBytes(file: File): Promise<Uint8Array> {
   const bytes = new Uint8Array(await file.arrayBuffer());
   if (looksLikeZip(bytes)) return bytes;
@@ -96,9 +104,10 @@ async function readBytes(file: File): Promise<Uint8Array> {
 
 async function readParts(bytes: Uint8Array, names: ReadonlySet<string>): Promise<Map<string, string>> {
   try {
-    const entries = await readZip(bytes, (name) => names.has(name));
+    const entries = await readZip(bytes, (name) => names.has(name), MAX_UNPACKED_BYTES);
     return new Map(entries.map((entry) => [entry.name, decoder.decode(entry.data)]));
   } catch (e) {
+    if (e instanceof ZipTooLargeError) throw tooLarge();
     throw new WorkbookError(`This workbook could not be opened: ${e instanceof Error ? e.message : String(e)}`);
   }
 }
@@ -227,28 +236,27 @@ export async function workbookSheetToCsv(file: File, sheetName?: string): Promis
     }
   };
 
-  const rows: (string | null)[][] = [];
+  const rows: { line: string; cells: number }[] = [];
   let width = 0;
-  const sheetData = first("sheetData", xml)?.[2] ?? "";
-  for (const row of sheetData.matchAll(ROW)) {
+  let written = 0;
+  for (const row of xml.matchAll(ROW)) {
     const cells: (string | null)[] = [];
     let col = -1;
     for (const cell of (row[2] ?? "").matchAll(CELL)) {
       const attrs = attributes(cell[1]!);
       col = attrs.r ? columnIndex(attrs.r) : col + 1;
       if (col < 0) continue;
+      if (col >= MAX_COLUMNS) throw tooLarge();
       const text = value(attrs, cell[2] ?? "");
       if (text !== null) cells[col] = text;
     }
     if (cells.length === 0) continue;
-    rows.push(cells);
+    written += cells.length;
     width = Math.max(width, cells.length);
+    if (written > MAX_CELLS || width * rows.length > MAX_CELLS) throw tooLarge();
+    rows.push({ line: Array.from(cells, (cell) => csvField(cell ?? null)).join(","), cells: cells.length });
   }
 
-  const csv = rows.map((cells) => {
-    const line: string[] = [];
-    for (let i = 0; i < width; i++) line.push(csvField(cells[i] ?? null));
-    return `${line.join(",")}\n`;
-  });
+  const csv = rows.map(({ line, cells }) => `${line}${",".repeat(width - cells)}\n`);
   return { csv, sheet: sheet.name };
 }

@@ -36,7 +36,7 @@ export function callerOf(principal: Principal, canEdit: boolean, reportId: strin
   return { callerKey, isEditor, viewLinkKey };
 }
 
-/** Every query the server answers: live sources' for everyone, and local sources' for view links. */
+/** Every chart and control query, for live and local sources alike. */
 export function liveRoutes(deps: AppDeps): Hono<AppBindings> {
   const app = new Hono<AppBindings>();
   const { db, settings, log, googleConnect } = deps;
@@ -90,7 +90,7 @@ export function liveRoutes(deps: AppDeps): Hono<AppBindings> {
       return c.json({ status: "error", error: "Expected JSON query spec.", code: "invalid_spec" }, 400);
     }
     const caller = callerOf(c.get("principal")!, allows(scope.access, "edit"), reportId);
-    const result = await service.executeQuery(reportId, body, caller);
+    const result = await service.executeQuery(reportId, body, caller, c.req.raw.signal);
     if (result.retryAfterSeconds !== undefined) c.header("retry-after", String(result.retryAfterSeconds));
     return c.json(result.body, result.status);
   });

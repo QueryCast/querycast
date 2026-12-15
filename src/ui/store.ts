@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { useDocumentStore } from "../document/store";
-import { isLiveSource, type ActiveFilter, type DataSource, type FilterState, type ScalarValue, type SortSpec, type Widget } from "../document/types";
+import type { ActiveFilter, FilterState, ScalarValue, SortSpec, Widget } from "../document/types";
 import type { ReportVersion } from "../persistence/repositories";
 import { isViewMode } from "../persistence/viewLink";
 import { transitionInteraction, type InteractionAction, type InteractionState, type Mode } from "../query/interaction";
@@ -12,13 +12,6 @@ export type RightPanelTab = "setup" | "style";
 
 /** Signed-in editors send unsaved field and parameter edits with live queries; a version preview is one. */
 export const sendsDraftQueries = (s: Pick<UiState, "shareViewOnly" | "versionPreview">): boolean => !s.shareViewOnly || s.versionPreview !== null;
-
-/**
- * Whether the server answers this source's queries: always for a live source, and through a view link for a local one
- * too, whose rows a viewer never downloads. A public sheet stays in the browser, which reads it straight from Google.
- */
-export const queriesOnServer = (ds: DataSource | undefined, s: Pick<UiState, "shareViewOnly" | "versionPreview">): boolean =>
-  isLiveSource(ds) || (ds !== undefined && !sendsDraftQueries(s) && (!ds.sheet || ds.sheet.private === true));
 
 type UiState = InteractionState & {
   sparklineTooSmall: Record<string, true>;

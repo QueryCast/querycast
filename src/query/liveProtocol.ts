@@ -18,6 +18,7 @@ import type {
   QuerySpec,
   SavedFilter,
 } from "../document/types";
+import { semanticOf } from "../document/fieldSemantics";
 import type { ComparisonStatus } from "./comparisonSpec";
 import { resolveParameterValue } from "./parameters";
 import type { QueryResult } from "./result";
@@ -73,6 +74,10 @@ export type LiveRequestBase = {
   /** Editor drafts before autosave reaches the server; ignored for viewers, like `sourceParameters`. */
   fields?: Field[];
   sourceParameters?: Parameter[];
+  /** A local source's data snapshot in the editor's draft; the server only picks it among those it recorded for the source. */
+  snapshot?: string;
+  /** An editor previewing an earlier version: the server reads the report from it. */
+  versionId?: string;
   bypassCache?: boolean;
 };
 
@@ -211,6 +216,13 @@ export function canonicalJson(value: unknown): string {
   return `{${parts.join(",")}}`;
 }
 
+/** How a local source's text is read as the field's type. */
+const parsing = (f: Field) => ({
+  ...(f.dateFormat !== undefined && { dateFormat: f.dateFormat }),
+  ...(f.decimalSeparator !== undefined && { decimalSeparator: f.decimalSeparator }),
+  ...(semanticOf(f) === "percent" && { semantic: "percent" as const }),
+});
+
 /** Only what affects SQL generation, so cosmetic edits never invalidate live caches or re-query BigQuery. */
 export function liveQuerySchemaSignature(
   ds: Pick<DataSource, "fields" | "parameters" | "bigquery" | "postgres" | "snapshot"> | undefined,
@@ -221,6 +233,7 @@ export function liveQuerySchemaSignature(
     .map((f) => ({
       id: f.id,
       type: f.type,
+      ...parsing(f),
       ...(f.nativeType !== undefined && { nativeType: f.nativeType }),
       ...(f.formula !== undefined && { formula: f.formula }),
       ...(f.defaultAgg !== undefined && { defaultAgg: f.defaultAgg }),
@@ -259,6 +272,7 @@ export function projectFieldsForQuery(fields: readonly Field[]): Field[] {
       name: f.id,
       type: f.type,
       role: f.role,
+      ...parsing(f),
       ...(f.nativeType !== undefined && { nativeType: f.nativeType }),
       ...(f.formula !== undefined && { formula: f.formula }),
       ...(f.defaultAgg !== undefined && { defaultAgg: f.defaultAgg }),

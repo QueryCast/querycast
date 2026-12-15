@@ -11,7 +11,6 @@ import {
   inferFields,
   mergeInferredFields,
   needsRegionIndex,
-  schemaSignature,
 } from "./infer";
 
 describe("currency inference", () => {
@@ -252,24 +251,5 @@ describe("a semantic type always fits the physical type after an edit", () => {
     const plain = mergeInferredFields([currency], [inferField("Price", ["soon", "later"])]);
     expect(plain[0]).toMatchObject({ type: "text" });
     expect(plain[0]!.semantic).toBeUndefined();
-  });
-});
-
-describe("schemaSignature and semantic types", () => {
-  const plain: Field = { id: "m", sourceName: "Margin", name: "Margin", type: "number", role: "metric" };
-
-  it("is unchanged by semantic types that do not change the cast", () => {
-    const sig = schemaSignature([plain]);
-    expect(sig).toBe('[["m","Margin","number",null,null]]');
-    expect(schemaSignature([{ ...plain, semantic: "currency", currency: "AUD", description: "x" }])).toBe(sig);
-    expect(schemaSignature([{ ...plain, type: "text", semantic: "country" }])).toBe('[["m","Margin","text",null,null]]');
-  });
-
-  it("changes for a percent field, whose cast divides by 100", () => {
-    expect(schemaSignature([{ ...plain, semantic: "percent" }])).toBe('[["m","Margin","number",null,null,"%"]]');
-  });
-
-  it("ignores a percent semantic type on a non-number field", () => {
-    expect(schemaSignature([{ ...plain, type: "text", semantic: "percent" }])).toBe('[["m","Margin","text",null,null]]');
   });
 });

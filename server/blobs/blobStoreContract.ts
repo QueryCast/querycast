@@ -1,6 +1,9 @@
 /** Every `BlobStore` runs this suite, through its public interface and the URLs it signs only. */
 
 import { createHash } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { BlobKey, BlobStore, SignedRequest } from "./blobStore";
 
@@ -59,6 +62,19 @@ export function describeBlobStoreContract(name: string, make: () => Promise<Blob
         expect((await upload(h, bytes)).ok).toBe(true);
         expect((await upload(h, bytes)).ok).toBe(true);
         expect(await h.store.list()).toHaveLength(1);
+      }));
+
+    it("stores a file by its path, and again after gc would have collected it", () =>
+      withStore(async (h) => {
+        const bytes = bytesOf("from a file");
+        const folder = await mkdtemp(join(tmpdir(), "qc-blob-"));
+        await writeFile(join(folder, "data"), bytes);
+        await h.store.putFile(keyOf(bytes), join(folder, "data"));
+        expect(await h.store.read(keyOf(bytes))).toEqual(bytes);
+        await h.store.touch(keyOf(bytes), new Date(h.now() - 30 * 24 * 3600_000));
+        await h.store.putFile(keyOf(bytes), join(folder, "data"));
+        expect(Date.parse((await h.store.head(keyOf(bytes)))!.modifiedAt)).toBeGreaterThan(h.now() - 24 * 3600_000);
+        await rm(folder, { recursive: true });
       }));
 
     it("keeps workspaces apart: the same bytes in two workspaces are two blobs", () =>

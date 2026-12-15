@@ -163,13 +163,4 @@ describe("referencedFileIds", () => {
     expect([...referencedFileIds(report)].sort()).toEqual(["ds_1", "img_1", "img_2"]);
   });
 
-  it("includes the typed snapshot file of a source that has one, so pruning keeps it", () => {
-    const report = createEmptyReport("Files");
-    const snapshot = { hash: "a".repeat(64), rowCount: 1, createdAt: "2026-11-25T10:00:00.000Z" };
-    report.dataSources.push(
-      { id: "ds_1", name: "Sales", kind: "csv", fileName: "sales.csv", fields: [], snapshot: { ...snapshot, typed: { hash: "b".repeat(64), signature: "c".repeat(64) } } },
-      { id: "ds_2", name: "Costs", kind: "csv", fileName: "costs.csv", fields: [], snapshot },
-    );
-    expect([...referencedFileIds(report)].sort()).toEqual(["ds_1", "ds_1.typed", "ds_2"]);
-  });
 });

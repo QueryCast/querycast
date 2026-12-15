@@ -18,7 +18,7 @@ const TOKEN_EXPIRY_SKEW_MS = 60_000;
 export type GoogleConfig = {
   clientId: string;
   apiKey: string;
-  /** Numeric Google Cloud project number; required by Picker for `drive.file` grants. Derived from `clientId` when omitted. */
+  /** Numeric Google Cloud project number; required by Picker for `drive.file` grants. Derived from `clientId`. */
   appId?: string;
 };
 
@@ -107,7 +107,6 @@ type GoogleGlobals = {
       opts: { callback: () => void; onerror?: () => void; timeout?: number; ontimeout?: () => void },
     ) => void;
   };
-  __qcGoogleConfig?: GoogleConfig | null;
 };
 
 export type GoogleDriveDeps = {
@@ -134,43 +133,19 @@ export function setPickerTokenSource(source: PickerTokenSource | null): void {
 }
 
 const NOT_CONFIGURED_MESSAGE =
-  "Private Google Sheets are not configured for this server or build.";
+  "Private Google Sheets are not configured on this server.";
 
-/**
- * `undefined`: static app (build-time `VITE_GOOGLE_*` env vars). `null`: the server has no Google config, so private
- * sheets stay hidden, never falling back to build-time values.
- */
-let runtimeGoogleConfig: GoogleConfig | null | undefined = undefined;
+/** From the server's `/api/config`. `null`: private sheets stay hidden. */
+let googleConfig: GoogleConfig | null = null;
 
-function normalizeGoogleConfig(raw: { clientId?: string; apiKey?: string; appId?: string } | null): GoogleConfig | null {
-  if (!raw) return null;
-  const clientId = raw.clientId?.trim() ?? "";
-  const apiKey = raw.apiKey?.trim() ?? "";
-  if (!clientId || !apiKey) return null;
-  const explicitAppId = raw.appId?.trim();
-  const derivedAppId = /^(\d+)-/.exec(clientId)?.[1];
-  const appId = explicitAppId || derivedAppId;
-  return appId ? { clientId, apiKey, appId } : { clientId, apiKey };
+export function setRuntimeGoogleConfig(config: { clientId: string; apiKey?: string } | null): void {
+  const clientId = config?.clientId.trim() ?? "";
+  const apiKey = config?.apiKey?.trim() ?? "";
+  const appId = /^(\d+)-/.exec(clientId)?.[1];
+  googleConfig = clientId && apiKey ? { clientId, apiKey, ...(appId && { appId }) } : null;
 }
 
-export function setRuntimeGoogleConfig(config: { clientId: string; apiKey?: string; appId?: string } | null | undefined): void {
-  runtimeGoogleConfig = config === undefined ? undefined : normalizeGoogleConfig(config);
-}
-
-/** A dev override (`window.__qcGoogleConfig`), then the server's `/api/config`, then build-time env vars on the static app. */
-export function readGoogleConfig(env?: Record<string, string | undefined>): GoogleConfig | null {
-  if (!env && import.meta.env.DEV) {
-    const devOverride = (globalThis as GoogleGlobals).__qcGoogleConfig;
-    if (devOverride !== undefined) return normalizeGoogleConfig(devOverride);
-  }
-  if (runtimeGoogleConfig !== undefined) return runtimeGoogleConfig;
-  const source = env ?? (import.meta.env as Record<string, string | undefined>);
-  return normalizeGoogleConfig({
-    clientId: source.VITE_GOOGLE_CLIENT_ID,
-    apiKey: source.VITE_GOOGLE_API_KEY,
-    appId: source.VITE_GOOGLE_APP_ID,
-  });
-}
+export const readGoogleConfig = (): GoogleConfig | null => googleConfig;
 
 function resolveConfig(deps?: GoogleDriveDeps): GoogleConfig {
   const config = deps?.config !== undefined ? deps.config : readGoogleConfig();
@@ -463,7 +438,7 @@ export async function grantPrivateSheetAccess(
   });
 }
 
-export async function fetchPrivateSheetCsv(
+async function fetchPrivateSheetCsv(
   ref: Pick<SheetRef, "id" | "gid" | "range">,
   accessToken: string,
   fetchImpl?: typeof fetch,

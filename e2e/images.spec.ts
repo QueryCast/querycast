@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 import { openReportWithCsv, TINY_SALES_CSV } from "./sampleCsv";
+import { reportIdOf, savedJson } from "./saved";
 
 type ImageContent = { fileId?: string; src?: string; fit: string; alt: string };
 type Widget = { id: string; kind?: string; layout: { x: number; y: number; w: number; h: number }; image?: ImageContent };
@@ -47,47 +48,13 @@ function makeSizedPng(targetBytes: number, seed: number): Buffer {
   return Buffer.concat([PIXEL_PNG.subarray(0, PIXEL_PNG.length - iendLen), lenBuf, typeAndData, crcBuf, PIXEL_PNG.subarray(PIXEL_PNG.length - iendLen)]);
 }
 
-async function readLatestReport(page: Page): Promise<{ id: string; json: string } | null> {
-  return page.evaluate(async () => {
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const req = indexedDB.open("querycast");
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
-    });
-    try {
-      if (!db.objectStoreNames.contains("reports")) return null;
-      const records = await new Promise<Array<{ id: string; updatedAt: string; json: string }>>((resolve, reject) => {
-        const req = db.transaction("reports", "readonly").objectStore("reports").getAll();
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
-      });
-      records.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-      return records[0] ? { id: records[0].id, json: records[0].json } : null;
-    } finally {
-      db.close();
-    }
-  });
-}
-
-async function readStoredFileInfo(page: Page, scopeId: string, fileId: string): Promise<{ size: number; type: string } | null> {
-  return page.evaluate(async ([rId, fId]) => {
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const req = indexedDB.open("querycast");
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
-    });
-    try {
-      if (!db.objectStoreNames.contains("files")) return null;
-      const rec = await new Promise<{ blob: Blob; type: string } | undefined>((resolve, reject) => {
-        const req = db.transaction("files", "readonly").objectStore("files").get(`${rId}/${fId}`);
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
-      });
-      return rec ? { size: rec.blob.size, type: rec.type || rec.blob.type } : null;
-    } finally {
-      db.close();
-    }
-  }, [scopeId, fileId] as const);
+async function storedFile(page: Page, fileId: string): Promise<{ size: number; type: string } | null> {
+  return page.evaluate(async (path) => {
+    const answer = await fetch(path);
+    if (!answer.ok) return null;
+    const blob = await (await fetch(((await answer.json()) as { download: { url: string } }).download.url)).blob();
+    return { size: blob.size, type: blob.type };
+  }, `/api/reports/${encodeURIComponent(reportIdOf(page))}/files/${fileId}`);
 }
 
 async function exportReportJson(page: Page): Promise<string> {
@@ -197,7 +164,7 @@ test("images: file store, undo add/replace/delete, large paste, reflow, export/i
   const photoImg = page.locator(`[data-widget-id="${photo.id}"] img`);
   await expect(photoImg).toBeVisible();
   const dims = await photoImg.evaluate((el: HTMLImageElement) => ({ w: el.naturalWidth, h: el.naturalHeight }));
-  const photoStored = await readStoredFileInfo(page, await reportId(page), photo.image!.fileId!);
+  const photoStored = await storedFile(page, photo.image!.fileId!);
   expect(photoStored).toBeTruthy();
   expect(photoStored!.size).toBeLessThanOrEqual(500 * 1024);
   expect(Math.max(dims.w, dims.h)).toBeLessThanOrEqual(1600);
@@ -235,7 +202,7 @@ test("images: file store, undo add/replace/delete, large paste, reflow, export/i
   const serialized = await page.evaluate(() => (window as unknown as { __qc: Qc }).__qc.serialize());
   expect(serialized).toContain('"fileId"');
   expect(serialized).not.toContain("data:image/");
-  await expect.poll(async () => (await readLatestReport(page))?.json).toBe(serialized);
+  await expect.poll(() => savedJson(page)).toBe(serialized);
   await expect(page.getByRole("alert")).toHaveCount(0);
 
   await page.reload();
@@ -265,8 +232,7 @@ test("images: file store, undo add/replace/delete, large paste, reflow, export/i
     expect(w.image!.src).toBeUndefined();
     await expect(page.locator(`[data-widget-id="${w.id}"] img`)).toBeVisible();
   }
-  const importedSaved = await readLatestReport(page);
-  expect(importedSaved!.json).not.toContain("data:image/");
+  expect(await savedJson(page)).not.toContain("data:image/");
 
   const secondExport = await exportReportJson(page);
   const secondExportImages = (JSON.parse(secondExport) as ReportDoc).pages[0]!.widgets.filter((w) => w.kind === "image");
@@ -279,72 +245,27 @@ test("images: legacy report with five 500 KB embedded images migrates on open to
     return `data:image/png;base64,${png.toString("base64")}`;
   });
 
-  await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Reports" })).toBeVisible({ timeout: 30_000 });
-  await expect
-    .poll(() =>
-      page.evaluate(async () => {
-        const db = await new Promise<IDBDatabase>((resolve, reject) => {
-          const req = indexedDB.open("querycast");
-          req.onsuccess = () => resolve(req.result);
-          req.onerror = () => reject(req.error);
-        });
-        const ready = db.objectStoreNames.contains("reports");
-        db.close();
-        return ready;
-      }),
-    )
-    .toBe(true);
+  const legacy = {
+    version: 2,
+    id: `rep_legacy_${Date.now()}`,
+    name: "Legacy Gallery",
+    dataSources: [{ id: "ds_1", name: "Sales", kind: "csv", fileName: "sales.csv", fields: [] }],
+    pages: [
+      {
+        id: "p1",
+        name: "Page 1",
+        widgets: embeddedSrcs.map((src, i) => ({
+          id: `w_img_${i}`,
+          kind: "image",
+          layout: { x: (i % 3) * 8, y: Math.floor(i / 3) * 4, w: 6, h: 4 },
+          image: { src, fit: "fit", alt: `Legacy ${i}` },
+        })),
+      },
+    ],
+  };
+  expect((await page.request.post("/api/reports", { data: legacy })).status()).toBe(201);
 
-  await page.evaluate(async (srcs) => {
-    const now = new Date().toISOString();
-    const legacy = {
-      version: 2,
-      id: "rep_legacy_imgs",
-      name: "Legacy Gallery",
-      dataSources: [{ id: "ds_1", name: "Sales", kind: "csv", fileName: "sales.csv", fields: [] }],
-      pages: [
-        {
-          id: "p1",
-          name: "Page 1",
-          widgets: srcs.map((src, i) => ({
-            id: `w_img_${i}`,
-            kind: "image",
-            layout: { x: (i % 3) * 8, y: Math.floor(i / 3) * 4, w: 6, h: 4 },
-            image: { src, fit: "fit", alt: `Legacy ${i}` },
-          })),
-        },
-      ],
-    };
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const req = indexedDB.open("querycast");
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
-    });
-    try {
-      await new Promise<void>((resolve, reject) => {
-        const tx = db.transaction("reports", "readwrite");
-        tx.objectStore("reports").clear();
-        tx.objectStore("reports").put(
-          {
-            id: legacy.id,
-            name: legacy.name,
-            rev: 1,
-            createdAt: now,
-            updatedAt: now,
-            json: JSON.stringify(legacy),
-          },
-          legacy.id,
-        );
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-      });
-    } finally {
-      db.close();
-    }
-  }, embeddedSrcs);
-
-  await page.goto("/r/rep_legacy_imgs");
+  await page.goto(`/r/${legacy.id}`);
   await expect(page.getByRole("button", { name: "Export", exact: true })).toBeVisible({ timeout: 30_000 });
   await expect.poll(async () => (await images(page)).length, { timeout: 30_000 }).toBe(5);
 
@@ -356,14 +277,13 @@ test("images: legacy report with five 500 KB embedded images migrates on open to
     const img = page.locator(`[data-widget-id="${w.id}"] img`);
     await expect(img).toBeVisible();
     await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(1);
-    const fileInfo = await readStoredFileInfo(page, "rep_legacy_imgs", w.image!.fileId!);
+    const fileInfo = await storedFile(page, w.image!.fileId!);
     expect(fileInfo?.size).toBe(500 * 1024);
   }
 
-  const saved = await readLatestReport(page);
-  expect(saved?.id).toBe("rep_legacy_imgs");
-  expect(saved!.json.length).toBeLessThan(50 * 1024);
-  expect(saved!.json).not.toContain("data:image/");
+  const saved = (await savedJson(page))!;
+  expect(saved.length).toBeLessThan(50 * 1024);
+  expect(saved).not.toContain("data:image/");
 
   const exported = await exportReportJson(page);
   const exportedWidgets = (JSON.parse(exported) as ReportDoc).pages[0]!.widgets.filter((w) => w.kind === "image");

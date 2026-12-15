@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { changeMode, openReport } from "../app/boot";
 import { formatExactTime } from "../app/formatTime";
 import { printReport } from "../app/print";
-import { canSaveCopies, hasVersionHistory, libraryMode, readCachedFile, saveCopyOfOpenReport, serverAuthMode } from "../app/library";
+import { canSaveCopies, readCachedFile, saveCopyOfOpenReport, serverAuthMode } from "../app/library";
 import { copyTextToClipboard, viewLinkBaseUrl } from "../app/shareLinks";
 import { useDocumentStore } from "../document/store";
 import { exportReportWithData } from "../data/exportBundle";
@@ -12,7 +12,6 @@ import { downloadReport, readReportFile } from "../persistence/fileIO";
 import { buildUrlWithPresets } from "../query/urlPresets";
 import { useUiStore } from "../ui/store";
 import { AccountMenu } from "./AccountMenu";
-import { EngineBadge } from "./EngineBadge";
 import { ReportName } from "./ReportName";
 import { ShareDialog } from "./ShareDialog";
 import { VersionHistoryDialog } from "./VersionHistoryDialog";
@@ -53,11 +52,9 @@ export function TopBar() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const versionPreview = useUiStore((s) => s.versionPreview);
   const job = useAsyncAction<TopBarJob>();
-  const onServer = libraryMode() === "server";
-  const versionHistory = hasVersionHistory();
   const authMode = serverAuthMode();
-  const sharingDisabledOnNone = onServer && authMode === "none";
-  const showAccountMenu = onServer && authMode === "accounts" && !shareViewOnly;
+  const sharingDisabledOnNone = authMode === "none";
+  const showAccountMenu = authMode === "accounts" && !shareViewOnly;
 
   const exporting = job.isRunning("export");
   const exportingData = job.isRunning("export-data");
@@ -65,7 +62,7 @@ export function TopBar() {
   const copyingLink = job.isRunning("copy-link");
   const copyingFilteredLink = job.isRunning("copy-link-filters");
   const savingCopy = job.isRunning("save-copy");
-  const offerSaveCopy = onServer && !canManage && canSaveCopies();
+  const offerSaveCopy = !canManage && canSaveCopies();
   const printing = job.isRunning("print");
 
   const print = () =>
@@ -209,13 +206,10 @@ export function TopBar() {
             <SaveIndicator />
           </div>
           <div className="flex shrink-0 items-center gap-1 sm:gap-2">
-            <EngineBadge />
             <UndoRedoButtons />
-            {versionHistory && (
-              <IconButton label="Version history" title="Version history" className="hidden sm:inline-flex" onClick={() => setHistoryOpen(true)}>
-                <Icon name="clock" size={15} />
-              </IconButton>
-            )}
+            <IconButton label="Version history" title="Version history" className="hidden sm:inline-flex" onClick={() => setHistoryOpen(true)}>
+              <Icon name="clock" size={15} />
+            </IconButton>
             <div className="hidden items-center gap-2 md:flex">
               <ExportControl
                 exporting={exporting}
@@ -244,11 +238,11 @@ export function TopBar() {
               onExport={exportCurrent}
               onExportWithData={exportWithData}
               onImport={() => importInput.current?.click()}
-              onOpenHistory={versionHistory ? () => setHistoryOpen(true) : undefined}
+              onOpenHistory={() => setHistoryOpen(true)}
               onPrint={print}
               canExportWithData={canManage}
             />
-            {onServer && canManage && (
+            {canManage && (
               <span ref={setShareNoticeAnchor} className="inline-flex shrink-0">
                 <Button
                   variant="secondary"
@@ -512,10 +506,8 @@ const SAVE_LABELS = {
   error: "Not saved",
 } as const;
 
-// Only shown when a server holds the library; the local library saves too fast to need it.
 function SaveIndicator() {
   const status = useUiStore((s) => s.saveStatus);
-  if (libraryMode() !== "server") return null;
   const tone = status === "offline" ? "text-amber-700" : status === "error" ? "text-red-700" : "text-zinc-500";
   return (
     <span role="status" aria-live="polite" data-save-status={status} className={`min-w-0 truncate text-xs ${tone} hidden sm:inline`}>

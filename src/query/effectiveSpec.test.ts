@@ -157,9 +157,9 @@ describe("effectiveSpec: drill", () => {
       { kind: "in", dimension: { fieldId: "date", granularity: "quarter" }, values: ["2024-04-01T00:00:00"] },
     ]);
     const sql = buildQuery(r.spec, { table: "t", fields }, r.extraFilters)!;
-    expect(sql).toContain("date_trunc('month', \"date\") AS d0");
-    expect(sql).toContain("date_trunc('year', \"date\") IN ('2024-01-01T00:00:00')");
-    expect(sql).toContain("date_trunc('quarter', \"date\") IN ('2024-04-01T00:00:00')");
+    expect(sql).toContain("CAST(date_trunc('month', \"date\") AS DATE) AS d0");
+    expect(sql).toContain("CAST(date_trunc('year', \"date\") AS DATE) IN ('2024-01-01T00:00:00')");
+    expect(sql).toContain("CAST(date_trunc('quarter', \"date\") AS DATE) IN ('2024-04-01T00:00:00')");
   });
 
   it("a null category is filtered with IS NULL", () => {

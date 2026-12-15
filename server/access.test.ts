@@ -112,6 +112,38 @@ const ROUTES: Record<string, RouteCase> = {
     view: 400,
     edit: 400,
   },
+  // "edit" is past the guard: this report has no such source.
+  ...Object.fromEntries(
+    ["profile", "cardinalities", "sample", "fields"].map((what) => [
+      `POST /api/reports/:reportId/sources/:dataSourceId/${what}`,
+      { call: (s: Setup) => s.server.request(`/api/reports/${s.report.id}/sources/none/${what}`, { method: "POST", body: "{}", headers: OWN_PAGE }), none: 404, view: 403, edit: 404 },
+    ]),
+  ),
+  "POST /api/reports/:reportId/sources/:dataSourceId/upload": {
+    call: (s) => s.server.request(`/api/reports/${s.report.id}/sources/new/upload?name=a.csv`, { method: "POST", body: "a\n1\n", headers: OWN_PAGE }),
+    none: 404,
+    view: 403,
+    edit: 200,
+  },
+  "GET /api/reports/:id/bindings/status": { call: (s) => s.server.request(`/api/reports/${s.report.id}/bindings/status`), none: 404, view: 200, edit: 200 },
+  "PUT /api/reports/:id/bindings/:dataSourceId": {
+    call: (s) => s.server.request(`/api/reports/${s.report.id}/bindings/ds_1`, { method: "PUT", body: JSON.stringify({ public: true, fileId: "1AbcFile" }), headers: OWN_PAGE }),
+    none: 404,
+    view: 403,
+    edit: 200,
+  },
+  // "edit" is past the guard, except to delete: this report has no such binding.
+  ...Object.fromEntries(
+    ([["PATCH", "", 404], ["DELETE", "", 204], ["POST", "/refresh", 404]] as const).map(([method, path, edit]) => [
+      `${method} /api/reports/:id/bindings/:dataSourceId${path}`,
+      {
+        call: (s: Setup) => s.server.request(`/api/reports/${s.report.id}/bindings/none${path}`, { method, body: JSON.stringify({ freshnessSeconds: null }), headers: OWN_PAGE }),
+        none: 404,
+        view: 403,
+        edit,
+      },
+    ]),
+  ),
   "GET /api/reports/:reportId/live/jobs/:jobId": { call: (s) => s.server.request(`/api/reports/${s.report.id}/live/jobs/none`), none: 404, view: 404, edit: 404 },
   "DELETE /api/reports/:reportId/live/jobs/:jobId": {
     call: (s) => s.server.request(`/api/reports/${s.report.id}/live/jobs/none`, { method: "DELETE", headers: OWN_PAGE }),

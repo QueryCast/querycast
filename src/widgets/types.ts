@@ -1,5 +1,5 @@
 import type { CalendarSettings, Field, ScalarValue, SortSpec, Theme, DataWidget } from "../document/types";
-import type { QueryResult } from "../data/duckdb";
+import type { QueryResult } from "../query/result";
 import type { ComparisonStatus } from "../query/comparisonSpec";
 import type { ChartQueryBundle, SparklineMeta } from "../query/widgetQueryBundle";
 

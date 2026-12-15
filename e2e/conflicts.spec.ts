@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { savedReport } from "./saved";
 
 const dialog = (page: Page) => page.getByRole("dialog", { name: "Changed elsewhere" });
 
@@ -7,34 +8,9 @@ async function rename(page: Page, name: string) {
   await page.getByLabel("Report name").blur();
 }
 
-async function waitForSavedName(page: Page, expected: string) {
-  await expect
-    .poll(() =>
-      page.evaluate(async (name) => {
-        const dbs = await indexedDB.databases();
-        if (!dbs.some((d) => d.name === "querycast")) return false;
-        const db = await new Promise<IDBDatabase>((resolve, reject) => {
-          const req = indexedDB.open("querycast");
-          req.onsuccess = () => resolve(req.result);
-          req.onerror = () => reject(req.error);
-        });
-        try {
-          if (!db.objectStoreNames.contains("reports")) return false;
-          const all = await new Promise<Array<{ json: string }>>((resolve, reject) => {
-            const req = db.transaction("reports", "readonly").objectStore("reports").getAll();
-            req.onsuccess = () => resolve(req.result);
-            req.onerror = () => reject(req.error);
-          });
-          return all.some((r) => r.json.includes(name));
-        } finally {
-          db.close();
-        }
-      }, expected),
-    )
-    .toBe(true);
-}
+const waitForSavedName = (page: Page, expected: string) => expect.poll(async () => (await savedReport(page))?.name).toBe(expected);
 
-test("two tabs of the static app detect conflicts: Reload shows the other tab's change and Save as copy keeps both", async ({ page }) => {
+test("two tabs detect conflicts: Reload shows the other tab's change and Save as copy keeps both", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "New report" }).click();
   await expect(page).toHaveURL(/\/r\//);

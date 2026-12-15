@@ -1,9 +1,7 @@
 import { isDataWidget } from "../document/selectors";
 import type { Report } from "../document/types";
-import { migrateDraftToLibrary } from "../persistence/migrateDraft";
 import type { StoredReport } from "../persistence/repositories";
 import { CHART_META, isChartType } from "../widgets/meta";
-import { fileRepository, initLibrary, legacyFileCache, reportRepository, type LibraryMode } from "./library";
 
 export type InitialReportLoad = {
   stored: StoredReport;
@@ -38,10 +36,6 @@ export function parseReportRouteId(pathname: string): string | null {
   }
 }
 
-export function isReportRoute(pathname: string): boolean {
-  return parseReportRouteId(pathname) !== null;
-}
-
 export function parseShareRouteToken(pathname: string): string | null {
   const match = SHARE_ROUTE_RE.exec(pathname);
   if (!match) return null;
@@ -52,10 +46,6 @@ export function parseShareRouteToken(pathname: string): string | null {
   }
 }
 
-export function isShareRoute(pathname: string): boolean {
-  return parseShareRouteToken(pathname) !== null;
-}
-
 export function reportHasECharts(report: Report): boolean {
   for (const page of report.pages) {
     for (const widget of page.widgets) {
@@ -63,38 +53,6 @@ export function reportHasECharts(report: Report): boolean {
     }
   }
   return false;
-}
-
-let libraryPromise: Promise<LibraryMode> | null = null;
-
-export function prepareLibrary(): Promise<LibraryMode> {
-  if (!libraryPromise) {
-    libraryPromise = (async () => {
-      const mode = await initLibrary();
-      if (mode === "local") {
-        await migrateDraftToLibrary({ reports: reportRepository, files: fileRepository, legacyFiles: legacyFileCache });
-      }
-      return mode;
-    })().catch((err) => {
-      libraryPromise = null;
-      throw err;
-    });
-  }
-  return libraryPromise;
-}
-
-// Starts library config and (where the browser runs the queries) DuckDB boot before React mounts. A view link's queries
-// run on the server, so it starts DuckDB only if a public sheet turns out to need it.
-// Errors are swallowed so auth redirects and not-found routes are never disrupted.
-export function kickOffEarlyBoot(deps: {
-  pathname: string;
-  prepareLibrary: () => Promise<unknown>;
-  startEngine: () => Promise<unknown>;
-}): void {
-  void deps.prepareLibrary().catch(() => undefined);
-  if (isReportRoute(deps.pathname) || parseVersionRoute(deps.pathname)) {
-    void deps.startEngine().catch(() => undefined);
-  }
 }
 
 export async function loadInitialReport(

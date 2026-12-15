@@ -2,7 +2,7 @@
 import { showNewServerData } from "../data/actions";
 import { useDocumentStore } from "../document/store";
 import { sendsDraftQueries, useUiStore } from "../ui/store";
-import { bindingStatusDeps, libraryMode, reportSession } from "./library";
+import { bindingStatusDeps, reportSession } from "./library";
 import { fetchBindingStatus, useBoundSources, type BindingStatus, type BoundState } from "./sheetBindings";
 
 export const POLL_INTERVAL_MS = 5_000;
@@ -147,7 +147,7 @@ export function createBoundPolling(deps: BoundPollingDeps): BoundPollingHandle {
         const refreshing = entry.status === "refreshing";
         if (refreshing) stillRefreshing = true;
         const loadedHash = loaded[dsId] ?? null;
-        const pendingUpdate = entry.hash !== null && entry.hash !== loadedHash ? { hash: entry.hash, asOf: entry.asOf } : null;
+        const pendingUpdate = entry.hash !== null && entry.hash !== loadedHash ? { hash: entry.hash, rowCount: entry.rowCount, asOf: entry.asOf } : null;
         deps.updateBound(dsId, { refreshing, pendingUpdate });
       }
       if (stillRefreshing) {
@@ -226,7 +226,7 @@ export function startBoundPolling(): void {
   if (activePolling) return;
   activePolling = createBoundPolling({
     fetchStatus: (reportId, opts) => fetchBindingStatus(bindingStatusDeps(), reportId, opts),
-    getReportId: () => (libraryMode() === "server" ? (reportSession.activeId() ?? useDocumentStore.getState().report.id) : null),
+    getReportId: () => reportSession.activeId() ?? useDocumentStore.getState().report.id,
     getBoundSources: () => useBoundSources.getState().bound,
     getGeneration: () => useBoundSources.getState().generation,
     getLoadedHashes: () =>

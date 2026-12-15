@@ -575,18 +575,6 @@ export function fieldDefaultsForTypeOption(
   return patch;
 }
 
-export function schemaSignature(fields: readonly Field[]): string {
-  return JSON.stringify(
-    fields.filter((f) => !isCalculatedField(f)).map((f) => {
-      const entry: (string | null)[] = [f.id, f.sourceName, f.type, f.dateFormat ?? null, f.decimalSeparator ?? null];
-      // Only a percent field's cast differs (it divides "12.5%" by 100); every other entry must stay unchanged so
-      // existing typed snapshots keep matching.
-      if (semanticOf(f) === "percent") entry.push("%");
-      return entry;
-    }),
-  );
-}
-
 /** Matches by `sourceName`. Ids of existing fields never change: widgets reference them. */
 export function mergeInferredFields(existing: readonly Field[], inferred: readonly Field[]): Field[] {
   const bySource = new Map(existing.filter((f) => !isCalculatedField(f)).map((f) => [f.sourceName, f]));

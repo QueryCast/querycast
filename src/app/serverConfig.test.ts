@@ -68,31 +68,10 @@ describe("detectServer", () => {
     expect((await detectServer(respond(JSON.stringify({ server: true, auth: "none", google, googleConnect: "yes" }), json)))?.googleConnect).toBeUndefined();
   });
 
-  it("asks for /api/config on the app's own origin", async () => {
-    let asked = "";
-    await detectServer(async (url) => {
-      asked = url;
-      return new Response("", { status: 404 });
-    });
-    expect(asked).toBe("/api/config");
-  });
-
-  it("is a static app when the path is a 404 or the app's own HTML", async () => {
-    expect(await detectServer(respond("nope", { status: 404 }))).toBeNull();
-    expect(await detectServer(respond("<!doctype html>", { headers: { "content-type": "text/html" } }))).toBeNull();
-  });
-
-  it("is a static app when the JSON is not a server's config", async () => {
-    expect(await detectServer(respond("{}", json))).toBeNull();
-    expect(await detectServer(respond("null", json))).toBeNull();
-  });
-
-  it("is a static app when the request fails", async () => {
-    expect(
-      await detectServer(async () => {
-        throw new TypeError("Failed to fetch");
-      }),
-    ).toBeNull();
+  it("rejects what isn't a QueryCast server's config, so the page can offer to try again", async () => {
+    for (const answer of [respond("nope", { status: 404 }), respond("<!doctype html>", { headers: { "content-type": "text/html" } }), respond("{}", json), respond("null", json)]) {
+      await expect(detectServer(answer)).rejects.toThrow();
+    }
   });
 
   it("reads the sign-in methods of a server with accounts, treating anything unusable as off", async () => {

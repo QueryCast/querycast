@@ -11,12 +11,14 @@ stays in the list and says why.
 
 Data sources come in two kinds, and the kind decides how fast the report is and how fresh its data is.
 
-- **Local sources** (files and Google Sheets) load all their rows into your browser. Every filter, click and
-  drill-down then runs right there, so it is instant even on a million rows. Through a view link the server runs them
-  instead, so viewers get only [what the report shows](sharing.md#share-links).
+- **Local sources** (files and Google Sheets) are stored on the server as a **data snapshot**. Every chart, filter and
+  drill-down is answered from that copy, which takes a fraction of a second even on a million rows.
 - **Live sources** (BigQuery and PostgreSQL tables) stay where they are. Each chart asks the server, which runs the
-  query in the database and caches the result. Only results reach the browser, so a table of any size works, but an interaction that isn't
+  query in the database and caches the result. A table of any size works, but an interaction that isn't
   cached takes a second or more.
+
+Either way, only results reach a browser, so people you share with get only
+[what the report shows](sharing.md#share-links).
 
 ## Files
 
@@ -28,10 +30,10 @@ Choose **Files**, or drop a file anywhere on the editor. QueryCast reads:
 - **Parquet** (`.parquet`).
 - **JSON** (`.json`, `.ndjson`, `.jsonl`): an array of objects, or one object per line.
 
-QueryCast detects each field's type. Files with a million rows are fine.
+QueryCast detects each field's type. Files with a million rows are fine; the person who runs the server sets how much data
+one file may hold (500 MB once stored, unless they changed it).
 
-In the static app the file stays in your browser. On a server its rows are stored as a **data snapshot**, so people you
-share the report with never need the original file.
+The server keeps the file's rows as a data snapshot, so people you share the report with never need the original file.
 
 A file is a fixed copy: it doesn't change after you add it. For data that changes, use a Google Sheet or a live source.
 
@@ -41,15 +43,14 @@ Choose **Google Sheets**.
 
 - **Public sheets.** Paste the sheet's link. The sheet must be shared as "Anyone with the link" or published to the
   web. Open the tab you want in Google Sheets before copying the link: the link says which tab to load.
+  The server reads the sheet, without a Google account.
 - **Private sheets.** Choose **Pick from Google Drive** and sign in with Google. QueryCast can only read the files you
   pick, never the rest of your Drive. If the spreadsheet has several tabs, choose one, and optionally a range such as
   `A1:F500` (its first row is the header). This option appears only when the person who runs QueryCast has set up
   Google; see [Private Google Sheets](self-hosting.md#private-google-sheets).
 
-A Google Sheet is a local source: its rows load into the browser, the same as a file.
-
-On a server, a private sheet is read with your Google account and its rows are stored as a data snapshot. Viewers see
-that snapshot, so they don't need a Google account or access to the sheet.
+A Google Sheet is a local source: its rows are stored as a data snapshot, the same as a file's. Viewers see that snapshot,
+so they don't need a Google account or access to the sheet. A private sheet is read with your Google account.
 
 ## BigQuery
 

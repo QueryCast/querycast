@@ -50,13 +50,6 @@ export type DataSnapshot = {
   hash: string;
   rowCount: number;
   createdAt: string;
-  typed?: TypedSnapshot;
-};
-
-/** Derived typed/date-sorted Parquet snapshot; used only when `signature` matches the current field schema. */
-export type TypedSnapshot = {
-  hash: string;
-  signature: string;
 };
 
 export type ParameterType = "number" | "text" | "boolean";

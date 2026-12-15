@@ -1,4 +1,3 @@
-// Detects a QueryCast server via GET /api/config. Static hosts answer with HTML or 404, which means local-only mode.
 export type ServerGoogleConfig = {
   clientId: string;
   apiKey?: string;
@@ -47,29 +46,24 @@ function readSignIn(raw: unknown): ServerSignIn {
   };
 }
 
-export async function detectServer(fetcher: Fetcher = (url) => fetch(url)): Promise<ServerConfig | null> {
-  try {
-    const res = await fetcher("/api/config");
-    if (!res.ok || !(res.headers.get("content-type") ?? "").includes("json")) return null;
-    const body = (await res.json()) as Partial<ServerConfig> | null;
-    if (!body || body.server !== true) return null;
-    const limit = body.maxSnapshotMb;
-    const google = readGoogle(body.google);
-    const base = {
-      server: true as const,
-      auth: body.auth === "accounts" ? body.auth : ("none" as const),
-      maxSnapshotMb: typeof limit === "number" && Number.isFinite(limit) && limit > 0 ? limit : null,
-    };
-    const signIn = base.auth === "accounts" ? readSignIn(body.signIn) : undefined;
-    const googleConnect = google && body.googleConnect === true;
-    return {
-      ...base,
-      ...(google ? { google } : {}),
-      ...(googleConnect ? { googleConnect: true as const } : {}),
-      ...(body.postgres === true ? { postgres: true as const } : {}),
-      ...(signIn ? { signIn } : {}),
-    };
-  } catch {
-    return null;
-  }
+export async function detectServer(fetcher: Fetcher = (url) => fetch(url)): Promise<ServerConfig> {
+  const res = await fetcher("/api/config");
+  const body = (await res.json().catch(() => null)) as Partial<ServerConfig> | null;
+  if (!res.ok || body?.server !== true) throw new Error("This page isn't served by a QueryCast server.");
+  const limit = body.maxSnapshotMb;
+  const google = readGoogle(body.google);
+  const base = {
+    server: true as const,
+    auth: body.auth === "accounts" ? body.auth : ("none" as const),
+    maxSnapshotMb: typeof limit === "number" && Number.isFinite(limit) && limit > 0 ? limit : null,
+  };
+  const signIn = base.auth === "accounts" ? readSignIn(body.signIn) : undefined;
+  const googleConnect = google && body.googleConnect === true;
+  return {
+    ...base,
+    ...(google ? { google } : {}),
+    ...(googleConnect ? { googleConnect: true as const } : {}),
+    ...(body.postgres === true ? { postgres: true as const } : {}),
+    ...(signIn ? { signIn } : {}),
+  };
 }

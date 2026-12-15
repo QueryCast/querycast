@@ -87,8 +87,19 @@ const api: GoogleApi = {
   },
 };
 
+const publicSheets = new Map<string, string>();
+const publicReads: string[] = [];
+async function sheetFetch(url: string): Promise<Response> {
+  const fileId = /\/d\/(?:e\/)?([\w-]+)\//.exec(new URL(url).pathname)?.[1] ?? "";
+  const csv = publicSheets.get(fileId);
+  if (csv === undefined) return new Response(null, { status: 302, headers: { location: "https://accounts.google.com/ServiceLogin" } });
+  publicReads.push(fileId);
+  return new Response(csv, { headers: { "content-type": "text/csv; charset=utf-8" } });
+}
+
 const tokenCache = createAccessTokenCache();
 const running = await startServer(resolved.settings, log, folderAssets(dist), {
+  sheetFetch,
   googleConnect: { api, cipher: createAesGcmCipher(new Uint8Array(randomBytes(32))), tokenCache, bigqueryApi: bigquery.api },
 });
 const db = running.db;
@@ -130,6 +141,10 @@ async function control(request: Request): Promise<Response> {
     case "/google/sheet":
       google.setSheet(String(body.fileId), Number(body.sheetId), body.values as string[][]);
       return json({ ok: true });
+    case "/google/public-sheet":
+      if (typeof body.csv === "string") publicSheets.set(String(body.fileId), body.csv);
+      else publicSheets.delete(String(body.fileId));
+      return json({ reads: publicReads.filter((id) => id === body.fileId).length });
     case "/google/delete-sheet":
       google.deleteSheet(String(body.fileId), Number(body.sheetId));
       return json({ ok: true });

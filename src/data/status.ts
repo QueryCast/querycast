@@ -1,24 +1,24 @@
-/** Not saved, not undoable. Kept apart from the query cache: this is "is the data there", not "what did a query return". */
+/** Not saved, not undoable. This is "is the data there", not "what did a query return". */
 import { create } from "zustand";
 
-export type EngineState = "idle" | "booting" | "ready" | "error";
 export type SourceState =
   | "none"
   /** The data source may not be in the document yet. */
   | "loading"
-  | "rebuilding"
   | "ready"
   | "error"
   | "needs-file";
 
-export type LoadPhaseLabel = "reading" | "inferring" | "building" | "saving";
+export type LoadPhaseLabel = "uploading" | "waiting" | "reading" | "inferring" | "building";
 
 export type SourceStatus = {
   state: SourceState;
   fileName?: string;
   phase?: LoadPhaseLabel;
+  /** From 0 to 1, while uploading. */
+  progress?: number;
   startedAt?: number;
-  /** A failed rebuild keeps state "ready" with the previous table. */
+  /** With state "ready", the data from before is still in use. */
   error?: string;
   warning?: string;
   /** The last copy stays in use. */
@@ -38,35 +38,20 @@ export type SourceStatus = {
 };
 
 type DataStatusState = {
-  engine: EngineState;
-  engineStartedAt?: number;
-  engineError?: string;
   sources: Record<string, SourceStatus>;
-  /** Bumped after each typed-table build; previews and widgets depend on it. */
-  versions: Record<string, number>;
 
-  setEngine: (state: EngineState, error?: string) => void;
   setSource: (id: string, patch: Partial<SourceStatus> & { state: SourceState }) => void;
   removeSource: (id: string) => void;
-  bumpVersion: (id: string) => void;
 };
 
 export const useDataStatus = create<DataStatusState>()((set) => ({
-  engine: "idle",
   sources: {},
-  versions: {},
 
-  setEngine: (engine, engineError) =>
-    set((s) => ({
-      engine,
-      engineError,
-      engineStartedAt: engine === "booting" ? Date.now() : s.engineStartedAt,
-    })),
   setSource: (id, patch) =>
     set((s) => {
       const prev = s.sources[id];
       const base =
-        patch.state === "loading"
+        patch.state === "loading" && prev?.state !== "loading"
           ? {
               ...(prev?.refreshingSheet ? { refreshingSheet: true } : {}),
               ...(prev?.snapshotting ? { snapshotting: true } : {}),
@@ -79,8 +64,6 @@ export const useDataStatus = create<DataStatusState>()((set) => ({
   removeSource: (id) =>
     set((s) => {
       const { [id]: _a, ...sources } = s.sources;
-      const { [id]: _b, ...versions } = s.versions;
-      return { sources, versions };
+      return { sources };
     }),
-  bumpVersion: (id) => set((s) => ({ versions: { ...s.versions, [id]: (s.versions[id] ?? 0) + 1 } })),
 }));

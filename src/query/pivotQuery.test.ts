@@ -34,7 +34,7 @@ describe("buildPivotQuery", () => {
   it("aggregates once with GROUPING SETS: cells, row totals, column totals and the grand total", () => {
     const sql = buildPivotQuery(spec(), source)!;
     const region = `"region"`;
-    const year = `date_trunc('year', "order_date")`;
+    const year = `CAST(date_trunc('year', "order_date") AS DATE)`;
     expect(sql).toMatch(/^WITH pv_g AS MATERIALIZED \(SELECT /);
     expect(sql).toContain(`GROUPING(${region}, ${year}) AS __gid`);
     expect(sql).toContain(`GROUP BY GROUPING SETS ((${region}, ${year}), (${region}), (${year}), ())`);
@@ -80,7 +80,7 @@ describe("buildPivotQuery", () => {
   });
 
   it("leaves the empty grouping set out when the grand total is off", () => {
-    expect(buildPivotQuery(spec(), source, [], { rowTotals: false })).toContain(`GROUPING SETS (("region", date_trunc('year', "order_date")), ("region"), (date_trunc('year', "order_date")))`);
+    expect(buildPivotQuery(spec(), source, [], { rowTotals: false })).toContain(`GROUPING SETS (("region", CAST(date_trunc('year', "order_date") AS DATE)), ("region"), (CAST(date_trunc('year', "order_date") AS DATE)))`);
   });
 
   it("returns the same columns from every part", () => {

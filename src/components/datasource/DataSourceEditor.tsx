@@ -1,9 +1,9 @@
 import { formatExactTime, formatRelativeTime } from "../../app/formatTime";
-import { libraryMode } from "../../app/library";
 import { useBoundSources } from "../../app/sheetBindings";
-import { refreshDataSourceFields, refreshSheet } from "../../data/actions";
+import { columnsWarning, refreshDataSourceFields, refreshSheet, savedColumnNames } from "../../data/actions";
 import { useDataStatus } from "../../data/status";
 import { useDocumentStore } from "../../document/store";
+import { useSourceProfile } from "../../hooks/useSourceProfile";
 import { useNow } from "../../hooks/useUntracked";
 import { isLiveSource, type DataSource } from "../../document/types";
 import type { FailureNotice } from "../../app/refreshFailure";
@@ -59,18 +59,22 @@ function DataSourceEditorBody({
   const now = useNow();
   const updateDataSource = useDocumentStore((s) => s.updateDataSource);
   const prompt = useSourcePrompt(ds);
-  const rebuilding = status?.state === "rebuilding";
+  const { profile, error: profileError, loading: profileLoading } = useSourceProfile(ds);
+  const rebuilding = profileLoading && profile !== null;
   const refreshing = Boolean(status?.refreshingFields);
   const refreshResult = status?.refreshFieldsResult;
   const needsFile = status?.state === "needs-file" || status?.state === "none";
   const isPrivateSheet = ds.kind === "sheets" && ds.sheet?.private === true;
-  const boundState = isPrivateSheet ? binding : undefined;
+  const isSheet = ds.kind === "sheets";
+  const boundState = isSheet ? binding : undefined;
   const bound = boundState !== undefined;
   // A lasting failure of the connection shows here; one of the sheet shows under its tab.
   const credentialFailure = failure?.area === "credentials" && failure.lasting ? failure : undefined;
   const refreshingNow = Boolean(status?.refreshingSheet);
   const refreshNowResult = bound ? status?.refreshSheetResult : undefined;
-  const busy = status?.state === "loading" || rebuilding;
+  const busy = status?.state === "loading";
+  const changeError = status?.error ?? profileError;
+  const columnsNotice = profile && !rebuilding ? columnsWarning(profile.columns, savedColumnNames(ds)) : undefined;
 
   return (
     <ModalShell label={`Data source: ${ds.name}`} onClose={close} liveEdits>
@@ -136,7 +140,7 @@ function DataSourceEditorBody({
 
       {isPrivateSheet && <SheetTabSection key={ds.id} ds={ds} disabled={busy} pickTab={prompt?.kind === "pick-tab"} failure={failure} />}
 
-      {isPrivateSheet && libraryMode() === "server" && (
+      {isSheet && (
         <div className="border-b border-zinc-200 bg-zinc-50 px-3 py-3 sm:px-4">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-700">
@@ -175,7 +179,7 @@ function DataSourceEditorBody({
                   onClick={() => void refreshSheet(ds.id)}
                   disabled={refreshingNow || busy}
                   aria-busy={refreshingNow || undefined}
-                  title="Read the sheet again now, on the server, with the owner's Google connection."
+                  title={isPrivateSheet ? "Read the sheet again now, on the server, with the owner's Google connection." : "Read the sheet again now."}
                 >
                   {refreshingNow ? (
                     <>
@@ -232,7 +236,9 @@ function DataSourceEditorBody({
             </Notice>
           )}
           <p className="text-xs text-zinc-500 text-pretty">
-            Viewers see the saved data snapshot, so they don't need a Google account.
+            {isPrivateSheet
+              ? "Viewers see the saved data snapshot, so they don't need a Google account."
+              : "The server reads this sheet from Google and keeps a copy, which is what viewers see."}
           </p>
           {boundState && (
             <FreshnessSection
@@ -246,15 +252,21 @@ function DataSourceEditorBody({
         </div>
       )}
 
-      {(refreshResult?.kind === "error" || status?.error) && (
+      {(refreshResult?.kind === "error" || changeError) && (
         <div role="alert" className="flex items-start gap-2 border-b border-red-100 bg-red-50 px-3 py-2 text-xs text-red-700 sm:px-4">
           <Icon name="warning" size={14} className="mt-0.5 shrink-0" />
           <span className="min-w-0 break-words">
             {refreshResult?.kind === "error"
               ? `Could not refresh fields: ${refreshResult.message}`
-              : `Could not apply the last change: ${status?.error}`}
+              : `Could not apply the last change: ${changeError}`}
           </span>
         </div>
+      )}
+
+      {columnsNotice && (
+        <Notice tone="warning" role="none" className="mx-3 my-2 sm:mx-4" data-testid="columns-notice">
+          {columnsNotice}
+        </Notice>
       )}
 
       <div className="qc-scroll-shadow min-h-0 flex-1 overflow-y-auto">

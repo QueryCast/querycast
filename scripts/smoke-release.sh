@@ -216,32 +216,47 @@ curl -fsS -c "$tmp/cookies" -X POST "${accounts_url}/api/auth/sign-in/email" -H 
   -d '{"email":"smoke@example.com","password":"smoke-password"}' >/dev/null
 curl -fsS -b "$tmp/cookies" "${accounts_url}/api/reports" >/dev/null
 
-# A view link: the bundled DuckDB answers from a data snapshot on the server, and the link can't download that snapshot.
-# The Parquet file holds region,amount with the rows north,10 and south,32.
-base64 -d > "$tmp/sales.parquet" <<'EOF'
-UEFSMRUAFTAVMCwVBBUAFQYVBgAAAgAAAAQBBQAAAG5vcnRoBQAAAHNvdXRoFQAVJBUkLBUEFQAVBhUGAAACAAAABAECAAAAMTAC
-AAAAMzIVAhk8NQAYDWR1Y2tkYl9zY2hlbWEVBAAVDCUCGAZyZWdpb24lAAAVDCUCGAZhbW91bnQlAAAWBBkcGSwmABwVDBkVABkY
-BnJlZ2lvbhUAFgQWUhZSJgg8GAVzb3V0aBgFbm9ydGgWACgFc291dGgYBW5vcnRoEREAGRwVABUAFQIAAAAmABwVDBkVABkYBmFt
-b3VudBUAFgQWRhZGJlo8GAIzMhgCMTAWACgCMzIYAjEwEREAGRwVABUAFQIAAAAWmAEWBCYIFpgBACgoRHVja0RCIHZlcnNpb24g
-djIuMC4xIChidWlsZCA4ZDc4MTE0ZTkwKRksHAAAHAAAAP4AAABQQVIx
+# The bundled DuckDB reads uploaded files and answers a view link from them, and the link can't download the data.
+# Both files hold region,amount with the rows north,10 and south,32. Excel is read by a second process of the same binary.
+printf 'region,amount\nnorth,10\nsouth,32\n' > "$tmp/sales.csv"
+base64 -d > "$tmp/sales.xlsx" <<'EOF'
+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
 EOF
-cat > "$tmp/link-report.json" <<EOF
+same_origin=(-H "origin: $accounts_url" -H 'x-requested-with: QueryCast')
+# Uploads a file and prints the hash of the data snapshot the server made of it.
+upload_source() {
+  local answer
+  answer=$(curl -sS -b "$tmp/cookies" "${same_origin[@]}" -X POST --data-binary "@$tmp/$2" \
+    "${accounts_url}/api/reports/report_smoke_link/sources/$1/upload?name=$2" | tail -n 1)
+  if ! printf '%s' "$answer" | grep -q '"done":true'; then
+    echo "Uploading $2 failed: $answer" >&2
+    cat "$tmp/accounts.log" >&2
+    return 1
+  fi
+  printf '%s' "$answer" | sed -n 's/.*"hash":"\([^"]*\)".*/\1/p'
+}
+# The report with these sources and widgets, as JSON.
+link_report() {
+  cat <<EOF
 {
-  "version": 3,
-  "id": "report_smoke_link",
-  "name": "Smoke Link Report",
-  "dataSources": [{
-    "id": "ds_sales", "name": "Sales", "kind": "csv", "fileName": "sales.csv",
-    "fields": [
-      { "id": "region", "name": "Region", "sourceName": "region", "type": "text", "role": "dimension" },
-      { "id": "amount", "name": "Amount", "sourceName": "amount", "type": "number", "role": "metric" }
-    ],
-    "snapshot": { "hash": "$(sha256_file "$tmp/sales.parquet")", "rowCount": 2, "createdAt": "2026-01-01T00:00:00.000Z" }
-  }],
-  "pages": [{ "id": "page_1", "name": "Page 1", "widgets": [{
-    "id": "w_total", "type": "scorecard", "dataSourceId": "ds_sales", "layout": { "x": 0, "y": 0, "w": 4, "h": 4 },
-    "query": { "dimensions": [], "metrics": [{ "fieldId": "amount", "agg": "sum" }], "filters": [] }, "style": {}
-  }] }],
+  "version": 3, "id": "report_smoke_link", "name": "Smoke Link Report", "dataSources": [$1],
+  "pages": [{ "id": "page_1", "name": "Page 1", "widgets": [$2] }],
   "theme": {
     "id": "clean", "name": "Clean", "background": "#f5f7fa", "surface": "#ffffff", "border": "#e2e8f0", "text": "#0f172a",
     "mutedText": "#64748b", "accent": "#2563eb", "positive": "#15803d", "negative": "#b91c1c", "warning": "#b45309",
@@ -249,17 +264,45 @@ cat > "$tmp/link-report.json" <<EOF
   }
 }
 EOF
-curl -fsS -b "$tmp/cookies" -X POST "${accounts_url}/api/reports" -H 'content-type: application/json' \
-  --data-binary "@$tmp/link-report.json" >/dev/null
-upload_file "$accounts_url" report_smoke_link ds_sales "$tmp/sales.parquet" sales.parquet application/vnd.apache.parquet
+}
+source_json() {
+  cat <<EOF
+{
+  "id": "$1", "name": "$2", "kind": "csv", "fileName": "$2",
+  "fields": [
+    { "id": "region", "name": "Region", "sourceName": "region", "type": "text", "role": "dimension" },
+    { "id": "amount", "name": "Amount", "sourceName": "amount", "type": "number", "role": "metric" }
+  ],
+  "snapshot": { "hash": "$3", "rowCount": 2, "createdAt": "2026-01-01T00:00:00.000Z" }
+}
+EOF
+}
+widget_json() {
+  cat <<EOF
+{
+  "id": "total_$1", "type": "scorecard", "dataSourceId": "$1", "layout": { "x": 0, "y": 0, "w": 4, "h": 4 },
+  "query": { "dimensions": [], "metrics": [{ "fieldId": "amount", "agg": "sum" }], "filters": [] }, "style": {}
+}
+EOF
+}
+revision=$(link_report "" "" | curl -fsS -b "$tmp/cookies" -X POST "${accounts_url}/api/reports" -H 'content-type: application/json' \
+  --data-binary @- | sed -n 's/.*"rev":\([0-9]*\).*/\1/p')
+csv_hash=$(upload_source ds_csv sales.csv)
+excel_hash=$(upload_source ds_excel sales.xlsx)
+link_report "$(source_json ds_csv sales.csv "$csv_hash"), $(source_json ds_excel sales.xlsx "$excel_hash")" \
+  "$(widget_json ds_csv), $(widget_json ds_excel)" |
+  curl -fsS -b "$tmp/cookies" -X PUT "${accounts_url}/api/reports/report_smoke_link?baseRev=${revision}" \
+    -H 'content-type: application/json' --data-binary @- >/dev/null
 share_token=$(curl -fsS -b "$tmp/cookies" -X POST "${accounts_url}/api/reports/report_smoke_link/links" \
   -H 'content-type: application/json' -d '{"label":"Smoke","role":"view"}' | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
-as_viewer=(-H "x-querycast-share-token: $share_token" -H "origin: $accounts_url" -H 'x-requested-with: QueryCast')
-answer=$(curl -sS "${as_viewer[@]}" -X POST "${accounts_url}/api/reports/report_smoke_link/live/query" -H 'content-type: application/json' \
-  -d '{"kind":"widget","dataSourceId":"ds_sales","sourceRevision":"","widgetId":"w_total","interaction":{"filters":{},"drill":{}}}')
-if ! printf '%s' "$answer" | grep -q '"rows":\[\[42\]\]'; then
-  echo "The view link's query failed: $answer" >&2
-  cat "$tmp/accounts.log" >&2
-  exit 1
-fi
-test "$(curl -s -o /dev/null -w '%{http_code}' "${as_viewer[@]}" "${accounts_url}/api/reports/report_smoke_link/files/ds_sales")" = 404
+as_viewer=(-H "x-querycast-share-token: $share_token" "${same_origin[@]}")
+for source in ds_csv ds_excel; do
+  answer=$(curl -sS "${as_viewer[@]}" -X POST "${accounts_url}/api/reports/report_smoke_link/live/query" -H 'content-type: application/json' \
+    -d "{\"kind\":\"widget\",\"dataSourceId\":\"${source}\",\"sourceRevision\":\"\",\"widgetId\":\"total_${source}\",\"interaction\":{\"filters\":{},\"drill\":{}}}")
+  if ! printf '%s' "$answer" | grep -q '"rows":\[\[42\]\]'; then
+    echo "The view link's query on ${source} failed: $answer" >&2
+    cat "$tmp/accounts.log" >&2
+    exit 1
+  fi
+  test "$(curl -s -o /dev/null -w '%{http_code}' "${as_viewer[@]}" "${accounts_url}/api/reports/report_smoke_link/files/${source}")" = 404
+done

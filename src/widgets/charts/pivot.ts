@@ -1,4 +1,4 @@
-import type { QueryResult } from "../../data/duckdb";
+import type { QueryResult } from "../../query/result";
 import type { QuerySpec, ScalarValue } from "../../document/types";
 import { pivotColumnCount } from "../../query/pivotQuery";
 import { toNumericValue } from "./options";

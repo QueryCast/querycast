@@ -112,6 +112,12 @@ export function parseA1Range(range: string): GridIndices {
   return grid;
 }
 
+export function columnLetters(index: number): string {
+  let letters = "";
+  for (let n = index + 1; n > 0; n = Math.floor((n - 1) / 26)) letters = String.fromCharCode(65 + ((n - 1) % 26)) + letters;
+  return letters;
+}
+
 export function normalizeA1Range(range: string): string | undefined {
   parseA1Range(range);
   return range.trim().toUpperCase() || undefined;

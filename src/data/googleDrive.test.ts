@@ -146,72 +146,18 @@ function fakeSheets(rows: Record<string, string[][]> = { "1Priv": [["region", "r
 
 beforeEach(() => {
   clearGoogleToken();
-  setRuntimeGoogleConfig(undefined);
+  setRuntimeGoogleConfig(null);
 });
 
 describe("readGoogleConfig", () => {
-  it("returns null when client id or api key is missing", () => {
-    expect(readGoogleConfig({})).toBeNull();
-    expect(readGoogleConfig({ VITE_GOOGLE_CLIENT_ID: "123-abc.apps.googleusercontent.com" })).toBeNull();
-    expect(readGoogleConfig({ VITE_GOOGLE_API_KEY: "key-only" })).toBeNull();
-    expect(readGoogleConfig({ VITE_GOOGLE_CLIENT_ID: "   ", VITE_GOOGLE_API_KEY: "key" })).toBeNull();
-  });
-
-  it("derives appId from the numeric prefix of VITE_GOOGLE_CLIENT_ID", () => {
-    expect(
-      readGoogleConfig({
-        VITE_GOOGLE_CLIENT_ID: "987654321-xyz.apps.googleusercontent.com",
-        VITE_GOOGLE_API_KEY: "picker-key",
-      }),
-    ).toEqual({
-      clientId: "987654321-xyz.apps.googleusercontent.com",
-      apiKey: "picker-key",
-      appId: "987654321",
-    });
-  });
-
-  it("honours an explicit VITE_GOOGLE_APP_ID override", () => {
-    expect(
-      readGoogleConfig({
-        VITE_GOOGLE_CLIENT_ID: "987654321-xyz.apps.googleusercontent.com",
-        VITE_GOOGLE_API_KEY: "picker-key",
-        VITE_GOOGLE_APP_ID: "111222333",
-      }),
-    ).toEqual({
-      clientId: "987654321-xyz.apps.googleusercontent.com",
-      apiKey: "picker-key",
-      appId: "111222333",
-    });
-  });
-
-  it("uses runtime server config instead of build-time env vars when served by a server", () => {
-    const buildEnv = {
-      VITE_GOOGLE_CLIENT_ID: "999-build.apps.googleusercontent.com",
-      VITE_GOOGLE_API_KEY: "build-key",
-    };
-
-    setRuntimeGoogleConfig({ clientId: "123456-server.apps.googleusercontent.com", apiKey: "server-key" });
-    expect(readGoogleConfig(buildEnv)).toEqual({
-      clientId: "123456-server.apps.googleusercontent.com",
-      apiKey: "server-key",
-      appId: "123456",
-    });
-
-    // When a server has clientId without a Picker apiKey (BigQuery-only server), Sheets Picker stays disabled.
+  it("needs both a client id and an api key, and derives the project number from the client id", () => {
+    expect(readGoogleConfig()).toBeNull();
     setRuntimeGoogleConfig({ clientId: "123456-server.apps.googleusercontent.com" });
-    expect(readGoogleConfig(buildEnv)).toBeNull();
-
-    // When a server has no Google config, it stays disabled rather than falling back to build-time values.
+    expect(readGoogleConfig()).toBeNull();
+    setRuntimeGoogleConfig({ clientId: " 123456-server.apps.googleusercontent.com ", apiKey: "server-key" });
+    expect(readGoogleConfig()).toEqual({ clientId: "123456-server.apps.googleusercontent.com", apiKey: "server-key", appId: "123456" });
     setRuntimeGoogleConfig(null);
-    expect(readGoogleConfig(buildEnv)).toBeNull();
-
-    // Clearing runtime config restores static build-time behaviour.
-    setRuntimeGoogleConfig(undefined);
-    expect(readGoogleConfig(buildEnv)).toEqual({
-      clientId: "999-build.apps.googleusercontent.com",
-      apiKey: "build-key",
-      appId: "999",
-    });
+    expect(readGoogleConfig()).toBeNull();
   });
 });
 

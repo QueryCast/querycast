@@ -10,23 +10,24 @@ export type FileFormat = {
   label: string;
   extensions: readonly string[];
   mimeTypes: readonly string[];
-  /** A bundled DuckDB extension `select` needs, loaded the first time a file of this format is read. */
-  extension?: "json";
-  /** A DuckDB query over the registered file that returns every column as VARCHAR. */
-  select(fileKey: string): string;
-  /** Turns the file into one `select` can read, for formats DuckDB-WASM has no reader for. */
-  prepare?(file: File, opts: { sheet?: string }): Promise<File>;
+  /**
+   * A DuckDB query over the file that returns every column as VARCHAR. `oneThread` reads CSV in a single pass, the only
+   * way DuckDB pads short rows in a file that also has line breaks inside quotes. `skip` leaves out that many lines of it.
+   */
+  select(fileKey: string, opts?: ReadOptions): string;
 };
 
-const readCsv = (fileKey: string, dialect = "") =>
-  `SELECT * FROM read_csv(${quoteLiteral(fileKey)}, header = true, all_varchar = true, null_padding = true${dialect})`;
+type ReadOptions = { oneThread?: boolean; skip?: number };
+
+const readCsv = (fileKey: string, { oneThread = false, skip = 0 }: ReadOptions = {}, dialect = "") =>
+  `SELECT * FROM read_csv(${quoteLiteral(fileKey)}, header = true, all_varchar = true, null_padding = true${oneThread ? ", parallel = false" : ""}${skip > 0 ? `, skip = ${skip}` : ""}${dialect})`;
 
 const CSV: FileFormat = {
   id: "csv",
   label: "CSV",
   extensions: [".csv", ".txt"],
   mimeTypes: ["text/csv", "text/plain"],
-  select: (fileKey) => readCsv(fileKey),
+  select: (fileKey, opts) => readCsv(fileKey, opts),
 };
 
 export const FILE_FORMATS: readonly FileFormat[] = [
@@ -36,20 +37,15 @@ export const FILE_FORMATS: readonly FileFormat[] = [
     label: "TSV",
     extensions: [".tsv", ".tab"],
     mimeTypes: ["text/tab-separated-values"],
-    select: (fileKey) => readCsv(fileKey, ", delim = '\\t'"),
+    select: (fileKey, opts) => readCsv(fileKey, opts, ", delim = '\\t'"),
   },
   {
     id: "excel",
     label: "Excel",
     extensions: [".xlsx", ".xlsm", ".xls"],
     mimeTypes: ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
-    // The converted sheet is CSV this module wrote, so its dialect is known rather than sniffed.
-    select: (fileKey) => readCsv(fileKey, `, delim = ',', quote = '"', escape = '"'`),
-    async prepare(file, { sheet }) {
-      const { workbookSheetToCsv } = await import("./xlsx");
-      const { csv } = await workbookSheetToCsv(file, sheet);
-      return new File(csv, `${file.name}.csv`, { type: "text/csv" });
-    },
+    // `select` reads the CSV the server turned the sheet into, so its dialect is known rather than sniffed.
+    select: (fileKey, opts) => readCsv(fileKey, opts, `, delim = ',', quote = '"', escape = '"'`),
   },
   {
     id: "parquet",
@@ -63,12 +59,24 @@ export const FILE_FORMATS: readonly FileFormat[] = [
     label: "JSON",
     extensions: [".json", ".ndjson", ".jsonl"],
     mimeTypes: ["application/json", "application/x-ndjson"],
-    extension: "json",
     // Every row is scanned for the schema, so a key or type that first appears late in the file is not an error. Going
     // through JSON text keeps strings in a mixed-type column unquoted and writes nested values as JSON.
     select: (fileKey) => `SELECT json_extract_string(to_json(COLUMNS(*)), '$') FROM read_json_auto(${quoteLiteral(fileKey)}, sample_size = -1)`,
   },
 ];
+
+/**
+ * Lines of notes above the header, as Google Analytics exports have. DuckDB takes them for the header, since they differ
+ * in width from the rows and short rows are padded. A first line with a delimiter in it is a header such as "#,name", and
+ * one above lines with a single column is a header such as "#tag".
+ */
+export function noteLines(start: string): number {
+  const delimited = /[,;|\t]/;
+  const lines = start.split(/\r\n|\n|\r/);
+  if (!lines[0]!.replace(/^\uFEFF/, "").startsWith("#") || delimited.test(lines[0]!)) return 0;
+  const header = lines.findIndex((line) => line.trim() !== "" && !line.replace(/^\uFEFF/, "").startsWith("#"));
+  return header > 0 && delimited.test(lines[header]!) ? header : 0;
+}
 
 export function fileFormatOf(file: Pick<File, "name" | "type">): FileFormat {
   const name = file.name.toLowerCase();

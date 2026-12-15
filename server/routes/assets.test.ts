@@ -45,8 +45,8 @@ describe("parseAcceptEncoding", () => {
 });
 
 describe("isCompressiblePath", () => {
-  it("marks text/code/wasm as compressible and already-compressed formats as not", () => {
-    for (const p of ["index.html", "assets/app.js", "assets/duckdb.wasm", "assets/style.css", "icon.svg", "data.json"]) {
+  it("marks text and code as compressible and already-compressed formats as not", () => {
+    for (const p of ["index.html", "assets/app.js", "assets/style.css", "icon.svg", "data.json"]) {
       expect(isCompressiblePath(p)).toBe(true);
     }
     for (const p of ["logo.png", "photo.jpg", "pic.webp", "favicon.ico", "data.parquet", "bundle.zip", "font.woff2"]) {
@@ -57,7 +57,7 @@ describe("isCompressiblePath", () => {
 
 describe("static asset content negotiation (disk)", () => {
   const htmlRaw = Buffer.from("<!doctype html><title>QueryCast</title>".repeat(20));
-  const wasmRaw = Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, ...Buffer.from("wasm-payload-".repeat(200))]);
+  const workerRaw = Buffer.from("postMessage(1);\n".repeat(200));
   const jsRaw = Buffer.from("export const answer = 42;\n".repeat(100));
   const pngRaw = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
   const parquetRaw = Buffer.from("PAR1some-parquet-dataPAR1");
@@ -74,7 +74,7 @@ describe("static asset content negotiation (disk)", () => {
     };
 
     writeWithSidecars("index.html", htmlRaw, true);
-    writeWithSidecars("assets/duckdb-eh.wasm", wasmRaw, true);
+    writeWithSidecars("assets/worker.js", workerRaw, true);
     writeWithSidecars("assets/app-gzonly.js", jsRaw, false);
     // Even if sidecars exist next to incompressible files, they must never be served encoded.
     writeWithSidecars("assets/logo.png", pngRaw, true);
@@ -85,40 +85,40 @@ describe("static asset content negotiation (disk)", () => {
   it("negotiates br, gzip, and identity with matching Content-Length, Content-Type, Cache-Control, and Vary", async () => {
     const server = await start({ assets: makeDiskAssets() });
 
-    const brRes = await server.request("/assets/duckdb-eh.wasm", { headers: { "accept-encoding": "gzip, deflate, br" } });
+    const brRes = await server.request("/assets/worker.js", { headers: { "accept-encoding": "gzip, deflate, br" } });
     expect(brRes.status).toBe(200);
     expect(brRes.headers.get("content-encoding")).toBe("br");
-    expect(brRes.headers.get("content-type")).toBe("application/wasm");
+    expect(brRes.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
     expect(brRes.headers.get("vary")).toBe("Accept-Encoding");
     expect(brRes.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
     const brBody = Buffer.from(await brRes.arrayBuffer());
     expect(brRes.headers.get("content-length")).toBe(String(brBody.byteLength));
-    expect(brotliDecompressSync(brBody)).toEqual(wasmRaw);
+    expect(brotliDecompressSync(brBody)).toEqual(workerRaw);
 
-    const headRes = await server.request("/assets/duckdb-eh.wasm", { method: "HEAD", headers: { "accept-encoding": "br, gzip" } });
+    const headRes = await server.request("/assets/worker.js", { method: "HEAD", headers: { "accept-encoding": "br, gzip" } });
     expect(headRes.status).toBe(200);
     expect(headRes.headers.get("content-encoding")).toBe("br");
-    expect(headRes.headers.get("content-type")).toBe("application/wasm");
+    expect(headRes.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
     expect(headRes.headers.get("content-length")).toBe(String(brBody.byteLength));
     expect((await headRes.arrayBuffer()).byteLength).toBe(0);
 
-    const gzRes = await server.request("/assets/duckdb-eh.wasm", { headers: { "accept-encoding": "gzip, deflate" } });
+    const gzRes = await server.request("/assets/worker.js", { headers: { "accept-encoding": "gzip, deflate" } });
     expect(gzRes.status).toBe(200);
     expect(gzRes.headers.get("content-encoding")).toBe("gzip");
-    expect(gzRes.headers.get("content-type")).toBe("application/wasm");
+    expect(gzRes.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
     expect(gzRes.headers.get("vary")).toBe("Accept-Encoding");
     const gzBody = Buffer.from(await gzRes.arrayBuffer());
     expect(gzRes.headers.get("content-length")).toBe(String(gzBody.byteLength));
-    expect(gunzipSync(gzBody)).toEqual(wasmRaw);
+    expect(gunzipSync(gzBody)).toEqual(workerRaw);
 
-    const idRes = await server.request("/assets/duckdb-eh.wasm", { headers: { "accept-encoding": "identity" } });
+    const idRes = await server.request("/assets/worker.js", { headers: { "accept-encoding": "identity" } });
     expect(idRes.status).toBe(200);
     expect(idRes.headers.get("content-encoding")).toBeNull();
-    expect(idRes.headers.get("content-type")).toBe("application/wasm");
+    expect(idRes.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
     expect(idRes.headers.get("vary")).toBe("Accept-Encoding");
     const idBody = Buffer.from(await idRes.arrayBuffer());
-    expect(idRes.headers.get("content-length")).toBe(String(wasmRaw.byteLength));
-    expect(idBody).toEqual(wasmRaw);
+    expect(idRes.headers.get("content-length")).toBe(String(workerRaw.byteLength));
+    expect(idBody).toEqual(workerRaw);
   });
 
   it("falls back to gzip when client accepts br+gzip but only .gz exists", async () => {
@@ -161,7 +161,7 @@ describe("static asset content negotiation (disk)", () => {
 });
 
 describe("static asset content negotiation (embedded)", () => {
-  const wasmRaw = Buffer.from([0x00, 0x61, 0x73, 0x6d, ...Buffer.from("embedded-wasm-".repeat(150))]);
+  const workerRaw = Buffer.from("postMessage(2);\n".repeat(150));
   const jsRaw = Buffer.from("console.log('embedded');\n".repeat(80));
   const pngRaw = Buffer.from([0x89, 0x50, 0x4e, 0x47, 9, 8, 7, 6]);
 
@@ -170,35 +170,35 @@ describe("static asset content negotiation (embedded)", () => {
   });
 
   it("serves stored br/gzip directly without decompressing, and decompresses only for identity", async () => {
-    const wasmBr = brotliCompressSync(wasmRaw);
-    const wasmGz = gzipSync(wasmRaw);
+    const workerBr = brotliCompressSync(workerRaw);
+    const workerGz = gzipSync(workerRaw);
     const jsGz = gzipSync(jsRaw);
     const assets = createEmbeddedAssets({
-      "assets/duckdb-eh.wasm": { br: wasmBr.toString("base64"), gz: wasmGz.toString("base64") },
+      "assets/worker.js": { br: workerBr.toString("base64"), gz: workerGz.toString("base64") },
       "assets/gz-only.js": { gz: jsGz.toString("base64") },
       "assets/icon.png": { raw: pngRaw.toString("base64") },
     });
     const server = await start({ assets });
 
-    const brRes = await server.request("/assets/duckdb-eh.wasm", { headers: { "accept-encoding": "gzip, br" } });
+    const brRes = await server.request("/assets/worker.js", { headers: { "accept-encoding": "gzip, br" } });
     expect(brRes.status).toBe(200);
     expect(brRes.headers.get("content-encoding")).toBe("br");
-    expect(brRes.headers.get("content-type")).toBe("application/wasm");
+    expect(brRes.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
     expect(brRes.headers.get("vary")).toBe("Accept-Encoding");
-    expect(brRes.headers.get("content-length")).toBe(String(wasmBr.byteLength));
-    expect(Buffer.from(await brRes.arrayBuffer())).toEqual(wasmBr);
+    expect(brRes.headers.get("content-length")).toBe(String(workerBr.byteLength));
+    expect(Buffer.from(await brRes.arrayBuffer())).toEqual(workerBr);
 
-    const gzRes = await server.request("/assets/duckdb-eh.wasm", { headers: { "accept-encoding": "gzip" } });
+    const gzRes = await server.request("/assets/worker.js", { headers: { "accept-encoding": "gzip" } });
     expect(gzRes.status).toBe(200);
     expect(gzRes.headers.get("content-encoding")).toBe("gzip");
-    expect(gzRes.headers.get("content-length")).toBe(String(wasmGz.byteLength));
-    expect(Buffer.from(await gzRes.arrayBuffer())).toEqual(wasmGz);
+    expect(gzRes.headers.get("content-length")).toBe(String(workerGz.byteLength));
+    expect(Buffer.from(await gzRes.arrayBuffer())).toEqual(workerGz);
 
-    const idRes = await server.request("/assets/duckdb-eh.wasm");
+    const idRes = await server.request("/assets/worker.js");
     expect(idRes.status).toBe(200);
     expect(idRes.headers.get("content-encoding")).toBeNull();
-    expect(idRes.headers.get("content-length")).toBe(String(wasmRaw.byteLength));
-    expect(Buffer.from(await idRes.arrayBuffer())).toEqual(wasmRaw);
+    expect(idRes.headers.get("content-length")).toBe(String(workerRaw.byteLength));
+    expect(Buffer.from(await idRes.arrayBuffer())).toEqual(workerRaw);
 
     // Gzip-only embedded entry falls back to gzip even when client accepts br.
     const fallbackRes = await server.request("/assets/gz-only.js", { headers: { "accept-encoding": "br, gzip" } });

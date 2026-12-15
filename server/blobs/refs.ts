@@ -9,12 +9,8 @@ import { SHA256_PATTERN } from "./blobStore";
 
 export type RefOwner = { kind: "report" | "version"; id: string };
 
-/**
- * A malformed row names nothing. `derived: false` (report versions) leaves out the typed snapshot: it can be rebuilt from
- * the data snapshot, so an old version never keeps one alive.
- */
-export function referencesOf(json: string, opts: { derived?: boolean } = {}): { hashes: string[]; fileIds: string[] } {
-  const derived = opts.derived ?? true;
+/** A malformed row names nothing. */
+export function referencesOf(json: string): { hashes: string[]; fileIds: string[] } {
   const hashes = new Set<string>();
   const fileIds = new Set<string>();
   let report: any;
@@ -25,10 +21,8 @@ export function referencesOf(json: string, opts: { derived?: boolean } = {}): { 
   }
   for (const source of Array.isArray(report?.dataSources) ? report.dataSources : []) {
     if (typeof source?.id === "string") fileIds.add(source.id);
-    for (const hash of [source?.snapshot?.hash, derived ? source?.snapshot?.typed?.hash : undefined]) {
-      if (typeof hash === "string" && SHA256_PATTERN.test(hash)) hashes.add(hash);
-    }
-    if (derived && typeof source?.id === "string" && source.snapshot?.typed) fileIds.add(`${source.id}.typed`);
+    const hash = source?.snapshot?.hash;
+    if (typeof hash === "string" && SHA256_PATTERN.test(hash)) hashes.add(hash);
   }
   for (const fileId of imageFileIds(report)) fileIds.add(fileId);
   return { hashes: [...hashes], fileIds: [...fileIds] };
@@ -56,7 +50,7 @@ export async function registered(db: Db, workspaceId: string, hashes: readonly s
 }
 
 export async function writeRefs(db: Db, workspaceId: string, reportId: string, owner: RefOwner, json: string): Promise<void> {
-  const { hashes, fileIds } = referencesOf(json, { derived: owner.kind === "report" });
+  const { hashes, fileIds } = referencesOf(json);
   const shas = new Set(await registered(db, workspaceId, hashes));
   if (fileIds.length > 0) {
     const files = await db
@@ -126,7 +120,7 @@ export async function reportReferencesBlob(db: Db, workspaceId: string, reportId
     .where("id", "=", reportId)
     .executeTakeFirst();
   if (!report) return false;
-  const { hashes, fileIds } = referencesOf(report.json, { derived: true });
+  const { hashes, fileIds } = referencesOf(report.json);
   if (hashes.includes(sha256) && (await registered(db, workspaceId, [sha256])).length > 0) return true;
   // A bound source's data snapshot, which the report JSON may not name yet.
   const bound = await db

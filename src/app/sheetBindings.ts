@@ -6,10 +6,10 @@ import { noteConnectionBroken, type GoogleConnectionDeps } from "./googleConnect
 
 export type ServerSnapshot = { hash: string; rowCount: number; asOf: string };
 
-export type BindingTarget = { fileId: string; sheetId: number; range?: string };
+export type BindingTarget = { fileId: string; sheetId: number; range?: string } | { public: true; fileId: string; sheetId?: number; range?: string };
 
 export type BindResult =
-  | { ok: true; snapshot: ServerSnapshot | null; freshnessSeconds: number | null; refreshError?: string; refreshReason?: RefreshReason }
+  | { ok: true; snapshot: ServerSnapshot | null; freshnessSeconds: number | null; refreshError?: string; refreshReason?: RefreshReason; refreshLimitMb?: number }
   | { ok: false; error: string; code?: string };
 
 export type RefreshNowResult =
@@ -57,6 +57,7 @@ export async function bindSheetSource(deps: Deps, reportId: string, dataSourceId
     ...(refresh?.ok === false && {
       refreshError: typeof refresh.error === "string" ? refresh.error : "The server couldn't read the sheet yet.",
       ...(reasonOf(refresh) && { refreshReason: reasonOf(refresh) }),
+      ...(typeof refresh.limitMb === "number" && { refreshLimitMb: refresh.limitMb }),
     }),
   };
 }
@@ -102,9 +103,9 @@ export async function setBindingFreshness(deps: Deps, reportId: string, dataSour
   return { ok: true, freshnessSeconds: typeof res.json?.freshnessSeconds === "number" ? res.json.freshnessSeconds : null };
 }
 
-export type BindingStatus = { hash: string | null; status: "idle" | "refreshing"; asOf: string | null };
+export type BindingStatus = { hash: string | null; rowCount: number | null; status: "idle" | "refreshing"; asOf: string | null };
 
-export type PendingBoundUpdate = { hash: string; asOf: string | null };
+export type PendingBoundUpdate = { hash: string; rowCount: number | null; asOf: string | null };
 
 export type BindingStatusDeps = {
   fetch: (url: string, init?: RequestInit) => Promise<Response>;
@@ -129,13 +130,13 @@ export async function fetchBindingStatus(
     if (!body || !body.bindings || typeof body.bindings !== "object") return null;
     const out: Record<string, BindingStatus> = {};
     for (const [id, raw] of Object.entries(body.bindings as Record<string, unknown>)) {
-      const entry = raw as { hash?: unknown; status?: unknown; asOf?: unknown } | null;
+      const entry = raw as { hash?: unknown; rowCount?: unknown; status?: unknown; asOf?: unknown } | null;
       if (!entry || typeof entry !== "object") continue;
       if (entry.status !== "idle" && entry.status !== "refreshing") continue;
       const hash = entry.hash === null ? null : typeof entry.hash === "string" && SHA256.test(entry.hash) ? entry.hash : undefined;
       const asOf = entry.asOf === null ? null : typeof entry.asOf === "string" ? entry.asOf : undefined;
       if (hash === undefined || asOf === undefined) continue;
-      out[id] = { hash, status: entry.status, asOf };
+      out[id] = { hash, rowCount: typeof entry.rowCount === "number" ? entry.rowCount : null, status: entry.status, asOf };
     }
     return out;
   } catch {
@@ -148,6 +149,7 @@ export type BoundState = {
   refreshing: boolean;
   canRebind: boolean;
   owner?: string;
+  public?: true;
   pendingUpdate: PendingBoundUpdate | null;
   failure?: BoundSourceFailure;
 };
@@ -184,6 +186,7 @@ export const useBoundSources = create<{
             refreshing: b.refreshing,
             canRebind: b.canRebind !== false,
             ...(b.owner ? { owner: b.owner } : {}),
+            ...(b.public ? { public: true as const } : {}),
             ...(b.failure ? { failure: b.failure } : {}),
             pendingUpdate: null,
           },
@@ -217,7 +220,7 @@ export const useBoundSources = create<{
     }),
   clearOwned: () =>
     set((current) => ({
-      bound: Object.fromEntries(Object.entries(current.bound).filter(([, entry]) => !entry.canRebind)),
+      bound: Object.fromEntries(Object.entries(current.bound).filter(([, entry]) => !entry.canRebind || entry.public)),
     })),
   clearReconnected: () =>
     set((current) => ({
@@ -233,7 +236,7 @@ export const useBoundSources = create<{
     set((current) => ({
       bound: Object.fromEntries(
         Object.entries(current.bound).map(([id, entry]) =>
-          entry.canRebind ? [id, { ...entry, refreshing: false, failure: { kind: "broken", reason: "account_replaced", failedAt: at } }] : [id, entry],
+          entry.canRebind && !entry.public ? [id, { ...entry, refreshing: false, failure: { kind: "broken", reason: "account_replaced", failedAt: at } }] : [id, entry],
         ),
       ),
       bannerDismissed: false,

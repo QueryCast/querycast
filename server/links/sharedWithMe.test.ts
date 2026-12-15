@@ -66,14 +66,12 @@ async function sharedWith(server: TestServer, headers: Headers): Promise<Shared[
 }
 
 const CSV = "region,revenue\nAPAC,100\nEMEA,250\n";
-const TYPED = "typed parquet bytes";
 const IMAGE = "png bytes";
 
-/** Gives the report a data snapshot, a typed snapshot and an image, uploaded and saved as the app does. */
+/** Gives the report a data snapshot and an image, uploaded and saved as the app does. */
 async function withData(server: TestServer, headers: Headers, reportId: string): Promise<Report> {
   const client = clientFor(server, headers);
   await client.files.put(reportId, "ds_1", new File([CSV], "sales.parquet", { type: SNAPSHOT_TYPE }));
-  await client.files.put(reportId, "ds_1.typed", new File([TYPED], "sales.typed.parquet", { type: SNAPSHOT_TYPE }));
   await client.files.put(reportId, "img_1", new File([IMAGE], "logo.png", { type: "image/png" }));
   const source: DataSource = {
     id: "ds_1",
@@ -86,7 +84,6 @@ async function withData(server: TestServer, headers: Headers, reportId: string):
       hash: sha256(new TextEncoder().encode(CSV)),
       rowCount: 2,
       createdAt: "2026-11-27T00:00:00.000Z",
-      typed: { hash: sha256(new TextEncoder().encode(TYPED)), signature: sha256(new TextEncoder().encode("schema")) },
     },
   };
   const current = (await client.reports.get(reportId))!;
@@ -188,11 +185,9 @@ describe("Save a copy", () => {
     // It opens with its data, no reattach: every file and snapshot reads back through the copy.
     const expectData = async () => {
       expect(await (await beaClient.files.get(copy.id, "ds_1"))!.text()).toBe(CSV);
-      expect(await (await beaClient.files.get(copy.id, "ds_1.typed"))!.text()).toBe(TYPED);
       expect(await (await beaClient.files.get(copy.id, "img_1"))!.text()).toBe(IMAGE);
       const snapshot = opened.report.dataSources[0]!.snapshot!;
       expect(await (await beaClient.files.getByHash!(snapshot.hash, "sales.parquet", SNAPSHOT_TYPE, copy.id))!.text()).toBe(CSV);
-      expect(await (await beaClient.files.getByHash!(snapshot.typed!.hash, "sales.typed.parquet", SNAPSHOT_TYPE, copy.id))!.text()).toBe(TYPED);
     };
     await expectData();
 
@@ -219,9 +214,8 @@ describe("Save a copy", () => {
     expect(await beaClient.files.get(copy.id, "ds_old")).toBeNull();
     expect((await server.request(`/api/blobs/${stale}`, { headers: bea })).status).toBe(404);
     expect((await server.request(`/api/blobs/${stale}?report=${copy.id}`, { headers: bea })).status).toBe(404);
-    // What it does name comes along, derived snapshots included.
+    // What it does name comes along.
     expect(await (await beaClient.files.get(copy.id, "ds_1"))!.text()).toBe(CSV);
-    expect(await (await beaClient.files.get(copy.id, "ds_1.typed"))!.text()).toBe(TYPED);
     expect(await (await beaClient.files.get(copy.id, "img_1"))!.text()).toBe(IMAGE);
   });
 

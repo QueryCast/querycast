@@ -1,5 +1,5 @@
 import type { HeatmapSeriesOption } from "echarts/charts";
-import type { QueryResult } from "../../data/duckdb";
+import type { QueryResult } from "../../query/result";
 import type { ScalarValue, Theme } from "../../document/types";
 import { HEATMAP_X_COUNT, HEATMAP_X_POS, HEATMAP_Y_COUNT, HEATMAP_Y_POS } from "../../query/heatmapQuery";
 import { dimensionLabel, formatAxisValue, formatDimensionAxisValue, formatDimensionValue, formatMetricValue, resolveMetricFormat, truncateLabel } from "../format";

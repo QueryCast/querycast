@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
+import { offerPrivateSheets } from "./fakeGoogle";
 
 
 type Box = { x: number; y: number; width: number; height: number };
@@ -598,42 +599,12 @@ test("mobile phone: edit mode with dashboard — empty page, top bar, toolbar, d
   await rightToggle.click();
 });
 
-test("mobile phone: EngineBadge (booting/error), LoadingCard, PendingSource, ReattachButton, and import error banner", async ({ page }) => {
-  let releaseWasm: (() => void) | null = null;
-  const wasmBlocked = new Promise<void>((resolve) => {
-    releaseWasm = resolve;
-  });
-  await page.route(/duckdb.*\.(wasm|worker\.js)/, async (route) => {
-    await wasmBlocked;
-    await route.abort("failed");
-  });
-
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/");
-  await page.getByRole("button", { name: "New report" }).click();
-  await expect(page.locator("header [title^='Starting data engine']")).toBeVisible();
-  await assertNoPageScroll(page);
-  await assertChromeControls(page.locator("header"), 390, 844, "engine booting header 390");
-
-  await page.setViewportSize({ width: 360, height: 800 });
-  await assertNoPageScroll(page);
-  await assertChromeControls(page.locator("header"), 360, 800, "engine booting header 360");
-
-  releaseWasm!();
-  await expect(page.locator("header").getByText("Engine error")).toBeVisible({ timeout: 15_000 });
-  await assertNoPageScroll(page);
-  await assertChromeControls(page.locator("header"), 360, 800, "engine error header 360");
-
-  await page.setViewportSize({ width: 390, height: 844 });
-  await assertNoPageScroll(page);
-  await assertChromeControls(page.locator("header"), 390, 844, "engine error header 390");
-  await page.unroute(/duckdb.*\.(wasm|worker\.js)/);
-
+test("mobile phone: LoadingCard, PendingSource, ReattachButton, and import error banner", async ({ page }) => {
   let failSheet: (() => void) | null = null;
   const sheetPending = new Promise<void>((resolve) => {
     failSheet = resolve;
   });
-  await page.route(/docs\.google\.com\/spreadsheets\//, async (route) => {
+  await page.route(/\/api\/reports\/[^/]+\/bindings/, async (route) => {
     await sheetPending;
     await route.abort("failed");
   });
@@ -761,12 +732,7 @@ test("mobile phone: dialogs and modals — DataSourceEditor, CalculatedFieldDial
     ].join("\n"),
   );
 
-  await page.addInitScript(() => {
-    (window as unknown as Record<string, unknown>).__qcGoogleConfig = {
-      clientId: "123456789012-responsive.apps.googleusercontent.com",
-      apiKey: "fake-responsive-key",
-    };
-  });
+  await offerPrivateSheets(page);
   for (const [vw, vh] of [[390, 844], [360, 800]] as const) {
     await page.setViewportSize({ width: vw, height: vh });
     await page.goto("/");

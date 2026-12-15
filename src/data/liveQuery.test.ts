@@ -1,9 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useBigQueryBindings } from "../app/bigqueryBindings";
-import { markServerSourcesReady } from "../app/boot";
+import { markSourcesReady } from "../app/boot";
 import { useDocumentStore } from "../document/store";
 import type { DataSource, DataWidget, Report } from "../document/types";
-import { shouldQueryTypedTable } from "../hooks/useTypedTableInfo";
 import { SHARE_TOKEN_HEADER } from "../persistence/httpRepositories";
 import {
   liveQueryCacheKey,
@@ -16,7 +15,7 @@ import {
   type LiveRangeRequest,
   type LiveWidgetQueryRequest,
 } from "../query/liveProtocol";
-import { startSchemaSync, warmRawTables } from "./actions";
+import { startSchemaSync } from "./actions";
 import {
   clearLiveQueryCache,
   consumeOneShotRetry,
@@ -35,16 +34,6 @@ import {
 } from "./liveQuery";
 import { fieldCardinalities } from "./profile";
 import { useDataStatus } from "./status";
-
-vi.mock("./duckdb", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./duckdb")>();
-  return {
-    ...actual,
-    query: vi.fn(() => Promise.reject(new Error("DuckDB query must not run for live sources"))),
-  };
-});
-
-import { query as duckdbQuery } from "./duckdb";
 
 const bqSource: DataSource = {
   id: "ds_bq",
@@ -134,7 +123,6 @@ describe("liveQuery runner, cache, polling, cancellation, and HTTP transport", (
     clearLiveQueryCache();
     setLiveQueryTransport(null);
     setLiveQueryReportIdResolver(() => "rep_test");
-    vi.mocked(duckdbQuery).mockClear();
   });
 
   afterEach(() => {
@@ -555,32 +543,21 @@ describe("liveQuery runner, cache, polling, cancellation, and HTTP transport", (
 });
 
 describe("live-source scan guards", () => {
-  beforeEach(() => {
-    vi.mocked(duckdbQuery).mockClear();
-  });
-
   afterEach(() => {
     clearLiveQueryCache();
     setLiveQueryTransport(null);
     setLiveQueryReportIdResolver(null);
   });
 
-  it("skips field cardinality profiling for BigQuery live sources without touching DuckDB", async () => {
-    const profile = await fieldCardinalities(bqSource);
-    expect(profile).toEqual({});
-    expect(duckdbQuery).not.toHaveBeenCalled();
+  it("skips field cardinality profiling for BigQuery live sources without asking the server", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await fieldCardinalities(bqSource)).toEqual({});
+    expect(fetchMock).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
   });
 
-  it("skips typed-table info queries (previews, parse stats, distinct values) for live sources", () => {
-    expect(shouldQueryTypedTable({ kind: "bigquery" }, "ready")).toBe(false);
-    expect(shouldQueryTypedTable({ kind: "bigquery" }, "rebuilding")).toBe(false);
-    expect(shouldQueryTypedTable({ kind: "csv" }, "ready")).toBe(true);
-    expect(shouldQueryTypedTable({ kind: "sheets" }, "ready")).toBe(true);
-    expect(shouldQueryTypedTable({ kind: "csv" }, "loading")).toBe(false);
-    expect(shouldQueryTypedTable({ kind: "csv" }, "needs-file")).toBe(false);
-  });
-
-  it("marks live sources ready at boot without touching CSV or Sheets sources", () => {
+  it("marks live sources ready at boot, and a file source without data as needing its file", () => {
     const status = useDataStatus.getState();
     status.setSource("ds_bq", { state: "none" });
     status.setSource("ds_csv", { state: "none" });
@@ -590,9 +567,9 @@ describe("live-source scan guards", () => {
         { id: "ds_csv", name: "Local", kind: "csv", fileName: "local.csv", fields: [] },
       ],
     };
-    markServerSourcesReady(report);
+    markSourcesReady(report);
     expect(useDataStatus.getState().sources.ds_bq?.state).toBe("ready");
-    expect(useDataStatus.getState().sources.ds_csv?.state).toBe("none");
+    expect(useDataStatus.getState().sources.ds_csv?.state).toBe("needs-file");
   });
 
   it("does NOT invalidate live cache on cosmetic field edits, but DOES invalidate on formula or parameter edits", async () => {
@@ -604,10 +581,7 @@ describe("live-source scan guards", () => {
       id: "rep_live_sync",
       dataSources: [bqSource],
     });
-    markServerSourcesReady(useDocumentStore.getState().report);
-
-    warmRawTables();
-    expect(duckdbQuery).not.toHaveBeenCalled();
+    markSourcesReady(useDocumentStore.getState().report);
 
     let calls = 0;
     setLiveQueryReportIdResolver(() => "rep_live_sync");
@@ -650,7 +624,6 @@ describe("live-source scan guards", () => {
     expect(useLiveQueryStore.getState().sourceEpochs[bqSource.id]).toBe(epochBeforeParam + 1);
     expect((await runLiveQuery(rangeReq)).result.rows).toEqual([[1, 3]]);
     expect(calls).toBe(3);
-    expect(duckdbQuery).not.toHaveBeenCalled();
 
     useDocumentStore.getState().loadReport(baseReport);
   });

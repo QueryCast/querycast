@@ -26,20 +26,10 @@ describe("data snapshot references", () => {
     expect(serializeReport(parsed.report)).toBe(json);
   });
 
-  it("round-trip a typed snapshot reference next to the data snapshot's", () => {
-    const withTyped = { ...snapshot, typed: { hash: "cd".repeat(32), signature: "ef".repeat(32) } };
-    const json = serializeReport(report(source({ snapshot: withTyped })));
-    const parsed = parseReport(json);
-    expect(parsed.ok && parsed.report.dataSources[0]!.snapshot).toEqual(withTyped);
-    expect(parsed.ok && serializeReport(parsed.report)).toBe(json);
-  });
-
-  it("rejects a malformed typed snapshot reference", () => {
-    for (const typed of [{ hash: "nope", signature: "ef".repeat(32) }, { hash: "cd".repeat(32), signature: "EF".repeat(32) }, { hash: "cd".repeat(32) }, "x"]) {
-      const parsed = parseReport(serializeReport(report(source({ snapshot: { ...snapshot, typed } as never }))));
-      expect(parsed.ok, JSON.stringify(typed)).toBe(false);
-      expect(parsed.ok ? "" : parsed.error).toMatch(/typed/);
-    }
+  it("open without the typed snapshot older versions stored next to the data snapshot", () => {
+    const typed = { hash: "cd".repeat(32), signature: "ef".repeat(32) };
+    const parsed = parseReport(serializeReport(report(source({ snapshot: { ...snapshot, typed } as never }))));
+    expect(parsed.ok && parsed.report.dataSources[0]!.snapshot).toEqual(snapshot);
   });
 
   it("are optional: a source without one parses as before", () => {

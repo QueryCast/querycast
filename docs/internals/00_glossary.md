@@ -10,7 +10,7 @@ The saved document: data sources, pages, theme and settings.
 _Avoid_: Dashboard (informal only), project
 
 **Report library**:
-The reports a person can open in one place: this browser, or a server's workspace.
+The reports a person can open in one place: their workspace on a server.
 _Avoid_: Folder, gallery, drive
 
 **Page**:
@@ -63,9 +63,8 @@ A table of rows a report reads from, with its list of fields.
 _Avoid_: Dataset, connection, file
 
 **Local source**:
-A data source whose rows are loaded into the browser and queried there with DuckDB: a file (CSV, TSV, Excel, Parquet or
-JSON), or a Google Sheet. Its rows come from a data snapshot, the original file, or a fresh fetch. Every interaction is a
-local query; through a view link, the server runs it on the data snapshot and the rows never reach the browser.
+A data source whose rows the server stores as a data snapshot and queries with its own DuckDB: a file (CSV, TSV, Excel,
+Parquet or JSON), or a Google Sheet.
 _Avoid_: Snapshot source, offline source, extract
 
 **Live source**:
@@ -214,18 +213,11 @@ A control's name in a report link: `?region=North` presets the control whose URL
 _Avoid_: Query parameter, query key, filter param (a Parameter is something else)
 
 **Data snapshot**:
-A local source's rows as stored on the server (a Parquet file named by its SHA-256), so viewers of a shared report do not
-need the original file.
+A local source's rows as stored on the server: a Parquet file of text columns, named by its SHA-256. It is what charts
+read, so nobody needs the original file.
 _Avoid_: Upload, extract, cache
 
 **Data freshness**:
-How old data may get before the next view refreshes it on the server: a private sheet's data snapshot
+How old data may get before the next view refreshes it on the server: a sheet's data snapshot
 (15 minutes to daily, or manual only), or a live source's cached query results (which also offer no cache).
 _Avoid_: Refresh schedule, refresh interval, sync
-
-**Typed snapshot**:
-A second, derived copy of a data source stored next to its data snapshot: the typed, date-sorted table as a Parquet file, with
-what is needed to rebuild it exactly (the ENUM label lists, the raw header, the field schema it was built from). It only
-exists to make a report open faster; the data snapshot stays the source of truth, and a source with no usable typed snapshot
-opens from its data snapshot.
-_Avoid_: Cache, second snapshot, converted snapshot

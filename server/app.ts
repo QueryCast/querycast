@@ -21,9 +21,12 @@ import { createRefresher, type Refresher } from "./bindings/refresh";
 import { createCredentials } from "./google/credentials";
 import { createAccessTokenCache } from "./google/tokenCache";
 import type { SnapshotEngine } from "./duckdb/engine";
+import { createImporter, type Importer } from "./duckdb/importer";
+import { createPublicSheetReader, type SheetFetch } from "./google/publicSheet";
 import type { ServerExtensions } from "./extensions";
 import { meRoutes } from "./routes/me";
 import { reportRoutes } from "./routes/reports";
+import { sourceRoutes } from "./routes/sources";
 import type { Settings } from "./settings";
 
 /** Facts about the connection that a `Request` does not carry. */
@@ -77,8 +80,12 @@ export type AppDeps = {
   googleConnect?: GoogleConnectDeps;
   /** Absent (no credentials key): PostgreSQL sources are hidden and their routes answer 404. */
   postgres?: PostgresDeps;
-  /** Answers view links' queries on local sources. Absent only in tests that don't need it. */
+  /** Answers queries on local sources. Absent only in tests that don't need it. */
   snapshots?: SnapshotEngine;
+  /** One per app, so its limits on files read at once are the instance's. */
+  importer?: Importer;
+  /** Reads public Google Sheets; tests answer for Google. */
+  sheetFetch?: SheetFetch;
   /** `null` serves the API alone. */
   assets: AssetSource | null;
   /** One per app, so its row-lock bookkeeping and concurrency limit are the instance's. */
@@ -97,6 +104,7 @@ export function createApp(options: AppOptions): Hono<AppBindings> {
     ? { ...options.googleConnect, tokenCache: options.googleConnect.tokenCache ?? createAccessTokenCache(now) }
     : undefined;
   const deps: AppDeps = { ...options, googleConnect, authorise: options.authorise ?? createAuthorise(options.db, now) };
+  deps.importer ??= deps.snapshots && createImporter(deps.snapshots);
   deps.refresher = options.refresher ?? refresherFor(deps);
   const app = new Hono<AppBindings>();
   app.onError((err, c) => {
@@ -105,9 +113,11 @@ export function createApp(options: AppOptions): Hono<AppBindings> {
     return c.json({ error: "Internal server error" }, 500);
   });
   app.use("*", securityHeaders(deps.settings));
-  // Bun accepts bodies as large as a data snapshot, which only the signed blob routes need; JSON is read whole.
+  // Bun accepts bodies as large as a data snapshot, which only the signed blob routes and file
+  // uploads need; JSON is read whole.
   app.use(`${AUTH_BASE_PATH}/*`, bodyLimit({ maxSize: 64 * 1024, onError: tooLarge }));
-  app.use("/api/*", bodyLimit({ maxSize: 10 * 1024 * 1024, onError: tooLarge }));
+  const jsonLimit = bodyLimit({ maxSize: 10 * 1024 * 1024, onError: tooLarge });
+  app.use("/api/*", (c, next) => (/^\/api\/reports\/[^/]+\/sources\/[^/]+\/upload$/.test(c.req.path) ? next() : jsonLimit(c, next)));
   app.route("/", authRoutes(deps));
   app.use("*", async (c, next) => {
     const principal = c.get("principal");
@@ -122,6 +132,7 @@ export function createApp(options: AppOptions): Hono<AppBindings> {
   app.route("/", bigqueryRoutes(deps));
   app.route("/", postgresRoutes(deps));
   app.route("/", liveRoutes(deps));
+  app.route("/", sourceRoutes(deps));
   app.route("/", reportRoutes(deps));
   app.route("/", linkRoutes(deps));
   app.route("/", blobRoutes(deps));
@@ -137,8 +148,7 @@ export function createApp(options: AppOptions): Hono<AppBindings> {
 const tooLarge = (c: Context) => c.json({ ok: false, reason: "error", error: "This is larger than the server accepts." }, 413);
 
 /**
- * The page may load scripts only from here and from Google sign-in and the Picker. DuckDB compiles WebAssembly in its
- * worker. A view link may be embedded on any site; every other page only in QueryCast itself.
+ * The page may load scripts only from here and from Google sign-in and the Picker. A view link may be embedded on any site; every other page only in QueryCast itself.
  */
 function securityHeaders(settings: AppDeps["settings"]): MiddlewareHandler {
   const https = Boolean(settings.baseUrl?.startsWith("https:"));
@@ -150,7 +160,7 @@ function securityHeaders(settings: AppDeps["settings"]): MiddlewareHandler {
     if (https) headers.set("strict-transport-security", "max-age=31536000");
     if (!headers.get("content-type")?.startsWith("text/html")) return;
     const policy = [
-      "script-src 'self' 'wasm-unsafe-eval' https://accounts.google.com https://apis.google.com",
+      "script-src 'self' https://accounts.google.com https://apis.google.com",
       "object-src 'none'",
       "base-uri 'none'",
       ...(c.req.path.startsWith("/s/") ? [] : ["frame-ancestors 'self'"]),
@@ -160,15 +170,17 @@ function securityHeaders(settings: AppDeps["settings"]): MiddlewareHandler {
 }
 
 export function refresherFor(deps: AppDeps): Refresher | null {
-  if (!deps.googleConnect || !googleConnectEnabled(deps)) return null;
+  const googleConnect = googleConnectEnabled(deps) ? deps.googleConnect : undefined;
+  if (!googleConnect && !deps.importer) return null;
   const now = deps.now ?? (() => new Date());
-  const tokenCache = deps.googleConnect.tokenCache;
+  const tokenCache = googleConnect?.tokenCache;
   const admits = admitsEmail(deps.settings);
   return createRefresher({
     db: deps.db,
-    api: deps.googleConnect.api,
-    credentials: createCredentials(deps.db, deps.googleConnect.cipher, now, (owner) => tokenCache?.invalidate(owner)),
-    tokenCache,
+    ...(googleConnect && {
+      google: { api: googleConnect.api, credentials: createCredentials(deps.db, googleConnect.cipher, now, (owner) => tokenCache?.invalidate(owner)), tokenCache },
+    }),
+    ...(deps.importer && { publicSheets: { read: createPublicSheetReader(deps.sheetFetch ?? fetch, now), importer: deps.importer } }),
     blobs: deps.blobs,
     log: deps.log,
     auth: deps.settings.auth,

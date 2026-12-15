@@ -1,23 +1,21 @@
-import { use, useEffect, useRef, useState } from "react";
+import { use, useEffect, useEffectEvent, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { useLiveQuery } from "../../data/liveQuery";
 import { useDataStatus } from "../../data/status";
-import type { ActiveFilter, DataSource, DataWidget, DimensionRef, Field, QuerySpec, ScalarValue, Theme } from "../../document/types";
+import { isLiveSource, type ActiveFilter, type DataSource, type DataWidget, type DimensionRef, type Field, type ParameterState, type QuerySpec, type ScalarValue, type Theme } from "../../document/types";
 import { useElementSize } from "../../hooks/useElementSize";
-import { useQueryBundle } from "../../hooks/useQueryBundle";
 import { useDocumentStore } from "../../document/store";
 import { useSavedFilters } from "../../hooks/useSavedFilters";
-import { useSourceParameters, useSqlSource } from "../../hooks/useSqlSource";
+import { useSourceRequest } from "../../hooks/useSourceRequest";
+import { sqlSourceFor } from "../../hooks/useSqlSource";
 import { useToday } from "../../hooks/useUntracked";
 import { resolveCalendar, toIsoDate } from "../../query/calendar";
 import { crossFilterKey } from "../../query/effectiveSpec";
 import { clickAction, elementMenuActions, nextSelection } from "../../query/interaction";
 import type { ComparisonStatus } from "../../query/comparisonSpec";
 import {
-  liveQuerySchemaSignature,
   liveWidgetBaseKey,
   mergeLiveWidgetResults,
-  projectFieldsForQuery,
-  projectParametersForQuery,
   projectWidgetForQuery,
   scopeWidgetInteraction,
   selectSparklineOnlyKeys,
@@ -30,7 +28,7 @@ import type { DateRangeAnchors } from "../../query/widgetDateRange";
 import type { ChartQueryBundle, SparklineMeta } from "../../query/widgetQueryBundle";
 import { drillIntoElement, filterByBreakdown, filterByElement, handleElementClick, handleTableSort } from "../../ui/interaction";
 import { PrintTheme } from "../../ui/print";
-import { queriesOnServer, sendsDraftQueries, useUiStore } from "../../ui/store";
+import { sendsDraftQueries, useUiStore } from "../../ui/store";
 import { formatDimensionValue, isCount, metricLabel } from "../../widgets/format";
 import { canShowSparkline } from "../../widgets/charts/sparkline";
 import { chartSummary } from "../../widgets/chartSummary";
@@ -45,16 +43,19 @@ import { EmptyState, ErrorState, UnavailableState } from "./WidgetStates";
 // Clicks and control changes only coalesce updates made in the same task: a frame-long wait left the worker idle.
 const CONFIG_DEBOUNCE_MS = 150;
 const INTERACTION_DEBOUNCE_MS = 0;
+/** Longer than this, the newest question is asked without waiting for the answer to an older one. */
+const MAX_BEHIND_MS = 1000;
 const EMPTY: never[] = [];
+const NO_PARAMETERS: ParameterState = {};
 const OFF: ComparisonStatus = { state: "off" };
 
 type Snapshot = {
   /** The widget with its *effective* spec (drilled dimension), so renderers format d0 like the query returned it. */
   widget: DataWidget;
   queries: ChartQueryBundle<string> | null;
-  /** Live sources: canonical key of the unanchored widget request that produced `results`. */
+  /** Canonical key of the unanchored widget request that produced `results`. */
   baseLiveKey?: string;
-  /** Live sources: true once `results` was completed via a sparkline-only (`onlyKeys`) follow-up request. */
+  /** True once `results` was completed via a sparkline-only (`onlyKeys`) follow-up request. */
   usedSparklineOnlyKeys?: boolean;
   results: ChartQueryBundle<QueryResult>;
   comparisonStatus: ComparisonStatus;
@@ -146,18 +147,24 @@ export function WidgetContent({ widget, ds, theme }: Props) {
     useUiStore.getState().setSparklineTooSmall(widget.id, sparklineTooSmall);
     return () => useUiStore.getState().setSparklineTooSmall(widget.id, false);
   }, [widget.id, sparklineTooSmall, printing]);
-  const filters = useUiStore((s) => s.filters);
-  const drill = useUiStore((s) => s.drill);
+  const current = useUiStore(
+    useShallow((s) => ({
+      filters: s.filters,
+      drill: s.drill,
+      sort: widget.type === "table" && s.mode === "view" ? s.tableSort[widget.id] : undefined,
+      tablePage: widget.type === "table" ? (s.tablePage[widget.id] ?? 0) : 0,
+      metricChoice: s.metricChoice[widget.id],
+      parameters: ds?.parameters?.length ? s.parameters : NO_PARAMETERS,
+    })),
+  );
+  const { filters, drill, tablePage } = current;
   const drillMode = useUiStore((s) => s.drillMode.has(widget.id));
-  const widgetTableSort = useUiStore((s) => (widget.type === "table" && s.mode === "view" ? s.tableSort[widget.id] : undefined));
-  const tableSort = widgetTableSort !== undefined ? { [widget.id]: widgetTableSort } : undefined;
-  const tablePage = useUiStore((s) => (widget.type === "table" ? (s.tablePage[widget.id] ?? 0) : 0));
-  const widgetMetricChoice = useUiStore((s) => s.metricChoice[widget.id]);
-  const metricChoice = widgetMetricChoice !== undefined ? { [widget.id]: widgetMetricChoice } : undefined;
+  // What the chart asks about. It falls behind `current` while an answer is on its way, so dragging a slider draws each
+  // answer instead of dropping them all until the drag ends.
+  const [asking, setAsking] = useState(current);
   const dataState = useDataStatus((s) => (ds ? s.sources[ds.id]?.state : undefined));
   const unavailable = dataState === "needs-file" || dataState === "none";
-  // While a source loads its table may not exist yet (a data snapshot still downloading), so querying it only fails.
-  // Wait instead: the widget keeps its last result, or its skeleton, until the source is ready.
+  // The widget keeps its last result, or its skeleton, until the source is ready.
   const waiting = dataState === "loading" || dataState === undefined;
 
   const issue = specIssue(widget.type, widget.query, ds?.fields);
@@ -166,31 +173,29 @@ export function WidgetContent({ widget, ds, theme }: Props) {
   const sendsDrafts = useUiStore(sendsDraftQueries);
   const latLongSetup = Boolean(issue) && editing && ds !== undefined && offersLatLongSetup(widget, ds.fields);
 
-  const live = useUiStore((s) => queriesOnServer(ds, s));
   const savedFilters = useSavedFilters(widget);
   const savedCalendar = useDocumentStore((s) => s.report.calendar);
   const namedPeriods = useDocumentStore((s) => s.report.namedPeriods);
   const calendar = resolveCalendar({ calendar: savedCalendar });
   const today = useToday(calendar.timeZone);
-  const source = useSqlSource(ds);
-  const liveParams = useSourceParameters(live ? ds : undefined);
-  const draftFields = useStableValue(live && ds && sendsDrafts ? projectFieldsForQuery(ds.fields) : undefined);
-  const draftSourceParams = useStableValue(live && ds && sendsDrafts ? projectParametersForQuery(ds.parameters) : undefined);
+  const source = sqlSourceFor(ds, savedCalendar, asking.parameters);
+  const asked = useSourceRequest(ds, asking.parameters);
   const [lastGood, setLastGood] = useState<Snapshot | null>(null);
-  const interaction = { filters, drill, tableSort, tablePage, metricChoice };
-  // Local planning validates dialect compatibility for live sources too (e.g. DialectError) without sending SQL over the wire.
+  const interaction = {
+    filters: asking.filters,
+    drill: asking.drill,
+    tablePage: asking.tablePage,
+    ...(asking.sort !== undefined && { tableSort: { [widget.id]: asking.sort } }),
+    ...(asking.metricChoice !== undefined && { metricChoice: { [widget.id]: asking.metricChoice } }),
+  };
+  // Planned here too: it gives the shown columns, and rejects what the dialect can't express without asking the server.
   const planSource = source && !issue && !unavailable && !waiting ? source : null;
   const initial = useWidgetPlan(widget, planSource, calendar, interaction, today, savedFilters, namedPeriods);
-  const anchorQuery = initial?.kind === "anchor" ? initial.anchorQuery : undefined;
   const anchorFieldId = initial?.kind === "anchor" ? initial.anchorFieldId : undefined;
-  const duckAnchorQueries = !live && anchorQuery && dataState === "ready" ? { main: anchorQuery } : null;
-  const { outcome: duckAnchor, retry: retryDuckAnchor } = useQueryBundle(duckAnchorQueries);
   const liveAnchorRequest: LiveRangeRequest | null =
-    live && ds && anchorFieldId && dataState === "ready"
-      ? {
-          kind: "range",
-          dataSourceId: ds.id,
-          sourceRevision: liveQuerySchemaSignature(ds),
+    asked && anchorFieldId && dataState === "ready"
+      ? asked({
+          kind: "range" as const,
           widgetId: widget.id,
           dimension: { fieldId: anchorFieldId },
           calendar,
@@ -198,48 +203,29 @@ export function WidgetContent({ widget, ds, theme }: Props) {
           // so View and Edit resolve the same anchors.
           ...(sendsDrafts && widget.query.filters.length > 0 && { filters: widget.query.filters }),
           ...(savedFilters.length > 0 && { savedFilters: savedFilters.map((p) => p.filter) }),
-          ...(liveParams && { parameters: liveParams }),
-          ...(draftFields && { fields: draftFields }),
-          ...(draftSourceParams && { sourceParameters: draftSourceParams }),
-        }
+        })
       : null;
   const liveAnchor = useLiveQuery(liveAnchorRequest);
-  const anchorReady = live ? liveAnchor.outcome?.status === "ready" : duckAnchor?.status === "ready";
-  const anchorError = live
-    ? (liveAnchor.outcome?.status === "error" ? liveAnchor.outcome.error : undefined)
-    : (duckAnchor?.status === "error" ? duckAnchor.error : undefined);
-  const retryAnchor = live ? liveAnchor.retry : retryDuckAnchor;
-  const anchorRow = live
-    ? (liveAnchor.outcome?.status === "ready" ? liveAnchor.outcome.response.result.rows[0] : undefined)
-    : (duckAnchor?.status === "ready" ? duckAnchor.results.main.rows[0] : undefined);
+  const anchorReady = liveAnchor.outcome?.status === "ready";
+  const anchorError = liveAnchor.outcome?.status === "error" ? liveAnchor.outcome.error : undefined;
+  const anchorRow = liveAnchor.outcome?.status === "ready" ? liveAnchor.outcome.response.result.rows[0] : undefined;
   const built = initial?.kind === "anchor" && anchorReady ? initial.resolve(anchorRow) : initial;
 
   // While the anchor loads, a scorecard's value queries run already; its sparkline joins once the anchor resolves.
   const plannedQueries = useStableValue(built?.kind === "ready" || built?.kind === "anchor" ? built.queries : null);
-  const duckQueries = !live ? plannedQueries : null;
-  const debouncedDuck = useQueryDebounce(duckQueries, widget.query, widget.optionalMetrics, ds);
-  // Wait for the anchored query to settle before running it. The debounce may still hold a query for the old range.
-  const { outcome: duckOutcome, retry: retryDuck } = useQueryBundle(
-    duckQueries === null || (anchorQuery && duckQueries !== debouncedDuck) ? null : debouncedDuck,
-  );
 
   const baseLiveRequest: Omit<LiveWidgetQueryRequest, "anchors" | "onlyKeys" | "bypassCache"> | null =
-    live && ds && dataState === "ready" && plannedQueries !== null
-      ? {
-          kind: "widget",
-          dataSourceId: ds.id,
-          sourceRevision: liveQuerySchemaSignature(ds),
+    asked && dataState === "ready" && plannedQueries !== null
+      ? asked({
+          kind: "widget" as const,
           widgetId: widget.id,
           widget: projectWidgetForQuery(widget),
           calendar,
           interaction: scopeWidgetInteraction(widget, interaction),
           ...(savedFilters.length > 0 && { savedFilters: savedFilters.map((p) => p.filter) }),
           ...(namedPeriods && namedPeriods.length > 0 && { namedPeriods }),
-          ...(liveParams && { parameters: liveParams }),
-          ...(draftFields && { fields: draftFields }),
-          ...(draftSourceParams && { sourceParameters: draftSourceParams }),
           today,
-        }
+        })
       : null;
   const baseLiveKey = baseLiveRequest ? liveWidgetBaseKey(baseLiveRequest) : null;
 
@@ -272,12 +258,13 @@ export function WidgetContent({ widget, ds, theme }: Props) {
     : null;
   const liveRequest = useStableValue(rawLiveRequest);
   const debouncedLive = useQueryDebounce(liveRequest, widget.query, widget.optionalMetrics, ds);
+  // Wait for the anchored query to settle before running it. The debounce may still hold a query for the old range.
   const liveResult = useLiveQuery(
     liveRequest === null || (anchorFieldId && liveRequest !== debouncedLive) ? null : debouncedLive,
   );
 
   const mergedLiveResults =
-    live && liveResult.outcome?.status === "ready"
+    liveResult.outcome?.status === "ready"
       ? mergeLiveWidgetResults(
           lastGood?.baseLiveKey === baseLiveKey ? lastGood.results : null,
           liveResult.outcome.response.results,
@@ -285,25 +272,23 @@ export function WidgetContent({ widget, ds, theme }: Props) {
         )
       : null;
 
-  const outcome = live
-    ? (liveResult.outcome?.status === "ready" && mergedLiveResults
-        ? { status: "ready" as const, results: mergedLiveResults }
-        : liveResult.outcome?.status === "error"
-          ? { status: "error" as const, error: liveResult.outcome.error }
-          : undefined)
-    : duckOutcome;
-  const retry = live ? liveResult.retry : retryDuck;
+  const outcome =
+    liveResult.outcome?.status === "ready" && mergedLiveResults
+      ? { status: "ready" as const, results: mergedLiveResults }
+      : liveResult.outcome?.status === "error"
+        ? { status: "error" as const, error: liveResult.outcome.error }
+        : undefined;
 
   const effSpec = useStableValue(built && "spec" in built ? built.spec : widget.query);
   const comparisonStatus = useStableValue(
-    live && liveResult.outcome?.status === "ready" && liveResult.outcome.response.comparisonStatus
+    liveResult.outcome?.status === "ready" && liveResult.outcome.response.comparisonStatus
       ? liveResult.outcome.response.comparisonStatus
       : built?.kind === "ready" || built?.kind === "anchor"
         ? built.comparisonStatus
         : OFF,
   );
   const sparklineMeta = useStableValue(
-    live && liveResult.outcome?.status === "ready" && liveResult.outcome.response.sparklineMeta
+    liveResult.outcome?.status === "ready" && liveResult.outcome.response.sparklineMeta
       ? liveResult.outcome.response.sparklineMeta
       : built?.kind === "ready"
         ? built.sparklineMeta
@@ -314,15 +299,28 @@ export function WidgetContent({ widget, ds, theme }: Props) {
 
   // Stale-while-revalidate: remember the last good result and keep showing it, dimmed, while the next one loads.
   // Only a result for the *current* query/spec (debounce settled) is adopted, so result and spec always match.
-  const active = live ? liveRequest !== null : duckQueries !== null;
-  const settled = live ? debouncedLive === liveRequest : debouncedDuck === duckQueries;
+  const active = liveRequest !== null;
+  const settled = debouncedLive === liveRequest;
   const readyResults = settled && outcome?.status === "ready" ? outcome.results : null;
+
+  // A live source's answers can be slow and cost money, so it drops them for the newest question at once.
+  const answering =
+    ds !== undefined && !isLiveSource(ds) && anchorError === undefined && (active ? !(settled && outcome) : initial?.kind === "anchor" && !anchorReady);
+  const behind = asking !== current;
+  if (behind && !answering) setAsking(current);
+  const catchUp = useEffectEvent(() => setAsking(current));
+  useEffect(() => {
+    if (!behind) return;
+    const timer = setTimeout(catchUp, MAX_BEHIND_MS);
+    return () => clearTimeout(timer);
+  }, [behind]);
+
   const usedSparklineOnlyKeys = Boolean(liveRequest?.onlyKeys?.length);
   const currentSnapshot: Snapshot | null = readyResults
     ? {
         widget: effWidget,
         queries: plannedQueries,
-        ...(live && baseLiveKey !== null && { baseLiveKey, usedSparklineOnlyKeys }),
+        ...(baseLiveKey !== null && { baseLiveKey, usedSparklineOnlyKeys }),
         results: readyResults,
         comparisonStatus,
         sparklineMeta,
@@ -372,14 +370,12 @@ export function WidgetContent({ widget, ds, theme }: Props) {
     if (items.length) setMenu({ x, y, items });
   };
   // A menu belongs to the data it was opened on: drop it when the widget changes underneath it.
-  const [menuDeps, setMenuDeps] = useState({ query: widget.query, drill, filters, widgetMetricChoice });
+  const [menuDeps, setMenuDeps] = useState({ query: widget.query, current });
   if (
     menuDeps.query !== widget.query ||
-    menuDeps.drill !== drill ||
-    menuDeps.filters !== filters ||
-    menuDeps.widgetMetricChoice !== widgetMetricChoice
+    menuDeps.current !== current
   ) {
-    setMenuDeps({ query: widget.query, drill, filters, widgetMetricChoice });
+    setMenuDeps({ query: widget.query, current });
     if (menu !== null) setMenu(null);
   }
 
@@ -390,10 +386,10 @@ export function WidgetContent({ widget, ds, theme }: Props) {
     body = <EmptyState type={widget.type} issue={issue} onCreateLatLong={createLatLong} />;
   }
   else if (unavailable) body = <UnavailableState />;
-  else if (anchorError !== undefined) body = <ErrorState message={anchorError} onRetry={retryAnchor} />;
+  else if (anchorError !== undefined) body = <ErrorState message={anchorError} onRetry={liveAnchor.retry} />;
   else if (built?.kind === "error") body = <ErrorState message={built.message} />;
   else if (settled && outcome?.status === "error") {
-    body = <ErrorState message={outcome.error} onRetry={retry} />;
+    body = <ErrorState message={outcome.error} onRetry={liveResult.retry} />;
   } else if (snapshot && Renderer) {
     const { main, ...extras } = snapshot.results;
     // Keep the previous spec's shape paired with the previous result; style edits apply immediately.
@@ -413,7 +409,7 @@ export function WidgetContent({ widget, ds, theme }: Props) {
         calendar={calendar}
         selectedValues={selectedValues}
         onElementClick={action !== "none" ? onElementClick : undefined}
-        onElementContextMenu={canMenu && snapshot.widget.query === effSpec ? onElementContextMenu : undefined}
+        onElementContextMenu={canMenu && snapshot.widget.query === effSpec && asking.drill[widget.id] === drill[widget.id] ? onElementContextMenu : undefined}
         sort={effSpec.sort}
         onHeaderSort={widget.type === "table" ? onHeaderSort : undefined}
         page={tablePage}

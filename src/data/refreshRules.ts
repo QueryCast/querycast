@@ -4,6 +4,8 @@
  * picked again; `temporary` ones are retried by a later view after a backoff.
  */
 
+import { BAD_TAB_OR_RANGE_MESSAGE } from "./sheetErrors";
+
 /** `null` on a binding means manual only. */
 export const FRESHNESS_CHOICES = [900, 3600, 4 * 3600, 12 * 3600, 86_400] as const;
 export type FreshnessChoice = (typeof FRESHNESS_CHOICES)[number];
@@ -42,6 +44,14 @@ const RULES = {
   rate_limited: temporary(429, "Google is busy. Try again in a minute."),
   unavailable: temporary(503, "Couldn't reach Google. Try again."),
   no_capacity: temporary(503, "The server is busy refreshing other data sources. Try again in a minute."),
+  // A public sheet has no tab picker, and sharing it again fixes it, so none of these stop it for good.
+  not_shared: {
+    ...temporary(403, 'Google won\'t let QueryCast read this sheet. In Google Sheets choose Share > "Anyone with the link", or File > Share > Publish to the web, then try again.'),
+    notice: "Google isn't sharing this sheet any more",
+  },
+  sheet_gone: temporary(404, "Sheet not found. It may have been deleted, or the link is wrong."),
+  bad_tab: temporary(422, BAD_TAB_OR_RANGE_MESSAGE),
+  sheet_too_large: { ...temporary(413, "This sheet is over {mb} MB, the most this server reads. Link to a smaller range."), notice: "Sheet is over {mb} MB" },
   empty: temporary(422, "The sheet's range is empty, so there is nothing to refresh."),
   rejected: temporary(502, "Google refused the refresh. Try again."),
   error: temporary(502, "The refresh failed. Try again."),

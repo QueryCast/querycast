@@ -2,14 +2,15 @@ import { describe, expect, it } from "vitest";
 import { createEmptyReport } from "../document/factory";
 import type { Report } from "../document/types";
 import { createMemoryStore } from "../persistence/kvStore";
-import { createLocalFileRepository, type FileRecord } from "../persistence/localFiles";
-import { createLocalReportRepository, type StoredReportRecord } from "../persistence/localReports";
+import { createUnsavedBuffer, type UnsavedRecord } from "../persistence/unsavedBuffer";
+import { createMemoryRepositories } from "../test/memoryRepositories";
 import { createReportSession } from "./session";
 
+const buffer = () => createUnsavedBuffer(createMemoryStore<UnsavedRecord>());
+
 function setup() {
-  const files = createLocalFileRepository(createMemoryStore<FileRecord>());
-  const reports = createLocalReportRepository({ store: createMemoryStore<StoredReportRecord>(), files });
-  return { files, reports, session: createReportSession({ reports, files }) };
+  const { files, reports } = createMemoryRepositories();
+  return { files, reports, session: createReportSession({ reports, files, buffer: buffer() }) };
 }
 
 const csv = (body: string) => new File([body], "data.csv", { type: "text/csv" });
@@ -63,11 +64,10 @@ describe("report session", () => {
   });
 
   it("continues from the restored revision after a restore, and shows a conflict when the restore was stale", async () => {
-    const files = createLocalFileRepository(createMemoryStore<FileRecord>());
-    const local = createLocalReportRepository({ store: createMemoryStore<StoredReportRecord>(), files });
+    const { files, reports: local } = createMemoryRepositories();
     const opened = await local.create(createEmptyReport("Opened"));
     const reports = { ...local, restoreVersion: (id: string, _versionId: string, baseRev: number) => local.save(id, { ...opened.report, name: "Restored" }, baseRev) };
-    const session = createReportSession({ reports, files });
+    const session = createReportSession({ reports, files, buffer: buffer() });
     session.activate(opened);
     await session.save({ ...opened.report, name: "Edited" });
 
