@@ -229,7 +229,7 @@ test("a private Google Sheet loads via GIS + Picker, opens from cache after relo
   await expect(page.getByRole("dialog").getByText("LATAM")).toBeVisible();
 });
 
-test("viewer's data credentials: grants access via single-file Picker to load live, or shows no-access message", async ({
+test("an imported report's private sheet: grants access via single-file Picker, or shows no-access message", async ({
   browser,
   baseURL,
 }) => {
@@ -345,17 +345,6 @@ test("viewer's data credentials: grants access via single-file Picker to load li
   await authorPage.getByRole("button", { name: "Pick from Google Drive" }).click();
   await expect(authorPage.getByLabel("Data source name")).toHaveValue("Team Pipeline", { timeout: 30_000 });
 
-  const credentialsGroup = authorPage.getByRole("radiogroup", { name: "Data credentials" });
-  await expect(credentialsGroup).toBeVisible();
-  const ownerOption = credentialsGroup.getByRole("radio", { name: /Owner's/ });
-  const viewerOption = credentialsGroup.getByRole("radio", { name: /Viewer's/ });
-  await expect(ownerOption).toBeVisible();
-  await expect(viewerOption).toBeVisible();
-  await viewerOption.click();
-  await ownerOption.click();
-  expect((await sources(authorPage))[0]!.sheet).toMatchObject({ private: true, dataCredentials: "owner" });
-  await viewerOption.click();
-  expect((await sources(authorPage))[0]!.sheet).toMatchObject({ private: true, dataCredentials: "viewer" });
   await authorPage.getByRole("button", { name: "Close", exact: true }).click();
 
   await authorPage.getByRole("button", { name: "Add", exact: true }).first().click();

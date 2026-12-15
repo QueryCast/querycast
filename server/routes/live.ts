@@ -9,6 +9,7 @@ import { bigqueryBackend } from "../bigquery/service";
 import type { EditAccessDeps } from "../bindings/editAccess";
 import { createCredentials } from "../google/credentials";
 import { createTokenMinter } from "../google/tokenCache";
+import { snapshotBackend } from "../duckdb/service";
 import { createLiveService, type LiveBackend, type LiveCaller } from "../live/service";
 import { postgresBackend } from "../postgres/service";
 import { createGuard } from "./guard";
@@ -35,7 +36,7 @@ export function callerOf(principal: Principal, canEdit: boolean, reportId: strin
   return { callerKey, isEditor, viewLinkKey };
 }
 
-/** Every live source's queries, whichever source the data source is bound to. */
+/** Every query the server answers: live sources' for everyone, and local sources' for view links. */
 export function liveRoutes(deps: AppDeps): Hono<AppBindings> {
   const app = new Hono<AppBindings>();
   const { db, settings, log, googleConnect } = deps;
@@ -49,6 +50,7 @@ export function liveRoutes(deps: AppDeps): Hono<AppBindings> {
     backends.push(bigqueryBackend({ db, bq: googleConnect.bigqueryApi ?? createBigQueryApi(), minter }));
   }
   if (deps.postgres) backends.push(postgresBackend({ db, cipher: deps.postgres.cipher, pools: deps.postgres.pools }));
+  if (deps.snapshots) backends.push(snapshotBackend({ db, blobs: deps.blobs, engine: deps.snapshots, now: nowFn }));
   if (backends.length === 0) {
     app.all(PREFIX, (c) => c.json({ error: "Live data sources are not set up on this server" }, 404));
     return app;

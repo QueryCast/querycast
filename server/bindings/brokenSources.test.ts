@@ -40,7 +40,7 @@ function sheetSource(id: string, name: string, sheetId: number): DataSource {
     kind: "sheets",
     fileName: name,
     fields: [{ id: "f_region", name: "region", sourceName: "region", type: "text", role: "dimension" }],
-    sheet: { id: FILE, published: false, private: true, gid: String(sheetId), tabName: name, dataCredentials: "owner" },
+    sheet: { id: FILE, published: false, private: true, gid: String(sheetId), tabName: name },
   };
 }
 

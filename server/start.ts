@@ -7,6 +7,8 @@ import { openDatabase, selectDatabase } from "./db";
 import type { Db } from "./db/schema";
 import type { ExtensionsFactory } from "./extensions";
 import { pruneExpiredLiveCaches } from "./live/cache";
+import { join } from "node:path";
+import { createSnapshotEngine } from "./duckdb/engine";
 import { collectGarbage } from "./jobs/gc";
 import type { Logger } from "./log";
 import type { AssetSource } from "./routes/assets";
@@ -80,7 +82,8 @@ export async function startServer(settings: Settings, log: Logger, assets: Asset
     await database.close();
     throw err;
   }
-  const app = createApp({ db: database.db, settings, log, assets, auth, blobs, googleConnect, postgres, ...(extensions && { extensions }) });
+  const snapshots = createSnapshotEngine({ dir: join(settings.dataDir, "query-cache"), memoryMb: settings.queryMemoryMb, diskMb: settings.queryCacheMb, log });
+  const app = createApp({ db: database.db, settings, log, assets, auth, blobs, googleConnect, postgres, snapshots, ...(extensions && { extensions }) });
   let server;
   try {
     // Bun refuses request bodies over 128 MB by default; a data snapshot may be as large as the configured limit.
@@ -107,6 +110,7 @@ export async function startServer(settings: Settings, log: Logger, assets: Asset
       clearInterval(cachePruner);
       await server.stop(true);
       await postgres?.pools.close();
+      await snapshots.close();
       await database.close();
     },
   };

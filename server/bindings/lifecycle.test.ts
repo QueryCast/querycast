@@ -56,7 +56,7 @@ function sheetSource(id = "ds1", overrides: Partial<NonNullable<DataSource["shee
       { id: "f_region", name: "region", sourceName: "region", type: "text", role: "dimension" },
       { id: "f_amount", name: "amount", sourceName: "amount", type: "number", role: "metric" },
     ],
-    sheet: { id: FILE, published: false, private: true, gid: "7", tabName: "Q1", dataCredentials: "owner", ...overrides },
+    sheet: { id: FILE, published: false, private: true, gid: "7", tabName: "Q1", ...overrides },
   };
 }
 
@@ -294,7 +294,6 @@ describe("rebind guard", () => {
       mutateSheet({ gid: "9" }),
       mutateSheet({ range: "A1:B2" }),
       mutateSheet({ range: undefined }),
-      mutateSheet({ dataCredentials: "viewer" }),
       { ...base, dataSources: base.dataSources.map((ds) => (ds.id === "ds1" ? { ...ds, kind: "csv" as const, sheet: undefined } : ds)) },
     ]) {
       const res = await putReport(attempt);
@@ -396,7 +395,6 @@ describe("Disconnect Google and member removal", () => {
     const b2 = (await (await bindSheet(server, r2.id, "ds1", { fileId: FILE, sheetId: 8 }, ada)).json()) as { snapshot: { hash: string; rowCount: number; asOf: string } };
     expect((await bindSheet(server, rGrace.id, "ds1", { fileId: FILE, sheetId: 7 }, grace)).status).toBe(200);
 
-    const viewLink = (await (await server.request(`/api/reports/${r1.id}/links`, send("POST", { label: "View", role: "view" }, ada))).json()) as { token: string };
 
     expect((await server.request("/api/google/connection", { method: "DELETE", headers: ada })).status).toBe(403);
     expect((await server.request("/api/google/connection", send("DELETE", undefined, { ...ada, origin: "https://evil.example" }))).status).toBe(403);
@@ -418,7 +416,7 @@ describe("Disconnect Google and member removal", () => {
 
     const later = Date.now() + GC_GRACE_MS + 86_400_000;
     expect(await collectGarbage(server.database.db, server.blobs, later)).toBe(0);
-    expect((await downloadByHash(server, b1.snapshot.hash, r1.id, { "x-querycast-share-token": viewLink.token })).byteLength).toBeGreaterThan(0);
+    expect((await downloadByHash(server, b1.snapshot.hash, r1.id, ada)).byteLength).toBeGreaterThan(0);
     expect((await downloadByHash(server, b2.snapshot.hash, r2.id, ada)).byteLength).toBeGreaterThan(0);
 
     expect(await (await server.request("/api/google/connection", { headers: grace })).json()).toMatchObject({ connected: true, email: "grace@gmail.com" });

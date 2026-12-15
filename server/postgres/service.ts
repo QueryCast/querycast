@@ -1,9 +1,9 @@
 /** PostgreSQL as a live source. The shared query path is `server/live/service.ts`. */
 import { postgresDialect, postgresTablePath } from "../../src/query/dialect";
-import type { QueryResult } from "../../src/query/result";
 import type { Db } from "../db/schema";
 import type { Cipher } from "../google/credentials";
 import { getCachedLiveResult, putCachedLiveResult } from "../live/cache";
+import { startWithin } from "../live/start";
 import { SOURCE_UNAVAILABLE, type FailResponse, type LiveBackend, type LiveServiceResponse } from "../live/service";
 import type { Logger } from "../log";
 import { PostgresError, type PostgresPools } from "./client";
@@ -20,9 +20,6 @@ import {
 export const POSTGRES_OWNER_CANNOT_EDIT_MESSAGE =
   "The person who connected this PostgreSQL table can't edit this report any more. Reconnect the table with your own connection.";
 
-/** A statement that answers within this is returned at once; a slower one becomes a job the browser polls. */
-const START_WAIT_MS = 5_000;
-
 export const CONNECTION_UNAVAILABLE = new PostgresError(
   "unavailable",
   "The saved PostgreSQL connection for this table is gone or can't be read. Connect the table again.",
@@ -33,14 +30,6 @@ export async function bindingConnection(db: Db, cipher: Cipher, binding: Postgre
   const stored = await getPostgresConnection(db, cipher, binding.connectionId);
   if (!stored || stored.owner !== binding.credentialOwner) throw CONNECTION_UNAVAILABLE;
   return stored;
-}
-
-function settledWithin<T>(promise: Promise<T>, ms: number): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const wait = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, ms);
-  });
-  return Promise.race([promise.then(() => undefined, () => undefined), wait]).finally(() => clearTimeout(timer));
 }
 
 export function postgresErrorResponse(error: PostgresError, fail: FailResponse, log: Logger, context: string): LiveServiceResponse {
@@ -85,35 +74,7 @@ export function postgresBackend(deps: { db: Db; cipher: Cipher; pools: PostgresP
         runKey: binding.connectionId,
         async run(sql) {
           const stored = await bindingConnection(db, cipher, binding);
-          const running = pools.run(stored.poolKey, stored.connection, sql);
-          let outcome: { ok: true; result: QueryResult } | { ok: false; error: unknown } | undefined;
-          const settled = running.result.then(
-            (result) => {
-              outcome = { ok: true, result };
-            },
-            (error: unknown) => {
-              outcome = { ok: false, error };
-            },
-          );
-          await settledWithin(settled, START_WAIT_MS);
-          const ready = () => {
-            if (!outcome) return null;
-            if (!outcome.ok) throw outcome.error;
-            return { status: "ready" as const, result: outcome.result, bytesProcessed: null };
-          };
-          const now = ready();
-          if (now) return now;
-          return {
-            status: "pending",
-            handle: {
-              async poll() {
-                return ready() ?? { status: "pending" };
-              },
-              async cancel() {
-                running.cancel();
-              },
-            },
-          };
+          return startWithin(pools.run(stored.poolKey, stored.connection, sql));
         },
       };
     },

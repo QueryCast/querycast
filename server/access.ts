@@ -4,7 +4,7 @@
  */
 
 import { isRemoved } from "./abuse";
-import { reportReferencesBlob } from "./blobs/refs";
+import { reportShowsImage } from "./blobs/refs";
 import { grantReferencesBlob, hasGrant } from "./links/grants";
 import type { Db, ShareLinkRole } from "./db/schema";
 import { DEFAULT_WORKSPACE_ID } from "./db/schema";
@@ -61,7 +61,8 @@ export function createAuthorise(db: Db, now: () => Date = () => new Date()): Aut
         case "report":
           return resource.reportId === principal.reportId ? VIEW_ONLY : NO_ACCESS;
         case "blob":
-          return (await reportReferencesBlob(db, principal.workspaceId, principal.reportId, resource.sha256)) ? VIEW_ONLY : NO_ACCESS;
+          // Never a source's rows, which hold more than the report shows: their queries run on the server.
+          return (await reportShowsImage(db, principal.workspaceId, principal.reportId, resource.sha256)) ? VIEW_ONLY : NO_ACCESS;
       }
     }
     if ((await memberRole(db, principal, resource.workspaceId)) === "edit") return FULL_ACCESS;

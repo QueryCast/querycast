@@ -31,8 +31,15 @@ Give each link a **Label** (such as "Board pack") and, if you like, an **Expires
 **Reset link** replaces a link's address, so the old one stops working; **Revoke** removes it. Revoking or resetting an
 edit link also removes the people who joined through it.
 
-Anyone with a link can see and download all of the report's data, including rows no chart shows: a CSV's or sheet's
-rows reach every viewer's browser. Share a report built on only the data you mean to share.
+Anyone with a view link can see and download what the report shows, and nothing more: the server answers each chart and
+control, and the file or sheet behind them stays on the server. Check these before you share:
+
+- A table that shows every row lets viewers page through and download every row.
+- Viewers can use every control, drill-down and optional metric the report offers, including on hidden pages. The names
+  of fields no chart uses are visible to someone who looks for them, but their values aren't.
+- A public Google Sheet is read from Google by each viewer's browser, so viewers can find and open the sheet itself.
+
+People who join through an edit link can see all of the report's data.
 
 ## Links with filters
 

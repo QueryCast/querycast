@@ -451,7 +451,7 @@ describe("fetchPrivateSheetWithAuth", () => {
     };
 
     const csv = await fetchPrivateSheetWithAuth(
-      { id: "1PrivViewer", published: false, private: true, dataCredentials: "viewer" },
+      { id: "1PrivViewer", published: false, private: true },
       { interactive: true, deps },
     );
 
@@ -480,7 +480,7 @@ describe("fetchPrivateSheetWithAuth", () => {
     };
 
     await requestGoogleAccessToken({ deps });
-    const err = await fetchPrivateSheetWithAuth({ ...PRIV, dataCredentials: "viewer" }, { interactive: false, deps }).catch(
+    const err = await fetchPrivateSheetWithAuth({ ...PRIV }, { interactive: false, deps }).catch(
       (e: unknown) => e,
     );
 
@@ -491,7 +491,7 @@ describe("fetchPrivateSheetWithAuth", () => {
 
   it("reports no-access with 'You don't have access to this sheet' when Picker is cancelled or Google still denies", async () => {
     const gis = fakeGis([{ token: "tok-viewer" }]);
-    const ref = { id: "1NoAccess", published: false, private: true, dataCredentials: "viewer" } as const;
+    const ref = { id: "1NoAccess", published: false, private: true } as const;
 
     for (const status of [404, 403]) {
       const { google, fetchImpl } = fakeSheets({ "1NoAccess": [["a"], ["1"]] });

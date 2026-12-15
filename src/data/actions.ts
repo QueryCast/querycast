@@ -6,7 +6,6 @@ import { useQueryStore } from "../query/store";
 import { initInteractionState } from "../ui/interaction";
 import { useUiStore } from "../ui/store";
 import { chooseWorkbookSheet } from "../ui/workbookSheetPrompt";
-import { sheetDataCredentials, shouldCacheSourceFile } from "../document/sheets";
 import { isLiveSource, type DataSource, type Report } from "../document/types";
 import { mergeBigQueryFields, type ParsedBigQueryRef } from "./bigquery";
 import { clearLiveQueryCache, invalidateLiveSource } from "./liveQuery";
@@ -124,7 +123,7 @@ function markBuilt(ds: Pick<DataSource, "id" | "fields">) {
   built.set(ds.id, schemaSignature(ds.fields));
 }
 
-const isSnapshotSource = (ds: DataSource): boolean => ds.kind === "csv" || Boolean(ds.sheet?.private && sheetDataCredentials(ds.sheet) === "owner");
+const isSnapshotSource = (ds: DataSource): boolean => ds.kind === "csv" || ds.sheet?.private === true;
 
 const snapshotsInFlight = new Map<string, Promise<void>>();
 /** Refused by the server as too large: not exported again until the file is re-attached. */
@@ -442,7 +441,6 @@ function bindable(ds: DataSource | undefined): ds is DataSource & { sheet: Sheet
   return Boolean(
     ds?.sheet?.private &&
       ds.sheet.gid !== undefined &&
-      sheetDataCredentials(ds.sheet) === "owner" &&
       libraryMode() === "server" &&
       googleConnectOffered() &&
       !useUiStore.getState().shareViewOnly,
@@ -574,6 +572,17 @@ async function refreshThroughServer(dsId: string, interactive: boolean, hadData:
   return { ok: true, rowCount: result.snapshot.rowCount };
 }
 
+/**
+ * New data of a source a view link queries on the server, which answers from it already: every chart asks again at once,
+ * so one page never mixes old and new numbers.
+ */
+export function showNewServerData(dsId: string, update: { hash: string; asOf: string | null }): void {
+  const ds = doc().report.dataSources.find((d) => d.id === dsId);
+  if (!ds) return;
+  doc().setDataSourceSnapshot(dsId, { hash: update.hash, rowCount: ds.rowCount ?? 0, createdAt: update.asOf ?? new Date().toISOString() });
+  status().setSource(dsId, { state: "ready" });
+}
+
 const updateBoundGuard = createInFlightGuard();
 
 export type ApplyBoundUpdatesResult = { updated: number; asOf: string | null };
@@ -672,7 +681,7 @@ async function addSource(
     markBuilt(ds);
     let finalDs = ds;
     let snapshotError: string | undefined;
-    if (shouldCacheSourceFile(ds, libraryMode()) && snapshotsEnabled() && isSnapshotSource(ds)) {
+    if (snapshotsEnabled() && isSnapshotSource(ds)) {
       snapshotRefused.delete(ds.id);
       status().setSource(id, { state: "loading", phase: "saving" });
       try {
@@ -704,7 +713,7 @@ async function addSource(
       flushAutosave();
     } else {
       addToReport(finalDs);
-      if (shouldCacheSourceFile(finalDs, libraryMode())) cacheFile(finalDs.id, file);
+      cacheFile(finalDs.id, file);
       flushAutosave();
     }
     if (finalDs.snapshot) loadedHash.set(id, finalDs.snapshot.hash);
@@ -727,7 +736,7 @@ export function reconnectBoundSheet(dsId: string): Promise<RefreshSheetOutcome> 
   return bindGuard.run(dsId, async () => {
     const stillOpen = sameReport();
     const ds = doc().report.dataSources.find((d) => d.id === dsId);
-    if (!ds?.sheet?.private || sheetDataCredentials(ds.sheet) !== "owner" || libraryMode() !== "server" || !googleConnectOffered()) {
+    if (!ds?.sheet?.private || libraryMode() !== "server" || !googleConnectOffered()) {
       return null;
     }
     const reportId = librarySession.activeId();
@@ -767,36 +776,6 @@ export function reconnectBoundSheet(dsId: string): Promise<RefreshSheetOutcome> 
       return { ok: false, error: message(e) };
     }
   });
-}
-
-export function changeSheetCredentials(id: string, credentials: "owner" | "viewer"): void {
-  const ds = doc().report.dataSources.find((source) => source.id === id);
-  if (!ds?.sheet?.private || sheetDataCredentials(ds.sheet) === credentials) return;
-  if (isBoundSource(id) && !canRebindSource(id)) return;
-  snapshotGeneration.set(id, (snapshotGeneration.get(id) ?? 0) + 1);
-  typedGeneration.set(id, (typedGeneration.get(id) ?? 0) + 1); // a typed snapshot being made is of the owner's data too
-  clearTimeout(typedTimers.get(id));
-  typedTimers.delete(id);
-  doc().setSheetCredentials(id, credentials);
-  if (libraryMode() !== "server") return;
-  if (credentials === "viewer") {
-    // Viewer's data is never kept on the server: neither the data snapshot nor the typed one derived from it.
-    unbindFromServer(id);
-    void librarySession.deleteFile(id);
-    void librarySession.deleteFile(typedSnapshotFileId(id));
-    void refreshSheet(id);
-  } else if (["ready", "rebuilding"].includes(status().sources[id]?.state ?? "")) {
-    // If the server cannot keep it up to date, this browser stores the rows it has as the snapshot.
-    void bindToServer(id)
-      // Only the kind of error: never a server answer or the sheet's name.
-      .catch((e) => console.warn("[querycast] binding the sheet to the server failed:", e instanceof Error ? e.name : typeof e))
-      .then(() => {
-        const updated = doc().report.dataSources.find((source) => source.id === id);
-        if (updated && !isBoundSource(id) && sheetDataCredentials(updated.sheet!) === "owner") {
-          keepAttachedData(updated, new File([], "sheet.csv", { type: "text/csv" }));
-        }
-      });
-  }
 }
 
 export type RefreshSheetOptions = {
@@ -969,7 +948,7 @@ export async function openSheet(
   cached: File | null,
   opts?: typeof fetch | Omit<RefreshSheetOptions, "interactive">,
 ): Promise<void> {
-  const ownerSnapshot = libraryMode() === "server" && ds.sheet?.private && sheetDataCredentials(ds.sheet) === "owner";
+  const ownerSnapshot = libraryMode() === "server" && ds.sheet?.private;
   if (ds.sheet?.private && !ownerSnapshot) preloadGoogleClients();
   if (cached) await attachFile(ds, cached);
   else status().setSource(ds.id, { state: "needs-file" });
@@ -1080,7 +1059,7 @@ export function attachFile(ds: DataSource, file: File): Promise<void> {
         if (isSnapshotFile(file) && ds.snapshot) loadedHash.set(ds.id, ds.snapshot.hash);
         else loadedHash.delete(ds.id);
         const source = doc().report.dataSources.find((item) => item.id === ds.id);
-        if (source && shouldCacheSourceFile(source, libraryMode())) keepAttachedData({ ...source, rowCount }, file);
+        if (source) keepAttachedData({ ...source, rowCount }, file);
         status().bumpVersion(ds.id);
         useQueryStore.getState().invalidateAll();
         status().setSource(ds.id, { state: "ready", warning, error: undefined, phase: undefined });

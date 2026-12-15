@@ -10,7 +10,6 @@ import {
   applyBoundUpdates,
   attachFile,
   changeBindingFreshness,
-  changeSheetCredentials,
   changeSheetTab,
   reconnectBoundSheet,
   refreshSheet,
@@ -225,7 +224,7 @@ describe("fetchBindingStatus and applyBoundUpdates", () => {
 });
 
 describe("rebind guard and reconnect", () => {
-  it("blocks changeSheetTab and changeSheetCredentials for a source bound to someone else's credential", async () => {
+  it("blocks changeSheetTab for a source bound to someone else's credential", async () => {
     useBoundSources.getState().reset({
       ds_bound: { snapshot: null, refreshing: false, freshnessSeconds: 3600, canRebind: false, owner: "ada@example.com" },
     });
@@ -235,8 +234,6 @@ describe("rebind guard and reconnect", () => {
       ok: false,
       error: "Only the person whose Google account is connected to this source can change its sheet, tab or range.",
     });
-    changeSheetCredentials("ds_bound", "viewer");
-    expect(useDocumentStore.getState().report.dataSources[0]!.sheet!.dataCredentials).toBeUndefined();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -268,18 +265,6 @@ describe("rebind guard and reconnect", () => {
     expect(isBoundSource("ds_bound")).toBe(true);
     expect(canRebindSource("ds_bound")).toBe(true);
     expect(useDocumentStore.getState().report.dataSources[0]!.snapshot!.createdAt).toBe("2026-11-28T11:00:00.000Z");
-  });
-});
-
-describe("a bind the server refuses (review round 1, bug 6)", () => {
-  it("is kept on the source as a bind error to retry, not mistaken for a copy that needs Reconnect", async () => {
-    useBoundSources.getState().reset({});
-    useDocumentStore.getState().setSheetCredentials("ds_bound", "viewer");
-    fetchMock.mockResolvedValue(answer(403, { error: "You don't have permission to do that" }));
-    changeSheetCredentials("ds_bound", "owner");
-    await vi.waitFor(() => expect(useDataStatus.getState().sources.ds_bound?.bindError).toBe("You don't have permission to do that"));
-    expect(useDataStatus.getState().sources.ds_bound?.snapshotError).toBeUndefined();
-    expect(isBoundSource("ds_bound")).toBe(false);
   });
 });
 

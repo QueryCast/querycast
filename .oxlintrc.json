@@ -51,7 +51,9 @@
         "src/data/refreshRules.ts",
         "src/data/sheetValues.ts",
         "src/data/textParquet.ts",
-        "src/data/sheetsApi.ts"
+        "src/data/sheetsApi.ts",
+        "src/data/cast.ts",
+        "src/data/tables.ts"
       ],
       "rules": {
         "no-restricted-imports": [

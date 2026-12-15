@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { produce } from "immer";
 import { newId } from "./ids";
 import { canvasWidgets, isDataWidget, isDecoration, isReportControl } from "./selectors";
-import type { CalendarSettings, DataCredentials, DataSnapshot, DataSource, DataWidget, DecorationWidget, Field, NamedPeriod, Page, PageNavigation, PageWidth, Parameter, Report, SavedFilter, TextContent, Theme, Widget, WidgetLayout } from "./types";
+import type { CalendarSettings, DataSnapshot, DataSource, DataWidget, DecorationWidget, Field, NamedPeriod, Page, PageNavigation, PageWidth, Parameter, Report, SavedFilter, TextContent, Theme, Widget, WidgetLayout } from "./types";
 import { canRedo, canUndo, createHistory, pushState, redo, undo, type History } from "./history";
 import { createEmptyReport, createPage } from "./factory";
 import { resolveCalendar } from "../query/calendar";
@@ -49,7 +49,6 @@ type DocumentState = {
 
   addDataSource: (ds: DataSource) => void;
   updateDataSource: (id: string, patch: Partial<Pick<DataSource, "name" | "rowCount" | "fileName">>) => void;
-  setSheetCredentials: (id: string, dataCredentials: DataCredentials) => void;
   // Metadata patches below are not undo steps; they patch every history snapshot so undo/redo keeps current source state.
   setSheetTab: (id: string, tab: { gid: string; tabName: string; range?: string }) => void;
   setDataSourceRowCount: (id: string, rowCount: number) => void;
@@ -236,14 +235,6 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
       const ds = r.dataSources.find((d) => d.id === id);
       if (ds) Object.assign(ds, patch);
     }, { coalesceKey: `ds:${id}` }),
-  setSheetCredentials: (id, dataCredentials) =>
-    get().apply((r) => {
-      const ds = r.dataSources.find((d) => d.id === id);
-      if (ds?.sheet?.private) {
-        ds.sheet.dataCredentials = dataCredentials;
-        if (dataCredentials === "viewer") delete ds.snapshot;
-      }
-    }),
   setSheetTab: (id, tab) => {
     const { history } = get();
     const patch = (report: Report): Report =>

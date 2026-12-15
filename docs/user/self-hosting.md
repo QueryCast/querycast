@@ -72,6 +72,8 @@ Run `querycast --help` for current options. Flags take precedence over environme
 | `--microsoft-tenant` | `QUERYCAST_MICROSOFT_TENANT` | `common` (any Microsoft account; set your tenant ID to allow only your organisation) |
 | `--max-snapshot-mb` | `QUERYCAST_MAX_SNAPSHOT_MB` | `500` (data snapshots over this size are refused, before they are uploaded) |
 | `--max-refresh-mb` | `QUERYCAST_MAX_REFRESH_MB` | `50` (a private sheet the server refreshes is refused when Google's answer runs over this size) |
+| `--query-memory-mb` | `QUERYCAST_QUERY_MEMORY_MB` | `1024` (memory for answering view links' queries on files and sheets) |
+| `--query-cache-mb` | `QUERYCAST_QUERY_CACHE_MB` | `5120` (disk in the data dir for prepared copies of that data, rebuilt when needed) |
 | `--max-share-links` | `QUERYCAST_MAX_SHARE_LINKS` | `20` (maximum number of share links per report) |
 | `--bigquery-view-link-per-min` | `QUERYCAST_BIGQUERY_VIEW_LINK_PER_MIN` | `120` (maximum uncached BigQuery queries per minute per viewer: a view link, or a signed-in viewer who can't edit) |
 | `--bigquery-view-link-per-hour` | `QUERYCAST_BIGQUERY_VIEW_LINK_PER_HOUR` | `600` (maximum uncached BigQuery queries per hour per viewer) |
@@ -181,11 +183,11 @@ Public and published Google Sheets work out of the box with no configuration. To
 #### Behaviour notes
 
 - **Cached opening & token expiry**: Access tokens live in memory only (~1 hour) and are never saved in exported reports. When a report reopens, QueryCast opens immediately from the last cached copy in IndexedDB; if the token has expired, refreshing asks the user to sign in again.
-- **Refresh on the server**: on a server, private sheets on the owner's credentials can stay up to date for everyone. See [Keeping private sheets up to date on the server](#keeping-private-sheets-up-to-date-on-the-server).
+- **Refresh on the server**: on a server, private sheets can stay up to date for everyone. See [Keeping private sheets up to date on the server](#keeping-private-sheets-up-to-date-on-the-server).
 
 ### Keeping private sheets up to date on the server
 
-By default a private Google Sheet on the owner's credentials refreshes only when its author opens the report. To let the server read sheets with the author's Google account, so they can stay up to date for everyone, connect Google on the server:
+By default a private Google Sheet refreshes only when its author opens the report. To let the server read sheets with the author's Google account, so they can stay up to date for everyone, connect Google on the server:
 
 1. Set up [private Google Sheets](#private-google-sheets) as above.
 2. In the OAuth client, copy the **client secret** and set `QUERYCAST_GOOGLE_CLIENT_SECRET`. The server exchanges sign-in codes and refreshes tokens with it; it never reaches the browser.

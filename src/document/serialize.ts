@@ -21,7 +21,6 @@ import type {
   ColorRef,
   ColumnHeatmap,
   ConditionalFormatRule,
-  DataCredentials,
   NumericFormatCondition,
   TextFormatCondition,
   DataSource,
@@ -374,7 +373,6 @@ function validateField(raw: unknown, path: string): Field {
 }
 
 const DATA_SOURCE_KINDS: ReadonlySet<string> = new Set(["csv", "sheets", "bigquery", "postgres"]);
-const DATA_CREDENTIALS: ReadonlySet<string> = new Set<DataCredentials>(["owner", "viewer"]);
 
 const SHEET_ID = /^[\w-]+$/;
 const BIGQUERY_PROJECT_ID = /^[\w.:-]+$/;
@@ -433,10 +431,6 @@ function validateSheetRef(raw: unknown, path: string): SheetRef {
   const ref: SheetRef = { id, published: obj.published };
   if (obj.private !== undefined) ref.private = expectBoolean(obj.private, `${path}.private`);
   if (ref.private && ref.published) fail(path, "a sheet cannot be both published and private");
-  if (obj.dataCredentials !== undefined) {
-    if (!ref.private) fail(`${path}.dataCredentials`, "only allowed on a private sheet");
-    ref.dataCredentials = expectEnum<DataCredentials>(obj.dataCredentials, DATA_CREDENTIALS, `${path}.dataCredentials`);
-  }
   if (obj.gid !== undefined) ref.gid = expectString(obj.gid, `${path}.gid`, true);
   if (obj.range !== undefined) ref.range = expectString(obj.range, `${path}.range`, true);
   if (obj.tabName !== undefined) ref.tabName = expectString(obj.tabName, `${path}.tabName`, true);

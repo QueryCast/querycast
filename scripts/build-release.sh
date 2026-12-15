@@ -4,4 +4,4 @@ trap 'git show HEAD:server/embedded-data.ts > server/embedded-data.ts 2>/dev/nul
 env VITE_GOOGLE_CLIENT_ID= VITE_GOOGLE_API_KEY= VITE_GOOGLE_APP_ID= bun run build --mode release
 cp docs/bun-notices.txt dist/bun-notices.txt
 node scripts/embed-assets.mjs
-bun build --compile --target="$1" server/main.ts --outfile "$2"
+bun scripts/compile-server.mjs "$1" server/main.ts "$2"

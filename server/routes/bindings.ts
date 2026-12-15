@@ -17,7 +17,8 @@ import { readSheetTarget } from "../google/sheetTarget";
 import { createGuard, FORBIDDEN } from "./guard";
 import { credentialOwner, CROSS_SITE, crossSite, googleConnectEnabled } from "./google";
 
-export type BoundSnapshot = { hash: string; rowCount: number; asOf: string; download: SignedRequest };
+/** `download`: editors only, since a view link never reads a source's rows. */
+export type BoundSnapshot = { hash: string; rowCount: number; asOf: string; download?: SignedRequest };
 /** `freshnessSeconds`: `null` = manual only. */
 export type BoundSourceView = {
   snapshot: BoundSnapshot | null;
@@ -40,13 +41,13 @@ const NOT_SET_UP = { error: "Google connection is not set up on this server" } a
 const NOT_FOUND = { error: "Report not found" } as const;
 const DATA_SOURCE_ID = /^[A-Za-z0-9_-]{1,100}$/;
 
-async function snapshotOf(blobs: Pick<BlobStore, "signDownload">, binding: Binding): Promise<BoundSnapshot | null> {
+async function snapshotOf(blobs: Pick<BlobStore, "signDownload">, binding: Binding, opts: { rows: boolean }): Promise<BoundSnapshot | null> {
   if (!binding.snapshotHash || !binding.lastCheckedAt) return null;
   return {
     hash: binding.snapshotHash,
     rowCount: binding.rowCount ?? 0,
     asOf: binding.lastCheckedAt,
-    download: await blobs.signDownload({ workspaceId: binding.workspaceId, sha256: binding.snapshotHash }),
+    ...(opts.rows && { download: await blobs.signDownload({ workspaceId: binding.workspaceId, sha256: binding.snapshotHash }) }),
   };
 }
 
@@ -129,7 +130,7 @@ export async function bindingsView(
     const owner = foreign ? owners.get(binding.credentialUserId) : undefined;
     const failure = editor && !refreshing ? failureOf(binding, credentialBroken, maxRefreshMb) : undefined;
     view[binding.dataSourceId] = {
-      snapshot: await snapshotOf(deps.blobs, binding),
+      snapshot: await snapshotOf(deps.blobs, binding, { rows: editor }),
       refreshing,
       freshnessSeconds: binding.freshnessSeconds,
       ...(foreign && { canRebind: false, ...(owner && { owner }) }),
@@ -235,7 +236,7 @@ export function bindingRoutes(deps: AppDeps, refresher: Refresher | null): Hono<
     const result = await started.done!;
     if (result.outcome === "failed" || result.outcome === "rejected") return failureAnswer(result, maxRefreshMb);
     const current = await bindingFor(db, binding.reportId, binding.dataSourceId);
-    return { status: 200, body: { outcome: result.outcome, snapshot: current && (await snapshotOf(blobs, current)) } };
+    return { status: 200, body: { outcome: result.outcome, snapshot: current && (await snapshotOf(blobs, current, { rows: true })) } };
   }
 
   const send = (c: Context<AppBindings>, answer: Answer) => {
@@ -265,7 +266,7 @@ export function bindingRoutes(deps: AppDeps, refresher: Refresher | null): Hono<
     // The binding stays even if its first refresh fails.
     const first = await outcomeOf(await refresher.start(binding, triggerOf(c.get("principal")!), { startsCooldown: true }), binding);
     const current = await bindingFor(db, binding.reportId, binding.dataSourceId);
-    const snapshot = current ? await snapshotOf(blobs, current) : null;
+    const snapshot = current ? await snapshotOf(blobs, current, { rows: true }) : null;
     const { outcome, error, code, reason } = first.body as { outcome?: string; error?: string; code?: string; reason?: string };
     return c.json({
       snapshot,

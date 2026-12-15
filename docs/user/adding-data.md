@@ -12,8 +12,8 @@ stays in the list and says why.
 Data sources come in two kinds, and the kind decides how fast the report is and how fresh its data is.
 
 - **Local sources** (files and Google Sheets) load all their rows into your browser. Every filter, click and
-  drill-down then runs right there, so it is instant even on a million rows. Viewers of a shared report get every row,
-  so they can see and download all of it.
+  drill-down then runs right there, so it is instant even on a million rows. Through a view link the server runs them
+  instead, so viewers get only [what the report shows](sharing.md#share-links).
 - **Live sources** (BigQuery and PostgreSQL tables) stay where they are. Each chart asks the server, which runs the
   query in the database and caches the result. Only results reach the browser, so a table of any size works, but an interaction that isn't
   cached takes a second or more.
@@ -48,14 +48,8 @@ Choose **Google Sheets**.
 
 A Google Sheet is a local source: its rows load into the browser, the same as a file.
 
-### Whose access a private sheet uses
-
-A private sheet's **Data credentials**, in its data source editor, decide who can see its data:
-
-- **Owner's** (the default): viewers see a data snapshot read with your Google account. They don't need Google access
-  to the sheet.
-- **Viewer's**: each viewer signs in with Google and loads the sheet themselves, so they see only what they can open in
-  Google. Nothing is stored on the server.
+On a server, a private sheet is read with your Google account and its rows are stored as a data snapshot. Viewers see
+that snapshot, so they don't need a Google account or access to the sheet.
 
 ## BigQuery
 
@@ -120,20 +114,19 @@ How fresh a report's data is depends on the source:
 | --- | --- |
 | File | Never: it is the file you added. |
 | Public Google Sheet | Each time the report opens: it shows the last copy at once, then loads the sheet again. **Refresh sheet** in the **Data** menu loads it on demand. |
-| Private sheet, viewer's credentials | Each time a viewer opens the report, with their own Google sign-in. |
-| Private sheet, owner's credentials | On a server with a Google connection, as often as its **Data freshness** setting says. Otherwise, when its author opens the report. |
+| Private Google Sheet | On a server with a Google connection, as often as its **Data freshness** setting says. Otherwise, when its author opens the report. |
 | BigQuery, PostgreSQL | Queries are live; cached results are reused for the source's **Data freshness**. |
 
 ### Private sheets on a server
 
 When the server has a Google connection, each author opens **Google connection** in the library once and connects their
-Google account. The server can then read their private sheets on owner's credentials and keep one shared data snapshot
+Google account. The server can then read their private sheets and keep one shared data snapshot
 up to date for everyone.
 
 In the data source editor, **Keep data up to date** and **Data freshness** (15 minutes to daily, hourly by default) say
 how old the snapshot may get. There is no background schedule: the first person to open the report after that time sees
-the stored data straight away while the server reads the sheet again. Anyone who has the report open then sees **New
-data available · Update**. Turn **Keep data up to date** off to refresh only when someone uses **Refresh now**.
+the stored data straight away while the server reads the sheet again. A view link then shows the new data by itself, and
+anyone with the editor open sees **New data available · Update**. Turn **Keep data up to date** off to refresh only when someone uses **Refresh now**.
 
 When a sheet can't refresh (the Google connection expired, or the sheet was moved), the report keeps showing the last
 data and editors see a notice saying which data source needs attention and why.

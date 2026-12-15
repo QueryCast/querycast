@@ -28,12 +28,11 @@ describe("what an unbound private sheet asks for (review round 1, bug 6)", () =>
     });
   });
 
-  it("asks nothing of a bound source, while binding, in a share view, without server refresh, or on the viewer's credentials", () => {
+  it("asks nothing of a bound source, while binding, in a share view, or without server refresh", () => {
     expect(sourcePrompt(sheet(), { ...unbound, bound: true })).toBeNull();
     expect(sourcePrompt(sheet(), { ...unbound, status: { state: "ready", snapshotting: true } })).toBeNull();
     expect(sourcePrompt(sheet(), { ...unbound, shareViewOnly: true })).toBeNull();
     expect(sourcePrompt(sheet(), { ...unbound, serverKeepsSheets: false })).toBeNull();
-    expect(sourcePrompt(sheet({ dataCredentials: "viewer" }), unbound)).toBeNull();
     expect(sourcePrompt({ ...sheet(), sheet: { id: "f", published: true } }, unbound)).toBeNull();
   });
 });

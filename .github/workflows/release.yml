@@ -9,6 +9,7 @@ on:
     paths:
       - .github/workflows/release.yml
       - scripts/build-release.sh
+      - scripts/compile-server.mjs
       - scripts/embed-assets.mjs
       - scripts/precompress.mjs
       - package.json
@@ -54,15 +55,15 @@ jobs:
           bun-version: 1.4.0
       - run: bun install --frozen-lockfile
       - run: scripts/build-release.sh '${{ matrix.target }}' '${{ matrix.name }}'
-      # About 330 MB per run across the four targets, billed as Actions storage for as long as it is kept. Only the smoke,
+      # About 430 MB per run across the four targets, billed as Actions storage for as long as it is kept. Only the smoke,
       # image and publish jobs of this same run read it, so one day is enough; tags publish the binaries to a release.
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.name }}
           path: ${{ matrix.name }}
           retention-days: 1
-  # Each binary runs its own smoke test (start, serve the app, back up and restore, gc, loopback default, accounts) on a
-  # runner of the platform it was built for, before anything is published.
+  # Each binary runs its own smoke test (start, serve the app, back up and restore, gc, loopback default, accounts, a
+  # view link's query) on a runner of the platform it was built for, before anything is published.
   smoke:
     needs: binaries
     strategy:

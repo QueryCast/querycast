@@ -126,7 +126,7 @@ test("an editor sets a bound source's data freshness: saved on the binding, no u
   expect(reportPuts).toEqual([]);
 });
 
-test("a view after the data expires refreshes on the server and shows New data available; Update keeps control values and the page", async ({ page }) => {
+test("a view after the data expires refreshes on the server, then the view link shows the new data, keeping control values and the page", async ({ page }) => {
   const ada = person("ada");
   const api = await apiAs(ada);
   await connectGoogle(api, ada);
@@ -166,6 +166,8 @@ test("a view after the data expires refreshes on the server and shows New data a
   await google.ageBindings(3601, id);
   await google.hold("fetch", FILE);
 
+  const blobs: string[] = [];
+  page.on("request", (request) => void (request.url().includes("/api/blobs/") && blobs.push(request.url())));
   await page.goto(link);
   const asOf = page.locator("[data-snapshot-badge] time");
   await expect(asOf).toHaveAttribute("datetime", /.+/, { timeout: 30_000 });
@@ -180,34 +182,12 @@ test("a view after the data expires refreshes on the server and shows New data a
   await expect(scorecard).toContainText("20", { timeout: 15_000 });
 
   await google.release("fetch", FILE);
-  const pill = page.getByTestId("new-data-pill");
-  await expect(pill).toBeVisible({ timeout: 20_000 });
-  await expect(pill).toContainText("New data available");
-  await expect(scorecard).toContainText("20");
-  await expect(asOf).toHaveAttribute("datetime", oldAsOf!);
-
-  const status = (await (await api.get(`/api/reports/${encodeURIComponent(id)}/bindings/status`)).json()) as { bindings: Record<string, { hash: string }> };
-  const newHash = status.bindings.ds1!.hash;
-  let releaseBlob!: () => void;
-  const blobHeld = new Promise<void>((resolve) => (releaseBlob = resolve));
-  let downloads = 0;
-  await page.route(`**/api/blobs/${newHash}*`, async (route) => {
-    downloads++;
-    await blobHeld;
-    await route.continue();
-  });
-  await pill.getByRole("button", { name: "Update" }).click();
-  const updating = pill.getByRole("button", { name: "Updating…" });
-  await expect(updating).toBeDisabled();
-  await updating.click({ force: true });
-  releaseBlob();
-  await expect(pill).toContainText(/^Updated to /, { timeout: 15_000 });
-  expect(downloads).toBe(1);
+  await expect(scorecard).toContainText("75", { timeout: 20_000 });
+  await expect(asOf).not.toHaveAttribute("datetime", oldAsOf!);
+  expect(blobs).toEqual([]);
 
   await expect(page.getByRole("tab", { name: "Details" })).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("button", { name: /region: EMEA/i })).toBeVisible();
-  await expect(scorecard).toContainText("75", { timeout: 15_000 });
-  await expect(asOf).not.toHaveAttribute("datetime", oldAsOf!);
 });
 
 test("when the view's refresh finds the sheet unchanged, no pill appears and the editor stops saying 'refreshing now'", async ({ page }) => {

@@ -58,9 +58,8 @@ To host it, run `bun run build` and serve `dist/`. To run the server from source
 | PostgreSQL 16+ | Live | — | With a [credentials key](docs/user/self-hosting.md#postgresql-sources) |
 
 Local sources load into DuckDB in your browser, so filtering a chart queries that copy. Live sources stay where
-they are. The server queries them and caches the results. With a share link, viewers receive the underlying file
-or sheet data, including rows a chart hides. [Read about sharing data](docs/user/sharing.md#share-links) before
-sending a link.
+they are. The server queries them and caches the results. A view link shows people the report without handing over
+the file or sheet behind it. [Read about sharing data](docs/user/sharing.md#share-links) before sending a link.
 
 ## Community and licensing
 

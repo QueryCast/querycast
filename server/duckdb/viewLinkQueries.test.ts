@@ -1,0 +1,168 @@
+/** View links on local sources: results come from the server, and only what the saved report shows. */
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { typedTableSql } from "../../src/data/cast";
+import { textTableToParquet } from "../../src/data/textParquet";
+import { createEmptyReport } from "../../src/document/factory";
+import type { DataSource, DataWidget, Field, Report } from "../../src/document/types";
+import { createReportStore } from "../reports/store";
+import { DEFAULT_WORKSPACE_ID } from "../db/schema";
+import { silentLogger } from "../log";
+import { startTestServer, type TestServer } from "../test/harness";
+import { createSnapshotEngine } from "./engine";
+
+const SHARE_HEADER = "x-querycast-share-token";
+const open: TestServer[] = [];
+afterEach(async () => {
+  await Promise.all(open.splice(0).map((server) => server.close()));
+});
+
+const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+const json = (method: string, body: unknown, headers: Record<string, string>): RequestInit => ({
+  method,
+  headers: { "content-type": "application/json", ...headers },
+  body: JSON.stringify(body),
+});
+
+const field = (id: string, type: Field["type"], role: Field["role"] = "dimension"): Field => ({ id, name: id, sourceName: id, type, role });
+const FIELDS = [field("region", "text"), field("person", "text"), field("salary", "number", "metric"), field("started", "date")];
+const ROWS = [
+  ["EMEA", "Ada", "100.5", "2024-01-15"],
+  ["EMEA", "Grace", "200", "2024-01-20 09:30:00"],
+  ["APAC", "Alan", "50", "2024-03-02"],
+];
+const parquet = (rows = ROWS) => textTableToParquet({ columns: FIELDS.map((f) => f.sourceName), rows });
+
+function widget(id: string, type: DataWidget["type"], query: Partial<DataWidget["query"]>): DataWidget {
+  return {
+    id,
+    type,
+    dataSourceId: "ds",
+    layout: { x: 0, y: 0, w: 4, h: 4 },
+    query: { dimensions: [], metrics: [], filters: [], sorts: [], ...query } as DataWidget["query"],
+    style: {},
+  };
+}
+
+function payroll(hash: string): Report {
+  const report = createEmptyReport("Payroll");
+  const source: DataSource = {
+    id: "ds",
+    name: "Payroll",
+    kind: "csv",
+    fileName: "payroll.csv",
+    rowCount: ROWS.length,
+    fields: FIELDS,
+    snapshot: { hash, rowCount: ROWS.length, createdAt: "2026-12-01T00:00:00.000Z" },
+  };
+  report.dataSources.push(source);
+  report.pages[0]!.widgets.push(
+    widget("by_month", "line", { dimensions: [{ fieldId: "started", granularity: "month" }], metrics: [{ fieldId: "salary", agg: "sum" }] }),
+    widget("by_region", "bar", { dimensions: [{ fieldId: "region" }], metrics: [{ fieldId: "salary", agg: "sum" }] }),
+    widget("pick_region", "dropdown", { dimensions: [{ fieldId: "region" }] }),
+  );
+  return report;
+}
+
+async function shared(report?: (hash: string) => Report) {
+  const server = await startTestServer({ settings: { auth: "accounts" } });
+  open.push(server);
+  const { cookie } = await server.signIn("ada@example.com");
+  const bytes = parquet();
+  const hash = sha256(bytes);
+  await server.blobs.put({ workspaceId: DEFAULT_WORKSPACE_ID, sha256: hash }, bytes);
+  await server.database.db
+    .insertInto("blobs")
+    .values({ workspace_id: DEFAULT_WORKSPACE_ID, sha256: hash, size: bytes.byteLength, kind: "snapshot", created_at: new Date().toISOString() })
+    .execute();
+  const created = await createReportStore(server.database.db, { blobs: server.blobs, workspaceId: DEFAULT_WORKSPACE_ID }).create((report ?? payroll)(hash));
+  const link = await server.request(`/api/reports/${created.id}/links`, json("POST", { label: "Board", role: "view" }, { cookie }));
+  const { token } = (await link.json()) as { token: string };
+  const viewer = { [SHARE_HEADER]: token };
+  const ask = async (body: Record<string, unknown>, headers: Record<string, string> = viewer) => {
+    const res = await server.request(
+      `/api/reports/${created.id}/live/query`,
+      json("POST", { dataSourceId: "ds", sourceRevision: "", interaction: { filters: {}, drill: {} }, ...body }, { origin: "http://querycast.test", "x-requested-with": "QueryCast", ...headers }),
+    );
+    return { status: res.status, body: (await res.json()) as Record<string, any> };
+  };
+  return { server, ask, cookie, hash, reportId: created.id };
+}
+
+const REGION_IS = (value: string) => ({
+  pick_region: { dataSourceId: "ds", sourceWidgetId: "pick_region", clause: { kind: "in", dimension: { fieldId: "region" }, values: [value] } },
+});
+
+describe("a view link on a local source", () => {
+  it("gets a chart's result, filtered by its controls, with the browser engine's values", async () => {
+    const { ask } = await shared();
+    const byMonth = await ask({ kind: "widget", widgetId: "by_month" });
+    expect(byMonth.status, JSON.stringify(byMonth.body)).toBe(200);
+    expect(byMonth.body.results.main.rows).toEqual([["2024-01-01", 300.5], ["2024-03-01", 50]]);
+    const filtered = await ask({ kind: "widget", widgetId: "by_month", interaction: { filters: REGION_IS("APAC"), drill: {} } });
+    expect(filtered.body.results.main.rows).toEqual([["2024-03-01", 50]]);
+    const options = await ask({ kind: "controlOptions", widgetId: "pick_region", filters: {} });
+    expect(options.body.result.rows).toEqual([["EMEA", 2], ["APAC", 1]]);
+  });
+
+  it("ignores a widget it sends, and refuses fields the report never shows", async () => {
+    const { ask } = await shared();
+    const people = widget("by_region", "table", { dimensions: [{ fieldId: "person" }], metrics: [{ fieldId: "salary", agg: "sum" }] });
+    const forged = await ask({ kind: "widget", widgetId: "by_region", widget: people, fields: FIELDS });
+    expect(forged.body.results.main.rows).toEqual([["EMEA", 300.5], ["APAC", 50]]);
+    for (const body of [
+      { kind: "distinctValues", dimension: { fieldId: "person" } },
+      { kind: "optionsSearch", widgetId: "pick_region", dimension: { fieldId: "person" }, search: "" },
+      { kind: "widget", widgetId: "by_region", interaction: { filters: { x: { dataSourceId: "ds", clause: { kind: "in", dimension: { fieldId: "person" }, values: ["Ada"] } } }, drill: {} } },
+    ]) {
+      const refused = await ask(body);
+      expect(refused.status, JSON.stringify(body)).toBeGreaterThanOrEqual(400);
+      expect(JSON.stringify(refused.body)).not.toContain("Ada");
+    }
+  });
+
+  it("reads only a data snapshot stored for its own workspace, and leaves editors to their browser", async () => {
+    const unknown = await shared(() => payroll("a".repeat(64)));
+    expect((await unknown.ask({ kind: "widget", widgetId: "by_region" })).status).toBe(404);
+    const known = await shared();
+    expect((await known.ask({ kind: "widget", widgetId: "by_region" }, { cookie: known.cookie })).status).toBe(400);
+  });
+});
+
+describe("the snapshot engine", () => {
+  it("reads nothing but its tables, and rebuilds one that was evicted", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "querycast-engine-"));
+    const secret = join(dir, "..", `${sha256(new TextEncoder().encode(dir))}.csv`);
+    await writeFile(secret, "a\n1\n");
+    const engine = createSnapshotEngine({ dir, memoryMb: 256, diskMb: 0, log: silentLogger });
+    let downloads = 0;
+    const table = (key: string) => ({
+      key,
+      rawTable: "raw_snapshot",
+      createSql: typedTableSql({ id: "snapshot", fields: FIELDS }),
+      download: async (path: string) => {
+        downloads += 1;
+        await writeFile(path, parquet());
+        return true;
+      },
+    });
+    const count = async (key: string) => (await engine.query(table(key), 'SELECT count(*) AS n FROM "ds_snapshot"').result).rows;
+    try {
+      expect(await Promise.all([count("a"), count("a")])).toEqual([[[3]], [[3]]]);
+      expect(downloads).toBe(1);
+      expect(await count("b")).toEqual([[3]]);
+      expect(await count("a")).toEqual([[3]]);
+      expect(downloads).toBe(3);
+      await expect(engine.query(table("a"), `SELECT * FROM read_csv('${secret}')`).result).rejects.toThrow(/disabled/);
+      await expect(engine.query(table("a"), "SET enable_external_access = true").result).rejects.toThrow();
+    } finally {
+      await engine.close();
+      rmSync(secret, { force: true });
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

@@ -91,6 +91,8 @@ describe("settings", () => {
       maxSnapshotMb: 500,
       maxShareLinksPerReport: 20,
       maxRefreshMb: 50,
+      queryMemoryMb: 1024,
+      queryCacheMb: 5120,
       bigqueryViewLinkPerMin: 120,
       bigqueryViewLinkPerHour: 600,
       bigqueryBindingPerMin: 240,

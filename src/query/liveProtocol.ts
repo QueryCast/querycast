@@ -213,7 +213,7 @@ export function canonicalJson(value: unknown): string {
 
 /** Only what affects SQL generation, so cosmetic edits never invalidate live caches or re-query BigQuery. */
 export function liveQuerySchemaSignature(
-  ds: Pick<DataSource, "fields" | "parameters" | "bigquery" | "postgres"> | undefined,
+  ds: Pick<DataSource, "fields" | "parameters" | "bigquery" | "postgres" | "snapshot"> | undefined,
 ): string {
   if (!ds) return "";
   const fields = [...ds.fields]
@@ -245,7 +245,9 @@ export function liveQuerySchemaSignature(
       }
     : undefined;
   const postgres = ds.postgres ? { schema: ds.postgres.schema, table: ds.postgres.table } : undefined;
-  return canonicalJson({ fields, ...(parameters && { parameters }), ...(bigquery && { bigquery }), ...(postgres && { postgres }) });
+  // A refreshed data snapshot is new data under the same schema, so its answers must not be reused.
+  const snapshot = ds.snapshot?.hash;
+  return canonicalJson({ fields, ...(parameters && { parameters }), ...(bigquery && { bigquery }), ...(postgres && { postgres }), ...(snapshot && { snapshot }) });
 }
 
 export function projectFieldsForQuery(fields: readonly Field[]): Field[] {

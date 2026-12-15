@@ -6,6 +6,7 @@ port=${SMOKE_PORT:-5416}
 restore_port=${SMOKE_RESTORE_PORT:-5417}
 accounts_port=${SMOKE_ACCOUNTS_PORT:-5418}
 tmp=$(mktemp -d)
+touch "$tmp/cookies"  # empty (signed out) until the accounts check
 pid=""
 restore_pid=""
 accounts_pid=""
@@ -47,14 +48,16 @@ upload_file() {
   local sha size upload_res upload_url
   sha=$(sha256_file "$file_path")
   size=$(wc -c < "$file_path" | tr -d ' ')
-  upload_res=$(curl -fsS -X POST "${base_url}/api/blobs/uploads" \
+  upload_res=$(curl -fsS -b "$tmp/cookies" -X POST "${base_url}/api/blobs/uploads" \
     -H 'content-type: application/json' \
     -d "{\"sha256\":\"${sha}\",\"size\":${size}}")
   upload_url=$(printf '%s' "$upload_res" | extract_url)
   if [ -n "$upload_url" ]; then
-    curl -fsS -X PUT "${base_url}${upload_url}" --data-binary "@${file_path}" >/dev/null
+    # Relative, unless the server has a base URL.
+    case "$upload_url" in /*) upload_url="${base_url}${upload_url}" ;; esac
+    curl -fsS -b "$tmp/cookies" -X PUT "$upload_url" --data-binary "@${file_path}" >/dev/null
   fi
-  curl -fsS -X PUT "${base_url}/api/reports/${report_id}/files/${file_id}" \
+  curl -fsS -b "$tmp/cookies" -X PUT "${base_url}/api/reports/${report_id}/files/${file_id}" \
     -H 'content-type: application/json' \
     -d "{\"sha256\":\"${sha}\",\"name\":\"${file_name}\",\"type\":\"${mime_type}\"}" >/dev/null
 }
@@ -212,3 +215,51 @@ curl -fsS -X POST "${accounts_url}/api/auth/reset-password" -H 'content-type: ap
 curl -fsS -c "$tmp/cookies" -X POST "${accounts_url}/api/auth/sign-in/email" -H 'content-type: application/json' \
   -d '{"email":"smoke@example.com","password":"smoke-password"}' >/dev/null
 curl -fsS -b "$tmp/cookies" "${accounts_url}/api/reports" >/dev/null
+
+# A view link: the bundled DuckDB answers from a data snapshot on the server, and the link can't download that snapshot.
+# The Parquet file holds region,amount with the rows north,10 and south,32.
+base64 -d > "$tmp/sales.parquet" <<'EOF'
+UEFSMRUAFTAVMCwVBBUAFQYVBgAAAgAAAAQBBQAAAG5vcnRoBQAAAHNvdXRoFQAVJBUkLBUEFQAVBhUGAAACAAAABAECAAAAMTAC
+AAAAMzIVAhk8NQAYDWR1Y2tkYl9zY2hlbWEVBAAVDCUCGAZyZWdpb24lAAAVDCUCGAZhbW91bnQlAAAWBBkcGSwmABwVDBkVABkY
+BnJlZ2lvbhUAFgQWUhZSJgg8GAVzb3V0aBgFbm9ydGgWACgFc291dGgYBW5vcnRoEREAGRwVABUAFQIAAAAmABwVDBkVABkYBmFt
+b3VudBUAFgQWRhZGJlo8GAIzMhgCMTAWACgCMzIYAjEwEREAGRwVABUAFQIAAAAWmAEWBCYIFpgBACgoRHVja0RCIHZlcnNpb24g
+djIuMC4xIChidWlsZCA4ZDc4MTE0ZTkwKRksHAAAHAAAAP4AAABQQVIx
+EOF
+cat > "$tmp/link-report.json" <<EOF
+{
+  "version": 3,
+  "id": "report_smoke_link",
+  "name": "Smoke Link Report",
+  "dataSources": [{
+    "id": "ds_sales", "name": "Sales", "kind": "csv", "fileName": "sales.csv",
+    "fields": [
+      { "id": "region", "name": "Region", "sourceName": "region", "type": "text", "role": "dimension" },
+      { "id": "amount", "name": "Amount", "sourceName": "amount", "type": "number", "role": "metric" }
+    ],
+    "snapshot": { "hash": "$(sha256_file "$tmp/sales.parquet")", "rowCount": 2, "createdAt": "2026-01-01T00:00:00.000Z" }
+  }],
+  "pages": [{ "id": "page_1", "name": "Page 1", "widgets": [{
+    "id": "w_total", "type": "scorecard", "dataSourceId": "ds_sales", "layout": { "x": 0, "y": 0, "w": 4, "h": 4 },
+    "query": { "dimensions": [], "metrics": [{ "fieldId": "amount", "agg": "sum" }], "filters": [] }, "style": {}
+  }] }],
+  "theme": {
+    "id": "clean", "name": "Clean", "background": "#f5f7fa", "surface": "#ffffff", "border": "#e2e8f0", "text": "#0f172a",
+    "mutedText": "#64748b", "accent": "#2563eb", "positive": "#15803d", "negative": "#b91c1c", "warning": "#b45309",
+    "palette": ["#2563eb"], "fontFamily": "sans-serif", "radius": 10
+  }
+}
+EOF
+curl -fsS -b "$tmp/cookies" -X POST "${accounts_url}/api/reports" -H 'content-type: application/json' \
+  --data-binary "@$tmp/link-report.json" >/dev/null
+upload_file "$accounts_url" report_smoke_link ds_sales "$tmp/sales.parquet" sales.parquet application/vnd.apache.parquet
+share_token=$(curl -fsS -b "$tmp/cookies" -X POST "${accounts_url}/api/reports/report_smoke_link/links" \
+  -H 'content-type: application/json' -d '{"label":"Smoke","role":"view"}' | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
+as_viewer=(-H "x-querycast-share-token: $share_token" -H "origin: $accounts_url" -H 'x-requested-with: QueryCast')
+answer=$(curl -sS "${as_viewer[@]}" -X POST "${accounts_url}/api/reports/report_smoke_link/live/query" -H 'content-type: application/json' \
+  -d '{"kind":"widget","dataSourceId":"ds_sales","sourceRevision":"","widgetId":"w_total","interaction":{"filters":{},"drill":{}}}')
+if ! printf '%s' "$answer" | grep -q '"rows":\[\[42\]\]'; then
+  echo "The view link's query failed: $answer" >&2
+  cat "$tmp/accounts.log" >&2
+  exit 1
+fi
+test "$(curl -s -o /dev/null -w '%{http_code}' "${as_viewer[@]}" "${accounts_url}/api/reports/report_smoke_link/files/ds_sales")" = 404

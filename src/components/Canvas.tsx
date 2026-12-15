@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { formatExactTime, formatRelativeTime } from "../app/formatTime";
 import { useElementSize } from "../hooks/useElementSize";
 import { resolvePage } from "../document/selectors";
-import { sheetDataCredentials } from "../document/sheets";
 import { useDocumentStore } from "../document/store";
 import { useDataStatus, type SourceStatus } from "../data/status";
 import type { DataSource } from "../document/types";
@@ -70,7 +69,7 @@ export function Canvas() {
   if (nextFeedback) setFieldsFeedback(nextFeedback);
 
   const snapshotSources = sources.filter(
-    (source) => source.sheet?.private && sheetDataCredentials(source.sheet) === "owner" && source.snapshot,
+    (source) => source.sheet?.private && source.snapshot,
   );
 
   useEffect(() => {

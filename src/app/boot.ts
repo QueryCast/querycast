@@ -1,7 +1,6 @@
 import { addSampleReport, attachFile, ensureEngine, openSheet, readStoredSource, snapshotUnsnapshottedSources, startSchemaSync, warmRawTables } from "../data/actions";
 import { SAMPLE_REPORT_HASH } from "../data/sampleReport";
 import { useDataStatus } from "../data/status";
-import { sheetDataCredentials, shouldCacheSourceFile } from "../document/sheets";
 import { useDocumentStore } from "../document/store";
 import { isLiveSource, type Report } from "../document/types";
 import { startAutosave, type AutosaveHandle } from "../persistence/autosave";
@@ -12,7 +11,7 @@ import type { StoredReport } from "../persistence/repositories";
 import { isViewMode, setViewModeHash } from "../persistence/viewLink";
 import { filtersFromUrlPresets, presetParamsFromLocation } from "../query/urlPresets";
 import { startInteractionSync } from "../ui/interaction";
-import { useUiStore, type Mode } from "../ui/store";
+import { queriesOnServer, sendsDraftQueries, useUiStore, type Mode } from "../ui/store";
 import { preloadECharts } from "../widgets/charts/EChart";
 import { reportHasECharts, resolveBootReport, type InitialReportLoad } from "./earlyStart";
 import { releaseImageUrlsExcept } from "./imageUrls";
@@ -158,21 +157,23 @@ export function saveChangedReportAsCopy(): Promise<void> {
   });
 }
 
-export function markLiveSourcesReady(report: Pick<Report, "dataSources">): void {
+/** Sources the server answers for have nothing to load, but a view link's local source with no data yet has no answers. */
+export function markServerSourcesReady(report: Pick<Report, "dataSources">): void {
   const status = useDataStatus.getState();
   for (const ds of report.dataSources) {
-    if (isLiveSource(ds)) status.setSource(ds.id, { state: "ready" });
+    if (queriesOnServer(ds, ui())) status.setSource(ds.id, { state: isLiveSource(ds) || ds.snapshot ? "ready" : "needs-file" });
   }
 }
 
 async function rehydrate(report: Report) {
   const session = ++reportCounter;
   const status = useDataStatus.getState();
-  markLiveSourcesReady(report);
+  markServerSourcesReady(report);
   for (const ds of report.dataSources) {
-    if (isLiveSource(ds)) continue;
-    const ownerSheetWithoutSnapshot = libraryMode() === "server" && ds.sheet?.private && sheetDataCredentials(ds.sheet) === "owner" && !ds.snapshot;
-    const file = shouldCacheSourceFile(ds, libraryMode()) && !ownerSheetWithoutSnapshot ? await readStoredSource(report, ds) : null;
+    if (queriesOnServer(ds, ui())) continue;
+    const sheetWithoutSnapshot = libraryMode() === "server" && ds.sheet?.private && !ds.snapshot;
+    // A view link gets no stored files: a public sheet comes straight from Google.
+    const file = sheetWithoutSnapshot || !sendsDraftQueries(ui()) ? null : await readStoredSource(report, ds);
     if (session !== reportCounter) return;
     const current = doc().report.dataSources.find((source) => source.id === ds.id) ?? ds;
     if (current.kind === "sheets") void openSheet(current, file); // cached copy first, then a refresh; do not hold up other sources
@@ -277,7 +278,7 @@ export function bootApp(preloaded?: InitialReportLoad, opts: { shareViewOnly?: b
   startInteractionSync();
   startSchemaSync();
   startBoundPolling();
-  void ensureEngine().catch(() => {});
+  if (sendsDraftQueries(ui())) void ensureEngine().catch(() => {});
   // Keep the IndexedDB connection warm so `beforeunload`/`pagehide` buffer writes can open a transaction synchronously.
   if (!shareViewOnly) void openDatabase().catch(() => {});
 

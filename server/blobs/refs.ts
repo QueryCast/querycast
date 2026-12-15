@@ -30,20 +30,26 @@ export function referencesOf(json: string, opts: { derived?: boolean } = {}): { 
     }
     if (derived && typeof source?.id === "string" && source.snapshot?.typed) fileIds.add(`${source.id}.typed`);
   }
+  for (const fileId of imageFileIds(report)) fileIds.add(fileId);
+  return { hashes: [...hashes], fileIds: [...fileIds] };
+}
+
+function imageFileIds(report: any): string[] {
+  const out: string[] = [];
   for (const page of Array.isArray(report?.pages) ? report.pages : []) {
     for (const widget of Array.isArray(page?.widgets) ? page.widgets : []) {
       const fileId = widget?.kind === "image" ? widget?.image?.fileId : undefined;
-      if (typeof fileId === "string" && fileId) fileIds.add(fileId);
+      if (typeof fileId === "string" && fileId) out.push(fileId);
     }
   }
-  return { hashes: [...hashes], fileIds: [...fileIds] };
+  return out;
 }
 
 /**
  * A hash in report JSON counts only once its bytes are registered (a `blobs` row): otherwise any uploaded bytes could be
  * kept, and shared, without counting against the workspace's storage.
  */
-async function registered(db: Db, workspaceId: string, hashes: readonly string[]): Promise<string[]> {
+export async function registered(db: Db, workspaceId: string, hashes: readonly string[]): Promise<string[]> {
   if (hashes.length === 0) return [];
   const rows = await db.selectFrom("blobs").select("sha256").where("workspace_id", "=", workspaceId).where("sha256", "in", hashes).execute();
   return rows.map((row) => row.sha256);
@@ -87,7 +93,31 @@ export async function isReferenced(db: Db, workspaceId: string, sha256: string):
   return Boolean(file);
 }
 
-/** The same walk refs use, so share-link blob access stays scoped to what the report really names. */
+/** The only bytes a view link may read: an image an image widget shows, never bytes a data source names too. */
+export async function reportShowsImage(db: Db, workspaceId: string, reportId: string, sha256: string): Promise<boolean> {
+  const row = await db.selectFrom("reports").select("json").where("workspace_id", "=", workspaceId).where("id", "=", reportId).executeTakeFirst();
+  if (!row) return false;
+  let fileIds: string[];
+  try {
+    fileIds = imageFileIds(JSON.parse(row.json));
+  } catch {
+    return false;
+  }
+  if (fileIds.length === 0) return false;
+  const file = await db
+    .selectFrom("report_files")
+    .innerJoin("blobs", (join) => join.onRef("blobs.workspace_id", "=", "report_files.workspace_id").onRef("blobs.sha256", "=", "report_files.sha256"))
+    .select("report_files.sha256")
+    .where("report_files.workspace_id", "=", workspaceId)
+    .where("report_files.report_id", "=", reportId)
+    .where("report_files.sha256", "=", sha256)
+    .where("report_files.file_id", "in", fileIds)
+    .where("blobs.kind", "!=", "snapshot")
+    .executeTakeFirst();
+  return Boolean(file);
+}
+
+/** The same walk refs use, so a grant's blob access stays scoped to what the report really names. */
 export async function reportReferencesBlob(db: Db, workspaceId: string, reportId: string, sha256: string): Promise<boolean> {
   const report = await db
     .selectFrom("reports")

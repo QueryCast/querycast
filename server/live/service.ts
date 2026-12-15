@@ -103,8 +103,8 @@ export type LiveServiceResponse = {
 export type LiveBinding = {
   reportId: string;
   dataSourceId: string;
-  /** Whose stored credential the source runs on. */
-  credentialOwner: string;
+  /** Whose stored credential the source runs on; `null` for one that needs none. */
+  credentialOwner: string | null;
   revision: number;
   freshnessSeconds: number;
   lastErrorReason: string | null;
@@ -129,9 +129,14 @@ export type LiveTarget = {
   run(sql: string): Promise<LiveStart>;
 };
 
+/** The report as its row holds it, never as a caller sent it. */
+export type SavedReport = { report: Report; workspaceId: string };
+
 export type LiveBackend = {
   readonly dialect: SqlDialect;
-  find(reportId: string, dataSourceId: string): Promise<LiveTarget | null>;
+  /** Replaces the shared limits for a source whose queries cost nothing per statement. */
+  readonly rateLimiter?: BigQueryRateLimiter;
+  find(reportId: string, dataSourceId: string, saved: SavedReport): Promise<LiveTarget | null>;
   /** A refusal before anything runs, such as a connection whose account was replaced. */
   refuse?(binding: LiveBinding, isEditor: boolean): LiveServiceResponse | null;
   getCached(key: LiveCacheKey, now: Date): Promise<QueryResult | null>;
@@ -926,6 +931,10 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
     return outcome.result;
   }
 
+  async function ownerStillEdits({ credentialOwner, reportId }: LiveBinding, workspaceId: string): Promise<boolean> {
+    return credentialOwner === null || credentialStillEdits(db, deps.editAccess, { credentialOwner, reportId, workspaceId });
+  }
+
   type ExecCtx = {
     backend: LiveBackend;
     target: LiveTarget;
@@ -940,7 +949,7 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
 
   async function startExecution(sql: string, sqlHash: string, key: string, ctx: ExecCtx): Promise<StartOutcome> {
     const { binding } = ctx.target;
-    const acquired = await rateLimiter.acquireWaiting(
+    const acquired = await (ctx.backend.rateLimiter ?? rateLimiter).acquireWaiting(
       { bindingKey: `${binding.reportId}:${binding.dataSourceId}`, ...(ctx.viewLinkKey && { viewLinkKey: ctx.viewLinkKey }) },
       inFlightWaitMs,
     );
@@ -1110,12 +1119,7 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
             target: job.target,
             bypassCache: false,
             ...(job.viewLinkKey && { viewLinkKey: job.viewLinkKey }),
-            ownerStillEdits: () =>
-              credentialStillEdits(db, deps.editAccess, {
-                credentialOwner: job.target.binding.credentialOwner,
-                reportId: job.reportId,
-                workspaceId: job.workspaceId,
-              }),
+            ownerStillEdits: () => ownerStillEdits(job.target.binding, job.workspaceId),
           });
           if (!live()) {
             if (rc.ok) await cancelSlotsBestEffort([rc.slot]);
@@ -1152,9 +1156,18 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
         return { status: 400, body: { status: "error", error: "Invalid query request.", code: "invalid_spec" } };
       }
 
+      const reportRow = await db.selectFrom("reports").select(["json", "workspace_id"]).where("id", "=", reportId).executeTakeFirst();
+      if (!reportRow) {
+        return { status: 404, body: { status: "error", error: "Report not found.", code: "invalid_spec" } };
+      }
+      const parsedReport = parseReport(reportRow.json);
+      if (!parsedReport.ok) {
+        return { status: 500, body: { status: "error", error: "Saved report could not be read.", code: "invalid_spec" } };
+      }
+
       let found: { backend: LiveBackend; target: LiveTarget } | null = null;
       for (const backend of deps.backends) {
-        const target = await backend.find(reportId, request.dataSourceId);
+        const target = await backend.find(reportId, request.dataSourceId, { report: parsedReport.report, workspaceId: reportRow.workspace_id });
         if (target) {
           found = { backend, target };
           break;
@@ -1177,15 +1190,6 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
       const refused = backend.refuse?.(binding, caller.isEditor);
       if (refused) return refused;
 
-      const reportRow = await db.selectFrom("reports").select(["json", "workspace_id"]).where("id", "=", reportId).executeTakeFirst();
-      if (!reportRow) {
-        return { status: 404, body: { status: "error", error: "Report not found.", code: "invalid_spec" } };
-      }
-      const parsedReport = parseReport(reportRow.json);
-      if (!parsedReport.ok) {
-        return { status: 500, body: { status: "error", error: "Saved report could not be read.", code: "invalid_spec" } };
-      }
-
       const now = nowFn();
       let plan: CompiledPlan;
       try {
@@ -1206,11 +1210,7 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
         bypassCache,
         viewLinkKey: caller.viewLinkKey,
         ownerStillEdits: () =>
-          (ownerEditCheck ??= credentialStillEdits(db, deps.editAccess, {
-            credentialOwner: binding.credentialOwner,
-            reportId,
-            workspaceId: reportRow.workspace_id,
-          })),
+          (ownerEditCheck ??= ownerStillEdits(binding, reportRow.workspace_id)),
       };
 
       let anchorReachedSource = false;

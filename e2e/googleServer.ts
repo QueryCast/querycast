@@ -81,7 +81,7 @@ export function sheetSource(id: string, name: string, fileId: string, sheetId: n
       { id: `${id}_region`, name: "region", sourceName: "region", type: "text", role: "dimension" },
       { id: `${id}_revenue`, name: "revenue", sourceName: "revenue", type: "number", role: "metric" },
     ],
-    sheet: { id: fileId, published: false, private: true, gid: String(sheetId), tabName: `Tab ${sheetId}`, dataCredentials: "owner" },
+    sheet: { id: fileId, published: false, private: true, gid: String(sheetId), tabName: `Tab ${sheetId}` },
   };
 }
 

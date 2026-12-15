@@ -83,7 +83,8 @@ export function prepareLibrary(): Promise<LibraryMode> {
   return libraryPromise;
 }
 
-// Starts library config and (on report/share routes) DuckDB boot before React mounts.
+// Starts library config and (where the browser runs the queries) DuckDB boot before React mounts. A view link's queries
+// run on the server, so it starts DuckDB only if a public sheet turns out to need it.
 // Errors are swallowed so auth redirects and not-found routes are never disrupted.
 export function kickOffEarlyBoot(deps: {
   pathname: string;
@@ -91,7 +92,7 @@ export function kickOffEarlyBoot(deps: {
   startEngine: () => Promise<unknown>;
 }): void {
   void deps.prepareLibrary().catch(() => undefined);
-  if (isReportRoute(deps.pathname) || isShareRoute(deps.pathname) || parseVersionRoute(deps.pathname)) {
+  if (isReportRoute(deps.pathname) || parseVersionRoute(deps.pathname)) {
     void deps.startEngine().catch(() => undefined);
   }
 }

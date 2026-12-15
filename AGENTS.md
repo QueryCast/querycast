@@ -16,8 +16,8 @@ it as good defaults rather than hard rules: the developer's preferences in the t
 ## What we never compromise on
 
 1. **Editor quality over feature count.** A smaller feature that feels obvious beats a larger one with rough edges.
-2. **Fast interaction on every data source.** Local sources load their rows into the browser and every interaction is a
-   local DuckDB query. Live sources query the data where it lives, through the server, behind a result cache and rate
+2. **Fast interaction on every data source.** Local sources load their rows into the editor's browser and every
+   interaction is a local DuckDB query; through a view link, the server's DuckDB answers instead. Live sources query the data where it lives, through the server, behind a result cache and rate
    limits. A new data source picks one of the two kinds and inherits its guarantees. See
    [03_data-sources.md](docs/internals/03_data-sources.md).
 3. **One server for hosted and self-hosted.** No code path in this repo exists only for one of them; configuration
@@ -33,7 +33,8 @@ data source, local and live source, data snapshot, workspace, share link and so 
 
 ## Ways to hurt yourself
 
-1. **Assuming every query runs in the browser.** Live sources compile the same query plan on the server. For behaviour
+1. **Assuming every query runs in the browser.** Live sources compile the same query plan on the server, and so do a
+   view link's local sources (`queriesOnServer()` in `src/ui/store.ts`). For behaviour
    that depends on where queries run, check `isLiveSource()` from `src/document/types.ts`, not one source type such as
    `kind === "bigquery"`; that check is only for one source's own setup UI and bindings.
    `querycast/no-source-kind-check` enforces this in `src/query`, `src/widgets` and `src/ui`.
@@ -41,7 +42,7 @@ data source, local and live source, data snapshot, workspace, share link and so 
    names, which widget a viewer may query) comes from server-side rows, never from report JSON a caller sent.
 3. **Browser-only code in modules the server imports.** The server imports `src/document`, `src/query`,
    `src/persistence` and a few `src/data` files (`bigquery`, `postgres`, `refreshRules`, `sheetValues`,
-   `textParquet`, `sheetsApi`). Keep React, UI modules and DuckDB-WASM out of them; `no-restricted-imports` enforces it.
+   `textParquet`, `sheetsApi`, `cast`, `tables`). Keep React, UI modules and DuckDB-WASM out of them; `no-restricted-imports` enforces it.
    Browser-only code goes in `src/components`, `src/hooks`, `src/ui` or a `src/data` file the server doesn't import.
 4. **A document change that is not one undo step, or not serialisable.** Every change to the report goes through the
    document store; runtime interaction state (active filters, drill paths) never does.
