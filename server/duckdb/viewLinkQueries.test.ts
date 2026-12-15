@@ -212,7 +212,7 @@ describe("the snapshot engine", () => {
 
       const stalled = engine.query({ ...table("stalled"), download: () => new Promise(() => undefined) }, "SELECT 1");
       const behind = engine.query(table("b"), "SELECT 1");
-      await expect(stalled.result).rejects.toMatchObject({ kind: "timeout" });
+      await expect(stalled.result).rejects.toMatchObject({ kind: "busy" });
       expect((await behind.result).rows).toEqual([[1]]);
     } finally {
       await engine.close();

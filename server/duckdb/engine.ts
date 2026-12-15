@@ -63,7 +63,7 @@ async function within<T>(ms: number, work: (signal: AbortSignal) => Promise<T>):
   const late = Promise.withResolvers<never>();
   const timer = setTimeout(() => {
     controller.abort();
-    late.reject(new SnapshotQueryError("timeout"));
+    late.reject(new SnapshotQueryError("busy"));
   }, ms);
   try {
     return await Promise.race([work(controller.signal), late.promise]);
