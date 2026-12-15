@@ -448,9 +448,12 @@ export async function brokenSourcesOf(db: Db, credentialUserId: string): Promise
   return listed.map(({ order: _order, ...source }) => source);
 }
 
-/** Its lock goes with it, so no running refresh publishes. */
-export async function deleteBinding(db: Db, reportId: string, dataSourceId: string): Promise<boolean> {
-  const result = await db.deleteFrom("sheet_bindings").where("report_id", "=", reportId).where("data_source_id", "=", dataSourceId).executeTakeFirst();
+/** A source unbound and bound again starts over at revision 1, so the revision alone doesn't tell. */
+export const isSameBinding = (a: Binding | null, b: Binding): a is Binding => a?.id === b.id && a.revision === b.revision;
+
+/** Only as the caller read it: `false` when it has since been replaced. Its lock goes with it, so no running refresh publishes. */
+export async function deleteBinding(db: Db, { id, revision }: Binding): Promise<boolean> {
+  const result = await db.deleteFrom("sheet_bindings").where("id", "=", id).where("revision", "=", revision).executeTakeFirst();
   return Number(result.numDeletedRows) > 0;
 }
 

@@ -11,7 +11,7 @@ import type { AppBindings, AppDeps } from "../app";
 import type { BlobStore, SignedRequest } from "../blobs/blobStore";
 import { createBigQueryRateLimiter } from "../bigquery/rateLimit";
 import { createLimits } from "../limits";
-import { PUBLIC_SHEET, bindingFor, bindsTo, brokenReasonOf, isPublicSheet, liveBindingsOfReport, deleteBinding, refreshDue, retryAfter, setFreshness, saveBinding, type Binding } from "../bindings/store";
+import { PUBLIC_SHEET, bindingFor, bindsTo, isSameBinding, brokenReasonOf, isPublicSheet, liveBindingsOfReport, deleteBinding, refreshDue, retryAfter, setFreshness, saveBinding, type Binding } from "../bindings/store";
 import { triggerOf, type Refresher, type RefreshResult, type StartResult } from "../bindings/refresh";
 import type { Db } from "../db/schema";
 import { createCredentials, SERVER_CREDENTIAL_OWNER } from "../google/credentials";
@@ -272,7 +272,7 @@ export function bindingRoutes(deps: AppDeps, refresher: Refresher | null): Hono<
     const result = await started.done!;
     if (result.outcome === "failed" || result.outcome === "rejected") return failureAnswer(result, maxRefreshMb);
     const current = await bindingFor(db, binding.reportId, binding.dataSourceId);
-    if (current?.revision !== binding.revision) return CHANGED;
+    if (!isSameBinding(current, binding)) return CHANGED;
     return { status: 200, body: { outcome: result.outcome, snapshot: await snapshotOf(blobs, current, { rows: true }) } };
   }
 
@@ -286,7 +286,7 @@ export function bindingRoutes(deps: AppDeps, refresher: Refresher | null): Hono<
     if (!binding) return send(c, CHANGED);
     const first = await outcomeOf(await refresher.start(binding, triggerOf(c.get("principal")!), { startsCooldown: true }), binding);
     const current = await bindingFor(db, binding.reportId, binding.dataSourceId);
-    const snapshot = current?.revision === binding.revision ? await snapshotOf(blobs, current, { rows: true }) : null;
+    const snapshot = isSameBinding(current, binding) ? await snapshotOf(blobs, current, { rows: true }) : null;
     const { outcome, error, code, reason, limitMb } = first.body as { outcome?: string; error?: string; code?: string; reason?: string; limitMb?: number };
     return c.json({
       snapshot,
@@ -348,7 +348,9 @@ export function bindingRoutes(deps: AppDeps, refresher: Refresher | null): Hono<
     const owner = credentialOwner(c.get("principal"))!;
     const existing = await bindingFor(db, id, dataSourceId);
     if (existing && !isPublicSheet(existing) && existing.credentialUserId !== owner) return c.json({ error: REBIND_FORBIDDEN, code: "rebind_forbidden" }, 403);
-    await deleteBinding(db, id, dataSourceId);
+    if (existing && !(await deleteBinding(db, existing)) && (await bindingFor(db, id, dataSourceId))) {
+      return c.json({ error: "Someone else changed this data source. Try again.", code: "binding_changed" }, 409);
+    }
     return c.body(null, 204);
   });
 

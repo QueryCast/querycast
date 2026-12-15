@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createEmptyReport } from "../../src/document/factory";
 import type { Report } from "../../src/document/types";
 import type { SheetFetch } from "../google/publicSheet";
-import { PUBLIC_SHEET, bindingFor, saveBinding } from "./store";
+import { PUBLIC_SHEET, bindingFor, deleteBinding, saveBinding } from "./store";
 import { startTestServer, type TestServer, type TestServerOptions } from "../test/harness";
 
 const open: TestServer[] = [];
@@ -110,7 +110,7 @@ describe("a public sheet", () => {
     expect(fields.fields.map((f) => f.sourceName)).toEqual(["region", "note"]);
   });
 
-  it("doesn't replace a binding another editor made after this one was checked", async () => {
+  it("doesn't replace or remove a binding another editor made after this one was checked", async () => {
     const google = fakeSheet(() => csv(ROWS));
     const { bind, server, path } = await start(google.sheetFetch);
     await bind();
@@ -122,6 +122,7 @@ describe("a public sheet", () => {
     for (const replacing of [checked, null]) {
       expect(await saveBinding(server.database.db, { ...target, fileId: "mine" }, replacing, new Date())).toBeNull();
     }
+    expect(await deleteBinding(server.database.db, checked)).toBe(false);
     expect(await bindingFor(server.database.db, reportId, "ds")).toEqual(theirs);
   });
 

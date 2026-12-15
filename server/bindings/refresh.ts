@@ -21,7 +21,7 @@ import { isBrokenReason, isCredentialReason, type BrokenReason, type RefreshReas
 import { credentialStillEdits } from "./editAccess";
 import { ImportError, type Importer } from "../duckdb/importer";
 import { PublicSheetError, type PublicSheetReader } from "../google/publicSheet";
-import { bindingFor, brokenReasonOf, isPublicSheet, retryAfter, type Binding } from "./store";
+import { bindingFor, isSameBinding, brokenReasonOf, isPublicSheet, retryAfter, type Binding } from "./store";
 
 export const REFRESH_NOW_COOLDOWN_SECONDS = 60;
 /** A process that dies mid-refresh frees the binding when this runs out. */
@@ -146,7 +146,7 @@ export function createRefresher(deps: RefresherDeps) {
     }
     // Another refresh may have stored newer data since the caller read the binding.
     const current = await bindingFor(db, binding.reportId, binding.dataSourceId);
-    const locked = { ...(current?.revision === binding.revision ? current : binding), lockToken: token };
+    const locked = { ...(isSameBinding(current, binding) ? current : binding), lockToken: token };
     const job = run.full() ? refresh(locked, trigger, { noCapacity: true }) : run(() => refresh(locked, trigger));
     const done = job.finally(() => inFlight.delete(binding.id));
     inFlight.set(binding.id, done);
@@ -184,6 +184,9 @@ export function createRefresher(deps: RefresherDeps) {
     return result;
   }
 
+  /** A sheet under the byte limit can still hold too much to convert. */
+  const tooLarge = (error: unknown) => (error instanceof ImportError && error.status === 413 ? new PublicSheetError("sheet_too_large") : error);
+
   async function fetchAndPublishPublic(binding: Binding): Promise<RefreshResult> {
     if (!publicSheets) throw new Error("Public sheets need the query engine");
     const { read, importer } = publicSheets;
@@ -191,14 +194,15 @@ export function createRefresher(deps: RefresherDeps) {
     const signal = AbortSignal.timeout(PUBLIC_FETCH_TIMEOUT_MS);
     const body = await read(binding, { maxBytes, signal });
     const file = await importer.receive(body, { gzip: false, maxBytes, maxHeld: Infinity, signal }).catch((error: unknown) => {
-      if (error instanceof ImportError) throw new PublicSheetError(error.status === 413 ? "sheet_too_large" : "unavailable");
-      throw error;
+      throw error instanceof ImportError && error.status !== 413 ? new PublicSheetError("unavailable") : tooLarge(error);
     });
     try {
       if (file.size === 0) throw new EmptySheet();
       const parquet = await importer.convert(file, { name: "sheet.csv", type: "text/csv" }, maxBytes, () => {}, new AbortController().signal);
       const { rowCount } = await importer.detect(binding.workspaceId, parquet);
       return await store(binding, { hash: parquet.sha256, size: parquet.size, rowCount, put: (key) => blobs.putFile(key, parquet.path) });
+    } catch (error) {
+      throw tooLarge(error);
     } finally {
       await file.release();
     }

@@ -1,4 +1,4 @@
-import { isLiveSource, type DataSource } from "../document/types";
+import { isLiveSource, type DataSource, type Field } from "../document/types";
 import {
   liveQuerySchemaSignature,
   projectFieldsForQuery,
@@ -12,6 +12,9 @@ export type Viewing = Pick<ReturnType<typeof useUiStore.getState>, "shareViewOnl
 
 type SourcePart = Pick<LiveRequestBase, "dataSourceId" | "sourceRevision" | "parameters" | "fields" | "sourceParameters" | "snapshot" | "versionId">;
 
+/** Its id as JSON holds it, alone and inside a formula, which doubles "]". */
+const namesOf = ({ id }: Field) => [id, id.replaceAll("]", "]]")].map((name) => JSON.stringify(name).slice(1, -1));
+
 /** Without the calculated fields a query doesn't use, so editing a formula only asks again for the charts that show it. */
 function usedSource(ds: DataSource, query: unknown): DataSource {
   let text = JSON.stringify(query);
@@ -19,7 +22,7 @@ function usedSource(ds: DataSource, query: unknown): DataSource {
   for (let added = true; added; ) {
     added = false;
     for (const field of ds.fields) {
-      if (fields.has(field) || !text.includes(JSON.stringify(field.id).slice(1, -1))) continue;
+      if (fields.has(field) || !namesOf(field).some((name) => text.includes(name))) continue;
       fields.add(field);
       text += JSON.stringify(field.formula);
       added = true;
