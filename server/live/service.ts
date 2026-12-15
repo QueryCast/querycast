@@ -291,20 +291,27 @@ function viewerDimensionOf(widget: DataWidget, ds: DataSource, kind: "range" | "
   return undefined;
 }
 
+type MayFilter = (clause: FilterClause) => boolean;
+
 /**
- * Only fields the viewer UI filters on (controls, chart dimensions, drill levels). Narrowing a range on any other
- * field would let a view link rebuild row values the report only shows aggregated (each salary behind a SUM).
+ * Only the filters the viewer UI can send: values at a date level a chart, control or drill level uses, text from an
+ * input, and ranges from a range control. Anything finer would let a view link split up what the report only shows
+ * aggregated (one day of a yearly total, each salary behind a SUM).
  */
-function viewerFilterFieldsOnSource(report: Report, dataSourceId: string): Set<string> {
-  const refs = new Set<string>();
+function viewerFilters(report: Report, dataSourceId: string, fields: readonly Field[]): MayFilter {
+  const types = new Map(fields.map((f) => [f.id, f.type]));
+  const level = (dim: DimensionRef) => `${(types.get(dim.fieldId) === "date" && dim.granularity) || ""}:${dim.fieldId}`;
+  const allowed: Record<FilterClause["kind"], Set<string>> = { in: new Set(), contains: new Set(), range: new Set() };
   for (const page of report.pages) {
     for (const widget of page.widgets) {
       if (!isDataWidget(widget) || widget.dataSourceId !== dataSourceId) continue;
-      for (const dim of widget.query.dimensions) refs.add(dim.fieldId);
-      if (widget.drill) for (const dim of widget.drill.hierarchy) refs.add(dim.fieldId);
+      const [first] = widget.query.dimensions;
+      if (first && RANGE_CONTROL_TYPES.has(widget.type)) allowed.range.add(first.fieldId);
+      else if (first && widget.type === "input") allowed.contains.add(first.fieldId);
+      else for (const dim of [...widget.query.dimensions, ...(widget.drill?.hierarchy ?? [])]) allowed.in.add(level(dim));
     }
   }
-  return refs;
+  return ({ kind, dimension }) => types.has(dimension.fieldId) && allowed[kind].has(kind === "in" ? level(dimension) : dimension.fieldId);
 }
 
 /**
@@ -378,7 +385,7 @@ function isBound(value: unknown): boolean {
 }
 
 /** Rebuilt from known shapes only, so a request can't smuggle in a `saved` predicate or a non-scalar value. */
-function sanitizeFilterClauses(clauses: readonly FilterClause[] | undefined, validFieldIds: ReadonlySet<string>): FilterClause[] {
+function sanitizeFilterClauses(clauses: readonly FilterClause[] | undefined, mayFilter: MayFilter): FilterClause[] {
   if (clauses === undefined) return [];
   if (!Array.isArray(clauses)) throw new SpecError("Invalid filter clauses.", 400, "invalid_spec");
   const out: FilterClause[] = [];
@@ -387,9 +394,6 @@ function sanitizeFilterClauses(clauses: readonly FilterClause[] | undefined, val
     const dim = clause?.dimension as Partial<DimensionRef> | undefined;
     if (!clause || typeof clause !== "object" || !dim || typeof dim !== "object" || typeof dim.fieldId !== "string") {
       throw new SpecError("Invalid filter clause.", 400, "invalid_spec");
-    }
-    if (!validFieldIds.has(dim.fieldId)) {
-      throw new SpecError(`Unknown field "${dim.fieldId}" in filter.`, 400, "invalid_spec");
     }
     if (dim.granularity !== undefined && !GRANULARITIES.has(dim.granularity)) {
       throw new SpecError("Invalid filter granularity.", 400, "invalid_spec");
@@ -409,6 +413,7 @@ function sanitizeFilterClauses(clauses: readonly FilterClause[] | undefined, val
     } else {
       throw new SpecError("Invalid filter clause.", 400, "invalid_spec");
     }
+    if (!mayFilter(out.at(-1)!)) throw new SpecError(`Can't filter on field "${dim.fieldId}".`, 400, "invalid_spec");
   }
   return out;
 }
@@ -417,7 +422,7 @@ function sanitizeFilterClauses(clauses: readonly FilterClause[] | undefined, val
 function sanitizeFilterState(
   filters: FilterState | undefined,
   dataSourceId: string,
-  validFieldIds: ReadonlySet<string>,
+  mayFilter: MayFilter,
   viewerReport: Report | null,
 ): FilterState {
   if (!filters || typeof filters !== "object") return {};
@@ -428,9 +433,9 @@ function sanitizeFilterState(
       throw new SpecError("Invalid filter.", 400, "invalid_spec");
     }
     const clean = entry.clause
-      ? sanitizeFilterClauses([entry.clause], validFieldIds)
+      ? sanitizeFilterClauses([entry.clause], mayFilter)
       : entry.clauses && entry.clauses.length > 0
-        ? sanitizeFilterClauses(entry.clauses, validFieldIds)
+        ? sanitizeFilterClauses(entry.clauses, mayFilter)
         : [];
     if (clean.length === 0) continue;
     const sourceWidgetId = entry.sourceWidgetId;
@@ -448,7 +453,7 @@ function sanitizeInteraction(
   raw: LiveWidgetQueryRequest["interaction"] | undefined,
   widgetId: string,
   dataSourceId: string,
-  filterFieldIds: ReadonlySet<string>,
+  mayFilter: MayFilter,
   viewerReport: Report | null,
 ): LiveWidgetQueryRequest["interaction"] {
   const input = (raw && typeof raw === "object" ? raw : {}) as Partial<LiveWidgetQueryRequest["interaction"]>;
@@ -471,7 +476,7 @@ function sanitizeInteraction(
     throw new SpecError("Invalid metric choice.", 400, "invalid_spec");
   }
   return {
-    filters: sanitizeFilterState(input.filters, dataSourceId, filterFieldIds, viewerReport),
+    filters: sanitizeFilterState(input.filters, dataSourceId, mayFilter, viewerReport),
     drill: drillPath && drillPath.length > 0 ? { [widgetId]: drillPath } : {},
     ...(sort !== undefined && { tableSort: { [widgetId]: sort.map((s) => ({ column: s.column, dir: s.dir })) } }),
     ...(input.tablePage !== undefined && { tablePage: input.tablePage }),
@@ -597,9 +602,9 @@ function compileRequest(
     ...(paramBindings.length > 0 && { parameters: paramBindings }),
   };
   const validFieldIds = new Set(fields.map((f) => f.id));
-  const filterFieldIds: ReadonlySet<string> = isEditor
-    ? validFieldIds
-    : new Set([...viewerFilterFieldsOnSource(report, binding.dataSourceId)].filter((id) => validFieldIds.has(id)));
+  const mayFilter: MayFilter = isEditor
+    ? (clause) => validFieldIds.has(clause.dimension.fieldId)
+    : viewerFilters(report, binding.dataSourceId, fields);
 
   if (request.kind === "widget") {
     let widget: DataWidget;
@@ -628,7 +633,7 @@ function compileRequest(
     const download = request.download === true;
     if (download) widget = widgetForDownload(widget);
 
-    const interaction = sanitizeInteraction(request.interaction, widget.id, binding.dataSourceId, filterFieldIds, isEditor ? null : report);
+    const interaction = sanitizeInteraction(request.interaction, widget.id, binding.dataSourceId, mayFilter, isEditor ? null : report);
 
     // A browser-sent "today" would let a viewer slide a saved "last 7 days" to any week in the past.
     const today = isEditor && typeof request.today === "string" && isIsoDate(request.today)
@@ -725,7 +730,7 @@ function compileRequest(
       savedFilterPreds = savedFilterPredicates(rawSaved);
     }
 
-    const filters = sanitizeFilterState(request.filters, binding.dataSourceId, filterFieldIds, isEditor ? null : report);
+    const filters = sanitizeFilterState(request.filters, binding.dataSourceId, mayFilter, isEditor ? null : report);
     return {
       kind: "single",
       sql: planControlQuery(widget, source, filters, savedFilterPreds),
@@ -771,7 +776,7 @@ function compileRequest(
     basePredicates = savedFilterPredicates(rawSaved);
   }
 
-  const dynamicClauses = allowDynamicFilters ? sanitizeFilterClauses(request.filters, filterFieldIds) : [];
+  const dynamicClauses = allowDynamicFilters ? sanitizeFilterClauses(request.filters, mayFilter) : [];
   const predicates: FilterPredicate[] = [...basePredicates, ...dynamicClauses];
 
   if (request.kind === "range") {

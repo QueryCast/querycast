@@ -125,6 +125,34 @@ describe("a view link on a local source", () => {
     }
   });
 
+  it("filters dates only as finely as the report does, unless it has a date range control", async () => {
+    const started = (kind: string, rest: object, granularity?: string) => ({
+      x: { dataSourceId: "ds", clause: { kind, dimension: { fieldId: "started", ...(granularity && { granularity }) }, ...rest } },
+    });
+    const oneDay = { from: "2024-01-05", to: "2024-01-05" };
+    const { ask } = await shared();
+    const total = (filters: object) => ask({ kind: "widget", widgetId: "by_region", interaction: { filters, drill: {} } });
+    const january = await total(started("in", { values: ["2024-01-01"] }, "month"));
+    expect(january.body.results.main.rows).toEqual([["EMEA", 300.5]]);
+    for (const finer of [
+      started("in", { values: ["2024-01-05"] }, "day"),
+      started("in", { values: ["2024-01-05"] }),
+      started("contains", { text: "2024-01-05" }),
+      started("range", oneDay),
+      started("range", oneDay, "month"),
+    ]) {
+      expect((await total(finer)).status, JSON.stringify(finer)).toBe(400);
+    }
+
+    const withControl = await shared((hash) => {
+      const report = payroll(hash);
+      report.pages[0]!.widgets.push(widget("dates", "daterange", { dimensions: [{ fieldId: "started" }] }));
+      return report;
+    });
+    const day = await withControl.ask({ kind: "widget", widgetId: "by_region", interaction: { filters: started("range", oneDay), drill: {} } });
+    expect(day.status, JSON.stringify(day.body)).toBe(200);
+  });
+
   it("keeps answering after a sheet loses a column", async () => {
     const { ask } = await shared((hash) => {
       const report = payroll(hash);
