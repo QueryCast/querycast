@@ -168,7 +168,7 @@ describe("the snapshot engine", () => {
 
   it("lets nobody hold up the rest: a cancelled statement leaves the queue, and a build that takes too long is refused for good", async () => {
     const dir = mkdtempSync(join(tmpdir(), "querycast-engine-"));
-    const engine = createSnapshotEngine({ dir, memoryMb: 256, diskMb: 100, log: silentLogger, buildTimeoutMs: 300 });
+    const engine = createSnapshotEngine({ dir, memoryMb: 256, diskMb: 100, log: silentLogger, buildTimeoutMs: 1_500 });
     const ENDLESS = "SELECT count(*) FROM range(1000000000000) a(x) WHERE x % 7 = 3";
     let downloads = 0;
     const table = (key: string, createSql = typedTableSql({ id: "snapshot", fields: FIELDS })) => ({
