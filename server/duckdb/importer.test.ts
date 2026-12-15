@@ -62,6 +62,7 @@ describe("uploading a file", () => {
     ["JSON", "name=a.json", bytesOf('[{"city":"Oslo","sales":1},{"city":"Rome","sales":2}]')],
     ["Parquet", "name=a.parquet", textTableToParquet({ columns: ["city", "sales"], rows: [["Oslo", "1"], ["Rome", "2"]] })],
     ["Excel", "name=a.xlsx&sheet=Second", workbook({ First: cells("no"), Second: cells("city", "sales") + cells("Oslo", "1") + cells("Rome", "2") })],
+    ["a CSV under lines of notes", "name=a.csv", bytesOf("# Sales report\n# 2024, all shops\n\ncity,sales\nOslo,1\nRome,2\n")],
     ["a CSV compressed in parts", "name=a.csv&gzip=1", Buffer.concat([gzipSync("city,sales\nOs"), gzipSync("lo,1\nRome,2\n")])],
   ])("reads %s into typed rows charts can use", async (_, query, body) => {
     const { upload, rows } = await editor();
@@ -74,6 +75,11 @@ describe("uploading a file", () => {
     const { upload } = await editor();
     const lines = Array.from({ length: 2_000 }, (_, i) => (i % 7 ? `${i},"two\nlines",z` : `${i},short`));
     expect(await upload("name=a.csv", bytesOf(`a,b,c\n${lines.join("\n")}\n`))).toMatchObject({ done: true, snapshot: { rowCount: 2_000 } });
+  });
+
+  it("keeps a header that starts with # and values that do", async () => {
+    const { upload } = await editor();
+    expect(await upload("name=a.csv", bytesOf("#,tag\n1,#a\n2,#b\n"))).toMatchObject({ done: true, columns: ["#", "tag"], snapshot: { rowCount: 2 } });
   });
 
   it("says why a file can't be read, without naming the server's files", async () => {

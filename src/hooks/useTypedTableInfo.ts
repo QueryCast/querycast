@@ -73,7 +73,13 @@ export function useSourceProfile(ds: DataSource): SourceProfileState {
 export function usePreviewRows(ds: DataSource): QueryResult | null {
   const { profile } = useSourceProfile(ds);
   const local = useTypedTableQuery(ds, (d) => previewRows(d, 20));
-  return profile?.preview ?? local;
+  return profile ? inFieldOrder(ds, profile.preview) : local;
+}
+
+/** Fields are sent to the server sorted by id, so that is the order its columns come back in. */
+function inFieldOrder(ds: DataSource, { columns, rows }: QueryResult): QueryResult {
+  const order = ds.fields.map((field) => columns.indexOf(field.id)).filter((at) => at >= 0);
+  return { columns: order.map((at) => columns[at]!), rows: rows.map((row) => order.map((at) => row[at])) };
 }
 
 export function useDistinctValues(ds: DataSource, field: Field, enabled: boolean): (string | null)[] | null {

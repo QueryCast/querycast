@@ -10,7 +10,7 @@ import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createGunzip } from "node:zlib";
 import { WorkbookError } from "../../src/data/xlsx";
-import { fileFormatOf } from "../../src/data/fileFormats";
+import { fileFormatOf, noteLines } from "../../src/data/fileFormats";
 import type { Field } from "../../src/document/types";
 import { SnapshotQueryError, type SnapshotEngine } from "./engine";
 import { detectFields } from "./profile";
@@ -95,11 +95,12 @@ export function createImporter(engine: SnapshotEngine) {
           await convertWorkbook(path, from, source);
         }
         const to = join(folder, "data.parquet");
+        const skip = format.id === "csv" || format.id === "tsv" ? noteLines(await Bun.file(path).slice(0, 64 * 1024).text()) : 0;
         try {
-          await engine.toParquet(folder, format.select(from), to, maxBytes);
+          await engine.toParquet(folder, format.select(from, { skip }), to, maxBytes);
         } catch (error) {
           if (!(error instanceof Error && error.message.includes("parallel=false"))) throw error;
-          await engine.toParquet(folder, format.select(from, { oneThread: true }), to, maxBytes);
+          await engine.toParquet(folder, format.select(from, { oneThread: true, skip }), to, maxBytes);
         }
         const hash = createHash("sha256");
         await pipeline(createReadStream(to), hash);
