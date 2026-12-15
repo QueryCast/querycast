@@ -22,6 +22,7 @@ import type {
   SavedFilter,
   ScalarValue,
 } from "../../src/document/types";
+import { drillLevels } from "../../src/query/effectiveSpec";
 import { isIsoDate, resolveCalendar, todayIso, toIsoDate } from "../../src/query/calendar";
 import type { ComparisonStatus } from "../../src/query/comparisonSpec";
 import { DialectError, type SqlDialect } from "../../src/query/dialect";
@@ -308,7 +309,7 @@ function viewerFilters(report: Report, dataSourceId: string, fields: readonly Fi
       const [first] = widget.query.dimensions;
       if (first && RANGE_CONTROL_TYPES.has(widget.type)) allowed.range.add(first.fieldId);
       else if (first && widget.type === "input") allowed.contains.add(first.fieldId);
-      else for (const dim of [...widget.query.dimensions, ...(widget.drill?.hierarchy ?? [])]) allowed.in.add(level(dim));
+      else for (const dim of [...widget.query.dimensions, ...(drillLevels(widget) ?? [])]) allowed.in.add(level(dim));
     }
   }
   return ({ kind, dimension }) => types.has(dimension.fieldId) && allowed[kind].has(kind === "in" ? level(dimension) : dimension.fieldId);
@@ -413,7 +414,7 @@ function sanitizeFilterClauses(clauses: readonly FilterClause[] | undefined, may
     } else {
       throw new SpecError("Invalid filter clause.", 400, "invalid_spec");
     }
-    if (!mayFilter(out.at(-1)!)) throw new SpecError(`Can't filter on field "${dim.fieldId}".`, 400, "invalid_spec");
+    if (!mayFilter(out.at(-1)!)) throw new SpecError(`Can't filter on field "${dim.fieldId}" this way.`, 400, "invalid_spec");
   }
   return out;
 }
