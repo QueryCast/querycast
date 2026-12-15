@@ -17,7 +17,8 @@ it as good defaults rather than hard rules: the developer's preferences in the t
 
 1. **Editor quality over feature count.** A smaller feature that feels obvious beats a larger one with rough edges.
 2. **Fast interaction on every data source.** Local sources load their rows into the editor's browser and every
-   interaction is a local DuckDB query; through a view link, the server's DuckDB answers instead. Live sources query the data where it lives, through the server, behind a result cache and rate
+   interaction is a local DuckDB query; through a view link, the server's DuckDB answers instead, except for public
+   Google Sheets. Live sources query the data where it lives, through the server, behind a result cache and rate
    limits. A new data source picks one of the two kinds and inherits its guarantees. See
    [03_data-sources.md](docs/internals/03_data-sources.md).
 3. **One server for hosted and self-hosted.** No code path in this repo exists only for one of them; configuration
@@ -34,7 +35,7 @@ data source, local and live source, data snapshot, workspace, share link and so 
 ## Ways to hurt yourself
 
 1. **Assuming every query runs in the browser.** Live sources compile the same query plan on the server, and so do a
-   view link's local sources (`queriesOnServer()` in `src/ui/store.ts`). For behaviour that
+   view link's local sources other than public Google Sheets (`queriesOnServer()` in `src/ui/store.ts`). For behaviour that
    depends on where queries run, check `queriesOnServer()`; for what differs between local and live sources, check
    `isLiveSource()` from `src/document/types.ts`. Never check one source type such as `kind === "bigquery"`: that is
    only for one source's own setup UI and bindings.
