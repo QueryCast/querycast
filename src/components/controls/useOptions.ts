@@ -17,8 +17,7 @@ import {
 } from "../../query/liveProtocol";
 import { buildControlOptionsQuery, controlSavedFilterError, OPTION_LIMIT } from "../../query/options";
 import { buildRangeQuery } from "../../query/sql";
-import { useQuery } from "../../query/useQuery";
-import { queriesOnServer, sendsDraftQueries, useUiStore } from "../../ui/store";
+import { sendsDraftQueries, useUiStore } from "../../ui/store";
 
 export type Option = { value: ScalarValue; count: number };
 
@@ -70,7 +69,6 @@ export function useControlPlanError(ds: DataSource | undefined, widget: DataWidg
 }
 
 export function useOptions(ds: DataSource | undefined, widget: DataWidget, search: string): OptionsResult {
-  const live = useUiStore((s) => queriesOnServer(ds, s));
   const filters = useUiStore((s) => (widget.cascadeOptions === false ? NO_FILTERS : s.filters));
   // Cross-filters from other widgets may be week or fiscal buckets, and calculated fields may reference parameters.
   const source = useSqlSource(ds);
@@ -83,10 +81,9 @@ export function useOptions(ds: DataSource | undefined, widget: DataWidget, searc
   const asked = useSourceRequest(ds);
   const sf = savedFilters.map((p) => p.filter);
 
-  // Local planning validates dialect compatibility for live sources too (e.g. DialectError) without sending SQL.
+  // Planned here too, so what the dialect can't express is said without asking the server.
   const basePlan = source ? tryPlan(() => buildControlOptionsQuery(widget, source, filters, "", savedFilters)) : NO_PLAN;
 
-  const duckBase = useQuery(!live ? basePlan.sql : null);
   const liveBaseRequest: LiveControlOptionsRequest | null =
     asked && basePlan.sql !== null
       ? asked({
@@ -101,10 +98,8 @@ export function useOptions(ds: DataSource | undefined, widget: DataWidget, searc
       : null;
   const liveBase = useLiveQuery(liveBaseRequest);
 
-  const baseReady = live ? liveBase.outcome?.status === "ready" : duckBase?.status === "ready";
-  const baseRows = live
-    ? (liveBase.outcome?.status === "ready" ? liveBase.outcome.response.result.rows : null)
-    : (duckBase?.status === "ready" ? duckBase.result.rows : null);
+  const baseReady = liveBase.outcome?.status === "ready";
+  const baseRows = liveBase.outcome?.status === "ready" ? liveBase.outcome.response.result.rows : null;
   const baseOptions = baseRows ? toOptions(baseRows) : NONE;
   const truncated = baseReady && baseOptions.length >= OPTION_LIMIT;
 
@@ -115,7 +110,6 @@ export function useOptions(ds: DataSource | undefined, widget: DataWidget, searc
       ? tryPlan(() => buildControlOptionsQuery(widget, source, filters, needle, savedFilters))
       : NO_PLAN;
 
-  const duckFound = useQuery(!live ? searchPlan.sql : null);
   const dimension = widget.query.dimensions[0];
   // An editor's draft widget brings its own inline filters; a viewer's come from the saved report on the server.
   const dynamic = [
@@ -138,18 +132,12 @@ export function useOptions(ds: DataSource | undefined, widget: DataWidget, searc
       : null;
   const liveFound = useLiveQuery(liveSearchRequest);
 
-  const foundReady = live ? liveFound.outcome?.status === "ready" : duckFound?.status === "ready";
-  const foundRows = live
-    ? (liveFound.outcome?.status === "ready" ? liveFound.outcome.response.result.rows : null)
-    : (duckFound?.status === "ready" ? duckFound.result.rows : null);
+  const foundReady = liveFound.outcome?.status === "ready";
+  const foundRows = liveFound.outcome?.status === "ready" ? liveFound.outcome.response.result.rows : null;
   const foundOptions = foundRows ? toOptions(foundRows) : NONE;
 
-  const baseError = live
-    ? (liveBase.outcome?.status === "error" ? liveBase.outcome.error : null)
-    : (duckBase?.status === "error" ? duckBase.error : null);
-  const foundError = live
-    ? (liveFound.outcome?.status === "error" ? liveFound.outcome.error : null)
-    : (duckFound?.status === "error" ? duckFound.error : null);
+  const baseError = liveBase.outcome?.status === "error" ? liveBase.outcome.error : null;
+  const foundError = liveFound.outcome?.status === "error" ? liveFound.outcome.error : null;
   const error = basePlan.error ?? searchPlan.error ?? baseError ?? foundError;
 
   const options = error
@@ -166,7 +154,6 @@ export function useOptions(ds: DataSource | undefined, widget: DataWidget, searc
 }
 
 function useRangeQuery(ds: DataSource | undefined, widget: DataWidget, enabled: boolean) {
-  const live = useUiStore((s) => queriesOnServer(ds, s));
   const dimension = widget.query.dimensions[0];
   const source = useSqlSource(enabled ? ds : undefined);
   const savedFilters = useSavedFilters(widget);
@@ -183,7 +170,6 @@ function useRangeQuery(ds: DataSource | undefined, widget: DataWidget, enabled: 
       ? tryPlan(() => buildRangeQuery({ fieldId: dimension.fieldId }, source, savedFilters))
       : NO_PLAN;
 
-  const duckEntry = useQuery(!live && enabled ? plan.sql : null);
   const liveRequest: LiveRangeRequest | null =
     asked && dimension && plan.sql !== null
       ? asked({
@@ -199,16 +185,10 @@ function useRangeQuery(ds: DataSource | undefined, widget: DataWidget, enabled: 
       : null;
   const liveEntry = useLiveQuery(liveRequest);
 
-  const error =
-    plan.error ??
-    (live
-      ? (liveEntry.outcome?.status === "error" ? liveEntry.outcome.error : null)
-      : (duckEntry?.status === "error" ? duckEntry.error : null));
-  const row = live
-    ? (liveEntry.outcome?.status === "ready" ? liveEntry.outcome.response.result.rows[0] : undefined)
-    : (duckEntry?.status === "ready" ? duckEntry.result.rows[0] : undefined);
-  const ready = live ? liveEntry.outcome?.status === "ready" : duckEntry?.status === "ready";
-  const loading = enabled && !error && !ready && (live ? liveRequest !== null : plan.sql !== null);
+  const error = plan.error ?? (liveEntry.outcome?.status === "error" ? liveEntry.outcome.error : null);
+  const row = liveEntry.outcome?.status === "ready" ? liveEntry.outcome.response.result.rows[0] : undefined;
+  const ready = liveEntry.outcome?.status === "ready";
+  const loading = enabled && !error && !ready && liveRequest !== null;
   return { row, ready, error, loading };
 }
 

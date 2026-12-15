@@ -1,9 +1,11 @@
+import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { createEmptyReport } from "../../src/document/factory";
 import type { DataSource } from "../../src/document/types";
 import { buildBundle, importBundle, readBundle } from "../../src/persistence/bundle";
 import { startTestServer, type TestServer } from "../test/harness";
 
+const hashOf = async (file: File) => createHash("sha256").update(new Uint8Array(await file.arrayBuffer())).digest("hex");
 const open: TestServer[] = [];
 afterEach(async () => {
   await Promise.all(open.splice(0).map((s) => s.close()));
@@ -16,14 +18,11 @@ async function makeBundle() {
   const report = createEmptyReport("Moving day");
   report.dataSources = [csv("ds_orders", "orders"), csv("ds_targets", "targets")];
   report.pages[0]!.widgets.push({ id: "w_img", kind: "image", layout: { x: 0, y: 0, w: 4, h: 3 }, image: { fileId: "img_logo", fit: "fit", alt: "" } });
-  const files: Record<string, File> = {
-    ds_orders: new File(["a\n1\n"], "orders.csv", { type: "text/csv" }),
-    ds_targets: new File(["b\n2\n"], "targets.csv", { type: "text/csv" }),
-    img_logo: new File([new Uint8Array([137, 80, 78, 71, 1, 2, 3])], "logo.png", { type: "image/png" }),
-  };
+  for (const ds of report.dataSources) ds.snapshot = { hash: await hashOf(new File([parquetFor(ds.id)], ds.id)), rowCount: 2, createdAt: "2026-01-01T00:00:00Z" };
+  const logo = new File([new Uint8Array([137, 80, 78, 71, 1, 2, 3])], "logo.png", { type: "image/png" });
   const { bytes } = await buildBundle(report, {
-    readFile: async (id) => files[id] ?? null,
-    exportParquet: async (ds) => parquetFor(ds.id),
+    readSnapshot: async (ds) => new File([parquetFor(ds.id)], `${ds.id}.parquet`),
+    readImage: async () => logo,
   });
   const read = await readBundle(bytes);
   if (!read.ok) throw new Error(read.error);

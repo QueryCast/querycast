@@ -1,5 +1,5 @@
 // Server view responses carry the authoritative snapshot for bound sheets; applyBoundSources overlays them
-// on the opened report and keeps a typed snapshot only when its raw hash matches.
+// on the opened report.
 import { DEFAULT_FRESHNESS_SECONDS, isBrokenReason, isFreshnessChoice, isRefreshReason, type BrokenReason, type RefreshReason } from "../data/refreshRules";
 import type { Report } from "../document/types";
 
@@ -92,11 +92,10 @@ export function applyBoundSources(report: Report, bound: BoundSources): Report {
     dataSources: report.dataSources.map((ds) => {
       const snapshot = bound[ds.id]?.snapshot;
       if (!snapshot) return ds;
-      const typed = ds.snapshot?.hash === snapshot.hash ? ds.snapshot.typed : undefined;
       return {
         ...ds,
         rowCount: snapshot.rowCount,
-        snapshot: { hash: snapshot.hash, rowCount: snapshot.rowCount, createdAt: snapshot.asOf, ...(typed && { typed }) },
+        snapshot: { hash: snapshot.hash, rowCount: snapshot.rowCount, createdAt: snapshot.asOf },
       };
     }),
   };

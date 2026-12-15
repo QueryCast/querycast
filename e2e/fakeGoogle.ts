@@ -38,12 +38,20 @@ export async function routeSheetsApi(
   return api;
 }
 
+/** As on a server with a Google client and a Picker key, but no Google connection of its own. */
+export const offerPrivateSheets = (page: Page) =>
+  page.route("**/api/config", async (route) => {
+    const response = await route.fetch();
+    const google = { clientId: "123456789012-e2etest.apps.googleusercontent.com", apiKey: "fake-e2e-picker-key" };
+    await route.fulfill({ response, json: { ...(await response.json()), google } });
+  });
+
 export async function installFakeGoogleClient(page: Page, file: { id: string; name: string }): Promise<void> {
+  await offerPrivateSheets(page);
   await page.addInitScript((picked) => {
     const state = { authCalls: 0, pickerFileIds: [] as (string | undefined)[] };
     const w = window as unknown as Record<string, unknown>;
     w.__qcGoogleTest = state;
-    w.__qcGoogleConfig = { clientId: "123456789012-e2etest.apps.googleusercontent.com", apiKey: "fake-e2e-picker-key", appId: "123456789012" };
     type PickerData = { action: string; docs?: { id: string; name: string }[] };
     class FakeDocsView {
       fileIds?: string;

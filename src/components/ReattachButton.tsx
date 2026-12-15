@@ -2,7 +2,6 @@ import { useRef } from "react";
 import { attachFile, refreshSheet } from "../data/actions";
 import { FILE_ACCEPT } from "../data/fileFormats";
 import { readGoogleConfig } from "../data/googleDrive";
-import { asUserFile } from "../data/snapshots";
 import { useDataStatus } from "../data/status";
 import type { DataSource } from "../document/types";
 import { Button } from "./ui/Button";
@@ -76,7 +75,7 @@ export function ReattachButton({ source }: { source: DataSource }) {
         onChange={(event) => {
           const file = event.currentTarget.files?.[0];
           event.currentTarget.value = "";
-          if (file) void attachFile(source, asUserFile(file));
+          if (file) void attachFile(source, file);
         }}
       />
     </>

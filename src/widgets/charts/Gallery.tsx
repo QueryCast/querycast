@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { themes } from "../../document/themes";
 import type { Field, ScalarValue, Theme, DataWidget } from "../../document/types";
-import type { QueryResult } from "../../data/duckdb";
+import type { QueryResult } from "../../query/result";
 import { BarRenderer } from "./BarRenderer";
 import { LineRenderer } from "./LineRenderer";
 import { PieRenderer } from "./PieRenderer";

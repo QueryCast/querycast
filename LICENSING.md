@@ -1,7 +1,6 @@
 # QueryCast licensing
 
-The report builder in this checkout is open source. You can run the static app or the self-hosted server without
-a subscription. The same terms apply whether you use the core at home, at work or as part of a commercial product.
+The report builder in this checkout is open source. You can self-host the server without a subscription. The same terms apply whether you use the core at home, at work or as part of a commercial product.
 
 | What you use | Terms |
 | --- | --- |

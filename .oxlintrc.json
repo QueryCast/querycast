@@ -61,12 +61,11 @@
           {
             "paths": [
               { "name": "react", "message": "The server imports this file. Move React code to src/components, src/hooks or src/ui." },
-              { "name": "react-dom", "message": "The server imports this file. Move React code to src/components, src/hooks or src/ui." },
-              { "name": "@duckdb/duckdb-wasm", "message": "The server imports this file. DuckDB-WASM code belongs in src/data/duckdb.ts and its callers." }
+              { "name": "react-dom", "message": "The server imports this file. Move React code to src/components, src/hooks or src/ui." }
             ],
             "patterns": [
               {
-                "group": ["**/components/**", "**/hooks/**", "**/ui/**", "**/data/duckdb"],
+                "group": ["**/components/**", "**/hooks/**", "**/ui/**"],
                 "message": "The server imports this file. Keep browser-only modules out of it."
               }
             ]

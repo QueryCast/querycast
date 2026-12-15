@@ -447,16 +447,7 @@ function validateSnapshot(raw: unknown, path: string): DataSnapshot {
   if (!Number.isInteger(rowCount) || rowCount < 0) fail(`${path}.rowCount`, "expected a non-negative integer");
   const createdAt = expectString(obj.createdAt, `${path}.createdAt`, true);
   if (Number.isNaN(Date.parse(createdAt))) fail(`${path}.createdAt`, "expected an ISO timestamp");
-  const snapshot: DataSnapshot = { hash, rowCount, createdAt };
-  if (obj.typed !== undefined) {
-    const typed = expectObject(obj.typed, `${path}.typed`);
-    const typedHash = expectString(typed.hash, `${path}.typed.hash`, true);
-    if (!SNAPSHOT_HASH.test(typedHash)) fail(`${path}.typed.hash`, "expected a lowercase hex sha256");
-    const signature = expectString(typed.signature, `${path}.typed.signature`, true);
-    if (!SNAPSHOT_HASH.test(signature)) fail(`${path}.typed.signature`, "expected a lowercase hex sha256");
-    snapshot.typed = { hash: typedHash, signature };
-  }
-  return snapshot;
+  return { hash, rowCount, createdAt };
 }
 
 const PARAMETER_TYPE_SET: ReadonlySet<string> = new Set<ParameterType>(PARAMETER_TYPES);

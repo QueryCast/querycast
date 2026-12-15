@@ -43,17 +43,12 @@ function booleanExpression(col: string): string {
   );
 }
 
-export function typedTableSql(ds: Pick<DataSource, "id" | "fields">, enumTypes: Record<string, string> = {}): string {
-  const expr = (f: Field) => {
-    const e = castExpression(f, quoteIdent(f.sourceName));
-    const type = f.type === "text" ? enumTypes[f.id] : undefined;
-    return type ? `CAST(${e} AS ${quoteIdent(type)})` : e;
-  };
+export function typedTableSql(ds: Pick<DataSource, "id" | "fields">): string {
   const table = quoteIdent(tableFor(ds.id));
   const raw = quoteIdent(rawTableFor(ds.id));
   const fields = ds.fields.filter((field) => !isCalculatedField(field));
   if (fields.length === 0) return `CREATE OR REPLACE TABLE ${table} AS\nSELECT 1 AS _empty FROM ${raw}`;
-  const cast = fields.map((f) => `${expr(f)} AS ${quoteIdent(f.id)}`).join(",\n    ");
+  const cast = fields.map((f) => `${castExpression(f, quoteIdent(f.sourceName))} AS ${quoteIdent(f.id)}`).join(",\n    ");
   // NaN becomes NULL outside the subquery: DuckDB evaluates NULLIF's argument twice, and inline that is the whole cast,
   // which doubles the build time of a column that needs the regexp fallback (such as "12%").
   const select = fields.map((f) => (f.type === "number" ? `NULLIF(${quoteIdent(f.id)}, 'NaN'::DOUBLE) AS ${quoteIdent(f.id)}` : quoteIdent(f.id)));
@@ -63,21 +58,4 @@ export function typedTableSql(ds: Pick<DataSource, "id" | "fields">, enumTypes: 
   const dateColumn = fields.findIndex((f) => f.type === "date");
   const order = dateColumn >= 0 ? `\nORDER BY ${dateColumn + 1} ASC NULLS LAST` : "";
   return `CREATE OR REPLACE TABLE ${table} AS\nSELECT\n  ${select.join(",\n  ")}\nFROM (\n  SELECT\n    ${cast}\n  FROM ${raw}\n)${order}`;
-}
-
-/**
- * Only ENUM columns need a cast back. The file is already in date order, so no ORDER BY: reading it in order keeps the
- * row groups' narrow date ranges.
- */
-export function typedTableFromSnapshotSql(ds: Pick<DataSource, "id" | "fields">, enumTypes: Record<string, string>, fileKey: string): string {
-  const fields = ds.fields.filter((field) => !isCalculatedField(field));
-  if (fields.length === 0) throw new Error("A source with no fields has no typed snapshot.");
-  const select = fields
-    .map((f) => {
-      const col = quoteIdent(f.id);
-      const type = f.type === "text" ? enumTypes[f.id] : undefined;
-      return `${type ? `CAST(${col} AS ${quoteIdent(type)})` : col} AS ${col}`;
-    })
-    .join(",\n  ");
-  return `CREATE OR REPLACE TABLE ${quoteIdent(tableFor(ds.id))} AS\nSELECT\n  ${select}\nFROM read_parquet(${quoteLiteral(fileKey)})`;
 }

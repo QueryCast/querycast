@@ -1,6 +1,6 @@
 import type { DataSource } from "../../document/types";
 import { displayFormula, isAggregatedField } from "../../query/formula";
-import { useParseStats } from "../../hooks/useTypedTableInfo";
+import { useParseStats } from "../../hooks/useSourceProfile";
 import { FIELD_GRID, FieldRow } from "./FieldRow";
 
 const HEAD = "text-[11px] font-semibold uppercase tracking-wider text-zinc-500";

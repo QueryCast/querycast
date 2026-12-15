@@ -1,12 +1,12 @@
 # Sharing
 
 Sharing needs a server with sign-in turned on (`QUERYCAST_AUTH=accounts`; see [Self-hosting](self-hosting.md#signing-in)).
-In the static app, send a report as a file instead: **Export** → **Report with data**, which the other person opens with
-**Import**.
+Without it, send a report as a file instead: **Export** → **Report with data**, which the other person opens with
+**Import** on their own server.
 
 ## Workspaces
 
-On a server, reports belong to a workspace:
+Reports belong to a workspace:
 
 - **Shared workspace** (the usual self-hosted setup): everyone who can sign in edits the same library of reports, and
   any of them can share, rename or delete a report.
@@ -38,7 +38,6 @@ control, and the file or sheet behind them stays on the server. Check these befo
   download is cut off, and QueryCast says so when it is.
 - Viewers can use every control, drill-down and optional metric the report offers, including on hidden pages. The names
   of fields no chart uses are visible to someone who looks for them, but their values aren't.
-- A public Google Sheet is read from Google by each viewer's browser, so viewers can find and open the sheet itself.
 
 People who join through an edit link can see all of the report's data.
 

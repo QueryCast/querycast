@@ -1,5 +1,4 @@
 import type { ComponentType } from "react";
-import type { LibraryMode } from "../../app/library";
 import { FILE_FORMATS } from "../../data/fileFormats";
 import { BigQueryConnectDialog } from "../BigQueryConnectDialog";
 import { PostgresConnectDialog } from "../PostgresConnectDialog";
@@ -16,8 +15,8 @@ export const CATEGORIES: readonly { id: ConnectorCategory; label: string }[] = [
   { id: "samples", label: "Samples" },
 ];
 
-/** What this app can connect to: the static app has no server, and a server offers live sources only once set up. */
-export type ConnectorEnv = { server: boolean; googleConnect: boolean; postgres: boolean };
+/** What this server can connect to: it offers live sources only once set up. */
+export type ConnectorEnv = { googleConnect: boolean; postgres: boolean };
 
 export type Connector = {
   id: string;
@@ -37,7 +36,6 @@ export type Connector = {
   start: { kind: "files" } | { kind: "dialog"; Dialog: ComponentType<{ onClose: () => void }> };
 };
 
-const NEEDS_SERVER = "Available on a QueryCast server";
 const NOT_SET_UP = "Not set up on this server";
 
 /** Every way to add data. The empty state and the "Add data" gallery only render this list. */
@@ -73,7 +71,7 @@ export const CONNECTORS: readonly Connector[] = [
     live: true,
     keywords: "postgres postgresql sql database",
     featured: 3,
-    unavailable: (env) => (!env.server ? NEEDS_SERVER : env.postgres ? null : NOT_SET_UP),
+    unavailable: (env) => (env.postgres ? null : NOT_SET_UP),
     start: { kind: "dialog", Dialog: PostgresConnectDialog },
   },
   {
@@ -85,7 +83,7 @@ export const CONNECTORS: readonly Connector[] = [
     live: true,
     keywords: "google cloud bigquery bq warehouse sql database",
     featured: 4,
-    unavailable: (env) => (!env.server ? NEEDS_SERVER : env.googleConnect ? null : NOT_SET_UP),
+    unavailable: (env) => (env.googleConnect ? null : NOT_SET_UP),
     start: { kind: "dialog", Dialog: BigQueryConnectDialog },
   },
   {
@@ -121,6 +119,4 @@ export function searchConnectors(all: readonly Connector[], query: string): Conn
   });
 }
 
-export function filePrivacyNote(mode: LibraryMode): string {
-  return mode === "server" ? "Files are stored on this server as a data snapshot." : "Files stay in your browser; nothing is uploaded.";
-}
+export const FILE_PRIVACY_NOTE = "Files are stored on this server as a data snapshot.";

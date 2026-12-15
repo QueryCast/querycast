@@ -1,13 +1,10 @@
-import { runStoreTx, runUpdateTx } from "./idb";
+import { runStoreTx } from "./idb";
 
 export interface KeyValueStore<V> {
   get(key: string): Promise<V | undefined>;
   put(key: string, value: V): Promise<void>;
   delete(key: string): Promise<void>;
   keys(prefix?: string): Promise<string[]>;
-  getAll(): Promise<V[]>;
-  /** Atomic read-modify-write on one key; stores `write` when returned. */
-  update<R>(key: string, fn: (current: V | undefined) => { write?: V; result: R }): Promise<R>;
 }
 
 export function createMemoryStore<V>(): KeyValueStore<V> {
@@ -24,14 +21,6 @@ export function createMemoryStore<V>(): KeyValueStore<V> {
     },
     async keys(prefix = "") {
       return [...map.keys()].filter((key) => key.startsWith(prefix));
-    },
-    async getAll() {
-      return [...map.values()];
-    },
-    async update(key, fn) {
-      const { write, result } = fn(map.get(key));
-      if (write !== undefined) map.set(key, write);
-      return result;
     },
   };
 }
@@ -50,12 +39,6 @@ export function createIdbStore<V>(storeName: string): KeyValueStore<V> {
     async keys(prefix = "") {
       const all = await runStoreTx<IDBValidKey[]>(storeName, "readonly", (store) => store.getAllKeys());
       return all.filter((key): key is string => typeof key === "string" && key.startsWith(prefix));
-    },
-    async getAll() {
-      return runStoreTx<V[]>(storeName, "readonly", (store) => store.getAll());
-    },
-    update(key, fn) {
-      return runUpdateTx<V, ReturnType<typeof fn>["result"]>(storeName, key, fn);
     },
   };
 }

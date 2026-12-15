@@ -7,6 +7,8 @@ import tailwindcss from "@tailwindcss/vite";
 // @ts-expect-error -- plain ESM build helper
 import { precompressDir } from "./scripts/precompress.mjs";
 
+const devServer = process.env.QUERYCAST_DEV_SERVER ?? "http://127.0.0.1:8080";
+
 function prepareAssets(): Plugin {
   let outDir = "dist";
   return {
@@ -31,9 +33,9 @@ export default defineConfig({
     tailwindcss(),
     prepareAssets(),
   ],
+  // The API comes from a QueryCast server running alongside (`bun run server`). It refuses a change whose Host isn't the
+  // page's own, so the proxy leaves Host alone.
+  server: { proxy: Object.fromEntries(["/api", "/blobs"].map((path) => [path, { target: devServer, changeOrigin: false }])) },
   resolve: { alias: { "@": resolve(import.meta.dirname, "src") } },
-  optimizeDeps: { exclude: ["@duckdb/duckdb-wasm"] },
-  worker: { format: "es" },
-  // Widget-results tests start a real DuckDB-WASM instance per case (~3 s each, more when the machine is busy).
-  test: { include: ["src/**/*.test.ts", "lint/**/*.test.ts"], environment: "node", testTimeout: 30_000 },
+  test: { include: ["src/**/*.test.ts", "lint/**/*.test.ts"], environment: "node" },
 });

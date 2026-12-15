@@ -23,4 +23,4 @@ body:
     id: environment
     attributes:
       label: Version and environment
-      description: Include the release or commit, browser, static app or server, and data source if relevant.
+      description: Include the release or commit, browser, how you run the server, and data source if relevant.

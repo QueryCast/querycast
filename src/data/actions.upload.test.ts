@@ -8,7 +8,7 @@ import { UploadError, uploadFile } from "./uploadFile";
 
 vi.mock("../app/library", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../app/library")>();
-  return { ...actual, libraryMode: () => "server", flushAutosave: () => undefined, reportSession: { ...actual.reportSession, activeId: () => "r1" } };
+  return { ...actual, flushAutosave: () => undefined, reportSession: { ...actual.reportSession, activeId: () => "r1" } };
 });
 vi.mock("./uploadFile", async (importOriginal) => ({ ...(await importOriginal<typeof import("./uploadFile")>()), uploadFile: vi.fn() }));
 

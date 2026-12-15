@@ -2,18 +2,12 @@ import { tableFor } from "../data/tables";
 import { useDocumentStore } from "../document/store";
 import { isLiveSource, type DataSource, type ParameterState, type Report } from "../document/types";
 import { bigqueryDialect, postgresDialect, postgresTablePath, type SqlDialect } from "../query/dialect";
-import { bigQueryTablePath, resolveSourceParameters } from "../query/liveProtocol";
+import { bigQueryTablePath } from "../query/liveProtocol";
 import { parameterBindings } from "../query/parameters";
 import type { SqlSource } from "../query/sql";
 import { useUiStore } from "../ui/store";
 
 const NO_PARAMS: ParameterState = {};
-
-export function useSourceParameters(ds: DataSource | undefined): ParameterState | undefined {
-  const hasParameters = Boolean(ds?.parameters?.length);
-  const parameterValues = useUiStore((s) => (hasParameters ? s.parameters : NO_PARAMS));
-  return hasParameters ? resolveSourceParameters(ds, parameterValues) : undefined;
-}
 
 /** Where a live source's statements run, as the server compiles them. */
 function liveTarget(ds: DataSource): { table: string; dialect: SqlDialect } | null {

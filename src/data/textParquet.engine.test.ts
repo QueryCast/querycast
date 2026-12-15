@@ -4,8 +4,7 @@ import { withCatalog } from "../test/duckdbNode";
 import { sheetValuesToTable } from "./sheetValues";
 import { textTableToParquet } from "./textParquet";
 
-// Real DuckDB-WASM, read the way createRawTable reads a stored data snapshot: what the server writes for a bound sheet must
-// open in the browser as exactly the text table it was written from.
+// What the server writes for a bound sheet must read back as exactly the text table it was written from.
 const table = sheetValuesToTable([
   ["region", "", "Region", " note ", "amount"],
   ["EMEA", "x", "it's \"quoted\", ok", "line\nbreak", "1,234.50"],
@@ -17,8 +16,8 @@ const table = sheetValuesToTable([
 
 async function read(bytes: Uint8Array) {
   return withCatalog(async (e) => {
-    await e.putFile("snapshot.parquet", bytes);
-    await e.exec("CREATE TABLE raw AS SELECT * FROM read_parquet('snapshot.parquet')");
+    const path = await e.putFile("snapshot.parquet", bytes);
+    await e.exec(`CREATE TABLE raw AS SELECT * FROM read_parquet('${path}')`);
     const types = await e.query("SELECT column_type FROM (DESCRIBE raw)");
     return { ...(await e.query("SELECT * FROM raw")), types: types.rows.map((r) => r[0]) };
   });

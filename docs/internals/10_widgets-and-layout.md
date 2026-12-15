@@ -20,7 +20,7 @@ Add a chart type through the seams below, not with `switch (widget.type)` branch
    charts are a pure `ChartModelBuilder` wrapped with `createModelRenderer` and registered in `RENDERERS`.
 5. **Style UI and tests:** add a section to [`StyleTab.tsx`](../../src/components/panel/StyleTab.tsx) only if the chart
    has its own style controls. Test at the lowest layer that fails: model tests next to the builder, validation in
-   `serialize.test.ts`, SQL for every dialect in `src/query`, and real DuckDB-WASM tests in [`src/test`](../../src/test)
+   `serialize.test.ts`, SQL for every dialect in `src/query`, and real DuckDB tests in [`src/test`](../../src/test)
    only for a new query shape. In dev mode, `#gallery-charts` renders chart fixtures for visual checks.
 
 ### Traps

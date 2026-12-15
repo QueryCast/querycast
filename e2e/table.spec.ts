@@ -28,11 +28,7 @@ type Handle = {
       tablePage: Record<string, number>;
     };
   };
-  query: {
-    getState(): {
-      entries: Record<string, { status: string; sql: string }>;
-    };
-  };
+  queries: { getState(): { entries: Map<string, { status: string }> } };
 };
 type W = { __qc: Handle };
 type Rgb = [number, number, number];
@@ -44,7 +40,7 @@ const uiTableSort = (page: Page) => page.evaluate(() => (window as unknown as W)
 const uiTablePage = (page: Page) => page.evaluate(() => (window as unknown as W).__qc.ui.getState().tablePage);
 const hasReadyQuery = (page: Page, ...fragments: string[]) =>
   page.evaluate(
-    (f) => Object.values((window as unknown as W).__qc.query.getState().entries).some((e) => e.status === "ready" && f.every((x) => e.sql.includes(x))),
+    (f) => [...(window as unknown as W).__qc.queries.getState().entries].some(([request, e]) => e.status === "ready" && f.every((x) => request.includes(x))),
     fragments,
   );
 
@@ -95,7 +91,7 @@ test("table sorting and pagination: query-side multi-sort, temporary view sort, 
   const limitInput = page.getByLabel("Row limit");
   await limitInput.fill("3");
   await limitInput.blur();
-  await expect.poll(() => hasReadyQuery(page, "LIMIT 3")).toBe(true);
+  await expect.poll(() => hasReadyQuery(page, '"limit":3')).toBe(true);
   await expect(card.locator("[data-row-index]")).toHaveCount(3);
 
   await page.getByRole("button", { name: "Add sort" }).click();
@@ -114,20 +110,20 @@ test("table sorting and pagination: query-side multi-sort, temporary view sort, 
     { column: "d0", dir: "asc" },
     { column: "m0", dir: "desc" },
   ]);
-  await expect.poll(() => hasReadyQuery(page, "ORDER BY d0 ASC NULLS LAST, m0 DESC NULLS LAST LIMIT 3")).toBe(true);
+  await expect.poll(() => hasReadyQuery(page, '"limit":3', '"sort":[{"column":"d0","dir":"asc"},{"column":"m0","dir":"desc"}]')).toBe(true);
 
   const countryHeader = card.getByRole("columnheader", { name: /Country/ });
   await countryHeader.click();
   await expect.poll(async () => (await widgets(page))[0]!.query.sort).toEqual([{ column: "d1", dir: "asc" }]);
   await expect(countryHeader).toHaveAttribute("aria-sort", "ascending");
-  await expect.poll(() => hasReadyQuery(page, "ORDER BY d1 ASC NULLS LAST LIMIT 3")).toBe(true);
+  await expect.poll(() => hasReadyQuery(page, '"limit":3', '"sort":[{"column":"d1","dir":"asc"}]')).toBe(true);
   await expect(card.locator(".opacity-50")).toHaveCount(0);
   const firstCountryAsc = await card.locator('[data-row-index="0"] [role="cell"]').nth(1).innerText();
 
   await countryHeader.click();
   await expect.poll(async () => (await widgets(page))[0]!.query.sort).toEqual([{ column: "d1", dir: "desc" }]);
   await expect(countryHeader).toHaveAttribute("aria-sort", "descending");
-  await expect.poll(() => hasReadyQuery(page, "ORDER BY d1 DESC NULLS LAST LIMIT 3")).toBe(true);
+  await expect.poll(() => hasReadyQuery(page, '"limit":3', '"sort":[{"column":"d1","dir":"desc"}]')).toBe(true);
   await expect(card.locator(".opacity-50")).toHaveCount(0);
   const firstCountryDesc = await card.locator('[data-row-index="0"] [role="cell"]').nth(1).innerText();
   expect(firstCountryAsc.localeCompare(firstCountryDesc)).toBeLessThan(0);
@@ -145,7 +141,7 @@ test("table sorting and pagination: query-side multi-sort, temporary view sort, 
   ]);
   await expect(regionHeader.locator('[data-sort-priority="1"]')).toHaveText("1");
   await expect(revenueHeader.locator('[data-sort-priority="2"]')).toHaveText("2");
-  await expect.poll(() => hasReadyQuery(page, "ORDER BY d0 ASC NULLS LAST, m1 DESC NULLS LAST LIMIT 3")).toBe(true);
+  await expect.poll(() => hasReadyQuery(page, '"limit":3', `"tableSort":{"${id}":[{"column":"d0","dir":"asc"},{"column":"m1","dir":"desc"}]}`)).toBe(true);
   expect((await widgets(page))[0]!.query.sort).toEqual(savedBeforeView);
 
   await page.getByRole("button", { name: "Edit", exact: true }).click();
@@ -168,12 +164,12 @@ test("table sorting and pagination: query-side multi-sort, temporary view sort, 
   const total = Number((await label.innerText()).split(" of ")[1]);
   expect(total).toBeGreaterThan(10);
   await expect(card.locator("[data-row-index]")).toHaveCount(10);
-  await expect.poll(() => hasReadyQuery(page, "LIMIT 10 OFFSET 0")).toBe(true);
+  await expect.poll(() => hasReadyQuery(page, '"pageSize":10')).toBe(true);
   const firstPageFirstRow = await card.locator('[data-row-index="0"]').innerText();
 
   const savedBeforePage = await savedJson(page);
   await pager.getByRole("button", { name: "Next page" }).click();
-  await expect.poll(() => hasReadyQuery(page, "LIMIT 10 OFFSET 10")).toBe(true);
+  await expect.poll(() => hasReadyQuery(page, '"pageSize":10', '"tablePage":1')).toBe(true);
   await expect(label).toHaveText(`11–${Math.min(20, total)} of ${total}`);
   expect(await card.locator('[data-row-index="0"]').innerText()).not.toBe(firstPageFirstRow);
   expect((await uiTablePage(page))[id]).toBe(1);

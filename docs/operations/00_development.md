@@ -10,16 +10,15 @@
 
 ```bash
 bun install --frozen-lockfile
-bun run dev        # the static app on the Vite dev server (http://localhost:5173)
-bun run build      # build dist/
-bun run server --data-dir "$(mktemp -d)"  # serve dist/ at http://127.0.0.1:8080 with disposable data
+bun run server --data-dir "$(mktemp -d)"  # the API, at http://127.0.0.1:8080, with disposable data
+bun run dev                               # in another terminal: the app on the Vite dev server, http://localhost:5173
 ```
+
+The dev server passes `/api` and `/blobs` on to the server at port 8080; set `QUERYCAST_DEV_SERVER` for another address.
+To run what a release runs, `bun run build` and open the server itself, which then serves `dist/`.
 
 The server keeps its data in `./querycast-data` unless `--data-dir` says otherwise. Run `bun server/main.ts --help` for
 its options; the self-hosting guide documents them: [self-hosting.md](../user/self-hosting.md).
-
-Private Google Sheets in the static dev app need `VITE_GOOGLE_CLIENT_ID` and `VITE_GOOGLE_API_KEY` in `.env.local` (see
-`.env.example`). The server takes the same values at runtime instead.
 
 ## Checks
 
@@ -36,6 +35,5 @@ See [07_testing.md](../internals/07_testing.md) for Postgres, S3 and e2e options
 ## Bundled data
 
 `public/assets/maps/` and `src/geo/countries.generated.ts` are built from Natural Earth by `scripts/sync-map-data.mjs`.
-`public/assets/duckdb-extensions/` holds the DuckDB extensions the app loads, synced by
-`scripts/sync-duckdb-extensions.mjs`. Both outputs are committed so the app never fetches them from a third party at run
-time; re-run the scripts only to change versions.
+The output is committed so the app never fetches it from a third party at run time; re-run the script only to change
+versions.

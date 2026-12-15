@@ -115,8 +115,7 @@ const migrations: Record<string, Migration> = {
       const shaOf = (reportId: string, fileId: string) => files.find((f) => f.report_id === reportId && f.file_id === fileId)?.sha256;
       const refs = new Map<string, { workspace_id: string; owner_kind: string; owner_id: string; sha256: string }>();
       const add = (workspace_id: string, owner_kind: string, owner_id: string, reportId: string, json: string) => {
-        // As writeRefs does: versions keep no typed snapshot.
-        const { hashes, fileIds } = referencesOf(json, { derived: owner_kind === "report" });
+        const { hashes, fileIds } = referencesOf(json);
         const shas = [...hashes, ...fileIds.map((id) => shaOf(reportId, id)).filter((s): s is string => Boolean(s))];
         for (const sha256 of shas) refs.set(`${workspace_id}/${owner_kind}/${owner_id}/${sha256}`, { workspace_id, owner_kind, owner_id, sha256 });
       };

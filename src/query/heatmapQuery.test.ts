@@ -90,7 +90,7 @@ describe("buildHeatmapQuery", () => {
 
   it("orders a date axis ascending and other axes by rank", () => {
     const q = sql({ dimensions: [{ fieldId: "order_date", granularity: "month" }, { fieldId: "day" }] });
-    expect(q).toContain(`date_trunc('month', "order_date") AS __d0`);
+    expect(q).toContain(`CAST(date_trunc('month', "order_date") AS DATE) AS __d0`);
     expect(q).toMatch(/hm_x AS MATERIALIZED \(SELECT __v, __c, ROW_NUMBER\(\) OVER \(ORDER BY __v ASC NULLS LAST\) AS __p/);
     expect(q).toMatch(/hm_y AS MATERIALIZED \(SELECT __v, __c, ROW_NUMBER\(\) OVER \(ORDER BY __a DESC NULLS LAST, __v ASC NULLS LAST\) AS __p/);
   });

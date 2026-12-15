@@ -4,8 +4,6 @@ import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { openDataPanel } from "../sampleCsv";
 
-const staticPort = Number(process.env.PW_PORT ?? 5173);
-const staticApp = `http://localhost:${staticPort}`;
 const serverPort = Number(process.env.PW_SERVER_PORT ?? 8099);
 const blobDir = join(tmpdir(), `querycast-e2e-${serverPort}`, "blobs");
 
@@ -36,8 +34,8 @@ async function attach(page: Page, file: typeof sales) {
   await page.getByRole("button", { name: "Close", exact: true }).click();
 }
 
-test("a report built on the static app moves to the server in one export and one import", async ({ browser, request }, info) => {
-  const local = await browser.newContext({ baseURL: staticApp });
+test("a report moves with its data in one export and one import, which stores no data twice", async ({ browser, request }, info) => {
+  const local = await browser.newContext({ baseURL: `http://127.0.0.1:${serverPort}` });
   const app = await local.newPage();
   await app.goto("/");
   await app.getByRole("button", { name: "New report" }).click();

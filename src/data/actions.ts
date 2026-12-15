@@ -2,9 +2,8 @@ import { useDocumentStore } from "../document/store";
 import { newId } from "../document/ids";
 import { isAggregatedField, isCalculatedField } from "../query/formula";
 import { bigQueryTablePath, liveQuerySchemaSignature } from "../query/liveProtocol";
-import { useQueryStore } from "../query/store";
 import { initInteractionState } from "../ui/interaction";
-import { queriesOnServer, useUiStore } from "../ui/store";
+import { useUiStore } from "../ui/store";
 import { chooseWorkbookSheet } from "../ui/workbookSheetPrompt";
 import { isLiveSource, type DataSource, type Report } from "../document/types";
 import { mergeBigQueryFields, type ParsedBigQueryRef } from "./bigquery";
@@ -27,12 +26,10 @@ import {
   type PostgresRelation,
 } from "../app/postgresBindings";
 import {
-  cacheFile,
   flushAutosave,
   googleConnectFlow,
   googleConnectOffered,
   googleConnectionDeps,
-  libraryMode,
   postgresOffered,
   reportSession as librarySession,
 } from "../app/library";
@@ -50,69 +47,40 @@ import {
   type ServerSnapshot,
 } from "../app/sheetBindings";
 import { createInFlightGuard } from "../app/inFlight";
-import { attachCsv, loadCsv, rawEpoch, rebuildTypedTable, inferRawFields, sampleRawColumn, typedTableInfo } from "./csv";
-import { exec, getDb, query } from "./duckdb";
 import { fetchColumnSample, fetchDetectedFields } from "./sourceQueries";
 import { fileFormatOf } from "./fileFormats";
-import { asUserFile, isSnapshotFile } from "./snapshots";
 import { uploadFile } from "./uploadFile";
 import {
   fetchPrivateSheetWithAuth,
-  getCachedGoogleToken,
   GoogleAuthError,
   listPrivateSheetTabs,
   pickPrivateSheet,
-  preloadGoogleClients,
   type GoogleDriveDeps,
   type SheetTab,
 } from "./googleDrive";
 import { normalizeA1Range } from "./sheetValues";
 import { isBrokenReason, type RefreshReason } from "./refreshRules";
-import { fetchSheetCsv, SheetError, type SheetRef } from "./sheets";
-import { countChangedFields, fieldDefaultsForTypeOption, mergeInferredFields, schemaSignature } from "./infer";
+import { SheetError, type SheetRef } from "./sheets";
+import { countChangedFields, fieldDefaultsForTypeOption, mergeInferredFields } from "./infer";
 import { typeOptionOf, typeOptionPatch, type FieldTypeOption } from "../document/fieldSemantics";
 import { sampleFile } from "./sample";
 import { layOutSampleReport, SAMPLE_REPORT_NAME, sampleOrdersFile } from "./sampleReport";
 import { useDataStatus, type SourceStatus } from "./status";
 
 type SourceRefreshResult = NonNullable<SourceStatus["refreshSheetResult"]>;
-import { quoteIdent, rawTableFor } from "./tables";
 import type { Field } from "../document/types";
 
 const status = () => useDataStatus.getState();
 const doc = () => useDocumentStore.getState();
 
-let enginePromise: Promise<void> | null = null;
-
-export function ensureEngine(): Promise<void> {
-  enginePromise ??= (async () => {
-    status().setEngine("booting");
-    try {
-      await getDb();
-      status().setEngine("ready");
-    } catch (e) {
-      enginePromise = null;
-      status().setEngine("error", e instanceof Error ? e.message : String(e));
-      throw e;
-    }
-  })();
-  return enginePromise;
-}
-
 function message(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-const built = new Map<string, string>();
-let queue: Promise<void> = Promise.resolve();
 let reportSession = 0;
-function markBuilt(ds: Pick<DataSource, "id" | "fields">) {
-  built.set(ds.id, schemaSignature(ds.fields));
-}
 
-/** The server reads files and sheets into data snapshots. */
-const readByServer = (): boolean => libraryMode() === "server";
-const serverReadsSheet = (sheet: SheetRef | undefined): sheet is SheetRef => readByServer() && sheet !== undefined && !sheet.private;
+/** A private sheet is read on someone's Google account instead. */
+const isPublicSheet = (sheet: SheetRef | undefined): sheet is SheetRef => sheet !== undefined && !sheet.private;
 
 const refreshFieldsGuard = createInFlightGuard();
 const refreshSheetGuard = createInFlightGuard();
@@ -133,8 +101,7 @@ function scheduleFeedbackClear(key: string, clear: () => void, ms = 4000): void 
 }
 
 /** A workbook with several sheets asks which one to read first; cancelling adds nothing. */
-export async function addFile(picked: File, opts: { openEditor?: boolean } = {}): Promise<string | undefined> {
-  const file = asUserFile(picked);
+export async function addFile(file: File, opts: { openEditor?: boolean } = {}): Promise<string | undefined> {
   if (fileFormatOf(file).id !== "excel") return addFileSource(file.name, async () => file, {}, opts);
   const { listWorkbookSheets } = await import("./xlsx");
   // A workbook that cannot be read fails while loading instead, where the error shows like any other file's.
@@ -177,19 +144,9 @@ export function addSampleReport(): Promise<string | undefined> {
 const SHEET_LABEL = "Google Sheet";
 const sheetFile = (csv: string) => new File([csv], "sheet.csv", { type: "text/csv" });
 
-export function addSheet(
-  sheet: SheetRef,
-  opts: { name?: string; openEditor?: boolean; fetchImpl?: typeof fetch; accessToken?: string } = {},
-): Promise<string | undefined> {
+export function addSheet(sheet: SheetRef, opts: { name?: string; openEditor?: boolean } = {}): Promise<string | undefined> {
   const label = opts.name?.trim() || SHEET_LABEL;
-  const identity = { name: label, kind: "sheets", fileName: label, sheet } as const;
-  if (serverReadsSheet(sheet)) return addSource(label, (id) => newPublicSheet(id, identity), opts);
-  return addFileSource(
-    label,
-    async () => sheetFile(await fetchSheetCsv(sheet, { fetchImpl: opts.fetchImpl, accessToken: opts.accessToken })),
-    identity,
-    opts,
-  );
+  return addSource(label, (id) => newPublicSheet(id, { name: label, kind: "sheets", fileName: label, sheet }), opts);
 }
 
 const publicTarget = (sheet: SheetRef) => ({
@@ -257,13 +214,9 @@ export function addPrivateSheet(
     tabName: choice.tab.title,
     ...(range ? { range } : {}),
   };
-  const accessToken = getCachedGoogleToken(opts.google?.now) ?? undefined;
-  return addSheet(sheet, {
-    name: file.name,
-    openEditor: opts.openEditor,
-    fetchImpl: opts.google?.fetchImpl,
-    accessToken,
-  }).then(async (id) => {
+  const identity = { name: file.name, kind: "sheets", fileName: file.name, sheet } as const;
+  const read = async () => sheetFile(await fetchPrivateSheetWithAuth(sheet, { interactive: true, deps: opts.google }));
+  return addFileSource(file.name, read, identity, opts).then(async (id) => {
     if (id) await bindToServer(id);
     return id;
   });
@@ -275,7 +228,6 @@ function bindable(ds: DataSource | undefined): ds is DataSource & { sheet: Sheet
   return Boolean(
     ds?.sheet?.private &&
       ds.sheet.gid !== undefined &&
-      libraryMode() === "server" &&
       googleConnectOffered() &&
       !useUiStore.getState().shareViewOnly,
   );
@@ -368,7 +320,7 @@ async function refreshThroughServer(dsId: string, interactive: boolean, hadData:
   if (!reportId) return null;
   const sheet = doc().report.dataSources.find((d) => d.id === dsId)?.sheet;
   const result =
-    serverReadsSheet(sheet) && !isBoundSource(dsId) ? await bindPublicSheet(reportId, dsId, sheet) : await refreshBoundSheet(googleConnectionDeps(), reportId, dsId);
+    isPublicSheet(sheet) && !isBoundSource(dsId) ? await bindPublicSheet(reportId, dsId, sheet) : await refreshBoundSheet(googleConnectionDeps(), reportId, dsId);
   if (!stillOpen()) return null;
   if (!result.ok) {
     if (result.broken) {
@@ -424,19 +376,11 @@ export async function changeBindingFreshness(dsId: string, freshnessSeconds: num
   if (stillOpen()) useBoundSources.getState().update(dsId, { freshnessSeconds: result.freshnessSeconds });
 }
 
-type SourceIdentity = NonNullable<Parameters<typeof loadCsv>[3]>;
+type SourceIdentity = Partial<Pick<DataSource, "name" | "kind" | "fileName" | "sheet" | "workbookSheet">>;
 
 const showPhase = (dsId: string, session: number) => (phase: Pick<SourceStatus, "phase" | "progress">) => {
   if (session === reportSession) status().setSource(dsId, { state: "loading", ...phase });
 };
-
-async function loadInBrowser(id: string, file: File, identity: SourceIdentity): Promise<DataSource> {
-  const show = showPhase(id, reportSession);
-  await ensureEngine();
-  const ds = await loadCsv(id, file, (phase) => show({ phase }), identity);
-  markBuilt(ds);
-  return ds;
-}
 
 async function uploadNewSource(id: string, file: File, identity: SourceIdentity): Promise<DataSource> {
   const onPhase = showPhase(id, reportSession);
@@ -457,19 +401,8 @@ async function savedReportId(problem: string): Promise<string> {
 
 type AddOptions = { openEditor?: boolean; layOut?: (draft: Report, dataSourceId: string) => void };
 
-async function addFileSource(label: string, getFile: () => Promise<File>, identity: SourceIdentity, opts: AddOptions): Promise<string | undefined> {
-  let file: File | undefined;
-  const id = await addSource(
-    label,
-    async (newId) => {
-      file = await getFile();
-      return readByServer() ? uploadNewSource(newId, file, identity) : loadInBrowser(newId, file, identity);
-    },
-    opts,
-  );
-  if (id && file && !readByServer()) cacheFile(id, file);
-  return id;
-}
+const addFileSource = (label: string, getFile: () => Promise<File>, identity: SourceIdentity, opts: AddOptions) =>
+  addSource(label, async (id) => uploadNewSource(id, await getFile(), identity), opts);
 
 async function addSource(label: string, read: (id: string) => Promise<DataSource>, opts: AddOptions): Promise<string | undefined> {
   const session = reportSession;
@@ -491,7 +424,6 @@ async function addSource(label: string, read: (id: string) => Promise<DataSource
     }
     addToReport(ds);
     flushAutosave();
-    status().bumpVersion(id);
     status().setSource(id, { state: "ready", error: undefined, phase: undefined });
     const ui = useUiStore.getState();
     if (opts.openEditor !== false && ui.mode === "edit") ui.openDataSource(id);
@@ -507,7 +439,7 @@ export function reconnectBoundSheet(dsId: string): Promise<RefreshSheetOutcome> 
   return bindGuard.run(dsId, async () => {
     const stillOpen = sameReport();
     const ds = doc().report.dataSources.find((d) => d.id === dsId);
-    if (!ds?.sheet?.private || libraryMode() !== "server" || !googleConnectOffered()) {
+    if (!ds?.sheet?.private || !googleConnectOffered()) {
       return null;
     }
     const reportId = librarySession.activeId();
@@ -550,11 +482,9 @@ export function reconnectBoundSheet(dsId: string): Promise<RefreshSheetOutcome> 
 }
 
 export type RefreshSheetOptions = {
-  fetchImpl?: typeof fetch;
   /** True for user-initiated refreshes (may open Google sign-in); false for background refresh on open. */
   interactive?: boolean;
   google?: GoogleDriveDeps;
-  attach?: (ds: DataSource, file: File) => Promise<void>;
   /** Saved on the source only once its rows are fetched: a failed fetch leaves the source as it was. */
   tab?: { gid: string; tabName: string; range?: string };
 };
@@ -564,22 +494,16 @@ export type RefreshSheetOutcome =
   | { ok: false; error: string }
   | null;
 
-export function refreshSheet(
-  dsId: string,
-  opts?: typeof fetch | RefreshSheetOptions,
-): Promise<RefreshSheetOutcome> {
+export function refreshSheet(dsId: string, opts: RefreshSheetOptions = {}): Promise<RefreshSheetOutcome> {
   const ds = doc().report.dataSources.find((d) => d.id === dsId);
   if (!ds?.sheet) return Promise.resolve(null);
   return refreshSheetGuard.run(dsId, async () => {
     const session = reportSession;
     const currentBefore = doc().report.dataSources.find((d) => d.id === dsId);
     if (!currentBefore?.sheet || status().sources[dsId]?.state === "loading") return null;
-    const normalized: RefreshSheetOptions = typeof opts === "function" ? { fetchImpl: opts } : (opts ?? {});
-    const interactive = normalized.interactive ?? true;
-    const fetchImpl = normalized.fetchImpl ?? normalized.google?.fetchImpl;
-    const attach = normalized.attach ?? attachFile;
+    const { interactive = true, tab } = opts;
     const prevState = status().sources[dsId]?.state ?? "ready";
-    const hadData = ["ready", "rebuilding"].includes(prevState);
+    const hadData = prevState === "ready";
 
     status().setSource(dsId, {
       state: prevState,
@@ -588,7 +512,7 @@ export function refreshSheet(
       refreshError: undefined,
     });
     // A bound source refreshes through the server, on its owner's credential if it is private, never through this browser.
-    if ((isBoundSource(dsId) || serverReadsSheet(currentBefore.sheet)) && !normalized.tab) {
+    if ((isBoundSource(dsId) || isPublicSheet(currentBefore.sheet)) && !tab) {
       const stillOpen = sameReport();
       try {
         return await refreshThroughServer(dsId, interactive, hadData);
@@ -598,20 +522,14 @@ export function refreshSheet(
       }
     }
     try {
-      const { tab } = normalized;
       const ref: SheetRef = tab ? { ...withoutRange(currentBefore.sheet), gid: tab.gid, ...(tab.range ? { range: tab.range } : {}) } : currentBefore.sheet;
-      const csv = ref.private
-        ? await fetchPrivateSheetWithAuth(ref, {
-            interactive,
-            deps: fetchImpl ? { ...normalized.google, fetchImpl } : normalized.google,
-          })
-        : await fetchSheetCsv(ref, fetchImpl);
+      const csv = await fetchPrivateSheetWithAuth(ref, { interactive, deps: opts.google });
       if (session !== reportSession) return null;
       if (tab && doc().report.dataSources.some((d) => d.id === dsId)) doc().setSheetTab(dsId, tab);
       const current = doc().report.dataSources.find((d) => d.id === dsId);
       if (!current) return null;
       // attachFile starts from a clean status (while keeping refreshingSheet), which clears refreshError and needsAuth.
-      await attach(current, sheetFile(csv));
+      await attachFile(current, sheetFile(csv));
       if (session !== reportSession) return null;
       const after = doc().report.dataSources.find((d) => d.id === dsId);
       const latestStatus = status().sources[dsId];
@@ -620,12 +538,6 @@ export function refreshSheet(
         const result = { kind: "error" as const, message: latestStatus.error };
         status().setSource(dsId, { state: nextState, refreshingSheet: false, ...(interactive && hadData ? { refreshSheetResult: result } : {}) });
         return { ok: false, error: latestStatus.error };
-      }
-      const snapshotErr = latestStatus?.snapshotError;
-      if (snapshotErr) {
-        const result = { kind: "error" as const, message: snapshotErr };
-        status().setSource(dsId, { state: nextState, refreshingSheet: false, ...(interactive && hadData ? { refreshSheetResult: result } : {}) });
-        return { ok: false, error: snapshotErr };
       }
       const result = { kind: "ok" as const, rowCount: after?.rowCount };
       status().setSource(dsId, {
@@ -644,7 +556,7 @@ export function refreshSheet(
       return { ok: true, rowCount: after?.rowCount };
     } catch (e) {
       if (session !== reportSession) return null;
-      const hasData = ["ready", "rebuilding"].includes(status().sources[dsId]?.state ?? "") || hadData;
+      const hasData = status().sources[dsId]?.state === "ready" || hadData;
       const needsAuth =
         e instanceof GoogleAuthError && (e.code === "sign-in-required" || e.code === "cancelled");
       const needsGrant = e instanceof GoogleAuthError && e.code === "grant-required";
@@ -710,51 +622,17 @@ export function listSourceSheetTabs(dsId: string, opts: { google?: GoogleDriveDe
   return listPrivateSheetTabs(ds.sheet.id, { interactive: true, deps: opts.google });
 }
 
-/** The cached copy first, so the report shows even offline or with an expired Google token; then a background refresh. */
-export async function openSheet(
-  ds: DataSource,
-  cached: File | null,
-  opts?: typeof fetch | Omit<RefreshSheetOptions, "interactive">,
-): Promise<void> {
-  const ownerSnapshot = libraryMode() === "server" && ds.sheet?.private;
-  if (ds.sheet?.private && !ownerSnapshot) preloadGoogleClients();
-  if (cached) await attachFile(ds, cached);
-  else status().setSource(ds.id, { state: "needs-file" });
-  if (ownerSnapshot) return;
-  const normalized = typeof opts === "function" ? { fetchImpl: opts } : (opts ?? {});
-  await refreshSheet(ds.id, { ...normalized, interactive: false });
-}
-
 export function attachFile(ds: DataSource, file: File): Promise<void> {
-  return attachFileGuard.run(ds.id, () => {
+  return attachFileGuard.run(ds.id, async () => {
     const session = reportSession;
-    if (status().sources[ds.id]?.state === "loading") return queue;
+    if (status().sources[ds.id]?.state === "loading") return;
     status().setSource(ds.id, { state: "loading", fileName: file.name, phase: "reading", startedAt: Date.now() });
-    queue = queue.then(async () => {
-      if (session !== reportSession) return;
-      try {
-        if (readByServer()) {
-          await attachByUpload(ds, file, session);
-          return;
-        }
-        await ensureEngine();
-        const { warning, rowCount } = await attachWithSavedFields(ds, file, session);
-        if (session !== reportSession) return;
-        // The row total of the fresh copy (a refreshed sheet may have grown or shrunk) is data, not an undo step.
-        doc().setDataSourceRowCount(ds.id, rowCount);
-        markBuilt(ds);
-        if (!isSnapshotFile(file) && !useUiStore.getState().shareViewOnly) cacheFile(ds.id, file);
-        status().bumpVersion(ds.id);
-        useQueryStore.getState().invalidateAll();
-        status().setSource(ds.id, { state: "ready", warning, error: undefined, phase: undefined });
-        const current = doc().report.dataSources.find((source) => source.id === ds.id);
-        if (current && current.fields !== ds.fields) scheduleRebuild(ds.id);
-      } catch (e) {
-        // The server keeps the data from before until a new file is read.
-        if (session === reportSession) status().setSource(ds.id, { state: readByServer() && ds.snapshot ? "ready" : "needs-file", error: message(e), phase: undefined });
-      }
-    }).catch(() => {});
-    return queue;
+    try {
+      await attachByUpload(ds, file, session);
+    } catch (e) {
+      // The server keeps the data from before until a new file is read.
+      if (session === reportSession) status().setSource(ds.id, { state: ds.snapshot ? "ready" : "needs-file", error: message(e), phase: undefined });
+    }
   });
 }
 
@@ -786,59 +664,6 @@ export function columnsWarning(columns: readonly string[], savedNames: ReadonlyS
 
 export const savedColumnNames = (ds: DataSource) => new Set(ds.fields.filter((field) => !isCalculatedField(field)).map((field) => field.sourceName));
 
-async function attachWithSavedFields(
-  ds: DataSource,
-  file: File,
-  session: number,
-): Promise<{ warning: string | undefined; rowCount: number }> {
-  const raw = quoteIdent(rawTableFor(ds.id));
-  // Read the raw table's actual headers so checking names uses the same CSV dialect and quoting as the import.
-  let headers: Promise<string[]> | undefined;
-  let buildError: { cause: unknown } | undefined;
-  let rowCount: number | undefined;
-  try {
-    rowCount = await attachCsv(ds, file, (phase) => {
-      if (session === reportSession) status().setSource(ds.id, { state: "loading", phase });
-      if (phase === "building") headers = query(`SELECT * FROM ${raw} LIMIT 0`).then((result) => result.columns);
-    });
-  } catch (cause) {
-    if (!headers) throw cause;
-    buildError = { cause };
-  }
-
-  const columns = await headers ?? [];
-  if (buildError) {
-    if (!(await addPlaceholderColumns(ds, columns))) throw buildError.cause;
-    await rebuildTypedTable(ds);
-  }
-
-  rowCount ??= Number((await query(`SELECT count(*) FROM ${raw}`)).rows[0]?.[0] ?? 0);
-  return { warning: columnsWarning(columns, savedColumnNames(ds)), rowCount };
-}
-
-/**
- * Keeps saved fields whose column the raw table lacks queryable as NULL text (a re-attached file without them, or an undone
- * Refresh fields), recorded as placeholders so they are never taken for the file's columns.
- */
-async function addPlaceholderColumns(ds: DataSource, columns: readonly string[]): Promise<boolean> {
-  const have = new Set(columns.map((column) => column.toLowerCase()));
-  const missing = [...savedColumnNames(ds)].filter((name) => !have.has(name.toLowerCase()));
-  if (missing.length === 0) return false;
-  const raw = quoteIdent(rawTableFor(ds.id));
-  for (const name of missing) await exec(`ALTER TABLE ${raw} ADD COLUMN ${quoteIdent(name)} VARCHAR`);
-  const epoch = rawEpoch(ds.id);
-  const before = placeholderColumns.get(ds.id);
-  placeholderColumns.set(ds.id, { epoch, names: [...(before?.epoch === epoch ? before.names : []), ...missing] });
-  return true;
-}
-
-function fileColumns(dsId: string): string[] | undefined {
-  const columns = typedTableInfo(dsId)?.columns;
-  if (!placeholderColumns.has(dsId) || !columns) return undefined;
-  const placeholders = currentPlaceholders(dsId);
-  return placeholders.size > 0 ? columns.filter((column) => !placeholders.has(column)) : undefined;
-}
-
 export type RefreshFieldsData = "fetched" | "last-copy";
 
 export type RefreshFieldsOutcome =
@@ -846,20 +671,9 @@ export type RefreshFieldsOutcome =
   | { ok: false; error: string }
   | null;
 
-/** Tagged with the raw table's epoch: a newer raw table has none of them. */
-const placeholderColumns = new Map<string, { epoch: number; names: string[] }>();
-
-function currentPlaceholders(dsId: string): ReadonlySet<string> {
-  const placeholders = placeholderColumns.get(dsId);
-  return placeholders && placeholders.epoch === rawEpoch(dsId) ? new Set(placeholders.names) : new Set();
-}
-
-/** Placeholder columns are not inferred back as fields, but stay in the raw table so an Undo still finds its fields' columns. */
 async function detectFields(dsId: string): Promise<Field[]> {
   const ds = doc().report.dataSources.find((d) => d.id === dsId);
-  if (ds && queriesOnServer(ds, useUiStore.getState())) return fetchDetectedFields(ds);
-  const placeholders = currentPlaceholders(dsId);
-  return (await inferRawFields(dsId)).filter((field) => !placeholders.has(field.sourceName));
+  return ds ? fetchDetectedFields(ds) : [];
 }
 
 /** "Refresh fields" fetches a sheet the server doesn't keep up to date first; `undefined`: nothing to wait for. */
@@ -941,9 +755,7 @@ export async function changeFieldTypeOption(dsId: string, fieldId: string, optio
   let sample: (string | null)[] = [];
   if (!calculated && (typeOptionPatch(option).type !== field.type || option === "currency")) {
     try {
-      sample = queriesOnServer(ds, useUiStore.getState())
-        ? await fetchColumnSample(ds, field.sourceName)
-        : await sampleRawColumn(ds.id, field.sourceName, ds.rowCount ?? 0);
+      sample = await fetchColumnSample(ds, field.sourceName);
     } catch {
       // Without a sample the defaults are the plain ones (decimal point, USD).
     }
@@ -960,7 +772,6 @@ export async function changeFieldTypeOption(dsId: string, fieldId: string, optio
 
 const typePickTickets = new Map<string, number>();
 
-/** DuckDB tables are kept so undo can restore the source. */
 export function removeDataSource(dsId: string): void {
   const ds = doc().report.dataSources.find((d) => d.id === dsId);
   unbindFromServer(dsId);
@@ -969,7 +780,7 @@ export function removeDataSource(dsId: string): void {
     useBigQueryBindings.getState().remove(dsId);
     usePostgresBindings.getState().remove(dsId);
     invalidateLiveSource(dsId);
-    if (reportId && libraryMode() === "server" && !useUiStore.getState().shareViewOnly) {
+    if (reportId && !useUiStore.getState().shareViewOnly) {
       const unbind = ds.kind === "postgres" ? deletePostgresBinding : deleteBigQueryBinding;
       void unbind(googleConnectionDeps(), reportId, dsId).catch(() => undefined);
     }
@@ -990,7 +801,7 @@ export async function addBigQuerySource(
   ref: ParsedBigQueryRef,
   opts: { name?: string; openEditor?: boolean } = {},
 ): Promise<AddBigQueryOutcome> {
-  if (libraryMode() !== "server" || !googleConnectOffered()) {
+  if (!googleConnectOffered()) {
     throw new Error("BigQuery requires a server with Google connection enabled.");
   }
   const stillOpen = sameReport();
@@ -1123,7 +934,7 @@ export async function updateBigQuerySourceSettings(dsId: string, patch: UpdateBi
 }
 
 export async function addPostgresSource(connectionId: string, relation: PostgresRelation): Promise<AddBigQueryOutcome> {
-  if (libraryMode() !== "server" || !postgresOffered()) throw new Error("PostgreSQL sources need a QueryCast server.");
+  if (!postgresOffered()) throw new Error("PostgreSQL sources need a QueryCast server.");
   const stillOpen = sameReport();
   let reportId = librarySession.activeId();
   if (!reportId) {
@@ -1190,7 +1001,7 @@ export function reconnectBigQuerySource(dsId: string): Promise<{ ok: true } | { 
     const stillOpen = sameReport();
     const ds = doc().report.dataSources.find((d) => d.id === dsId);
     const reportId = librarySession.activeId();
-    if (!ds?.bigquery || !reportId || libraryMode() !== "server" || !googleConnectOffered()) return null;
+    if (!ds?.bigquery || !reportId || !googleConnectOffered()) return null;
     try {
       const conn = await loadGoogleConnection(googleConnectionDeps());
       const hasScope = conn.connected && conn.status === "active" && conn.scopes.includes(BIGQUERY_READONLY_SCOPE);
@@ -1219,59 +1030,6 @@ export function reconnectBigQuerySource(dsId: string): Promise<{ ok: true } | { 
   });
 }
 
-const timers = new Map<string, ReturnType<typeof setTimeout>>();
-const REBUILD_DEBOUNCE_MS = 250;
-
-function scheduleRebuild(dsId: string) {
-  clearTimeout(timers.get(dsId));
-  timers.set(
-    dsId,
-    setTimeout(() => {
-      timers.delete(dsId);
-      queue = queue.then(() => rebuildIfStale(dsId)).catch(() => {});
-    }, REBUILD_DEBOUNCE_MS),
-  );
-}
-
-async function rebuildIfStale(dsId: string) {
-  const session = reportSession;
-  if (status().sources[dsId]?.state !== "ready") return;
-  const ds = doc().report.dataSources.find((d) => d.id === dsId);
-  if (!ds || queriesOnServer(ds, useUiStore.getState())) return;
-  const sig = schemaSignature(ds.fields);
-  // The fields may no longer match the file's columns, or match them again (Refresh fields undone or redone).
-  const warning = () => {
-    const header = fileColumns(dsId) ?? typedTableInfo(dsId)?.columns;
-    return header ? { warning: columnsWarning(header, savedColumnNames(ds)) } : {};
-  };
-  if (built.get(dsId) === sig) {
-    // Undone before the rebuild ran: the table is already this one, but the notice may not be.
-    status().setSource(dsId, { state: "ready", ...warning() });
-    return;
-  }
-  status().setSource(dsId, { state: "rebuilding", error: undefined });
-  try {
-    const t0 = performance.now();
-    try {
-      await rebuildTypedTable(ds);
-    } catch (e) {
-      // A field whose column the file lacks (an undone Refresh fields) comes back as a NULL column, as on attach.
-      const { columns } = await query(`SELECT * FROM ${quoteIdent(rawTableFor(dsId))} LIMIT 0`);
-      if (!(await addPlaceholderColumns(ds, columns))) throw e;
-      await rebuildTypedTable(ds);
-    }
-    if (session !== reportSession) return;
-    if (import.meta.env.DEV) console.debug(`[querycast] rebuilt typed table ${dsId} in ${Math.round(performance.now() - t0)} ms`);
-    built.set(dsId, sig);
-    status().bumpVersion(dsId);
-    useQueryStore.getState().invalidateAll();
-    status().setSource(dsId, { state: "ready", error: undefined, ...warning() });
-  } catch (e) {
-    // Keep the previous typed table; surface the reason (e.g. an invalid custom date format).
-    if (session === reportSession) status().setSource(dsId, { state: "ready", error: message(e) });
-  }
-}
-
 let syncStarted = false;
 
 export function startSchemaSync(): void {
@@ -1287,18 +1045,11 @@ export function startSchemaSync(): void {
     if (state.report.dataSources === prev.report.dataSources) return;
     const prevById = new Map(prev.report.dataSources.map((d) => [d.id, d]));
     for (const ds of state.report.dataSources) {
-      if (isLiveSource(ds)) {
-        const prevDs = prevById.get(ds.id);
-        // Only query-affecting schema edits (types, formulas, defaultAgg, parameters, table ref) invalidate live caches.
-        // Cosmetic edits (display names, descriptions, number formats, colors) leave the signature unchanged.
-        if (prevDs && liveQuerySchemaSignature(prevDs) !== liveQuerySchemaSignature(ds)) {
-          invalidateLiveSource(ds.id);
-        }
-        continue;
-      }
-      const known = built.get(ds.id);
-      if (known === undefined) continue; // not loaded in this session
-      if (known !== schemaSignature(ds.fields)) scheduleRebuild(ds.id);
+      if (!isLiveSource(ds)) continue;
+      const prevDs = prevById.get(ds.id);
+      // Only query-affecting schema edits (types, formulas, defaultAgg, parameters, table ref) invalidate live caches.
+      // Cosmetic edits (display names, descriptions, number formats, colors) leave the signature unchanged.
+      if (prevDs && liveQuerySchemaSignature(prevDs) !== liveQuerySchemaSignature(ds)) invalidateLiveSource(ds.id);
     }
   });
 }

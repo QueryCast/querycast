@@ -24,7 +24,6 @@ vi.mock("../app/library", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../app/library")>();
   return {
     ...actual,
-    libraryMode: () => "server",
     googleConnectOffered: () => true,
     googleConnectionDeps: () => ({ fetch: (url: string, init?: RequestInit) => fetch(url, init) }),
     flushAutosave: () => flushAutosaveMock(),
@@ -60,7 +59,7 @@ beforeEach(() => {
   const report = createEmptyReport("Test");
   report.dataSources = [boundSheet()];
   useDocumentStore.getState().loadReport(report);
-  useDataStatus.setState({ engine: "ready", sources: { ds_bound: { state: "ready" } }, versions: {} });
+  useDataStatus.setState({ sources: { ds_bound: { state: "ready" } } });
   useBoundSources.getState().reset({ ds_bound: { snapshot: null, refreshing: false, freshnessSeconds: 3600 } });
   fetchMock = vi.fn();
   vi.stubGlobal("fetch", fetchMock);

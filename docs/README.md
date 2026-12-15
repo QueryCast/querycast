@@ -2,7 +2,7 @@
 
 ## Using QueryCast
 
-- [Getting started](user/getting-started.md): the static app and the server, the report library, edit and view mode
+- [Getting started](user/getting-started.md): the report library, edit and view mode
 - [Adding data](user/adding-data.md): files, Google Sheets, BigQuery, PostgreSQL, and keeping data up to date
 - [Building a report](user/building-reports.md): pages, charts, formulas, comparisons, controls and filters
 - [Sharing](user/sharing.md): share links, workspaces, links with filters, and copies

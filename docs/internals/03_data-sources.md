@@ -9,11 +9,22 @@ or server and why, so no add-data button decides that for itself.
 
 | | Local source | Live source |
 | --- | --- | --- |
-| Where queries run | DuckDB-WASM in the browser; through a view link, DuckDB on the server | Where the data lives, through the server |
-| What reaches the browser | Every row; through a view link, query results only | Query results only |
-| Works without a server | Yes | No |
-| Caching | Query results in memory; snapshots in IndexedDB | A result cache in the server database, per binding |
+| Where queries run | DuckDB in the server, on the source's data snapshot | Where the data lives, through the server |
+| What reaches the browser | Query results | Query results |
+| Caching | The browser's results; the typed table on the server | The browser's results; a result cache in the server database, per binding |
 | Today | Files (CSV, TSV, Excel, Parquet, JSON), Google Sheets | BigQuery, PostgreSQL |
+
+Both kinds go down one path. The browser sends query specs, never SQL (`src/query/liveProtocol.ts`,
+`src/data/liveQuery.ts`); `server/live/service.ts` works out what the caller may ask, compiles it with the shared planner
+and hands the statements to the source's backend (`server/duckdb/`, `server/bigquery/`, `server/postgres/`).
+
+- **Editors send drafts.** A signed-in editor's chart, fields, filters and parameters are compiled as sent, saved or not.
+  Which table or data snapshot they run on still comes from the server's own rows: a request can pick among the
+  snapshots this server recorded for that source (`snapshotHashOf()`), never name another.
+- **Viewers send a widget id and what they clicked.** Everything else comes from the saved report, and errors are
+  redacted. See [View links](#view-links).
+- **One request does one job.** A column-type change or a page of charts waits for the round trip each time it has to ask
+  again, so a new feature asks for all it needs at once (the data source editor's `profile` request is the model).
 
 ## One planner, several dialects
 
@@ -22,8 +33,8 @@ parameter and formula from one plan. The differences between engines sit behind 
 only the pieces that differ (quoting, date functions, casts). There is no second planner.
 
 - A feature one dialect can't express throws `DialectError` while compiling. It never falls back to a different query.
-- The DuckDB dialect's output must not change by a byte unless intended: it is the local result cache key, and
-  `src/query/*.test.ts` asserts it verbatim. An unexpected SQL diff is a regression, not a fixture to update.
+- The DuckDB dialect's output must not change by a byte unless intended: `src/query/*.test.ts` asserts it verbatim. An
+  unexpected SQL diff is a regression, not a fixture to update.
 - Every new query feature is written and tested for every dialect.
 - A metric's **Show as** is a window over the filtered groups, computed before any row limit, page or category limit,
   so a share is of the filtered total and a running total continues across pages. Each comparison period computes its
@@ -35,63 +46,46 @@ only the pieces that differ (quoting, date functions, casts). There is no second
 
 ## Local sources
 
-DuckDB-WASM runs in a web worker (`src/data/duckdb.ts`), loaded lazily. Type inference (`src/data/infer.ts`) samples the
-rows and picks boolean, number, date or text, strictly: a value that doesn't fit makes the column text. The user can
-override any type. Keep it that simple: don't add heuristic repair or guess at schema drift.
+A local source is its **data snapshot**: the raw rows as one all-text Parquet file in the blob store, under
+`<workspace id>/<sha256>`. The report holds only its hash, row count and date. Field types, parsing and formulas apply when
+it is queried, so changing a type never rewrites the data, and an old report version reads the same file.
 
-Every file format reads into the same all-text raw table, so snapshots, export with data and re-attaching never know
-which format a source came from (`src/data/fileFormats.ts`). DuckDB-WASM reads CSV, TSV, Parquet and JSON itself, casting
-every column to text; its JSON extension is bundled like Parquet's and loads the first time a JSON file is read. Its Excel
-reader needs DuckDB 1.2, so `src/data/xlsx.ts` turns one sheet of a workbook into CSV in the browser first. The sheet is
-kept by name on the source, so reopening and re-attaching read the same one. A file is matched by extension, so a stored
-data snapshot is told apart from a Parquet file the user adds by its MIME type alone.
+**Files.** The browser sends the file itself, compressed on the way when that helps; `server/duckdb/importer.ts` turns it
+into a data snapshot and detects its fields. An upload is untrusted input, so the DuckDB that reads it reaches only that
+file's own folder, and size, disk, time and the number read at once are limited.
 
-How a local source's rows are stored:
+- Every file format reads into the same all-text raw table, so snapshots, export with data and re-attaching never know
+  which format a source came from (`src/data/fileFormats.ts`). A file is matched by extension, so a stored data snapshot
+  is told apart from a Parquet file the user adds by its MIME type alone.
+- Excel goes through `src/data/xlsx.ts`, in a process of its own (`server/duckdb/workbook.ts`): it is JavaScript reading
+  XML someone else wrote, and a hostile workbook must not hold up the server. DuckDB's own Excel reader is an extension,
+  which the server never loads. The sheet is kept by name on the source, so re-attaching reads the same one.
+- Type inference (`src/data/infer.ts`) samples the rows and picks boolean, number, date or text, strictly: a value that
+  doesn't fit makes the column text. The user can override any type. Keep it that simple: don't add heuristic repair or
+  guess at schema drift.
 
-- **Data snapshot**: the raw rows as one all-text Parquet file, the source of truth. The report holds only its hash, row
-  count and date. On a server it lives in the blob store under `<workspace id>/<sha256>`; the browser uploads and
-  downloads it straight from storage through signed URLs (`src/data/snapshots.ts`).
-- **Typed snapshot**: an optional second Parquet file with the typed, date-sorted table, so a report opens without
-  converting types again. What is needed to rebuild it exactly travels inside the Parquet file's metadata, and the report
-  holds `{ hash, signature }`. A signature that no longer matches the fields means it is ignored and the source opens from
-  the data snapshot (`src/data/typedSnapshot.ts`).
-- **Browser cache**: downloaded snapshots are cached in IndexedDB by hash, with least-recently-used eviction. Every read
-  re-checks the hash; any storage failure is a cache miss (`src/persistence/snapshotCache.ts`).
-- **No server**: the static app keeps the original file in IndexedDB per report. A report with no snapshot and no stored
-  file asks whoever opens it to attach the file.
-
-Google Sheets are local sources. Public and published sheets are fetched by each browser. A private sheet is read with
-its owner's Google account into a data snapshot everyone shares, which the server can keep fresh. See
+**Google Sheets** become data snapshots too, through a binding the server keeps fresh. A public sheet is read by its link
+with no credential, a private one with its owner's Google account. See
 [06_google-credentials.md](06_google-credentials.md).
+
+A source with no data snapshot (a report file from another server, or a report from before snapshots) asks an editor for
+its file. Importing a report file drops the snapshots this server doesn't store, so that is how it asks.
 
 ### View links
 
-A view link's holder may see what the report shows and nothing else, so its local sources' rows stay on the server.
-`queriesOnServer()` (`src/ui/store.ts`) sends those queries down the live sources' path below, where
-`server/duckdb/service.ts` is one more backend: it compiles the saved widget for native DuckDB and reads the data
-snapshot the report's own rows name. Share links can't download data snapshots or typed snapshots
-(`server/access.ts`), and a view link never starts DuckDB-WASM.
+A view link's holder may see what the report shows and nothing else. The server resolves their request from the saved
+report: which widget, which fields, which filters a control or chart on it can make, at the date level the report shows.
+Share links can't reach data snapshots, previews or uploads (`server/access.ts`, `server/routes/sources.ts`), and a
+report they open leaves out which Google Sheet a source reads.
 
-- **Public sheets are the exception.** The viewer's browser reads them from Google, where anyone can read them anyway.
-  The server holds no data snapshot of one.
-- **Editors stay in the browser.** The backend refuses them, so a report has one engine per audience. Opening a saved
-  version is editing too, though it looks read-only.
-- **Two DuckDB versions must agree.** The browser's is older than the server's. They share `duckdbDialect`, except that
-  native DuckDB's `date_trunc` answers a timestamp, so `server/duckdb/values.ts` casts date buckets back to dates and
-  turns results into the values DuckDB-WASM returns. Check both when upgrading either.
-- **New data shows at once.** The server answers from the newest data snapshot, so a view link asks everything again as
-  soon as it learns of one, instead of offering **Update**: otherwise one page would mix old and new numbers.
+New data shows at once: the server answers from the newest data snapshot, so a view link asks everything again as soon as
+it learns of one, instead of offering **Update**. Otherwise one page would mix old and new numbers.
 
 ## Live sources
 
-A live source can hold far more rows than a browser can load, so each chart and control sends its query to where the data
-lives and only the result comes back (`src/data/liveQuery.ts`, `server/live/`). Each warehouse plugs a backend into the
-shared service (`server/bigquery/`, `server/postgres/`); routes, caching, viewer scoping and limits are written once.
+A live source's rows stay where they are: each warehouse plugs a backend into the shared service, and routes, caching,
+viewer scoping and limits are written once.
 
-- **The browser sends query specs, never SQL** (`src/query/liveProtocol.ts`). The server compiles them with the shared
-  planner against the table in its own binding row. A viewer's spec is resolved from the saved report: the widget, fields,
-  saved filters and parameters a viewer sends are ignored, and parameter values are checked against what the report
-  allows. Errors shown to viewers are redacted.
 - **Owner's credentials only.** The server runs queries with the stored credential or connection of whoever connected
   the source, so every viewer sees what they can read. The UI says so when a table is connected.
 - **Result cache.** Keyed by binding, binding revision and the SQL's hash, with the data freshness setting (including no

@@ -4,7 +4,7 @@ import { useDocumentStore } from "../document/store";
 
 const { sample } = vi.hoisted(() => ({ sample: vi.fn() }));
 vi.mock("./sourceQueries", () => ({ fetchColumnSample: sample, fetchDetectedFields: vi.fn() }));
-vi.mock("../app/library", () => ({ libraryMode: () => "server" }));
+vi.mock("../app/library", () => ({}));
 import { changeFieldTypeOption } from "./actions";
 
 const current = () => useDocumentStore.getState().report.dataSources[0]!;

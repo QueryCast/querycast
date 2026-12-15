@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { create } from "zustand";
 import { useBigQueryBindings } from "../app/bigqueryBindings";
 import { usePostgresBindings } from "../app/postgresBindings";
-import { getActiveShareToken, libraryMode, reportSession } from "../app/library";
+import { getActiveShareToken, reportSession } from "../app/library";
 import { useDocumentStore } from "../document/store";
 import { isLiveSource } from "../document/types";
 import { SHARE_TOKEN_HEADER, type FetchLike } from "../persistence/httpRepositories";
@@ -187,16 +187,7 @@ export function setLiveQueryReportIdResolver(resolver: (() => string) | null): v
   customReportIdResolver = resolver;
 }
 
-function activeTransport(): LiveQueryTransport {
-  if (customTransport) return customTransport;
-  if (libraryMode() !== "server") {
-    return {
-      start: () => Promise.reject(new LiveQueryError("Live sources need a QueryCast server.", "server_required")),
-      poll: () => Promise.reject(new LiveQueryError("Live sources need a QueryCast server.", "server_required")),
-    };
-  }
-  return defaultHttpTransport;
-}
+const activeTransport = (): LiveQueryTransport => customTransport ?? defaultHttpTransport;
 
 function resolveReportId(): string {
   if (customReportIdResolver) return customReportIdResolver();

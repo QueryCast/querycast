@@ -35,7 +35,7 @@ export type Settings = {
   maxSnapshotMb: number;
   maxShareLinksPerReport: number;
   maxRefreshMb: number;
-  /** For the DuckDB engine that answers view links' queries on files and sheets. */
+  /** For the DuckDB engine that reads and queries files and sheets. */
   queryMemoryMb: number;
   queryCacheMb: number;
   /** Cache-miss rate limits. */
@@ -186,7 +186,7 @@ export const SETTINGS: readonly SettingDef[] = [
     flag: "max-refresh-mb",
     env: "QUERYCAST_MAX_REFRESH_MB",
     defaultText: "50",
-    description: "Largest sheet the server reads when it refreshes a private sheet, in MB. Bigger sheets are refused before they are parsed.",
+    description: "Largest Google Sheet the server reads, in MB. Bigger sheets are refused before they are parsed.",
     validate: (value) => (/^\d+(\.\d+)?$/.test(value) && Number(value) > 0 ? null : "must be a number of megabytes greater than 0"),
   },
   {
@@ -194,7 +194,7 @@ export const SETTINGS: readonly SettingDef[] = [
     flag: "query-memory-mb",
     env: "QUERYCAST_QUERY_MEMORY_MB",
     defaultText: "1024",
-    description: "Memory the server may use to answer view links' queries on files and sheets, in MB. Bigger queries spill to the data dir.",
+    description: "Memory for queries on files and sheets, in MB. Bigger queries spill to the data dir. Reading a new file or preparing its data briefly takes up to one and a half times as much again.",
     validate: (value) => (/^\d+$/.test(value) && Number(value) >= 128 ? null : "must be a whole number of megabytes, at least 128"),
   },
   {
@@ -202,7 +202,7 @@ export const SETTINGS: readonly SettingDef[] = [
     flag: "query-cache-mb",
     env: "QUERYCAST_QUERY_CACHE_MB",
     defaultText: "5120",
-    description: "Disk space in the data dir for prepared copies of the data view links query, in MB. They are rebuilt when needed.",
+    description: "Disk space in the data dir for prepared copies of files and sheets, in MB. They are rebuilt when needed.",
     validate: (value) => (/^\d+$/.test(value) && Number(value) >= 1 ? null : "must be a positive integer"),
   },
   {

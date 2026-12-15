@@ -364,7 +364,6 @@ describe("view share links with accounts", () => {
     const cookie = await signIn(server);
 
     const dataSnapBytes = new TextEncoder().encode("PAR1-report-a-data");
-    const typedSnapBytes = new TextEncoder().encode("PAR1-report-a-typed");
     const imageBytes = new TextEncoder().encode("PNG-report-a-logo");
     const orphanBytes = new TextEncoder().encode("ORPHAN-file-on-report-a");
     const otherSnapBytes = new TextEncoder().encode("PAR1-report-b-secret");
@@ -372,7 +371,6 @@ describe("view share links with accounts", () => {
     const looseWorkspaceBytes = new TextEncoder().encode("UNREFERENCED-workspace-blob");
 
     const dataSnapHash = await uploadBlob(server, cookie, dataSnapBytes);
-    const typedSnapHash = await uploadBlob(server, cookie, typedSnapBytes);
     const otherSnapHash = await uploadBlob(server, cookie, otherSnapBytes);
     const looseHash = await uploadBlob(server, cookie, looseWorkspaceBytes);
 
@@ -388,7 +386,6 @@ describe("view share links with accounts", () => {
         hash: dataSnapHash,
         rowCount: 10,
         createdAt: "2026-11-27T00:00:00.000Z",
-        typed: { hash: typedSnapHash, signature: "1".repeat(64) },
       },
     };
     const imgWidgetA: DecorationWidget = {
@@ -421,7 +418,6 @@ describe("view share links with accounts", () => {
     const reportB = await createReport(server, cookie, reportBDoc);
 
     await registerFile(server, cookie, reportA.id, "ds_a", dataSnapBytes, { name: "ds_a.parquet", type: "application/vnd.apache.parquet" });
-    await registerFile(server, cookie, reportA.id, "ds_a.typed", typedSnapBytes, { name: "ds_a.typed.parquet", type: "application/vnd.apache.parquet" });
     const imageHash = await registerFile(server, cookie, reportA.id, "img_logo_a", imageBytes, { name: "logo.png", type: "image/png" });
     const orphanHash = await registerFile(server, cookie, reportA.id, "img_removed", orphanBytes, { name: "old.png", type: "image/png" });
 
@@ -438,10 +434,8 @@ describe("view share links with accounts", () => {
 
     for (const path of [
       `/api/blobs/${dataSnapHash}`,
-      `/api/blobs/${typedSnapHash}`,
       `/api/blobs/${dataSnapHash}?report=${reportA.id}`,
       `/api/reports/${reportA.id}/files/ds_a`,
-      `/api/reports/${reportA.id}/files/ds_a.typed`,
     ]) {
       expect((await server.request(path, { headers })).status, path).toBe(404);
       expect((await server.request(path, { headers: { cookie } })).status, path).toBe(200);

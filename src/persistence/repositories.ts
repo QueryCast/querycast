@@ -1,4 +1,4 @@
-// Persistence contract shared by local (IndexedDB) and server (HTTP) repositories; keep free of React/DOM imports.
+// Keep free of React and DOM imports.
 import type { Report } from "../document/types";
 import type { BoundSources } from "./boundSources";
 
@@ -9,15 +9,15 @@ export type ReportSummary = {
   rev: number;
   createdAt: string;
   updatedAt: string;
-  /** Server only: count of broken sources on the reader's own Google connection. */
+  /** Count of broken sources on the reader's own Google connection. */
   brokenSources?: number;
-  /** Server only: the operator took it down, so its links and grants don't open it. */
+  /** The operator took it down, so its links and grants don't open it. */
   takenDown?: boolean;
 };
 
 export type StoredReport = ReportSummary & {
   report: Report;
-  /** Server only: false `manage` for shared-with-me editors; omitted locally (full access). */
+  /** `manage` is false for shared-with-me editors. */
   access?: { role: "view" | "edit"; manage: boolean };
   bindings?: BoundSources;
 };
@@ -49,13 +49,13 @@ export interface ReportRepository {
   rename(id: string, name: string): Promise<ReportSummary | null>;
   duplicate(id: string): Promise<ReportSummary | null>;
   delete(id: string): Promise<void>;
-  listShared?(): Promise<SharedReportSummary[]>;
-  saveCopy?(id: string): Promise<ReportSummary>;
-  /** Server only, for editors. Newest first. */
-  listVersions?(id: string): Promise<ReportVersionList>;
-  getVersion?(id: string, versionId: string): Promise<(StoredReport & { version: ReportVersion }) | null>;
+  listShared(): Promise<SharedReportSummary[]>;
+  saveCopy(id: string): Promise<ReportSummary>;
+  /** For editors. Newest first. */
+  listVersions(id: string): Promise<ReportVersionList>;
+  getVersion(id: string, versionId: string): Promise<(StoredReport & { version: ReportVersion }) | null>;
   /** Saves the version's content (under the current name) as the newest revision, optimistic-locked by `baseRev`. */
-  restoreVersion?(id: string, versionId: string, baseRev: number): Promise<SaveResult>;
+  restoreVersion(id: string, versionId: string, baseRev: number): Promise<SaveResult>;
 }
 
 export interface FileRepository {
@@ -63,6 +63,8 @@ export interface FileRepository {
   get(reportId: string, fileId: string): Promise<File | null>;
   delete(reportId: string, fileId: string): Promise<void>;
   list(reportId: string): Promise<string[]>;
-  /** Server only: reads exact content-addressed bytes by sha256; `reportId` scopes the workspace lookup. */
-  getByHash?(sha256: string, name: string, type: string, reportId?: string): Promise<File | null>;
+  /** Whether the person's workspace stores these bytes. */
+  has(sha256: string): Promise<boolean>;
+  /** Reads exact content-addressed bytes by sha256; `reportId` scopes the workspace lookup. */
+  getByHash(sha256: string, name: string, type: string, reportId?: string): Promise<File | null>;
 }

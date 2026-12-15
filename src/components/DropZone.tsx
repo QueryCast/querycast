@@ -1,9 +1,8 @@
-import { libraryMode } from "../app/library";
 import { addSampleReport } from "../data/actions";
 import { useDataStatus } from "../data/status";
 import { useAsyncAction } from "../hooks/useAsyncAction";
 import { AllConnectorsTile, ConnectorTile, moveBetweenTiles, TILE_GRID } from "./connectors/ConnectorTile";
-import { CONNECTORS, featuredConnectors, filePrivacyNote } from "./connectors/registry";
+import { CONNECTORS, featuredConnectors, FILE_PRIVACY_NOTE } from "./connectors/registry";
 import { connectorEnv, openConnectorGallery, startConnector, useConnectorStore } from "./connectors/store";
 import { PendingSource } from "./PendingSource";
 import { Button } from "./ui/Button";
@@ -38,7 +37,7 @@ export function DropZone() {
         </div>
         <p className="mt-4 flex items-center gap-1.5 text-xs text-subtle-foreground">
           <Icon name="lock" size={12} className="shrink-0" />
-          {filePrivacyNote(libraryMode())} Files with a million rows are fine.
+          {FILE_PRIVACY_NOTE} Files with a million rows are fine.
         </p>
         {failed.length > 0 && (
           <div className="mt-4 w-full text-left" role="alert">

@@ -7,7 +7,7 @@ type Clause = { kind: "in"; dimension: { fieldId: string; granularity?: string }
 type Handle = {
   doc: { getState(): { report: { theme: { palette: string[] }; pages: { widgets: { id: string; type: string; defaultFilter?: Clause; defaultDateRange?: unknown; drill?: unknown }[] }[] }; loadReport(r: unknown): void } & Pick<ReturnType<typeof useDocumentStore.getState>, "updateWidget"> };
   ui: { getState(): { selectedWidgetId: string | null; filters: Record<string, { clause: Clause }>; drill: Record<string, unknown[]> } };
-  query: typeof import("../src/query/store").useQueryStore;
+  queries: { getState(): { entries: Map<string, { status: string }> } };
 };
 type W = { __qc: Handle };
 
@@ -15,7 +15,7 @@ const widgets = (page: Page) => page.evaluate(() => (window as unknown as W).__q
 const filters = (page: Page) => page.evaluate(() => (window as unknown as W).__qc.ui.getState().filters);
 const drillState = (page: Page) => page.evaluate(() => (window as unknown as W).__qc.ui.getState().drill);
 const hasReadyQuery = (page: Page, ...fragments: string[]) =>
-  page.evaluate((f) => Object.values((window as unknown as W).__qc.query.getState().entries).some((e) => e.status === "ready" && f.every((x) => e.sql.includes(x))), fragments);
+  page.evaluate((f) => [...(window as unknown as W).__qc.queries.getState().entries].some(([request, e]) => e.status === "ready" && f.every((x) => request.includes(x))), fragments);
 
 async function openSample(page: Page) {
   // Starts at the pinned date and keeps running (a frozen clock via pauseAt stalls chart animations).
@@ -58,7 +58,7 @@ test("controls: dropdown, multi-select and date range filter the page, defaults 
   await expect(chips(page)).toHaveCount(1);
   await expect(chips(page).first()).toContainText("Region");
   await expect(chips(page).first()).toContainText("EMEA");
-  await expect.poll(() => hasReadyQuery(page, "SUM(", `"region" IN ('EMEA')`)).toBe(true);
+  await expect.poll(() => hasReadyQuery(page, '"agg":"sum"', '"values":["EMEA"]')).toBe(true);
   await dropdown.getByRole("button", { name: /region: EMEA/i }).click();
   await expect(page.getByRole("option", { name: /APAC/ })).toBeVisible();
   await page.keyboard.press("Escape");
@@ -68,7 +68,7 @@ test("controls: dropdown, multi-select and date range filter the page, defaults 
   await expect(chips(page)).toHaveCount(2);
   await expect(chips(page).nth(1)).toContainText("Date");
   await expect(chips(page).nth(1)).toContainText("–");
-  await expect.poll(() => hasReadyQuery(page, "SUM(", `"region" IN ('EMEA')`, "TIMESTAMP")).toBe(true);
+  await expect.poll(() => hasReadyQuery(page, '"agg":"sum"', '"values":["EMEA"]', '"kind":"range"')).toBe(true);
 
   await chips(page).nth(1).getByRole("button", { name: /Remove filter/ }).click();
   await expect(chips(page)).toHaveCount(1);
@@ -103,9 +103,9 @@ test("input box, slider and checkbox filter the page, reset with Clear all and k
   await box.fill("emea");
   await expect(chips(page)).toHaveCount(1);
   await expect(chips(page).first()).toContainText("emea");
-  await expect.poll(() => hasReadyQuery(page, "SUM(", `ILIKE '%emea%'`)).toBe(true);
+  await expect.poll(() => hasReadyQuery(page, '"agg":"sum"', '"text":"emea"')).toBe(true);
   await box.fill("50%");
-  await expect.poll(() => hasReadyQuery(page, "SUM(", `ILIKE '%50\\%%'`)).toBe(true);
+  await expect.poll(() => hasReadyQuery(page, '"agg":"sum"', '"text":"50%"')).toBe(true);
   await box.fill("emea");
   await expect(chips(page)).toHaveCount(1);
 
@@ -122,7 +122,7 @@ test("input box, slider and checkbox filter the page, reset with Clear all and k
   expect(await page.evaluate(() => (window as unknown as { __filterWrites: number }).__filterWrites)).toBe(1);
   await box.fill("emea");
   await expect(chips(page)).toHaveCount(1);
-  await expect.poll(() => hasReadyQuery(page, "SUM(", `ILIKE '%emea%'`)).toBe(true);
+  await expect.poll(() => hasReadyQuery(page, '"agg":"sum"', '"text":"emea"')).toBe(true);
 
   const lower = slider.getByRole("slider", { name: /minimum/ });
   const upper = slider.getByRole("slider", { name: /maximum/ });
@@ -132,12 +132,12 @@ test("input box, slider and checkbox filter the page, reset with Clear all and k
   await expect(upper).toHaveValue(String(max));
   await lower.fill(String(Math.floor(max / 2)));
   await expect(chips(page)).toHaveCount(2);
-  await expect.poll(() => hasReadyQuery(page, "SUM(", `>= ${Math.floor(max / 2)}`)).toBe(true);
+  await expect.poll(() => hasReadyQuery(page, '"agg":"sum"', `"from":${Math.floor(max / 2)}`)).toBe(true);
 
   const tick = returned.getByRole("checkbox");
   await tick.check();
   await expect(chips(page)).toHaveCount(3);
-  await expect.poll(() => hasReadyQuery(page, "SUM(", "IN (TRUE)")).toBe(true);
+  await expect.poll(() => hasReadyQuery(page, '"agg":"sum"', '"values":[true]')).toBe(true);
   await tick.uncheck();
   await expect(chips(page)).toHaveCount(2);
   await tick.check();
@@ -171,7 +171,9 @@ test("cascading options: dropdowns load on open, opt out of cascading, and fixed
 
   await regions.getByRole("button", { name: "Region: All" }).click();
   await page.getByRole("option", { name: /EMEA/ }).click();
-  expect(await page.evaluate(() => Object.keys((window as unknown as W).__qc.query.getState().entries).length)).toBe(1);
+  const controlQueries = () =>
+    page.evaluate(() => [...(window as unknown as W).__qc.queries.getState().entries.keys()].filter((request) => !request.includes('"kind":"distinctValues"')).length);
+  expect(await controlQueries()).toBe(1);
 
   const trigger = countries.getByRole("button", { name: "Country: All" });
   await trigger.click();
@@ -335,7 +337,7 @@ test("cross-filtering: click a bar, chip, toggle, additive select, Esc clears", 
   expect(first.dimension.fieldId).toBe("region");
   expect(first.values).toHaveLength(1);
   await expect(chips(page).first()).toContainText(String(first.values[0]));
-  await expect.poll(() => hasReadyQuery(page, "SUM(", `"region" IN ('${first.values[0]}')`)).toBe(true);
+  await expect.poll(() => hasReadyQuery(page, '"agg":"sum"', `"values":["${first.values[0]}"]`)).toBe(true);
   await expect.poll(() => page.evaluate((id) => document.querySelector(`[data-widget-id="${id}"]`)?.textContent ?? "", scorecardId)).toMatch(/\d/);
 
   await clickMiddleBar(page, bar);
@@ -393,7 +395,7 @@ test("drill down: root click cross-filters when toggle is off, Drill toggle desc
   const region = (await drillState(page))[barId]![0] as string;
   expect(Object.keys(await filters(page))).toEqual([]);
   await expect(bar.getByRole("navigation", { name: "Breadcrumb" })).toContainText(region);
-  await expect.poll(() => hasReadyQuery(page, "AS d0", `"country" AS d0`, `"region" IN ('${region}')`)).toBe(true);
+  await expect.poll(() => hasReadyQuery(page, `":["${region}"]}`)).toBe(true);
 
   await expect(toggle).toBeDisabled();
   await clickPlot(page, bar, 0.465);
@@ -431,13 +433,12 @@ test("drill down on a date dimension: Year > Quarter > Month > Day in one click"
   const drill = (await widgets(page))[0]!.drill as { hierarchy: { granularity: string }[] };
   expect(drill.hierarchy.map((l) => l.granularity)).toEqual(["year", "quarter", "month", "day"]);
 
-  await expect.poll(() => hasReadyQuery(page, `date_trunc('year'`)).toBe(true);
   await clickPlot(page, line);
   await expect.poll(async () => (await drillState(page))[id]).toEqual(["2023-01-01"]);
-  await expect.poll(() => hasReadyQuery(page, `date_trunc('quarter'`, `date_trunc('year', "date") IN ('2023-01-01')`)).toBe(true);
+  await expect.poll(() => hasReadyQuery(page, `"${id}":["2023-01-01"]`)).toBe(true);
   await expect(line.getByRole("navigation", { name: "Breadcrumb" })).toContainText("2023");
   await clickPlot(page, line, 0.42);
-  await expect.poll(() => hasReadyQuery(page, `date_trunc('month'`, `date_trunc('quarter', "date") IN ('2023-04-01')`)).toBe(true);
+  await expect.poll(() => hasReadyQuery(page, `"${id}":["2023-01-01","2023-04-01"]`)).toBe(true);
   await expect(line.getByRole("navigation", { name: "Breadcrumb" })).toContainText("Q2 2023");
   await line.getByRole("button", { name: "Drill up" }).click();
   await expect(line.getByRole("navigation", { name: "Breadcrumb" })).not.toContainText("Q2 2023");

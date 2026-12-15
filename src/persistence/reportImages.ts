@@ -1,6 +1,6 @@
 import { newId } from "../document/ids";
 import { importedReportId } from "../document/uuid";
-import { dataUrlToFile, fileToDataUrl, referencedFileIds } from "../document/images";
+import { dataUrlToFile, fileToDataUrl } from "../document/images";
 import { isDecoration } from "../document/selectors";
 import type { DecorationWidget, Report } from "../document/types";
 import type { FileRepository, ReportRepository, StoredReport } from "./repositories";
@@ -103,27 +103,20 @@ export async function migrateReportImages(
   return { ...stored, report: detached };
 }
 
+/** A report file names its data without holding it: a source whose data this server lacks asks for its file again. */
 export async function importReportWithImages(
   report: Report,
   deps: { reports: ReportRepository; files: FileRepository },
 ): Promise<StoredReport> {
   const { report: detached, images } = detachEmbeddedImages(report);
-  const stored = await deps.reports.create({ ...detached, id: importedReportId(detached.id) });
-  const extractedIds = new Set(images.map((img) => img.fileId));
-
-  if (stored.id !== report.id) {
-    const referenced = referencedFileIds(detached);
-    try {
-      for (const fileId of await deps.files.list(report.id)) {
-        if (!referenced.has(fileId) || extractedIds.has(fileId)) continue;
-        const existing = await deps.files.get(report.id, fileId);
-        if (existing) await deps.files.put(stored.id, fileId, existing);
-      }
-    } catch {
-      // Copying cached CSVs is best effort: missing files just fall back to the re-attach prompt.
-    }
-  }
-
+  const dataSources = await Promise.all(
+    detached.dataSources.map(async (source) => {
+      if (!source.snapshot || (await deps.files.has(source.snapshot.hash))) return source;
+      const { snapshot: _, ...withoutData } = source;
+      return withoutData;
+    }),
+  );
+  const stored = await deps.reports.create({ ...detached, dataSources, id: importedReportId(detached.id) });
   await Promise.all(images.map(({ fileId, file }) => deps.files.put(stored.id, fileId, file)));
   return stored;
 }

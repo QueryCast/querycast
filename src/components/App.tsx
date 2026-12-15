@@ -7,8 +7,8 @@ import { usePanelLayout } from "../hooks/usePanelLayout";
 import { useWidgetShortcuts } from "../hooks/useWidgetShortcuts";
 import { useDocumentStore } from "../document/store";
 import { serializeReport } from "../document/serialize";
+import { useLiveQueryStore } from "../data/liveQuery";
 import { useDataStatus } from "../data/status";
-import { useQueryStore } from "../query/store";
 import { usePrintStore } from "../ui/print";
 import { useUiStore } from "../ui/store";
 import { Canvas } from "./Canvas";
@@ -53,14 +53,14 @@ export function App({ initialReport, shareViewOnly = false, madeWithBadge = fals
   const runBoot = useEffectEvent(() => bootApp(initialReport, { shareViewOnly }));
   useLayoutEffect(() => {
     runBoot();
-    // VITE_PERF_HANDLE=1 keeps the handle in a production build for scripts/perf-1m.mjs --prod.
+    // VITE_PERF_HANDLE=1 keeps the handle in a production build for scripts/perf-1m.mjs.
     if (import.meta.env.DEV || import.meta.env.VITE_PERF_HANDLE === "1") {
       Object.assign(window, {
         __qc: {
           doc: useDocumentStore,
           ui: useUiStore,
           dataStatus: useDataStatus,
-          query: useQueryStore,
+          queries: useLiveQueryStore,
           serialize: () => serializeReport(useDocumentStore.getState().report),
         },
       });

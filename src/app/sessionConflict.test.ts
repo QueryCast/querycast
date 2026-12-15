@@ -1,16 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import { createEmptyReport } from "../document/factory";
 import { createMemoryStore } from "../persistence/kvStore";
-import { createLocalFileRepository, type FileRecord } from "../persistence/localFiles";
-import { createLocalReportRepository, type StoredReportRecord } from "../persistence/localReports";
+import { createMemoryRepositories } from "../test/memoryRepositories";
 import { createUnsavedBuffer, type UnsavedRecord } from "../persistence/unsavedBuffer";
 import { createReportSession } from "./session";
 
-function setup(withBuffer = true) {
-  const files = createLocalFileRepository(createMemoryStore<FileRecord>());
-  const reports = createLocalReportRepository({ store: createMemoryStore<StoredReportRecord>(), files });
+function setup() {
+  const { files, reports } = createMemoryRepositories();
   const buffer = createUnsavedBuffer(createMemoryStore<UnsavedRecord>());
-  const session = createReportSession({ reports, files, buffer: () => (withBuffer ? buffer : null) });
+  const session = createReportSession({ reports, files, buffer });
   return { reports, buffer, session };
 }
 
@@ -55,12 +53,9 @@ describe("a save that conflicts", () => {
   });
 });
 
-describe.each([
-  ["with the offline buffer", true],
-  ["without one (the static app)", false],
-])("resolving a conflict %s", (_name, withBuffer) => {
+describe("resolving a conflict", () => {
   async function conflicted() {
-    const env = setup(withBuffer);
+    const env = setup();
     const stored = await openedThenChangedElsewhere(env);
     const mine = { ...stored.report, name: "Mine" };
     await env.session.save(mine);

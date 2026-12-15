@@ -2,22 +2,21 @@ import { describe, expect, it } from "vitest";
 import { writeZip } from "../persistence/zip";
 import { withCatalog } from "../test/duckdbNode";
 import { fileFormatOf } from "./fileFormats";
-import { listWorkbookSheets } from "./xlsx";
+import { listWorkbookSheets, workbookSheetToCsv } from "./xlsx";
 
-// Real DuckDB-WASM, reading each format the way createRawTable does: every format must land as the same all-text raw table.
+const text = new TextEncoder();
+
+// Every format must land as the same all-text table.
 async function readRaw(file: File, sheet?: string) {
   const format = fileFormatOf(file);
-  const readable = format.prepare ? await format.prepare(file, { sheet }) : file;
+  const bytes = format.id === "excel" ? new Uint8Array(await new Blob((await workbookSheetToCsv(file, sheet)).csv).arrayBuffer()) : new Uint8Array(await file.arrayBuffer());
   return withCatalog(async (e) => {
-    await e.putFile("source", new Uint8Array(await readable.arrayBuffer()));
-    await e.exec(`CREATE TABLE raw AS ${format.select("source")}`);
+    await e.exec(`CREATE TABLE raw AS ${format.select(await e.putFile("source", bytes), { oneThread: true })}`);
     const types = await e.query("SELECT column_type FROM (DESCRIBE raw)");
     const { columns, rows } = await e.query("SELECT * FROM raw");
     return { format: format.id, columns, rows, types: new Set(types.rows.map((r) => r[0])) };
   });
 }
-
-const text = new TextEncoder();
 
 /** A minimal workbook as Excel writes it: shared strings, a date style and a second, hidden sheet. */
 function workbook(): File {

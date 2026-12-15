@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
 import { fetchBigQueryPreview, useBigQueryBindings } from "../../app/bigqueryBindings";
 import { fetchPostgresPreview, usePostgresBindings } from "../../app/postgresBindings";
-import { googleConnectionDeps, libraryMode } from "../../app/library";
+import { googleConnectionDeps } from "../../app/library";
 import { semanticOf } from "../../document/fieldSemantics";
 import { isLiveSource, type DataSource } from "../../document/types";
-import { usePreviewRows } from "../../hooks/useTypedTableInfo";
+import { usePreviewRows } from "../../hooks/useSourceProfile";
 import { useActiveReportId } from "../../hooks/useUntracked";
 import type { QueryResult } from "../../query/result";
 import { FieldTypeIcon } from "../FieldTypeIcon";
@@ -31,7 +31,7 @@ function useLivePreviewRows(ds: DataSource): { preview: QueryResult | null; erro
   });
 
   const reportId = useActiveReportId();
-  const key = live && reportId && libraryMode() === "server" ? `${reportId}:${ds.id}:${revision}` : "";
+  const key = live && reportId ? `${reportId}:${ds.id}:${revision}` : "";
 
   useEffect(() => {
     if (!key || !reportId) return;

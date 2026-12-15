@@ -1,8 +1,9 @@
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defineConfig, type PlaywrightTestConfig } from "@playwright/test";
-import { appPort as port, googleControlPort, googleIssuerPort, googleServerPort, serverPort } from "./e2e/ports";
+import { appPort as port, appServerPort, googleControlPort, googleIssuerPort, googleServerPort, serverPort } from "./e2e/ports";
 
+const appData = join(tmpdir(), `querycast-e2e-app-${appServerPort}`);
 const serverData = join(tmpdir(), `querycast-e2e-${serverPort}`);
 const googleData = join(tmpdir(), `querycast-e2e-google-${googleServerPort}`);
 
@@ -18,7 +19,7 @@ const GOOGLE_SPECS = [
 const serverScope = process.env.PW_SERVERS
   ? new Set(process.env.PW_SERVERS.split(",").map((s) => s.trim()).filter(Boolean))
   : null;
-const needsStatic = !serverScope || serverScope.has("app") || serverScope.has("server"); // server/exportWithData visits static app
+const needsApp = !serverScope || serverScope.has("app");
 const needsServer = !serverScope || serverScope.has("server");
 const needsGoogle = !serverScope || serverScope.has("google");
 
@@ -30,14 +31,23 @@ const withBuild = (command: string) => {
 };
 
 const webServer: NonNullable<PlaywrightTestConfig["webServer"]> = [];
-if (needsStatic) {
-  // Static-app tests use dev-only handles (`window.__qc`, `window.__qcGoogleConfig`) and skip `bun run build` in app-only runs.
-  webServer.push({
-    command: `bun run dev --port ${port} --strictPort`,
-    url: `http://localhost:${port}`,
-    reuseExistingServer: !process.env.CI,
-    timeout: 60_000,
-  });
+if (needsApp) {
+  // These specs read the dev-only `window.__qc`, so the app comes from Vite, in front of a server that needs no build.
+  webServer.push(
+    {
+      command: `rm -rf "${appData}" && bun server/main.ts --port ${appServerPort} --data-dir "${appData}"`,
+      url: `http://127.0.0.1:${appServerPort}/healthz`,
+      reuseExistingServer: false,
+      timeout: 60_000,
+    },
+    {
+      command: `bun run dev --port ${port} --strictPort`,
+      env: { QUERYCAST_DEV_SERVER: `http://127.0.0.1:${appServerPort}` },
+      url: `http://localhost:${port}`,
+      reuseExistingServer: false,
+      timeout: 60_000,
+    },
+  );
 }
 if (needsServer) {
   webServer.push({
@@ -61,7 +71,6 @@ if (needsGoogle) {
 export default defineConfig({
   testDir: "e2e",
   timeout: 60_000,
-  // Cold DuckDB-WASM boot under parallel workers can exceed Playwright's 5s default expect timeout.
   expect: { timeout: 15_000 },
   // Private GitHub runners have 2 vCPUs, where Playwright's default "50%" picks 1 worker; 2 workers overlaps browser/IO waits.
   workers: process.env.CI ? 2 : undefined,

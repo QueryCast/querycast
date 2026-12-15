@@ -55,7 +55,7 @@ function saveError(result: Extract<SaveResult, { ok: false }>): string {
 export type ReportSessionDeps = {
   reports: ReportRepository;
   files: FileRepository;
-  buffer?: () => UnsavedBuffer | null;
+  buffer: UnsavedBuffer;
   retryDelayMs?: (attempt: number) => number;
   onBackgroundResult?: (result: SessionSaveResult) => void;
 };
@@ -63,8 +63,7 @@ export type ReportSessionDeps = {
 const defaultRetryDelay = (attempt: number) => Math.min(2000 * 2 ** attempt, 30_000);
 
 export function createReportSession(deps: ReportSessionDeps): ReportSession {
-  const { reports, files } = deps;
-  const buffer = () => deps.buffer?.() ?? null;
+  const { reports, files, buffer } = deps;
   const retryDelayMs = deps.retryDelayMs ?? defaultRetryDelay;
   let id: string | null = null;
   let rev = 0;
@@ -98,7 +97,7 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
   }
 
   function scheduleRetry() {
-    if (retryTimer !== null || !buffer()) return;
+    if (retryTimer !== null) return;
     const forEpoch = epoch;
     retryTimer = setTimeout(() => {
       retryTimer = null;
@@ -119,11 +118,10 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
   }
 
   async function commit(reportId: string, report: Report, started: number, fromBuffer: boolean): Promise<SessionSaveResult> {
-    const kept = buffer();
     setStatus("saving");
     try {
       // First thing, and synchronously started: a save from `pagehide` has to reach IndexedDB before the page goes.
-      if (kept && !fromBuffer) await kept.put(reportId, report, rev).catch(() => undefined);
+      if (!fromBuffer) await buffer.put(reportId, report, rev).catch(() => undefined);
       let result = await reports.save(reportId, report, rev);
       if (!result.ok && result.reason === "conflict") {
         const held = await serverHolds(reportId, report);
@@ -139,17 +137,13 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
           setConflict(null);
           setStatus("saved");
         }
-        await kept?.delete(reportId).catch(() => undefined);
+        await buffer.delete(reportId).catch(() => undefined);
         return { ok: true };
       }
       if (started !== epoch) return { ok: false, error: saveError(result), reason: result.reason };
-      if (result.reason === "error" && kept) {
+      if (result.reason === "error") {
         setStatus("offline");
         scheduleRetry();
-        return { ok: false, error: result.error, reason: "error" };
-      }
-      if (result.reason === "error") {
-        setStatus("error");
         return { ok: false, error: result.error, reason: "error" };
       }
       cancelRetry();
@@ -167,12 +161,11 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
   function replay(): Promise<SessionSaveResult | null> {
     return enqueue(async () => {
       const started = epoch;
-      const kept = buffer();
-      if (id === null || !kept) return null;
+      if (id === null) return null;
       const reportId = id;
       let change;
       try {
-        change = await kept.get(reportId);
+        change = await buffer.get(reportId);
       } catch {
         return null;
       }
@@ -200,7 +193,7 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
       return null;
     }
     if (!current) return null;
-    await buffer()?.delete(reportId).catch(() => undefined);
+    await buffer.delete(reportId).catch(() => undefined);
     epoch++;
     cancelRetry();
     rev = current.rev;
@@ -254,10 +247,8 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
     replay,
 
     async recover(stored) {
-      const kept = buffer();
-      if (!kept) return null;
       try {
-        const change = await kept.get(stored.id);
+        const change = await buffer.get(stored.id);
         return change ? { ...stored, report: change.report, name: change.report.name, rev: change.baseRev } : null;
       } catch {
         return null;
@@ -266,7 +257,7 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
 
     async recoverOffline(reportId) {
       try {
-        const change = await buffer()?.get(reportId);
+        const change = await buffer.get(reportId);
         if (!change) return null;
         return { id: reportId, name: change.report.name, rev: change.baseRev, createdAt: change.savedAt, updatedAt: change.savedAt, report: { ...change.report, id: reportId } };
       } catch {
@@ -326,7 +317,7 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
             await reports.delete(copy.id).catch(() => undefined);
             return { ok: false, error: saved.reason === "error" ? saved.error : saveError(saved) };
           }
-          await buffer()?.delete(original).catch(() => undefined);
+          await buffer.delete(original).catch(() => undefined);
           setConflict(null);
           return { ok: true, id: copy.id };
         } catch (err) {
@@ -340,11 +331,10 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
       return enqueue(async () => {
         if (requestedIn !== epoch) return;
         const reportId = await ensureStored(report);
-        const kept = buffer();
         // Ensure the document referencing this file is buffered before the file is registered on the server,
         // so a quick reload recovers the document and never drops the newly registered file.
-        if (kept && !confirmedFileIds.has(fileId) && referencedFileIds(report).has(fileId)) {
-          await kept.put(reportId, report, rev).catch(() => undefined);
+        if (!confirmedFileIds.has(fileId) && referencedFileIds(report).has(fileId)) {
+          await buffer.put(reportId, report, rev).catch(() => undefined);
         }
         await files.put(reportId, fileId, file);
       });
@@ -366,7 +356,7 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
         if (id === null || conflict !== null || status === "offline") return;
         const reportId = id;
         const referenced = referencedFileIds(getReport());
-        const buffered = await buffer()?.get(reportId).catch(() => undefined);
+        const buffered = await buffer.get(reportId).catch(() => undefined);
         if (buffered) {
           for (const fileId of referencedFileIds(buffered.report)) referenced.add(fileId);
         }
@@ -380,7 +370,7 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
       const reportId = id;
       const baseRev = rev;
       // Bypass the queue so an in-flight upload or slow save cannot block writing to IndexedDB before unload.
-      void buffer()?.put(reportId, report, baseRev).catch(() => undefined);
+      void buffer.put(reportId, report, baseRev).catch(() => undefined);
       void reports.save(reportId, report, baseRev, { keepalive: true }).catch(() => undefined);
     },
   };

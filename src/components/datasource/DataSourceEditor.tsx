@@ -1,10 +1,9 @@
 import { formatExactTime, formatRelativeTime } from "../../app/formatTime";
-import { libraryMode } from "../../app/library";
 import { useBoundSources } from "../../app/sheetBindings";
 import { columnsWarning, refreshDataSourceFields, refreshSheet, savedColumnNames } from "../../data/actions";
 import { useDataStatus } from "../../data/status";
 import { useDocumentStore } from "../../document/store";
-import { useSourceProfile } from "../../hooks/useTypedTableInfo";
+import { useSourceProfile } from "../../hooks/useSourceProfile";
 import { useNow } from "../../hooks/useUntracked";
 import { isLiveSource, type DataSource } from "../../document/types";
 import type { FailureNotice } from "../../app/refreshFailure";
@@ -61,19 +60,19 @@ function DataSourceEditorBody({
   const updateDataSource = useDocumentStore((s) => s.updateDataSource);
   const prompt = useSourcePrompt(ds);
   const { profile, error: profileError, loading: profileLoading } = useSourceProfile(ds);
-  const rebuilding = status?.state === "rebuilding" || (profileLoading && profile !== null);
+  const rebuilding = profileLoading && profile !== null;
   const refreshing = Boolean(status?.refreshingFields);
   const refreshResult = status?.refreshFieldsResult;
   const needsFile = status?.state === "needs-file" || status?.state === "none";
   const isPrivateSheet = ds.kind === "sheets" && ds.sheet?.private === true;
-  const serverSheet = ds.kind === "sheets" && libraryMode() === "server";
-  const boundState = serverSheet ? binding : undefined;
+  const isSheet = ds.kind === "sheets";
+  const boundState = isSheet ? binding : undefined;
   const bound = boundState !== undefined;
   // A lasting failure of the connection shows here; one of the sheet shows under its tab.
   const credentialFailure = failure?.area === "credentials" && failure.lasting ? failure : undefined;
   const refreshingNow = Boolean(status?.refreshingSheet);
   const refreshNowResult = bound ? status?.refreshSheetResult : undefined;
-  const busy = status?.state === "loading" || status?.state === "rebuilding";
+  const busy = status?.state === "loading";
   const changeError = status?.error ?? profileError;
   const columnsNotice = profile && !rebuilding ? columnsWarning(profile.columns, savedColumnNames(ds)) : undefined;
 
@@ -141,7 +140,7 @@ function DataSourceEditorBody({
 
       {isPrivateSheet && <SheetTabSection key={ds.id} ds={ds} disabled={busy} pickTab={prompt?.kind === "pick-tab"} failure={failure} />}
 
-      {serverSheet && (
+      {isSheet && (
         <div className="border-b border-zinc-200 bg-zinc-50 px-3 py-3 sm:px-4">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-700">

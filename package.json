@@ -19,7 +19,6 @@
     "e2e:server": "playwright test --project=server"
   },
   "dependencies": {
-    "@duckdb/duckdb-wasm": "^1.29.0",
     "@duckdb/node-api": "2.0.1-r.1",
     "@duckdb/node-bindings": "2.0.1-r.1",
     "@tanstack/react-table": "^9.3.1",

@@ -1,4 +1,4 @@
-import { addSampleReport, attachFile, ensureEngine, openSheet, refreshSheet, startSchemaSync } from "../data/actions";
+import { addSampleReport, attachFile, refreshSheet, startSchemaSync } from "../data/actions";
 import { SAMPLE_REPORT_HASH } from "../data/sampleReport";
 import { useDataStatus } from "../data/status";
 import { useDocumentStore } from "../document/store";
@@ -11,12 +11,12 @@ import type { StoredReport } from "../persistence/repositories";
 import { isViewMode, setViewModeHash } from "../persistence/viewLink";
 import { filtersFromUrlPresets, presetParamsFromLocation } from "../query/urlPresets";
 import { startInteractionSync } from "../ui/interaction";
-import { queriesOnServer, sendsDraftQueries, useUiStore, type Mode } from "../ui/store";
+import { useUiStore, type Mode } from "../ui/store";
 import { preloadECharts } from "../widgets/charts/EChart";
 import { reportHasECharts, resolveBootReport, type InitialReportLoad } from "./earlyStart";
 import { releaseImageUrlsExcept } from "./imageUrls";
 import { createInFlightGuard } from "./inFlight";
-import { bindingStatusDeps, fileRepository, libraryMode, notifyReportClosed, readCachedFile, registerAutosaveFlush, reportRepository, reportSession, warmGoogleConnect } from "./library";
+import { bindingStatusDeps, fileRepository, notifyReportClosed, readCachedFile, registerAutosaveFlush, reportRepository, reportSession, warmGoogleConnect } from "./library";
 import { loadBigQueryBindingsFor, useBigQueryBindings } from "./bigqueryBindings";
 import { loadPostgresBindingsFor, usePostgresBindings } from "./postgresBindings";
 import { startUrlPresetSync } from "./urlPresetSync";
@@ -30,7 +30,7 @@ function activate(stored: StoredReport | null): void {
 }
 
 function loadLiveBindingsOf(stored: StoredReport | null): void {
-  if (!stored || libraryMode() !== "server") {
+  if (!stored) {
     useBigQueryBindings.getState().reset();
     usePostgresBindings.getState().reset();
     return;
@@ -76,11 +76,10 @@ let booted = false;
 let stopAutosave: AutosaveHandle | undefined;
 let reportCounter = 0;
 
-const SERVER_AUTOSAVE_MS = 1000;
-const LOCAL_AUTOSAVE_MS = 500;
+const AUTOSAVE_MS = 1000;
 
 function autosave(): AutosaveHandle {
-  const handle = startAutosave(useDocumentStore.subscribe, () => doc().report, libraryMode() === "server" ? SERVER_AUTOSAVE_MS : LOCAL_AUTOSAVE_MS, {
+  const handle = startAutosave(useDocumentStore.subscribe, () => doc().report, AUTOSAVE_MS, {
     save: (report) => reportSession.save(report),
     onUnload: (report) => reportSession.flushOnUnload(report),
     // Offline is not an error to dismiss: the indicator says it and the change is kept on this device.
@@ -154,32 +153,27 @@ export function saveChangedReportAsCopy(): Promise<void> {
   });
 }
 
-/** Sources the server answers for have nothing to load, but a view link's local source with no data yet has no answers. */
-export function markServerSourcesReady(report: Pick<Report, "dataSources">): void {
+/** A source has nothing to load, only data the server has or hasn't. */
+export function markSourcesReady(report: Pick<Report, "dataSources">): void {
   const status = useDataStatus.getState();
   for (const ds of report.dataSources) {
-    if (queriesOnServer(ds, ui())) status.setSource(ds.id, { state: isLiveSource(ds) || ds.snapshot ? "ready" : "needs-file" });
+    if (isLiveSource(ds) || ds.snapshot) status.setSource(ds.id, { state: "ready" });
+    else status.setSource(ds.id, { state: "needs-file", needsAuth: ds.sheet?.private });
   }
 }
 
 async function rehydrate(report: Report) {
   const session = ++reportCounter;
-  const status = useDataStatus.getState();
-  markServerSourcesReady(report);
+  markSourcesReady(report);
+  if (ui().shareViewOnly) return;
   for (const ds of report.dataSources) {
     // A copy or an import isn't kept up to date until someone who can edit it opens it.
-    if (libraryMode() === "server" && ds.sheet && !ds.sheet.private) {
-      if (!ui().shareViewOnly && !isBoundSource(ds.id)) void refreshSheet(ds.id, { interactive: false });
-      continue;
-    }
-    if (queriesOnServer(ds, ui())) continue;
-    const sheetWithoutSnapshot = libraryMode() === "server" && ds.sheet?.private && !ds.snapshot;
-    const file = sheetWithoutSnapshot ? null : await readCachedFile(report, ds.id);
+    if (ds.sheet && !ds.sheet.private && !isBoundSource(ds.id)) void refreshSheet(ds.id, { interactive: false });
+    if (isLiveSource(ds) || ds.sheet || ds.snapshot) continue;
+    // Reports from before data snapshots only have the uploaded file.
+    const file = await readCachedFile(report, ds.id);
     if (session !== reportCounter) return;
-    const current = doc().report.dataSources.find((source) => source.id === ds.id) ?? ds;
-    if (current.kind === "sheets") void openSheet(current, file); // cached copy first, then a refresh; do not hold up other sources
-    else if (file) await attachFile(current, file);
-    else status.setSource(ds.id, { state: "needs-file" });
+    if (file) await attachFile(doc().report.dataSources.find((source) => source.id === ds.id) ?? ds, file);
   }
 }
 
@@ -224,8 +218,7 @@ export function openReport(report: Report, bundleFiles?: BundleFile[]): Promise<
       const deps = { reports: reportRepository, files: fileRepository };
       stored = bundleFiles ? await importBundle({ report, files: bundleFiles }, deps) : await importReportWithImages(report, deps);
     } catch (err) {
-      const fallback = libraryMode() === "server" ? "Could not add the report to the server." : "Could not add the report to browser storage.";
-      failure = err instanceof Error && err.message ? err.message : fallback;
+      failure = err instanceof Error && err.message ? err.message : "Could not add the report to the server.";
     }
     stopAutosave?.();
     activate(stored);
@@ -276,7 +269,6 @@ export function bootApp(preloaded?: InitialReportLoad, opts: { shareViewOnly?: b
   startInteractionSync();
   startSchemaSync();
   startBoundPolling();
-  if (sendsDraftQueries(ui())) void ensureEngine().catch(() => {});
   // Keep the IndexedDB connection warm so `beforeunload`/`pagehide` buffer writes can open a transaction synchronously.
   if (!shareViewOnly) void openDatabase().catch(() => {});
 
@@ -305,8 +297,7 @@ export function bootApp(preloaded?: InitialReportLoad, opts: { shareViewOnly?: b
         recoverOffline: (reportId) => reportSession.recoverOffline(reportId),
       });
       if (error !== null) {
-        const fallback = libraryMode() === "server" ? "The server is unavailable." : "Browser storage is unavailable.";
-        ui().setAutosaveError(error instanceof Error && error.message ? error.message : fallback);
+        ui().setAutosaveError(error instanceof Error && error.message ? error.message : "The server is unavailable.");
       }
       if (session !== reportCounter || doc().report !== initialReport) {
         if (!stopAutosave) {

@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { apiAs, freshPage, google, person, signIn, viewLink } from "../googleServer";
-import { clickDataSourceAction } from "../sampleCsv";
+import { clickDataSourceAction, openDataPanel } from "../sampleCsv";
 
 /** Nothing a browser shows of a public sheet comes from Google. */
 async function watchGoogle(page: Page): Promise<string[]> {
@@ -47,8 +47,21 @@ test("a public sheet is read once by the server: the editor and a view link show
   const reads = await google.setPublicSheet(FILE, "region,revenue\nAPAC,10\nEMEA,20\nLATAM,30\n");
   expect(reads).toBe(1);
   await google.ageBindings(61, id);
-  await clickDataSourceAction(page, "Refresh now");
-  await expect(page.getByTestId("data-panel").getByText(/Refreshed · 3/)).toBeVisible();
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let refreshes = 0;
+  await page.route(/\/bindings\/[^/]+\/refresh$/, async (route) => {
+    refreshes += 1;
+    await held;
+    await route.continue();
+  });
+  const panel = await openDataPanel(page);
+  await panel.locator(".group").first().hover();
+  await panel.getByRole("button", { name: "Refresh now", exact: true }).dblclick();
+  await expect(panel.getByRole("button", { name: /Refreshing/ })).toBeDisabled();
+  release();
+  await expect(panel.getByText(/Refreshed · 3/)).toBeVisible();
+  expect(refreshes).toBe(1);
 
   await google.setPublicSheet(FILE, null);
   await google.ageBindings(61, id);

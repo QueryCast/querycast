@@ -80,22 +80,3 @@ describe("typedTableSql on the engine", () => {
     });
   });
 });
-
-describe("typedTableSql with ENUM columns", () => {
-  const ds = {
-    id: "d1",
-    fields: [
-      { id: "region", sourceName: "Region", name: "Region", type: "text" as const, role: "dimension" as const },
-      { id: "rev", sourceName: "Rev", name: "Rev", type: "number" as const, role: "metric" as const },
-    ],
-  };
-  it("casts only the text fields listed in enumTypes", () => {
-    const sql = typedTableSql(ds, { region: "e_d1_1_0", rev: "ignored_for_numbers" });
-    expect(sql).toContain('CAST("Region" AS "e_d1_1_0") AS "region"');
-    expect(sql).not.toContain("ignored_for_numbers");
-  });
-  it("is unchanged when no ENUMs are given", () => {
-    expect(typedTableSql(ds)).toContain('"Region" AS "region"');
-    expect(typedTableSql(ds)).not.toContain(" AS \"e_");
-  });
-});

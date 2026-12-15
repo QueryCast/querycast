@@ -1,7 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { expectInDataPanel, openDataPanel } from "./sampleCsv";
-
-const SHEET_URL = "https://docs.google.com/spreadsheets/d/e/2PACX-1vQasyncActionTest/pubhtml";
+import { expectInDataPanel } from "./sampleCsv";
 
 type Handle = {
   doc: { getState(): { report: { dataSources: { id: string; name: string; rowCount?: number }[] } } };
@@ -34,55 +32,6 @@ test("double-clicking Load sample runs once and adds a single data source", asyn
     .toBe(true);
   await expect.poll(async () => (await sources(page)).length).toBe(1);
   expect(await sourceStatuses(page)).toHaveLength(1);
-});
-
-test("Refresh sheet deduplicates repeat clicks, shows in-progress feedback, and confirms completion", async ({ page }) => {
-  let fetchCount = 0;
-  let releaseRefresh: (() => void) | null = null;
-  let csv = "region,revenue\nAPAC,10\nEMEA,20\nAmericas,30\n";
-
-  await page.route(/docs\.google\.com\/spreadsheets\//, async (route) => {
-    fetchCount += 1;
-    if (fetchCount >= 2 && releaseRefresh === null) {
-      await new Promise<void>((resolve) => {
-        releaseRefresh = resolve;
-      });
-    }
-    await route.fulfill({
-      status: 200,
-      contentType: "text/csv; charset=utf-8",
-      headers: { "access-control-allow-origin": "*" },
-      body: csv,
-    });
-  });
-
-  await page.goto("/");
-  await page.getByRole("button", { name: "New report" }).click();
-  await page.getByRole("button", { name: "Google Sheets", exact: true }).click();
-  await page.getByLabel("Google Sheet link").fill(SHEET_URL);
-  await page.getByRole("button", { name: "Add sheet" }).click();
-  await expect(page.getByLabel("Data source name")).toHaveValue("Google Sheet", { timeout: 30_000 });
-  await page.getByRole("button", { name: "Close", exact: true }).click();
-  expect(fetchCount).toBe(1);
-
-  csv = "region,revenue\nAPAC,10\nEMEA,20\nAmericas,30\nLATAM,40\n";
-  const panel = await openDataPanel(page);
-  await panel.locator(".group").first().hover();
-
-  await page.evaluate(() => {
-    const btn = document.querySelector<HTMLButtonElement>('[data-testid=data-panel] button[aria-label="Refresh sheet"]');
-    btn?.click();
-    btn?.click();
-  });
-
-  await expect(panel.getByText("Refreshing…")).toBeVisible();
-  await expect(panel.locator('button[aria-label="Refreshing sheet…"]')).toBeDisabled();
-  expect(fetchCount).toBe(2);
-
-  releaseRefresh!();
-  await expect(panel.getByText(/Refreshed · 4 rows/)).toBeVisible({ timeout: 15_000 });
-  await expect(panel.getByText("Refreshing…")).toHaveCount(0);
-  expect(fetchCount).toBe(2);
 });
 
 test("Refresh fields shows clear completion feedback in the data source editor", async ({ page }) => {

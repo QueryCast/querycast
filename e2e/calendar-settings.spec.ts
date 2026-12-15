@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { openReportWithCsv, TINY_SAMPLE_CSV } from "./sampleCsv";
+import { savedJson } from "./saved";
 
 const CSV = [
   "ordered,revenue",
@@ -30,34 +31,6 @@ async function addWidget(page: Page, name: RegExp) {
 async function choose(page: Page, label: string, option: string) {
   await page.getByRole("combobox", { name: label, exact: true }).click();
   await page.getByRole("option", { name: option, exact: true }).click();
-}
-
-async function readSavedReportJson(page: Page): Promise<string | null> {
-  return page.evaluate(async () => {
-    const id = location.pathname.match(/\/r\/([^/]+)/)?.[1];
-    if (!id) return null;
-    const dbs = await indexedDB.databases();
-    if (!dbs.some((db) => db.name === "querycast")) return null;
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const req = indexedDB.open("querycast");
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
-    });
-    try {
-      if (!db.objectStoreNames.contains("reports")) return null;
-      return await new Promise<string | null>((resolve, reject) => {
-        const tx = db.transaction("reports", "readonly");
-        const req = tx.objectStore("reports").get(id);
-        req.onsuccess = () => {
-          const rec = req.result as { json?: string } | undefined;
-          resolve(typeof rec?.json === "string" ? rec.json : null);
-        };
-        req.onerror = () => reject(req.error);
-      });
-    } finally {
-      db.close();
-    }
-  });
 }
 
 test("fiscal year start exposes fiscal presets with expected range and FY chart labels", async ({ page }) => {
@@ -166,7 +139,7 @@ test("time zone setting is searchable, shows UTC offset, and persists across rel
   await expect(tzButton).toHaveText("Australia/Sydney (UTC+11:00)");
 
   await expect
-    .poll(async () => (await readSavedReportJson(page))?.includes('"timeZone": "Australia/Sydney"') ?? false, { timeout: 10_000 })
+    .poll(async () => (await savedJson(page))?.includes('"timeZone": "Australia/Sydney"') ?? false, { timeout: 10_000 })
     .toBe(true);
 
   await page.reload();

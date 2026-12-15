@@ -13,7 +13,6 @@ export const COMPRESSIBLE_EXTENSIONS = new Set([
   "css",
   "svg",
   "json",
-  "wasm",
   "txt",
   "xml",
   "map",

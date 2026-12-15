@@ -13,7 +13,6 @@ import type { LiveDistinctValuesRequest, LiveOptionsSearchRequest } from "../../
 import { buildOptionsSearchQuery, OPTION_LIMIT } from "../../query/options";
 import { MAX_FILTER_CONDITIONS } from "../../query/savedFilters";
 import { buildDistinctValuesQuery, type SqlSource } from "../../query/sql";
-import { useQuery } from "../../query/useQuery";
 import { optionLabel } from "../controls/OptionsPopover";
 import { ModalShell } from "../datasource/ModalShell";
 import { FieldPicker } from "../panel/FieldPicker";
@@ -666,11 +665,9 @@ function useFieldDistinctValues(ds: DataSource | undefined, field: Field, search
   const savedCalendar = useDocumentStore((s) => s.report.calendar);
   const calendar = resolveCalendar({ calendar: savedCalendar });
   const asked = useSourceRequest(ready ? ds : undefined);
-  const live = asked !== null;
 
   const baseSql = source ? distinctValuesSql(source, field.id) : null;
 
-  const duckBase = useQuery(!live ? baseSql : null);
   const liveBaseRequest: LiveDistinctValuesRequest | null =
     asked && baseSql !== null
       ? asked({
@@ -682,13 +679,9 @@ function useFieldDistinctValues(ds: DataSource | undefined, field: Field, search
       : null;
   const liveBase = useLiveQuery(liveBaseRequest);
 
-  const baseReady = live ? liveBase.outcome?.status === "ready" : duckBase?.status === "ready";
-  const baseError = live
-    ? (liveBase.outcome?.status === "error" ? liveBase.outcome.error : null)
-    : (duckBase?.status === "error" ? duckBase.error : null);
-  const baseRows = live
-    ? (liveBase.outcome?.status === "ready" ? liveBase.outcome.response.result.rows : null)
-    : (duckBase?.status === "ready" ? duckBase.result.rows : null);
+  const baseReady = liveBase.outcome?.status === "ready";
+  const baseError = liveBase.outcome?.status === "error" ? liveBase.outcome.error : null;
+  const baseRows = liveBase.outcome?.status === "ready" ? liveBase.outcome.response.result.rows : null;
   const baseOptions: ValueOption[] = baseRows ? baseRows.map((r) => ({ value: (r[0] ?? null) as ScalarValue, count: Number(r[1] ?? 0) })) : [];
   const truncated = baseReady && baseOptions.length >= OPTION_LIMIT;
 
@@ -696,7 +689,6 @@ function useFieldDistinctValues(ds: DataSource | undefined, field: Field, search
   const debouncedNeedle = useDebouncedValue(needle, 150);
   const searchSql = truncated && needle && needle === debouncedNeedle && source ? optionsSearchSql(source, field.id, needle) : null;
 
-  const duckFound = useQuery(!live ? searchSql : null);
   const liveSearchRequest: LiveOptionsSearchRequest | null =
     asked && searchSql !== null
       ? asked({
@@ -709,13 +701,9 @@ function useFieldDistinctValues(ds: DataSource | undefined, field: Field, search
       : null;
   const liveFound = useLiveQuery(liveSearchRequest);
 
-  const foundReady = live ? liveFound.outcome?.status === "ready" : duckFound?.status === "ready";
-  const foundError = live
-    ? (liveFound.outcome?.status === "error" ? liveFound.outcome.error : null)
-    : (duckFound?.status === "error" ? duckFound.error : null);
-  const foundRows = live
-    ? (liveFound.outcome?.status === "ready" ? liveFound.outcome.response.result.rows : null)
-    : (duckFound?.status === "ready" ? duckFound.result.rows : null);
+  const foundReady = liveFound.outcome?.status === "ready";
+  const foundError = liveFound.outcome?.status === "error" ? liveFound.outcome.error : null;
+  const foundRows = liveFound.outcome?.status === "ready" ? liveFound.outcome.response.result.rows : null;
   const foundOptions: ValueOption[] = foundRows ? foundRows.map((r) => ({ value: (r[0] ?? null) as ScalarValue, count: Number(r[1] ?? 0) })) : [];
 
   const error = baseError ?? foundError;

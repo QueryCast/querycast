@@ -1,67 +1,66 @@
 import { mkdtempSync, rmSync } from "node:fs";
-import { createRequire } from "node:module";
+import { readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import * as duckdb from "@duckdb/duckdb-wasm/blocking";
-import { arrowToPlain, type QueryResult } from "../data/duckdb";
+import * as duckdb from "@duckdb/node-api";
+import { plainValue } from "../../server/duckdb/values";
+import type { QueryResult } from "../query/result";
 
-// Blocking Node DuckDB-WASM instance shared per test file; each withCatalog call gets an isolated catalog.
-const require = createRequire(import.meta.url);
-const bundle = {
-  mvp: {
-    mainModule: require.resolve("@duckdb/duckdb-wasm/dist/duckdb-mvp.wasm"),
-    mainWorker: require.resolve("@duckdb/duckdb-wasm/dist/duckdb-node-mvp.worker.cjs"),
-  },
-};
-
-let instance: Promise<duckdb.DuckDBBindings> | null = null;
+let instance: Promise<duckdb.DuckDBInstance> | null = null;
 let catalogSeq = 0;
 
-function engineInstance(): Promise<duckdb.DuckDBBindings> {
-  instance ??= (async () => {
-    const db = await duckdb.createDuckDB(bundle, new duckdb.VoidLogger(), duckdb.NODE_RUNTIME);
-    await db.instantiate();
-    db.open({ query: { castBigIntToDouble: true, castDecimalToDouble: true } });
-    return db;
-  })();
-  return instance;
-}
-
-export type TestEngine = {
-  file(name: string): string;
+export type TestCatalog = {
   query(sql: string): Promise<QueryResult>;
   exec(sql: string): Promise<void>;
-  takeFile(name: string): Promise<Uint8Array>;
-  putFile(name: string, bytes: Uint8Array): Promise<void>;
+  close(): Promise<void>;
+};
+
+/** An empty catalog of its own in the DuckDB the test file shares, answering as the server does. */
+export async function openCatalog(): Promise<TestCatalog> {
+  instance ??= duckdb.DuckDBInstance.create(":memory:");
+  const connection = await (await instance).connect();
+  const catalog = `test_${++catalogSeq}`;
+  await connection.run(`ATTACH ':memory:' AS ${catalog}`);
+  await connection.run(`USE ${catalog}`);
+  return {
+    async query(sql) {
+      const result = await connection.runAndReadAll(sql);
+      return { columns: result.columnNames(), rows: result.getRows().map((row) => row.map((value) => plainValue(duckdb, value))) };
+    },
+    async exec(sql) {
+      await connection.run(sql);
+    },
+    async close() {
+      await connection.run("USE memory");
+      await connection.run(`DETACH ${catalog}`);
+      connection.closeSync();
+    },
+  };
+}
+
+export type TestEngine = Pick<TestCatalog, "query" | "exec"> & {
+  /** Where a statement can write a file called `name`. */
+  file(name: string): string;
+  takeFile(path: string): Promise<Uint8Array>;
+  /** Returns the path a statement reads it from. */
+  putFile(name: string, bytes: Uint8Array): Promise<string>;
 };
 
 export async function withCatalog<T>(run: (engine: TestEngine) => Promise<T>): Promise<T> {
-  const db = await engineInstance();
-  const connection = db.connect();
-  const catalog = `test_${++catalogSeq}`;
+  const catalog = await openCatalog();
   const dir = mkdtempSync(join(tmpdir(), "querycast-duckdb-"));
-  connection.query(`ATTACH ':memory:' AS ${catalog}`);
-  connection.query(`USE ${catalog}`);
   try {
     return await run({
+      ...catalog,
       file: (name) => join(dir, name),
-      query: async (sql) => arrowToPlain(connection.query(sql)),
-      exec: async (sql) => {
-        connection.query(sql);
-      },
-      takeFile: async (name) => {
-        const bytes = db.copyFileToBuffer(name);
-        db.dropFile(name);
-        return bytes;
-      },
-      putFile: async (name, bytes) => {
-        db.registerFileBuffer(name, bytes);
+      takeFile: async (path) => new Uint8Array(await readFile(path)),
+      async putFile(name, bytes) {
+        await writeFile(join(dir, name), bytes);
+        return join(dir, name);
       },
     });
   } finally {
-    connection.query("USE memory");
-    connection.query(`DETACH ${catalog}`);
-    connection.close();
+    await catalog.close();
     rmSync(dir, { recursive: true, force: true });
   }
 }

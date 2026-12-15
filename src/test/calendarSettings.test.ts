@@ -42,13 +42,13 @@ async function run(widget: DataWidget, calendar: Partial<CalendarSettings>, rows
 describe("calendar settings in SQL", () => {
   it("keeps the default calendar's SQL a plain date_trunc", () => {
     const sqlSource = { table: "t", fields: source.fields };
-    expect(dimensionExpr({ fieldId: "ordered", granularity: "week" }, sqlSource)).toBe(`date_trunc('week', "ordered")`);
-    expect(dimensionExpr({ fieldId: "ordered", granularity: "fiscalYear" }, sqlSource)).toBe(`date_trunc('year', "ordered")`);
+    expect(dimensionExpr({ fieldId: "ordered", granularity: "week" }, sqlSource)).toBe(`CAST(date_trunc('week', "ordered") AS DATE)`);
+    expect(dimensionExpr({ fieldId: "ordered", granularity: "fiscalYear" }, sqlSource)).toBe(`CAST(date_trunc('year', "ordered") AS DATE)`);
     expect(dimensionExpr({ fieldId: "ordered", granularity: "fiscalQuarter" }, { ...sqlSource, calendar: { fiscalYearStartMonth: 7 } })).toBe(
-      `date_trunc('quarter', "ordered")`,
+      `CAST(date_trunc('quarter', "ordered") AS DATE)`,
     );
     expect(dimensionExpr({ fieldId: "ordered", granularity: "fiscalPeriod" }, { ...sqlSource, calendar: { fiscalYearStartMonth: 7 } })).toBe(
-      `date_trunc('month', "ordered")`,
+      `CAST(date_trunc('month', "ordered") AS DATE)`,
     );
   });
 

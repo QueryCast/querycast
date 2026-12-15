@@ -2,9 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 import { createEmptyReport } from "../document/factory";
 import type { StoredReport } from "../persistence/repositories";
 import {
-  isReportRoute,
-  isShareRoute,
-  kickOffEarlyBoot,
   loadInitialReport,
   parseReportRouteId,
   parseShareRouteToken,
@@ -17,62 +14,30 @@ function storedOf(id = "rep_1", name = "Sales"): StoredReport {
   return { id, name, rev: 1, createdAt: "2026-11-25T00:00:00Z", updatedAt: "2026-11-25T00:00:00Z", report };
 }
 
-describe("parseReportRouteId / isReportRoute", () => {
+describe("parseReportRouteId", () => {
   it("recognizes /r/:id with optional trailing slash and decodes percent-encoding", () => {
     expect(parseReportRouteId("/r/abc-123")).toBe("abc-123");
     expect(parseReportRouteId("/r/abc-123/")).toBe("abc-123");
     expect(parseReportRouteId("/r/my%20report")).toBe("my report");
-    expect(isReportRoute("/r/abc-123")).toBe(true);
   });
 
   it("rejects non-report routes and malformed percent-encoding", () => {
     for (const p of ["/", "/signin", "/r", "/r/", "/r/a/b", "/api/reports/1", "/r/%E0%A4%A"]) {
       expect(parseReportRouteId(p)).toBeNull();
-      expect(isReportRoute(p)).toBe(false);
     }
   });
 });
 
-describe("parseShareRouteToken / isShareRoute", () => {
+describe("parseShareRouteToken", () => {
   it("recognizes /s/:token with optional trailing slash", () => {
     expect(parseShareRouteToken("/s/abc_123-XYZ")).toBe("abc_123-XYZ");
     expect(parseShareRouteToken("/s/abc_123-XYZ/")).toBe("abc_123-XYZ");
-    expect(isShareRoute("/s/abc_123-XYZ")).toBe(true);
   });
 
   it("rejects non-share routes and malformed percent-encoding", () => {
     for (const p of ["/", "/r/123", "/s", "/s/", "/s/a/b", "/s/%E0%A4%A"]) {
       expect(parseShareRouteToken(p)).toBeNull();
-      expect(isShareRoute(p)).toBe(false);
     }
-  });
-});
-
-describe("kickOffEarlyBoot", () => {
-  it("starts both library init and DuckDB engine on a report route", () => {
-    const prepareLibrary = vi.fn().mockResolvedValue("server");
-    const startEngine = vi.fn().mockResolvedValue(undefined);
-    kickOffEarlyBoot({ pathname: "/r/rep-1", prepareLibrary, startEngine });
-    expect(prepareLibrary).toHaveBeenCalledTimes(1);
-    expect(startEngine).toHaveBeenCalledTimes(1);
-  });
-
-  it("starts library init but does not boot DuckDB on a view link, whose queries run on the server, or the library", () => {
-    const prepareLibrary = vi.fn().mockResolvedValue("server");
-    const startEngine = vi.fn().mockResolvedValue(undefined);
-    kickOffEarlyBoot({ pathname: "/s/tok-1", prepareLibrary, startEngine });
-    kickOffEarlyBoot({ pathname: "/", prepareLibrary, startEngine });
-    expect(prepareLibrary).toHaveBeenCalledTimes(2);
-    expect(startEngine).not.toHaveBeenCalled();
-  });
-
-  it("swallows early-start rejections so sign-in redirects and error screens are unaffected", async () => {
-    const prepareLibrary = vi.fn().mockRejectedValue(new Error("offline"));
-    const startEngine = vi.fn().mockRejectedValue(new Error("unauthorized"));
-    kickOffEarlyBoot({ pathname: "/r/rep-1", prepareLibrary, startEngine });
-    await Promise.resolve();
-    expect(prepareLibrary).toHaveBeenCalledTimes(1);
-    expect(startEngine).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -104,9 +104,10 @@ test("a private sheet saved before tabs could be picked opens unchanged and load
   await author.getByRole("button", { name: "Pick from Google Drive" }).click();
   await expect(author.getByLabel("Data source name")).toHaveValue("Legacy", { timeout: 30_000 });
   const saved = JSON.parse(await author.evaluate(() => (window as unknown as Handle).__qc.serialize())) as {
-    dataSources: { sheet: SheetRefShape }[];
+    dataSources: { sheet: SheetRefShape; snapshot?: unknown }[];
   };
   expect(saved.dataSources[0]!.sheet).toMatchObject({ gid: "0", tabName: "Only" });
+  delete saved.dataSources[0]!.snapshot;
   delete saved.dataSources[0]!.sheet.gid;
   delete saved.dataSources[0]!.sheet.tabName;
   await authorContext.close();

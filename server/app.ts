@@ -148,8 +148,7 @@ export function createApp(options: AppOptions): Hono<AppBindings> {
 const tooLarge = (c: Context) => c.json({ ok: false, reason: "error", error: "This is larger than the server accepts." }, 413);
 
 /**
- * The page may load scripts only from here and from Google sign-in and the Picker. DuckDB compiles WebAssembly in its
- * worker. A view link may be embedded on any site; every other page only in QueryCast itself.
+ * The page may load scripts only from here and from Google sign-in and the Picker. A view link may be embedded on any site; every other page only in QueryCast itself.
  */
 function securityHeaders(settings: AppDeps["settings"]): MiddlewareHandler {
   const https = Boolean(settings.baseUrl?.startsWith("https:"));
@@ -161,7 +160,7 @@ function securityHeaders(settings: AppDeps["settings"]): MiddlewareHandler {
     if (https) headers.set("strict-transport-security", "max-age=31536000");
     if (!headers.get("content-type")?.startsWith("text/html")) return;
     const policy = [
-      "script-src 'self' 'wasm-unsafe-eval' https://accounts.google.com https://apis.google.com",
+      "script-src 'self' https://accounts.google.com https://apis.google.com",
       "object-src 'none'",
       "base-uri 'none'",
       ...(c.req.path.startsWith("/s/") ? [] : ["frame-ancestors 'self'"]),

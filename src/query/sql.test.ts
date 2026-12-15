@@ -14,7 +14,6 @@ import {
   buildWhereClause,
   dimensionExpr,
   filterExpr,
-  hashString,
   metricExpr,
   quoteIdent,
   sqlLiteral,
@@ -78,19 +77,19 @@ describe("dimensionExpr", () => {
 
   it("uses date_trunc for every granularity on date fields", () => {
     expect(dimensionExpr({ fieldId: "order_date", granularity: "year" }, source)).toBe(
-      `date_trunc('year', "order_date")`,
+      `CAST(date_trunc('year', "order_date") AS DATE)`,
     );
     expect(dimensionExpr({ fieldId: "order_date", granularity: "quarter" }, source)).toBe(
-      `date_trunc('quarter', "order_date")`,
+      `CAST(date_trunc('quarter', "order_date") AS DATE)`,
     );
     expect(dimensionExpr({ fieldId: "order_date", granularity: "month" }, source)).toBe(
-      `date_trunc('month', "order_date")`,
+      `CAST(date_trunc('month', "order_date") AS DATE)`,
     );
     expect(dimensionExpr({ fieldId: "order_date", granularity: "week" }, source)).toBe(
-      `date_trunc('week', "order_date")`,
+      `CAST(date_trunc('week', "order_date") AS DATE)`,
     );
     expect(dimensionExpr({ fieldId: "order_date", granularity: "day" }, source)).toBe(
-      `date_trunc('day', "order_date")`,
+      `CAST(date_trunc('day', "order_date") AS DATE)`,
     );
   });
 
@@ -218,7 +217,7 @@ describe("filterExpr", () => {
         },
         source,
       ),
-    ).toBe(`date_trunc('month', "order_date") >= TIMESTAMP '2025-01-01'`);
+    ).toBe(`CAST(date_trunc('month', "order_date") AS DATE) >= TIMESTAMP '2025-01-01'`);
   });
 });
 
@@ -275,7 +274,7 @@ describe("buildQuery", () => {
       },
     ];
     expect(buildQuery(spec, source, extra)).toBe(
-      `SELECT date_trunc('month', "order_date") AS d0, SUM("revenue") AS m0, COUNT(DISTINCT "customer_id") AS m1 FROM "sales_2025" WHERE "order_date" >= TIMESTAMP '2025-01-01' AND "order_date" < TIMESTAMP '2025-06-30' + INTERVAL 1 DAY GROUP BY date_trunc('month', "order_date") ORDER BY d0 ASC NULLS LAST`,
+      `SELECT CAST(date_trunc('month', "order_date") AS DATE) AS d0, SUM("revenue") AS m0, COUNT(DISTINCT "customer_id") AS m1 FROM "sales_2025" WHERE "order_date" >= TIMESTAMP '2025-01-01' AND "order_date" < TIMESTAMP '2025-06-30' + INTERVAL 1 DAY GROUP BY CAST(date_trunc('month', "order_date") AS DATE) ORDER BY d0 ASC NULLS LAST`,
     );
   });
 
@@ -413,7 +412,7 @@ describe("buildDistinctValuesQuery and buildRangeQuery", () => {
         50,
       ),
     ).toBe(
-      `SELECT date_trunc('year', "order_date") AS value, COUNT(*) AS count FROM "sales_2025" WHERE "region" IN ('US') GROUP BY date_trunc('year', "order_date") ORDER BY count DESC, value ASC NULLS LAST LIMIT 50`,
+      `SELECT CAST(date_trunc('year', "order_date") AS DATE) AS value, COUNT(*) AS count FROM "sales_2025" WHERE "region" IN ('US') GROUP BY CAST(date_trunc('year', "order_date") AS DATE) ORDER BY count DESC, value ASC NULLS LAST LIMIT 50`,
     );
   });
 
@@ -432,8 +431,8 @@ describe("buildDistinctValuesQuery and buildRangeQuery", () => {
   });
 });
 
-describe("determinism and hashString", () => {
-  it("produces byte-identical SQL and identical hashes for identical specs", () => {
+describe("determinism", () => {
+  it("produces byte-identical SQL for identical specs", () => {
     const makeSpec = (): QuerySpec => ({
       dimensions: [
         { fieldId: "region" },
@@ -453,19 +452,6 @@ describe("determinism and hashString", () => {
     const sql1 = buildQuery(makeSpec(), source)!;
     const sql2 = buildQuery(makeSpec(), source)!;
     expect(sql1).toBe(sql2);
-    expect(hashString(sql1)).toBe(hashString(sql2));
-  });
-
-  it("produces compact base36 hashes that distinguish close inputs", () => {
-    const h1 = hashString('SELECT "a" AS d0 FROM "t" LIMIT 10');
-    const h2 = hashString('SELECT "a" AS d0 FROM "t" LIMIT 11');
-    const h3 = hashString("");
-
-    expect(h1).toMatch(/^[0-9a-z]+$/);
-    expect(h2).toMatch(/^[0-9a-z]+$/);
-    expect(h3).toMatch(/^[0-9a-z]+$/);
-    expect(h1).not.toBe(h2);
-    expect(h1).not.toBe(h3);
   });
 });
 

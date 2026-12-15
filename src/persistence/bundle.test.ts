@@ -4,9 +4,7 @@ import { isUuidv7 } from "../document/uuid";
 import type { DataSource, Report } from "../document/types";
 import { buildBundle, bundleFileName, importBundle, isBundleFile, readBundle } from "./bundle";
 import { SNAPSHOT_TYPE } from "./httpRepositories";
-import { createMemoryStore } from "./kvStore";
-import { createLocalFileRepository, type FileRecord } from "./localFiles";
-import { createLocalReportRepository, type StoredReportRecord } from "./localReports";
+import { createMemoryRepositories } from "../test/memoryRepositories";
 import { sha256Hex } from "./sha256";
 import { looksLikeZip, readZip, writeZip } from "./zip";
 
@@ -20,12 +18,6 @@ const csvSource = (id: string, name: string, extra: Partial<DataSource> = {}): D
   fields: [],
   ...extra,
 });
-
-function setup() {
-  const files = createLocalFileRepository(createMemoryStore<FileRecord>());
-  const reports = createLocalReportRepository({ store: createMemoryStore<StoredReportRecord>(), files });
-  return { files, reports };
-}
 
 function reportWithData(): { report: Report; png: Uint8Array } {
   const report = createEmptyReport("Sales");
@@ -41,23 +33,15 @@ function reportWithData(): { report: Report; png: Uint8Array } {
 
 const fakeParquet = (id: string) => new TextEncoder().encode(`PAR1 ${id} PAR1`);
 
-function staticApp() {
+async function savedReport() {
   const { report, png } = reportWithData();
-  const cached: Record<string, File> = {
-    ds_a: new File(["a,b\n1,2\n"], "orders.csv", { type: "text/csv" }),
-    ds_b: new File(["x,y\n3,4\n"], "targets.csv", { type: "text/csv" }),
-    img_logo: new File([png as BlobPart], "logo.png", { type: "image/png" }),
-  };
-  const exported: string[] = [];
+  for (const ds of report.dataSources) ds.snapshot = { hash: await sha256Hex(fakeParquet(ds.id)), rowCount: 3, createdAt: "2026-01-02T03:04:05.000Z" };
+  const logo = new File([png as BlobPart], "logo.png", { type: "image/png" });
   const deps = {
-    readFile: async (fileId: string) => cached[fileId] ?? null,
-    exportParquet: async (ds: DataSource) => {
-      exported.push(ds.id);
-      return fakeParquet(ds.id);
-    },
-    now: () => new Date("2026-01-02T03:04:05Z"),
+    readSnapshot: async (ds: DataSource): Promise<File | null> => new File([fakeParquet(ds.id)], `${ds.id}.parquet`, { type: SNAPSHOT_TYPE }),
+    readImage: async () => logo,
   };
-  return { report, png, deps, exported };
+  return { report, png, deps };
 }
 
 describe("export with data", () => {
@@ -65,12 +49,11 @@ describe("export with data", () => {
     expect(bundleFileName("Q3 Sales!")).toBe("q3-sales.querycast.zip");
   });
 
-  it("writes a zip with the report, a Parquet snapshot per CSV and the image, and records the snapshot references", async () => {
-    const { report, png, deps, exported } = staticApp();
+  it("writes a zip with the report, a Parquet snapshot per source and the image, keeping the snapshot references", async () => {
+    const { report, png, deps } = await savedReport();
     const { bytes, missing } = await buildBundle(report, deps);
     expect(missing).toEqual([]);
     expect(looksLikeZip(bytes)).toBe(true);
-    expect(exported.sort()).toEqual(["ds_a", "ds_b"]);
 
     const names = (await readZip(bytes)).map((e) => e.name).sort();
     expect(names).toEqual(["data/ds_a.parquet", "data/ds_b.parquet", "images/img_logo.png", "manifest.json", "report.json"]);
@@ -86,45 +69,9 @@ describe("export with data", () => {
     expect(JSON.stringify(read.report)).not.toContain("data:image");
   });
 
-  it("uses a cached Parquet snapshot as it is, without asking the engine", async () => {
-    const { report, deps, exported } = staticApp();
-    const parquet = fakeParquet("from-server");
-    const wrapped = {
-      ...deps,
-      readFile: async (id: string) => (id === "ds_a" ? new File([parquet as BlobPart], "ds_a.parquet", { type: SNAPSHOT_TYPE }) : deps.readFile(id)),
-    };
-    report.dataSources[0]!.snapshot = { hash: await sha256Hex(parquet), rowCount: 3, createdAt: "2025-05-05T00:00:00.000Z" };
-    const { bytes } = await buildBundle(report, wrapped);
-    expect(exported).toEqual(["ds_b"]);
-    const read = await readBundle(bytes);
-    if (!read.ok) throw new Error(read.error);
-    expect(read.report.dataSources[0]!.snapshot!.createdAt).toBe("2025-05-05T00:00:00.000Z"); // unchanged bytes keep their reference
-  });
-
-  it("leaves the typed snapshot out: a bundle's reference names only bytes the bundle carries", async () => {
-    const { report, deps } = staticApp();
-    const parquet = fakeParquet("from-server");
-    const wrapped = {
-      ...deps,
-      readFile: async (id: string) => (id === "ds_a" ? new File([parquet as BlobPart], "ds_a.parquet", { type: SNAPSHOT_TYPE }) : deps.readFile(id)),
-    };
-    report.dataSources[0]!.snapshot = {
-      hash: await sha256Hex(parquet),
-      rowCount: 3,
-      createdAt: "2025-05-05T00:00:00.000Z",
-      typed: { hash: "c".repeat(64), signature: "d".repeat(64) },
-    };
-    const { bytes } = await buildBundle(report, wrapped);
-    const read = await readBundle(bytes);
-    if (!read.ok) throw new Error(read.error);
-    expect(read.report.dataSources[0]!.snapshot).toEqual({ hash: await sha256Hex(parquet), rowCount: 3, createdAt: "2025-05-05T00:00:00.000Z" });
-    expect(read.files.map((f) => f.fileId)).not.toContain("ds_a.typed");
-  });
-
-  it("leaves out data it cannot produce and says which, dropping any stale snapshot reference", async () => {
-    const { report, deps } = staticApp();
-    report.dataSources[1]!.snapshot = { hash: "f".repeat(64), rowCount: 3, createdAt: "2025-05-05T00:00:00.000Z" };
-    const { bytes, missing } = await buildBundle(report, { ...deps, exportParquet: async (ds) => (ds.id === "ds_b" ? null : fakeParquet(ds.id)) });
+  it("leaves out data the server no longer has and says which, dropping its snapshot reference", async () => {
+    const { report, deps } = await savedReport();
+    const { bytes, missing } = await buildBundle(report, { ...deps, readSnapshot: async (ds) => (ds.id === "ds_b" ? null : deps.readSnapshot(ds)) });
     expect(missing).toEqual(["targets"]);
     const read = await readBundle(bytes);
     if (!read.ok) throw new Error(read.error);
@@ -132,37 +79,21 @@ describe("export with data", () => {
     expect(read.files.map((f) => f.fileId).sort()).toEqual(["ds_a", "img_logo"]);
   });
 
-  it("bundles a private sheet's snapshot, keeping its reference", async () => {
-    const { report, deps } = staticApp();
-    const ownerBytes = fakeParquet("ds_owner");
-    const ownerHash = await sha256Hex(ownerBytes);
-    report.dataSources.push({
-      ...csvSource("ds_owner", "ds_owner", { kind: "sheets", sheet: { id: "g_ds_owner", published: false, private: true } }),
-      snapshot: { hash: ownerHash, rowCount: 9, createdAt: "2025-05-05T00:00:00.000Z" },
-    });
-    const stored = { ds_owner: new File([ownerBytes as BlobPart], "ds_owner.parquet", { type: SNAPSHOT_TYPE }) };
-    const readFile = async (fileId: string) => (stored as Record<string, File>)[fileId] ?? (await deps.readFile(fileId));
-
-    const { bytes, missing } = await buildBundle(report, { ...deps, readFile });
-    expect(missing).toEqual([]);
-    const read = await readBundle(bytes);
+  it("bundles a private sheet's snapshot", async () => {
+    const { report, deps } = await savedReport();
+    Object.assign(report.dataSources[0]!, { kind: "sheets", sheet: { id: "g", published: false, private: true } });
+    const read = await readBundle((await buildBundle(report, deps)).bytes);
     if (!read.ok) throw new Error(read.error);
-    expect(read.files.map((f) => f.fileId).sort()).toEqual(["ds_a", "ds_b", "ds_owner", "img_logo"]);
-    expect(new Uint8Array(await read.files.find((f) => f.fileId === "ds_owner")!.file.arrayBuffer())).toEqual(ownerBytes);
-    expect(read.report.dataSources.find((d) => d.id === "ds_owner")!.snapshot).toEqual({ hash: ownerHash, rowCount: 9, createdAt: "2025-05-05T00:00:00.000Z" });
-
-    const { files, reports } = setup();
-    const imported = await importBundle(read, { reports, files });
-    expect(await files.list(imported.id)).toContain("ds_owner");
+    expect(read.files.map((f) => f.fileId)).toContain("ds_a");
   });
 
   it("imports into a library: the report opens with its files and snapshot references", async () => {
-    const { report, png, deps } = staticApp();
+    const { report, png, deps } = await savedReport();
     const { bytes } = await buildBundle(report, deps);
     const read = await readBundle(bytes);
     if (!read.ok) throw new Error(read.error);
 
-    const { files, reports } = setup();
+    const { files, reports } = createMemoryRepositories();
     const stored = await importBundle(read, { reports, files });
     expect(stored.rev).toBe(1);
     expect(stored.report.dataSources.map((d) => d.snapshot?.rowCount)).toEqual([3, 3]);
@@ -173,10 +104,10 @@ describe("export with data", () => {
   });
 
   it("gives an imported report with an older-style id a UUIDv7, and duplicates get one too", async () => {
-    const { report, deps } = staticApp();
+    const { report, deps } = await savedReport();
     const read = await readBundle((await buildBundle({ ...report, id: "report_k3j4h5g6f7" }, deps)).bytes);
     if (!read.ok) throw new Error(read.error);
-    const { files, reports } = setup();
+    const { files, reports } = createMemoryRepositories();
     const stored = await importBundle(read, { reports, files });
     expect(isUuidv7(stored.id)).toBe(true);
     expect(stored.report.id).toBe(stored.id);
@@ -188,10 +119,10 @@ describe("export with data", () => {
   });
 
   it("importing the same bundle again makes a second report (fresh id) with its own files", async () => {
-    const { report, deps } = staticApp();
+    const { report, deps } = await savedReport();
     const read = await readBundle((await buildBundle(report, deps)).bytes);
     if (!read.ok) throw new Error(read.error);
-    const { files, reports } = setup();
+    const { files, reports } = createMemoryRepositories();
     const first = await importBundle(read, { reports, files });
     const second = await importBundle(read, { reports, files });
     expect(second.id).not.toBe(first.id);
@@ -204,7 +135,7 @@ describe("export with data", () => {
     const empty = await readBundle(writeZip([{ name: "x.txt", data: new Uint8Array(1) }]));
     expect(empty).toMatchObject({ ok: false, error: expect.stringMatching(/bundle/i) });
 
-    const { report, deps } = staticApp();
+    const { report, deps } = await savedReport();
     const { bytes } = await buildBundle(report, deps);
     const entries = await readZip(bytes);
     const tampered = writeZip(entries.map((e) => (e.name === "data/ds_a.parquet" ? { ...e, data: fakeParquet("evil") } : e)));

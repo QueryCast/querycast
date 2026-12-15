@@ -24,15 +24,21 @@ function privateSource(): DataSource {
 let google: FakeSheetsApi;
 let deps: GoogleDriveDeps;
 let attached: string[];
-const attach = vi.fn(async (_ds: DataSource, file: File) => {
-  attached.push(await file.text());
+vi.mock("../app/library", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../app/library")>();
+  return { ...actual, googleConnectOffered: () => false, flushAutosave: () => undefined, reportSession: { ...actual.reportSession, activeId: () => "r1" } };
 });
+vi.mock("./uploadFile", () => ({
+  uploadFile: vi.fn(async (_target: unknown, file: File) => {
+    attached.push(await file.text());
+    return { fields: [], columns: ["note"], snapshot: { hash: "a".repeat(64), rowCount: 2, createdAt: "2026-12-01T00:00:00.000Z" } };
+  }),
+}));
 const sheet = () => useDocumentStore.getState().report.dataSources[0]!.sheet;
 
 beforeEach(() => {
   clearGoogleToken();
   attached = [];
-  attach.mockClear();
   google = createFakeSheetsApi({
     [FILE]: {
       tabs: [
@@ -51,14 +57,14 @@ beforeEach(() => {
   const report = createEmptyReport("Test");
   report.dataSources = [privateSource()];
   useDocumentStore.getState().loadReport(report);
-  useDataStatus.setState({ engine: "ready", sources: { ds_priv: { state: "ready" } }, versions: {} });
+  useDataStatus.setState({ sources: { ds_priv: { state: "ready" } } });
 });
 
 describe("changeSheetTab", () => {
   it("reloads the source from the chosen tab and range, and keeps the choice without adding an undo step", async () => {
-    const outcome = await changeSheetTab("ds_priv", { tab: { sheetId: 512, title: "Sales" }, range: "a2:b" }, { google: deps, attach });
+    const outcome = await changeSheetTab("ds_priv", { tab: { sheetId: 512, title: "Sales" }, range: "a2:b" }, { google: deps });
 
-    expect(outcome).toEqual({ ok: true, rowCount: 1 });
+    expect(outcome).toEqual({ ok: true, rowCount: 2 });
     expect(attached).toEqual(["region,rev\nEMEA,10\nAPAC,20\n"]);
     expect(sheet()).toEqual({ id: FILE, published: false, private: true, gid: "512", tabName: "Sales", range: "A2:B" });
     expect(useDocumentStore.getState().history.past).toHaveLength(0);
@@ -66,26 +72,26 @@ describe("changeSheetTab", () => {
 
   it("clearing the range reads the whole tab", async () => {
     useDocumentStore.getState().setSheetTab("ds_priv", { gid: "512", tabName: "Sales", range: "A2:B" });
-    await changeSheetTab("ds_priv", { tab: { sheetId: 512, title: "Sales" }, range: " " }, { google: deps, attach });
+    await changeSheetTab("ds_priv", { tab: { sheetId: 512, title: "Sales" }, range: " " }, { google: deps });
     expect(sheet()).toEqual({ id: FILE, published: false, private: true, gid: "512", tabName: "Sales" });
     expect(attached[0]).toBe("Q4 sales,column1\nregion,rev\nEMEA,10\nAPAC,20\n");
   });
 
   it("a tab that no longer exists leaves the source on its current tab and says why", async () => {
     google.files[FILE]!.tabs.splice(1, 1);
-    const outcome = await changeSheetTab("ds_priv", { tab: { sheetId: 512, title: "Sales" } }, { google: deps, attach });
+    const outcome = await changeSheetTab("ds_priv", { tab: { sheetId: 512, title: "Sales" } }, { google: deps });
 
     expect(outcome).toEqual({
       ok: false,
       error: "Google could not find that tab or range. Check the link points at an existing tab and a valid range.",
     });
-    expect(attach).not.toHaveBeenCalled();
+    expect(attached).toEqual([]);
     expect(sheet()).toMatchObject({ gid: "0", tabName: "Notes" });
     expect(useDataStatus.getState().sources.ds_priv?.state).toBe("ready");
   });
 
   it("refuses a range that names its tab without fetching", async () => {
-    const outcome = await changeSheetTab("ds_priv", { tab: { sheetId: 512, title: "Sales" }, range: "Sales!A1:B2" }, { google: deps, attach });
+    const outcome = await changeSheetTab("ds_priv", { tab: { sheetId: 512, title: "Sales" }, range: "Sales!A1:B2" }, { google: deps });
     expect(outcome?.ok).toBe(false);
     expect(google.calls).toHaveLength(0);
     expect(sheet()).toMatchObject({ gid: "0" });

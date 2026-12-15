@@ -23,15 +23,6 @@ describe("bound sources", () => {
     expect(out.dataSources[1]).toBe(report.dataSources[1]);
   });
 
-  it("does not use a typed snapshot built from other raw data", () => {
-    const typed = { hash: h("t"), signature: h("s") };
-    const report = reportWith({ snapshot: { hash: h("a"), rowCount: 2, createdAt: "2026-11-01T00:00:00.000Z", typed } });
-    const changed = applyBoundSources(report, { ds1: { snapshot: { hash: h("b"), rowCount: 2, asOf: "2026-11-28T00:00:00.000Z" }, refreshing: false, freshnessSeconds: 3600 } });
-    expect(changed.dataSources[0]!.snapshot!.typed).toBeUndefined();
-    const same = applyBoundSources(report, { ds1: { snapshot: { hash: h("a"), rowCount: 2, asOf: "2026-11-28T00:00:00.000Z" }, refreshing: false, freshnessSeconds: 3600 } });
-    expect(same.dataSources[0]!.snapshot!.typed).toEqual(typed);
-  });
-
   it("keeps the report's own snapshot until the server has published one", () => {
     const report = reportWith({ snapshot: { hash: h("a"), rowCount: 2, createdAt: "2026-11-01T00:00:00.000Z" } });
     expect(applyBoundSources(report, { ds1: { snapshot: null, refreshing: true, freshnessSeconds: 3600 } })).toBe(report);

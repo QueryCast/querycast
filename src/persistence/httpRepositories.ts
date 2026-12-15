@@ -224,6 +224,12 @@ export function createHttpFileRepository(options: HttpRepositoryOptions = {}): F
       if (!res.ok) throw await failure(res, "Deleting the file");
     },
 
+    async has(sha256) {
+      const res = await request(`/api/blobs/${enc(sha256)}`);
+      if (!res.ok && res.status !== 404) throw await failure(res, "Importing the report");
+      return res.ok;
+    },
+
     async getByHash(sha256, name, type, reportId) {
       const res = await request(`/api/blobs/${enc(sha256)}${reportId ? `?report=${enc(reportId)}` : ""}`);
       if (res.status === 404) return null;

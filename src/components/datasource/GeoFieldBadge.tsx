@@ -4,7 +4,7 @@ import { matchCountry } from "../../geo/countries";
 import { loadGeoData } from "../../geo/data";
 import { countUnplaced } from "../../geo/place";
 import type { GeoData } from "../../geo/types";
-import { useDistinctValues } from "../../hooks/useTypedTableInfo";
+import { useDistinctValues } from "../../hooks/useSourceProfile";
 
 const NOUNS: Record<GeoSemantic, string> = {
   country: "countries",

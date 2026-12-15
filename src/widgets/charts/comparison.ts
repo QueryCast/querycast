@@ -1,4 +1,4 @@
-import type { QueryResult } from "../../data/duckdb";
+import type { QueryResult } from "../../query/result";
 import type { CalendarSettings, Granularity, ScalarValue } from "../../document/types";
 import { bucketStart, shiftDate, toIsoDate, type PeriodOffset } from "../../query/calendar";
 import { pivotBreakdown, seriesKey } from "./breakdown";

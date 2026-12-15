@@ -1,30 +1,9 @@
-import { parseReport, serializeReport, type ParseReportResult } from "../document/serialize";
 import type { Report } from "../document/types";
-import { DRAFT_STORE, runStoreTx } from "./idb";
-
-export const DRAFT_STORAGE_KEY = "querycast:draft:v1";
-
-export const DRAFT_RECORD_KEY = "current";
-
-export type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;
-
-export type DraftStore = {
-  get(): Promise<string | null>;
-  set(value: string): Promise<void>;
-  clear(): Promise<void>;
-};
-
-export type SaveDraftResult = { ok: true } | { ok: false; error: string };
-
-export type DraftStoreOptions = {
-  store?: DraftStore;
-  legacyStorage?: StorageLike | null;
-};
 
 export type EventTargetLike = Pick<EventTarget, "addEventListener" | "removeEventListener">;
 
 export type AutosaveOptions = {
-  save: (report: Report) => Promise<SaveDraftResult>;
+  save: (report: Report) => Promise<{ ok: true } | { ok: false; error: string }>;
   onUnload?: (report: Report) => void;
   eventTarget?: EventTargetLike;
   onSaveError?: (error: string) => void;
@@ -37,143 +16,12 @@ export type AutosaveHandle = (() => void) & {
   hasUnsaved: () => boolean;
 };
 
-const idbDraftStore: DraftStore = {
-  async get() {
-    const raw = await runStoreTx<unknown>(DRAFT_STORE, "readonly", (store) =>
-      store.get(DRAFT_RECORD_KEY),
-    );
-    return typeof raw === "string" ? raw : null;
-  },
-  async set(value: string) {
-    await runStoreTx(DRAFT_STORE, "readwrite", (store) => store.put(value, DRAFT_RECORD_KEY));
-  },
-  async clear() {
-    await runStoreTx(DRAFT_STORE, "readwrite", (store) => store.delete(DRAFT_RECORD_KEY));
-  },
-};
-
-function getDefaultLegacyStorage(): StorageLike | null {
-  try {
-    if (
-      typeof globalThis !== "undefined" &&
-      "localStorage" in globalThis &&
-      globalThis.localStorage
-    ) {
-      return globalThis.localStorage;
-    }
-  } catch {
-    // Accessing localStorage can throw SecurityError in restricted iframes / privacy modes.
-  }
-  return null;
-}
-
 function getDefaultEventTarget(): EventTargetLike | null {
   if (typeof window !== "undefined") return window;
   return null;
 }
 
-export function formatSaveError(err: unknown): string {
-  const name =
-    err && typeof err === "object" && "name" in err && typeof err.name === "string" ? err.name : "";
-  const message =
-    err instanceof Error && err.message
-      ? err.message
-      : typeof err === "string" && err
-        ? err
-        : "";
-  if (name === "QuotaExceededError" || /quota/i.test(message)) {
-    return "Browser storage is full. Export your report to keep a copy.";
-  }
-  if (message) return message;
-  return "Could not write draft to browser storage.";
-}
-
-export async function saveDraft(report: Report, store?: DraftStore): Promise<SaveDraftResult> {
-  const target = store ?? idbDraftStore;
-  let json: string;
-  try {
-    json = serializeReport(report);
-  } catch (err) {
-    return { ok: false, error: formatSaveError(err) };
-  }
-  try {
-    await target.set(json);
-    return { ok: true };
-  } catch (err) {
-    return { ok: false, error: formatSaveError(err) };
-  }
-}
-
-function readLegacyDraft(storage: StorageLike | null): string | null {
-  if (!storage) return null;
-  try {
-    const raw = storage.getItem(DRAFT_STORAGE_KEY);
-    return raw !== null && raw.length > 0 ? raw : null;
-  } catch {
-    return null;
-  }
-}
-
-function removeLegacyDraft(storage: StorageLike | null): void {
-  if (!storage) return;
-  try {
-    storage.removeItem(DRAFT_STORAGE_KEY);
-  } catch {
-  }
-}
-
-export async function loadDraft(options?: DraftStoreOptions): Promise<ParseReportResult | null> {
-  const target = options?.store ?? idbDraftStore;
-  const legacy =
-    options?.legacyStorage === undefined ? getDefaultLegacyStorage() : options.legacyStorage;
-
-  let raw: string | null = null;
-  let storeAvailable = true;
-  try {
-    raw = await target.get();
-  } catch {
-    storeAvailable = false;
-  }
-
-  if (raw !== null && raw.length > 0) {
-    if (readLegacyDraft(legacy) !== null) removeLegacyDraft(legacy);
-    return parseReport(raw);
-  }
-
-  const legacyRaw = readLegacyDraft(legacy);
-  if (legacyRaw === null) return null;
-
-  const parsed = parseReport(legacyRaw);
-  if (storeAvailable) {
-    if (parsed.ok) {
-      try {
-        await target.set(legacyRaw);
-        removeLegacyDraft(legacy);
-      } catch {
-        // Keep the legacy draft intact if writing to IndexedDB failed.
-      }
-    } else {
-      removeLegacyDraft(legacy);
-    }
-  }
-  return parsed;
-}
-
-export async function clearDraft(options?: DraftStoreOptions): Promise<void> {
-  const target = options?.store ?? idbDraftStore;
-  try {
-    await target.clear();
-  } catch {
-  }
-  const legacy =
-    options?.legacyStorage === undefined ? getDefaultLegacyStorage() : options.legacyStorage;
-  if (legacy) {
-    try {
-      legacy.removeItem(DRAFT_STORAGE_KEY);
-    } catch {
-    }
-  }
-}
+export const formatSaveError = (err: unknown): string => (err instanceof Error && err.message ? err.message : "Could not save the report.");
 
 export function startAutosave(
   subscribe: (listener: () => void) => () => void,

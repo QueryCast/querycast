@@ -1,77 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
-import { oneTab, routeSheetsApi } from "./fakeGoogle";
-import { clickDataSourceAction, openDataPanel } from "./sampleCsv";
+import { offerPrivateSheets, oneTab, routeSheetsApi } from "./fakeGoogle";
+import { clickDataSourceAction } from "./sampleCsv";
+import { savedJson } from "./saved";
 
 type Handle = { __qc: { doc: { getState: () => { canUndo: boolean; history: { past: unknown[] }; report: { dataSources: { kind: string; rowCount?: number; sheet?: unknown; fields: { id: string; sourceName: string }[] }[] } } } } };
-const undoDepth = (page: Page) => page.evaluate(() => (window as unknown as Handle).__qc.doc.getState().history.past.length);
 const sources = (page: Page) => page.evaluate(() => (window as unknown as Handle).__qc.doc.getState().report.dataSources);
-
-async function readSavedReportJson(page: Page): Promise<string | null> {
-  return page.evaluate(async () => {
-    const dbs = await indexedDB.databases();
-    if (!dbs.some((db) => db.name === "querycast")) return null;
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const req = indexedDB.open("querycast");
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
-    });
-    try {
-      if (!db.objectStoreNames.contains("reports")) return null;
-      const records = await new Promise<Array<{ updatedAt: string; json: string }>>((resolve, reject) => {
-        const req = db.transaction("reports", "readonly").objectStore("reports").getAll();
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
-      });
-      records.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-      return records[0]?.json ?? null;
-    } finally {
-      db.close();
-    }
-  });
-}
-
-const SHEET_URL = "https://docs.google.com/spreadsheets/d/e/2PACX-1vQtestpublishedid/pubhtml";
-
-async function serveSheet(page: Page, reply: { csv: string | null }) {
-  await page.route(/docs\.google\.com\/spreadsheets\//, (route) => {
-    if (reply.csv === null) return route.abort("failed");
-    return route.fulfill({ status: 200, contentType: "text/csv; charset=utf-8", headers: { "access-control-allow-origin": "*" }, body: reply.csv });
-  });
-}
-
-test("a published Google Sheet loads like a CSV, refreshes keeping field ids, and opens from its cached copy", async ({ page }) => {
-  const reply: { csv: string | null } = { csv: "region,revenue\nAPAC,10\nEMEA,20\nAmericas,30\n" };
-  await serveSheet(page, reply);
-  await page.goto("/");
-  await page.getByRole("button", { name: "New report" }).click();
-
-  await page.getByRole("button", { name: "Google Sheets", exact: true }).click();
-  await page.getByLabel("Google Sheet link").fill(SHEET_URL);
-  await page.getByRole("button", { name: "Add sheet" }).click();
-  await expect(page.getByLabel("Data source name")).toHaveValue("Google Sheet", { timeout: 30_000 });
-  await page.getByRole("button", { name: "Close", exact: true }).click();
-
-  const [loaded] = await sources(page);
-  expect(loaded).toMatchObject({ kind: "sheets", sheet: { id: "2PACX-1vQtestpublishedid", published: true } });
-  expect(loaded!.fields.map((f) => f.sourceName)).toEqual(["region", "revenue"]);
-  expect(loaded!.rowCount).toBe(3);
-  await expect((await openDataPanel(page)).getByText("revenue")).toBeVisible();
-
-  const depth = await undoDepth(page);
-  reply.csv = "region,sales\nAPAC,10\nEMEA,20\nAmericas,30\nLATAM,40\n";
-  await clickDataSourceAction(page, "Refresh sheet");
-  await expect(page.getByRole("status").filter({ hasText: /columns differ/i })).toBeVisible();
-  expect((await sources(page))[0]!.fields).toEqual(loaded!.fields);
-  expect((await sources(page))[0]!.rowCount).toBe(4);
-  expect(await undoDepth(page)).toBe(depth);
-
-  reply.csv = null;
-  await expect.poll(async () => (await readSavedReportJson(page))?.includes('"rowCount": 4') ?? false).toBe(true);
-  await page.reload();
-  await expect(page.getByRole("status").filter({ hasText: /showing the last copy/i })).toBeVisible({ timeout: 30_000 });
-  await clickDataSourceAction(page, "Edit fields");
-  await expect(page.getByRole("dialog").getByText("LATAM")).toBeVisible();
-});
 
 test("a link that is not a Google Sheet is explained in the dialog", async ({ page }) => {
   await page.goto("/");
@@ -91,9 +24,10 @@ test("hides the private sheets option when Google credentials are not set", asyn
   await expect(page.getByText("Private Google Sheet")).toHaveCount(0);
 });
 
-test("a private Google Sheet loads via GIS + Picker, opens from cache after reload, and asks for sign-in to refresh", async ({
+test("a private Google Sheet loads via GIS + Picker, opens from cache after reload, and signs in again only to refresh", async ({
   page,
 }) => {
+  await offerPrivateSheets(page);
   await page.addInitScript(() => {
     const state = {
       authCalls: 0,
@@ -101,11 +35,6 @@ test("a private Google Sheet loads via GIS + Picker, opens from cache after relo
       pickerTokens: [] as string[],
     };
     (window as unknown as Record<string, unknown>).__qcGoogleTest = state;
-    (window as unknown as Record<string, unknown>).__qcGoogleConfig = {
-      clientId: "123456789012-e2etest.apps.googleusercontent.com",
-      apiKey: "fake-e2e-picker-key",
-      appId: "123456789012",
-    };
 
     class FakeDocsView {
       readonly viewId?: string;
@@ -204,12 +133,10 @@ test("a private Google Sheet loads via GIS + Picker, opens from cache after relo
   expect(testStateBeforeReload.authCalls).toBe(1);
   expect(testStateBeforeReload.scopes).toEqual(["https://www.googleapis.com/auth/drive.file"]);
 
-  await expect.poll(async () => (await readSavedReportJson(page))?.includes('"Private Q4"') ?? false).toBe(true);
+  await expect.poll(async () => (await savedJson(page))?.includes('"Private Q4"') ?? false).toBe(true);
   await page.reload();
 
-  await expect(page.getByRole("status").filter({ hasText: /Sign in with Google to refresh/i })).toBeVisible({
-    timeout: 30_000,
-  });
+  await expect(page.getByRole("button", { name: "Export", exact: true })).toBeVisible();
   const authAfterReload = await page.evaluate(
     () => (window as unknown as { __qcGoogleTest: { authCalls: number } }).__qcGoogleTest.authCalls,
   );
@@ -220,7 +147,7 @@ test("a private Google Sheet loads via GIS + Picker, opens from cache after relo
   await page.getByRole("button", { name: "Close", exact: true }).click();
 
   google.files["1PrivSheetE2E"] = oneTab("region,sales\nAPAC,10\nEMEA,20\nLATAM,40");
-  await page.getByRole("button", { name: "Sign in to refresh" }).click();
+  await clickDataSourceAction(page, "Refresh sheet");
   await expect(page.getByRole("status").filter({ hasText: /columns differ/i })).toBeVisible({ timeout: 30_000 });
   expect((await sources(page))[0]!.fields).toEqual(loaded!.fields);
   expect(reads()).toEqual(["Bearer tok-e2e-1", "Bearer tok-e2e-1"]);
@@ -237,6 +164,7 @@ test("an imported report's private sheet: grants access via single-file Picker, 
     page: Page,
     mode: { pickerAction: "pick-new" | "grant-file" | "cancel"; sheetId: string; sheetName: string },
   ) {
+    await offerPrivateSheets(page);
     await page.addInitScript((cfg) => {
       const state = {
         authCalls: 0,
@@ -244,11 +172,6 @@ test("an imported report's private sheet: grants access via single-file Picker, 
         grantedIds: [] as string[],
       };
       (window as unknown as Record<string, unknown>).__qcGoogleTest = state;
-      (window as unknown as Record<string, unknown>).__qcGoogleConfig = {
-        clientId: "123456789012-e2etest.apps.googleusercontent.com",
-        apiKey: "fake-e2e-picker-key",
-        appId: "123456789012",
-      };
 
       class FakeDocsView {
         readonly viewId?: string;
@@ -358,7 +281,8 @@ test("an imported report's private sheet: grants access via single-file Picker, 
   const reportUpload = {
     name: "team-pipeline.querycast.json",
     mimeType: "application/json",
-    buffer: Buffer.from(exportedJson),
+    // Data this server has never stored, as in a report file from another one.
+    buffer: Buffer.from(exportedJson.replace(/"hash": "[0-9a-f]{64}"/, `"hash": "${"0".repeat(64)}"`)),
   };
 
   const viewerWithAccess = await browser.newContext({ baseURL });
@@ -380,7 +304,7 @@ test("an imported report's private sheet: grants access via single-file Picker, 
 
   await page1.getByRole("button", { name: "Sign in to fetch" }).first().click();
   await expect(page1.getByText("250")).toBeVisible({ timeout: 30_000 });
-  await expect(page1.getByRole("status")).toHaveCount(0);
+  await expect(page1.getByRole("region", { name: "Data source notices" })).toHaveCount(0);
   const viewer1State = await page1.evaluate(
     () => (window as unknown as { __qcGoogleTest: { pickerFileIds: (string | undefined)[] } }).__qcGoogleTest,
   );

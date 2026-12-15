@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { formatExactTime, formatRelativeTime } from "../../app/formatTime";
-import { libraryMode, postgresOffered } from "../../app/library";
+import { postgresOffered } from "../../app/library";
 import { postgresFailureText, usePostgresBindings } from "../../app/postgresBindings";
 import { refreshLiveSource, setPostgresFreshness } from "../../data/actions";
 import { BIGQUERY_FRESHNESS_OPTIONS, DEFAULT_BIGQUERY_FRESHNESS_SECONDS } from "../../data/bigquery";
@@ -31,7 +31,7 @@ export function PostgresSection({ ds }: { ds: DataSource }) {
   if (!ds.postgres) return null;
   const { schema, table } = ds.postgres;
   const path = `${schema}.${table}`;
-  const canEdit = !shareViewOnly && libraryMode() === "server" && postgresOffered();
+  const canEdit = !shareViewOnly && postgresOffered();
   const canRebind = binding ? binding.canRebind : true;
   const freshness = binding?.freshnessSeconds ?? DEFAULT_BIGQUERY_FRESHNESS_SECONDS;
   // Live sends every view's statements to the owner's database: only they may switch it on.

@@ -27,7 +27,7 @@ export function VersionHistoryDialog({
   const load = () =>
     action.run(
       async () => {
-        setList(await reportRepository.listVersions!(reportId));
+        setList(await reportRepository.listVersions(reportId));
       },
       { key: "load", formatError: (err) => `Could not load versions: ${err instanceof Error ? err.message : String(err)}` },
     );

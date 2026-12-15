@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { QueryResult } from "../data/duckdb";
+import type { QueryResult } from "../query/result";
 import { createEmptyReport, createPage } from "../document/factory";
 import type { DataSource, DataWidget, FilterClause, FilterState, MetricRef, QuerySpec } from "../document/types";
 import { pivotTable } from "../widgets/charts/pivot";

@@ -38,14 +38,14 @@
 | End to end | Playwright (Chromium) | `e2e/` | `bun run e2e`, or `bunx playwright test <spec>` |
 
 - Prefix server paths with `./` (`bun test ./server/...`), or Bun also picks up the e2e specs.
-- Widget-results tests start a real DuckDB-WASM instance in Node (`src/test/duckdbNode.ts`), so they are slow. Test the
-  planner's SQL and the real results, not mocks of DuckDB.
+- Widget-results tests run the planner's SQL on the DuckDB the server uses (`src/test/duckdbNode.ts`). Test the SQL and
+  the real results, not mocks of DuckDB.
 
 ## Contracts
 
 Interfaces with more than one implementation share one test suite that every implementation must pass:
 
-- Report and file repositories: `src/persistence/repositoryContract.ts` (IndexedDB and HTTP).
+- Report and file repositories: `src/persistence/repositoryContract.ts` (HTTP, and the in-memory one unit tests use).
 - Blob stores: `server/blobs/blobStoreContract.ts` (local disk and S3).
 - The report API: `server/reportApi.contract.test.ts`.
 
@@ -66,11 +66,12 @@ Tests never call Google, BigQuery or an OIDC provider. Use the fakes in `server/
 
 ## End to end
 
-`playwright.config.ts` has three projects: `app` (the static app on the Vite dev server), `server` (the built app on a
-real server with a fresh data directory) and `google` (a server wired to the fake Google and BigQuery). Ports come from
-`e2e/ports.ts`, so several checkouts can run e2e at once.
+`playwright.config.ts` has three projects: `app` (the Vite dev server in front of a
+real server, for the specs that read `window.__qc`), `server` (the built app on a real server) and `google` (a server wired to the fake Google and BigQuery). Ports come from
+`e2e/ports.ts`, so several checkouts can run e2e at once. The specs of a project share one server and its library, so find a
+report by its address or a unique name, never by its place in the list.
 
-A bare `bunx playwright test <spec>` builds `dist/` and starts all three servers. For one spec, start only its project's
+A bare `bunx playwright test <spec>` builds `dist/` and starts every server. For one spec, start only its project's
 server: `PW_SERVERS=<app|server|google> bunx playwright test --project=<same> <spec>`, adding `PW_SKIP_BUILD=1` when
 `dist/` is already fresh.
 
@@ -78,5 +79,5 @@ When CI runs e2e: [Pull requests](../../AGENTS.md#pull-requests) in AGENTS.md.
 
 ## Performance
 
-Run `bun run perf:1m` for changes to the query path or the DuckDB worker. [09_performance.md](09_performance.md) covers
+Run `bun run perf:1m` for changes to the query path or the query engine. [09_performance.md](09_performance.md) covers
 what it measures and the other performance checks.

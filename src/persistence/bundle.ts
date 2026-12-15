@@ -27,13 +27,10 @@ export type BundleFile = { fileId: string; file: File };
 export type ReadBundleResult = { ok: true; report: Report; files: BundleFile[] } | { ok: false; error: string };
 
 export type BuildBundleDeps = {
-  readFile(fileId: string): Promise<File | null>;
-  exportParquet(source: DataSource, cached: File | null): Promise<Uint8Array | null>;
-  now?(): Date;
+  readSnapshot(source: DataSource): Promise<File | null>;
+  readImage(fileId: string): Promise<File | null>;
 };
 
-
-const isSnapshot = (file: File) => file.type === SNAPSHOT_TYPE;
 
 const IMAGE_EXTENSIONS: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif" };
 
@@ -50,7 +47,6 @@ function imageFileIds(report: Report): string[] {
 const bytesOf = async (file: Blob) => new Uint8Array(await file.arrayBuffer());
 
 export async function buildBundle(report: Report, deps: BuildBundleDeps): Promise<{ bytes: Uint8Array; missing: string[] }> {
-  const now = deps.now ?? (() => new Date());
   const missing: string[] = [];
   const manifest: ManifestFile[] = [];
   const entries: ZipEntry[] = [];
@@ -61,29 +57,23 @@ export async function buildBundle(report: Report, deps: BuildBundleDeps): Promis
       dataSources.push(source);
       continue;
     }
-    const cached = await deps.readFile(source.id);
-    const bytes = cached && isSnapshot(cached) ? await bytesOf(cached) : await deps.exportParquet(source, cached);
-    if (!bytes) {
+    const file = await deps.readSnapshot(source);
+    if (!file) {
       missing.push(source.name);
-      const { snapshot: _stale, ...bare } = source;
+      const { snapshot: _missing, ...bare } = source;
       dataSources.push(bare);
       continue;
     }
+    const bytes = await bytesOf(file);
     const hash = await sha256Hex(bytes);
-    // The typed snapshot is derived and stays behind: the bundle carries the data snapshot only, so no reference in it can name
-    // bytes the importing server lacks (it makes its own typed snapshot on the first save).
-    const snapshot =
-      source.snapshot?.hash === hash
-        ? { hash: source.snapshot.hash, rowCount: source.snapshot.rowCount, createdAt: source.snapshot.createdAt }
-        : { hash, rowCount: source.rowCount ?? source.snapshot?.rowCount ?? 0, createdAt: now().toISOString() };
-    dataSources.push({ ...source, snapshot });
+    dataSources.push(source);
     const path = `data/${source.id}.parquet`;
     manifest.push({ fileId: source.id, role: "snapshot", path, name: `${source.id}.parquet`, type: SNAPSHOT_TYPE, size: bytes.length, sha256: hash });
     entries.push({ name: path, data: bytes });
   }
 
   for (const fileId of imageFileIds(report)) {
-    const file = await deps.readFile(fileId);
+    const file = await deps.readImage(fileId);
     if (!file) {
       missing.push("an image");
       continue;

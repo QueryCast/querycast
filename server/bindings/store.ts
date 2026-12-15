@@ -462,12 +462,11 @@ export function withBindingSnapshots(report: Report, bindings: readonly Binding[
     dataSources: report.dataSources.map((ds) => {
       const binding = bySource.get(ds.id);
       if (!binding || !binding.snapshotHash || !binding.lastCheckedAt) return ds;
-      const typed = ds.snapshot?.hash === binding.snapshotHash ? ds.snapshot.typed : undefined;
       const rowCount = binding.rowCount ?? ds.rowCount ?? 0;
       return {
         ...ds,
         rowCount,
-        snapshot: { hash: binding.snapshotHash, rowCount, createdAt: binding.lastCheckedAt, ...(typed && { typed }) },
+        snapshot: { hash: binding.snapshotHash, rowCount, createdAt: binding.lastCheckedAt },
       };
     }),
   };

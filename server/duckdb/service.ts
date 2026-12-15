@@ -4,6 +4,7 @@ import { createWriteStream } from "node:fs";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { typedTableSql } from "../../src/data/cast";
+import { duckdbDialect } from "../../src/query/dialect";
 import { rawTableFor, tableFor } from "../../src/data/tables";
 import { isLiveSource, type Field } from "../../src/document/types";
 import { isCalculatedField } from "../../src/query/formula";
@@ -15,7 +16,6 @@ import type { Db } from "../db/schema";
 import { SOURCE_UNAVAILABLE, type LiveBackend, type SavedReport } from "../live/service";
 import { startWithin } from "../live/start";
 import { SnapshotQueryError, type Snapshot, type SnapshotEngine, type SnapshotTable } from "./engine";
-import { nativeDuckdbDialect } from "./values";
 
 /** Every table file names its one table the same, whichever source it came from. */
 const SOURCE_ID = "snapshot";
@@ -90,7 +90,7 @@ export const SNAPSHOT_TABLE = tableFor(SOURCE_ID);
 
 export function snapshotBackend({ db, blobs, engine, now }: Deps): LiveBackend {
   return {
-    dialect: nativeDuckdbDialect,
+    dialect: duckdbDialect,
     rateLimiter: createBigQueryRateLimiter(LIMITS, () => now().getTime()),
     ownerCannotEditMessage: SOURCE_UNAVAILABLE,
     serves: (source) => !isLiveSource(source),

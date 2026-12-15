@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createEmptyReport } from "../document/factory";
 import { useDocumentStore } from "../document/store";
 import type { DataSource, Field } from "../document/types";
-import { refreshDataSourceFields, refreshSheet } from "./actions";
+import { refreshDataSourceFields } from "./actions";
 import { useDataStatus } from "./status";
 
 function deferred<T>() {
@@ -49,7 +49,7 @@ beforeEach(() => {
   const report = createEmptyReport("Test");
   report.dataSources = [makeCsvSource("ds_1"), makeSheetSource("ds_sheet")];
   useDocumentStore.getState().loadReport(report);
-  useDataStatus.setState({ engine: "ready", sources: { ds_1: { state: "ready" }, ds_sheet: { state: "ready" } }, versions: {} });
+  useDataStatus.setState({ sources: { ds_1: { state: "ready" }, ds_sheet: { state: "ready" } } });
 });
 
 afterEach(() => {
@@ -116,43 +116,5 @@ describe("refreshDataSourceFields", () => {
     ]);
     expect(await refreshDataSourceFields("ds_1", { infer: retry })).toEqual({ ok: true, changed: 0 });
     expect(retry).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe("refreshSheet", () => {
-  it("deduplicates concurrent sheet refreshes while the network fetch is in flight", async () => {
-    const d = deferred<Response>();
-    const fetchImpl = vi.fn(() => d.promise) as unknown as typeof fetch;
-    const attach = vi.fn(async () => {
-      useDocumentStore.getState().setDataSourceRowCount("ds_sheet", 5);
-    });
-
-    const first = refreshSheet("ds_sheet", { fetchImpl, attach });
-    const second = refreshSheet("ds_sheet", { fetchImpl, attach });
-
-    expect(fetchImpl).toHaveBeenCalledTimes(1);
-    expect(useDataStatus.getState().sources.ds_sheet?.refreshingSheet).toBe(true);
-
-    d.resolve(new Response("region,revenue\nAPAC,10\n", { status: 200, headers: { "content-type": "text/csv" } }));
-    const results = await Promise.all([first, second]);
-
-    expect(attach).toHaveBeenCalledTimes(1);
-    expect(results).toEqual([
-      { ok: true, rowCount: 5 },
-      { ok: true, rowCount: 5 },
-    ]);
-    expect(useDataStatus.getState().sources.ds_sheet?.refreshingSheet).toBe(false);
-    expect(useDataStatus.getState().sources.ds_sheet?.refreshSheetResult).toEqual({ kind: "ok", rowCount: 5 });
-  });
-
-  it("clears refreshingSheet and records error feedback when the fetch fails", async () => {
-    const fetchImpl = vi.fn(async () => {
-      throw new Error("Network offline");
-    }) as unknown as typeof fetch;
-
-    const result = await refreshSheet("ds_sheet", { fetchImpl });
-    expect(result?.ok).toBe(false);
-    expect(useDataStatus.getState().sources.ds_sheet?.refreshingSheet).toBe(false);
-    expect(useDataStatus.getState().sources.ds_sheet?.refreshSheetResult?.kind).toBe("error");
   });
 });

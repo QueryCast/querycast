@@ -50,7 +50,7 @@ function network(database: Database) {
 function client(net: ReturnType<typeof network>, buffer = createUnsavedBuffer(createMemoryStore<UnsavedRecord>())) {
   const reports = createHttpReportRepository({ baseUrl: ORIGIN, fetch: net.fetch });
   const files = createHttpFileRepository({ baseUrl: ORIGIN, fetch: net.fetch });
-  const session = createReportSession({ reports, files, buffer: () => buffer, retryDelayMs: () => 20 });
+  const session = createReportSession({ reports, files, buffer, retryDelayMs: () => 20 });
   return { reports, files, buffer, session };
 }
 
