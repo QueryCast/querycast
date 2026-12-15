@@ -7,18 +7,17 @@ limits. [03_data-sources.md](03_data-sources.md) explains the split.
 ## Measuring
 
 Tests never assert on wall-clock time ([07_testing.md](07_testing.md#waiting-and-flakiness)). Speed is measured with
-three opt-in checks:
+two opt-in checks:
 
 | Check                       | Run                                          | Source                                                                    |
 | :-------------------------- | :------------------------------------------- | :------------------------------------------------------------------------ |
 | Interaction latency, 1M rows | `bun run perf:1m [--delay 100]`             | [`perf-1m.mjs`](../../scripts/perf-1m.mjs)                                |
 | Snapshot open, 1M rows       | `QUERYCAST_PERF=1`, server e2e project      | [`snapshots.spec.ts`](../../e2e/server/snapshots.spec.ts)                 |
-| Bound sheet open             | `QUERYCAST_PERF=1`, server e2e project      | [`bound-sheets.perf.spec.ts`](../../e2e/server/bound-sheets.perf.spec.ts) |
 
 `perf:1m` uploads a generated 1M-row file to a throwaway server and times filters, new charts and edits to metrics,
 formulas and column types, with a new value each run so the browser's cache can't answer. The target is about 200 ms on a
-nearby server and 300 ms at `--delay 100`; nothing fails automatically. Column types and formulas may take longer. The snapshot open check holds the only wall-clock assertion in the repo. The bound sheet check logs
-timings and asserts which snapshot is downloaded.
+nearby server and 300 ms at `--delay 100`; nothing fails automatically. Column
+types and formulas may take longer. The snapshot open check holds the only wall-clock assertion in the repo.
 
 ## Local sources
 

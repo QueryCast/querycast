@@ -131,7 +131,8 @@ try {
         r.dataSources[0].fields.find((f) => f.id === calculated.id).formula = `[${id("revenue")}] * ${i + 3}`;
         r.pages[0].widgets.find((w) => w.id === "p-bar").query.metrics[0] = { fieldId: calculated.id, agg: "sum" };
       })),
-      "change a type": Array.from({ length: 12 }, (_, i) => () => doc().updateField(ds.id, id("units"), { type: i % 2 ? "number" : "text", typeOverridden: true })),
+      // Each leaves a set of types not seen before, which is a new table on the server.
+      "change a type": [["returned", "text"], ["returned", "number"], ["country", "number"], ["product", "number"], ["channel", "number"]].map(([name, type]) => () => doc().updateField(ds.id, id(name), { type, typeOverridden: true })),
     };
     for (const [name, actions] of Object.entries(interactions)) {
       out[name] = [];
