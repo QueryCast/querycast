@@ -8,6 +8,8 @@ import { makeSignature } from "better-auth/crypto";
 import { createAuth, type Auth } from "../auth";
 import { sql } from "kysely";
 import type { Authorise } from "../access";
+import { createImporter } from "../duckdb/importer";
+import type { SheetFetch } from "../google/publicSheet";
 import { createApp, refresherFor, type AppDeps, type AppEnv } from "../app";
 import type { PostgresDeps } from "../routes/postgres";
 import { createAccessTokenCache } from "../google/tokenCache";
@@ -92,6 +94,8 @@ export type TestServerOptions = {
   credentialsKey?: Uint8Array | null;
   /** Absent: PostgreSQL sources are off. The caller closes the pools. */
   postgres?: PostgresDeps;
+  /** Answers for Google's public sheet pages. */
+  sheetFetch?: SheetFetch;
   logLines?: string[];
   refreshLimits?: { concurrency?: number; maxQueued?: number };
 };
@@ -202,7 +206,12 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
     };
     if (settings.auth === "accounts") auth = createAuth(database.db, { ...settings, googleClientId: settings.googleClientId ?? null }, TEST_AUTH_SECRET);
     const log = options.logLines ? createLogger("debug", (line) => options.logLines!.push(line)) : silentLogger;
+    const importer = createImporter(snapshots);
+    // A test that forgets to answer for Google fails instead of reaching it.
+    const sheetFetch = options.sheetFetch ?? (() => Promise.reject(new Error("no sheetFetch in this test")));
     refresher = refresherFor({
+      importer,
+      sheetFetch,
       db: database.db,
       settings,
       blobs,
@@ -222,6 +231,7 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
       googleConnect,
       ...(options.postgres && { postgres: options.postgres }),
       snapshots,
+      importer,
       refresher,
       ...(options.refreshLimits && { refreshLimits: options.refreshLimits }),
       now,

@@ -27,7 +27,8 @@ export class ImportError extends Error {
   }
 }
 
-export type Received = { folder: string; path: string; release(): Promise<void> };
+export type Importer = ReturnType<typeof createImporter>;
+export type Received = { folder: string; path: string; size: number; release(): Promise<void> };
 export type Parquet = { path: string; size: number; sha256: string };
 type Source = { name: string; type: string; sheet?: string | undefined };
 
@@ -49,8 +50,14 @@ export function createImporter(engine: SnapshotEngine) {
   let turn: Promise<unknown> = Promise.resolve();
 
   return {
-    /** Stores the body as a file. The caller must `release` it. `maxBytes` counts the bytes after unpacking. */
-    async receive(body: ReadableStream<Uint8Array> | null, { gzip, maxBytes, signal }: { gzip: boolean; maxBytes: number; signal: AbortSignal }): Promise<Received> {
+    /**
+     * Stores the body as a file. The caller must `release` it. `maxBytes` counts the bytes after unpacking, and
+     * `maxHeld` those of every file here at once.
+     */
+    async receive(
+      body: ReadableStream<Uint8Array> | null,
+      { gzip, maxBytes, maxHeld = maxBytes * 2, signal }: { gzip: boolean; maxBytes: number; maxHeld?: number; signal: AbortSignal },
+    ): Promise<Received> {
       const folder = await engine.scratch();
       const path = join(folder, "file");
       let size = 0;
@@ -64,7 +71,7 @@ export function createImporter(engine: SnapshotEngine) {
           size += chunk.byteLength;
           held += chunk.byteLength;
           if (size > maxBytes) next(new ImportError(`This file is over the ${Math.floor(maxBytes / MB)} MB this server can read.`, 413));
-          else if (held > maxBytes * 2) next(new ImportError("The server is busy with other files. Try again in a moment.", 429));
+          else if (held > maxHeld) next(new ImportError("The server is busy with other files. Try again in a moment.", 429));
           else next(null, chunk);
         },
       });
@@ -72,7 +79,7 @@ export function createImporter(engine: SnapshotEngine) {
       try {
         if (gzip) await pipeline(bytes, createGunzip(), counted, createWriteStream(path), { signal });
         else await pipeline(bytes, counted, createWriteStream(path), { signal });
-        return { folder, path, release };
+        return { folder, path, size, release };
       } catch (error) {
         await release();
         throw error instanceof ImportError ? error : new ImportError("The upload was interrupted. Try again.");

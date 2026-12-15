@@ -2,7 +2,7 @@ import { isImageFileId } from "../document/images";
 import { isDecoration } from "../document/selectors";
 import { importedReportId } from "../document/uuid";
 import { parseReport, serializeReport } from "../document/serialize";
-import type { DataSource, Report } from "../document/types";
+import { isLiveSource, type DataSource, type Report } from "../document/types";
 import { slugifyReportName } from "./fileIO";
 import { SNAPSHOT_TYPE } from "./httpRepositories";
 import { detachEmbeddedImages } from "./reportImages";
@@ -32,8 +32,6 @@ export type BuildBundleDeps = {
   now?(): Date;
 };
 
-// Only CSVs and owner-credentialed private sheets travel in a bundle; viewer-credentialed private sheet rows never do.
-const isBundledSource = (source: DataSource) => source.kind === "csv" || source.sheet?.private === true;
 
 const isSnapshot = (file: File) => file.type === SNAPSHOT_TYPE;
 
@@ -59,7 +57,7 @@ export async function buildBundle(report: Report, deps: BuildBundleDeps): Promis
 
   const dataSources: DataSource[] = [];
   for (const source of report.dataSources) {
-    if (!isBundledSource(source)) {
+    if (isLiveSource(source)) {
       dataSources.push(source);
       continue;
     }

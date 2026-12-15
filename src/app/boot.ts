@@ -1,4 +1,4 @@
-import { addSampleReport, attachFile, ensureEngine, openSheet, startSchemaSync } from "../data/actions";
+import { addSampleReport, attachFile, ensureEngine, openSheet, refreshSheet, startSchemaSync } from "../data/actions";
 import { SAMPLE_REPORT_HASH } from "../data/sampleReport";
 import { useDataStatus } from "../data/status";
 import { useDocumentStore } from "../document/store";
@@ -21,7 +21,7 @@ import { loadBigQueryBindingsFor, useBigQueryBindings } from "./bigqueryBindings
 import { loadPostgresBindingsFor, usePostgresBindings } from "./postgresBindings";
 import { startUrlPresetSync } from "./urlPresetSync";
 import { startBoundPolling } from "./boundPolling";
-import { useBoundSources } from "./sheetBindings";
+import { isBoundSource, useBoundSources } from "./sheetBindings";
 
 function activate(stored: StoredReport | null): void {
   reportSession.activate(stored);
@@ -167,10 +167,14 @@ async function rehydrate(report: Report) {
   const status = useDataStatus.getState();
   markServerSourcesReady(report);
   for (const ds of report.dataSources) {
+    // A copy or an import isn't kept up to date until someone who can edit it opens it.
+    if (libraryMode() === "server" && ds.sheet && !ds.sheet.private) {
+      if (!ui().shareViewOnly && !isBoundSource(ds.id)) void refreshSheet(ds.id, { interactive: false });
+      continue;
+    }
     if (queriesOnServer(ds, ui())) continue;
     const sheetWithoutSnapshot = libraryMode() === "server" && ds.sheet?.private && !ds.snapshot;
-    // A view link gets no stored files: a public sheet comes straight from Google.
-    const file = sheetWithoutSnapshot || !sendsDraftQueries(ui()) ? null : await readCachedFile(report, ds.id);
+    const file = sheetWithoutSnapshot ? null : await readCachedFile(report, ds.id);
     if (session !== reportCounter) return;
     const current = doc().report.dataSources.find((source) => source.id === ds.id) ?? ds;
     if (current.kind === "sheets") void openSheet(current, file); // cached copy first, then a refresh; do not hold up other sources

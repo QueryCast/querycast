@@ -46,6 +46,7 @@ import {
   setBindingFreshness,
   unbindSheetSource,
   useBoundSources,
+  type RefreshNowResult,
   type ServerSnapshot,
 } from "../app/sheetBindings";
 import { createInFlightGuard } from "../app/inFlight";
@@ -109,8 +110,9 @@ function markBuilt(ds: Pick<DataSource, "id" | "fields">) {
   built.set(ds.id, schemaSignature(ds.fields));
 }
 
-/** The server reads files and private sheets into data snapshots. A public sheet's rows are only ever in this browser. */
-const readByServer = (ds: Pick<DataSource, "sheet">): boolean => libraryMode() === "server" && (!ds.sheet || ds.sheet.private === true);
+/** The server reads files and sheets into data snapshots. */
+const readByServer = (): boolean => libraryMode() === "server";
+const serverReadsSheet = (sheet: SheetRef | undefined): sheet is SheetRef => readByServer() && sheet !== undefined && !sheet.private;
 
 const refreshFieldsGuard = createInFlightGuard();
 const refreshSheetGuard = createInFlightGuard();
@@ -133,20 +135,20 @@ function scheduleFeedbackClear(key: string, clear: () => void, ms = 4000): void 
 /** A workbook with several sheets asks which one to read first; cancelling adds nothing. */
 export async function addFile(picked: File, opts: { openEditor?: boolean } = {}): Promise<string | undefined> {
   const file = asUserFile(picked);
-  if (fileFormatOf(file).id !== "excel") return addSource(file.name, async () => file, {}, opts);
+  if (fileFormatOf(file).id !== "excel") return addFileSource(file.name, async () => file, {}, opts);
   const { listWorkbookSheets } = await import("./xlsx");
   // A workbook that cannot be read fails while loading instead, where the error shows like any other file's.
   const sheets = await listWorkbookSheets(file).catch(() => []);
-  if (sheets.length < 2) return addSource(file.name, async () => file, {}, opts);
+  if (sheets.length < 2) return addFileSource(file.name, async () => file, {}, opts);
   const sheet = await chooseWorkbookSheet(file.name, sheets);
   if (sheet === null) return undefined;
   const name = `${file.name.replace(/\.[^.]+$/, "")} (${sheet})`;
-  return addSource(file.name, async () => file, { name, workbookSheet: sheet }, opts);
+  return addFileSource(file.name, async () => file, { name, workbookSheet: sheet }, opts);
 }
 
 export function addSampleData(rows: number): Promise<string | undefined> {
   return sampleGuard.run("sample", () =>
-    addSource(
+    addFileSource(
       "sample-sales.csv",
       async () => {
         // Yield one tick so loading UI paints before synchronous CSV generation for large row counts.
@@ -161,7 +163,7 @@ export function addSampleData(rows: number): Promise<string | undefined> {
 
 export function addSampleReport(): Promise<string | undefined> {
   return sampleGuard.run("sample", () =>
-    addSource(SAMPLE_REPORT_NAME, sampleOrdersFile, { name: "Sample orders" }, { openEditor: false, layOut: layOutSampleReport }).then((id) => {
+    addFileSource(SAMPLE_REPORT_NAME, sampleOrdersFile, { name: "Sample orders" }, { openEditor: false, layOut: layOutSampleReport }).then((id) => {
       if (!id) return id;
       // Its controls start from their defaults, as they do when the report is opened again.
       initInteractionState();
@@ -181,12 +183,48 @@ export function addSheet(
 ): Promise<string | undefined> {
   const label = opts.name?.trim() || SHEET_LABEL;
   const identity = { name: label, kind: "sheets", fileName: label, sheet } as const;
-  return addSource(
+  if (serverReadsSheet(sheet)) return addSource(label, (id) => newPublicSheet(id, identity), opts);
+  return addFileSource(
     label,
     async () => sheetFile(await fetchSheetCsv(sheet, { fetchImpl: opts.fetchImpl, accessToken: opts.accessToken })),
     identity,
     opts,
   );
+}
+
+const publicTarget = (sheet: SheetRef) => ({
+  public: true as const,
+  fileId: sheet.id,
+  ...(sheet.gid !== undefined && { sheetId: Number(sheet.gid) }),
+  ...(sheet.range && { range: sheet.range }),
+});
+
+async function newPublicSheet(id: string, identity: SourceIdentity & { sheet: SheetRef }): Promise<DataSource> {
+  const reportId = await savedReportId("Could not save the report before adding data.");
+  const bound = await bindSheetSource(googleConnectionDeps(), reportId, id, publicTarget(identity.sheet));
+  if (!bound.ok) throw new Error(bound.error);
+  if (!bound.snapshot) {
+    void unbindSheetSource(googleConnectionDeps(), reportId, id).catch(() => undefined);
+    throw new Error(bound.refreshError ?? "The server couldn't read this sheet. Try again.");
+  }
+  const { hash, rowCount, asOf } = bound.snapshot;
+  const source: DataSource = { id, name: SHEET_LABEL, kind: "sheets", fileName: SHEET_LABEL, ...identity, rowCount, fields: [], snapshot: { hash, rowCount, createdAt: asOf } };
+  const fields = await fetchDetectedFields(source);
+  useBoundSources.getState().mark(id, true, { freshnessSeconds: bound.freshnessSeconds, public: true });
+  return { ...source, fields };
+}
+
+/** Has the server read a sheet it doesn't keep yet: one in a copied or imported report, or that it has let go. */
+async function bindPublicSheet(reportId: string, dsId: string, sheet: SheetRef): Promise<RefreshNowResult> {
+  const stillOpen = sameReport();
+  const bound = await bindSheetSource(googleConnectionDeps(), reportId, dsId, publicTarget(sheet));
+  if (!bound.ok) return bound;
+  const { snapshot, freshnessSeconds, refreshError, refreshReason } = bound;
+  if (stillOpen()) {
+    const failure: BoundSourceFailure | undefined = refreshError ? { kind: "temporary", failedAt: new Date().toISOString(), retryAfter: null, ...(refreshReason && { reason: refreshReason }) } : undefined;
+    useBoundSources.getState().mark(dsId, true, { freshnessSeconds, public: true, failure });
+  }
+  return snapshot && !refreshError ? { ok: true, outcome: "updated", snapshot } : { ok: false, error: refreshError ?? "The server couldn't read this sheet. Try again." };
 }
 
 export type PickedPrivateSheet = { id: string; name: string; tabs: SheetTab[] };
@@ -318,7 +356,8 @@ async function refreshThroughServer(dsId: string, interactive: boolean, hadData:
   const finish = (result: SourceRefreshResult) => {
     if (!stillOpen()) return;
     const cur = status().sources[dsId];
-    status().setSource(dsId, { state: cur?.state ?? "ready", refreshingSheet: false, ...(interactive && hadData ? { refreshSheetResult: result } : {}) });
+    const shown = interactive && hadData ? { refreshSheetResult: result } : !hadData && result.kind === "error" ? { refreshError: result.message } : {};
+    status().setSource(dsId, { state: cur?.state ?? "ready", refreshingSheet: false, ...shown });
     if (interactive && hadData) {
       scheduleFeedbackClear(`sheet:${dsId}`, () => {
         const latest = status().sources[dsId];
@@ -327,7 +366,9 @@ async function refreshThroughServer(dsId: string, interactive: boolean, hadData:
     }
   };
   if (!reportId) return null;
-  const result = await refreshBoundSheet(googleConnectionDeps(), reportId, dsId);
+  const sheet = doc().report.dataSources.find((d) => d.id === dsId)?.sheet;
+  const result =
+    serverReadsSheet(sheet) && !isBoundSource(dsId) ? await bindPublicSheet(reportId, dsId, sheet) : await refreshBoundSheet(googleConnectionDeps(), reportId, dsId);
   if (!stillOpen()) return null;
   if (!result.ok) {
     if (result.broken) {
@@ -414,12 +455,23 @@ async function savedReportId(problem: string): Promise<string> {
   return reportId;
 }
 
-async function addSource(
-  label: string,
-  getFile: () => Promise<File>,
-  identity: SourceIdentity,
-  opts: { openEditor?: boolean; layOut?: (draft: Report, dataSourceId: string) => void },
-): Promise<string | undefined> {
+type AddOptions = { openEditor?: boolean; layOut?: (draft: Report, dataSourceId: string) => void };
+
+async function addFileSource(label: string, getFile: () => Promise<File>, identity: SourceIdentity, opts: AddOptions): Promise<string | undefined> {
+  let file: File | undefined;
+  const id = await addSource(
+    label,
+    async (newId) => {
+      file = await getFile();
+      return readByServer() ? uploadNewSource(newId, file, identity) : loadInBrowser(newId, file, identity);
+    },
+    opts,
+  );
+  if (id && file && !readByServer()) cacheFile(id, file);
+  return id;
+}
+
+async function addSource(label: string, read: (id: string) => Promise<DataSource>, opts: AddOptions): Promise<string | undefined> {
   const session = reportSession;
   // Widgets laid out on the new source join its undo step.
   const addToReport = (ds: DataSource) =>
@@ -432,14 +484,12 @@ async function addSource(
   const id = newId("");
   status().setSource(id, { state: "loading", fileName: label, phase: "reading", startedAt: Date.now() });
   try {
-    const file = await getFile();
-    const ds = readByServer(identity) ? await uploadNewSource(id, file, identity) : await loadInBrowser(id, file, identity);
+    const ds = await read(id);
     if (session !== reportSession) {
       status().removeSource(id);
       return undefined;
     }
     addToReport(ds);
-    if (!ds.snapshot) cacheFile(ds.id, file);
     flushAutosave();
     status().bumpVersion(id);
     status().setSource(id, { state: "ready", error: undefined, phase: undefined });
@@ -537,8 +587,8 @@ export function refreshSheet(
       refreshSheetResult: undefined,
       refreshError: undefined,
     });
-    // A bound source refreshes through the server, on the owner's credential, never through this browser.
-    if (isBoundSource(dsId) && !normalized.tab) {
+    // A bound source refreshes through the server, on its owner's credential if it is private, never through this browser.
+    if ((isBoundSource(dsId) || serverReadsSheet(currentBefore.sheet)) && !normalized.tab) {
       const stillOpen = sameReport();
       try {
         return await refreshThroughServer(dsId, interactive, hadData);
@@ -683,7 +733,7 @@ export function attachFile(ds: DataSource, file: File): Promise<void> {
     queue = queue.then(async () => {
       if (session !== reportSession) return;
       try {
-        if (readByServer(ds)) {
+        if (readByServer()) {
           await attachByUpload(ds, file, session);
           return;
         }
@@ -701,7 +751,7 @@ export function attachFile(ds: DataSource, file: File): Promise<void> {
         if (current && current.fields !== ds.fields) scheduleRebuild(ds.id);
       } catch (e) {
         // The server keeps the data from before until a new file is read.
-        if (session === reportSession) status().setSource(ds.id, { state: readByServer(ds) && ds.snapshot ? "ready" : "needs-file", error: message(e), phase: undefined });
+        if (session === reportSession) status().setSource(ds.id, { state: readByServer() && ds.snapshot ? "ready" : "needs-file", error: message(e), phase: undefined });
       }
     }).catch(() => {});
     return queue;

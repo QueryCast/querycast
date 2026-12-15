@@ -14,13 +14,10 @@ export type RightPanelTab = "setup" | "style";
 /** Signed-in editors send unsaved field and parameter edits with live queries; a version preview is one. */
 export const sendsDraftQueries = (s: Pick<UiState, "shareViewOnly" | "versionPreview">): boolean => !s.shareViewOnly || s.versionPreview !== null;
 
-/**
- * Whether the server answers this source's queries: always for a live source, and for a local one whose data it stores.
- * A public sheet stays in the browser, which reads it straight from Google.
- */
+/** Whether the server answers this source's queries: always for a live source, and for a local one whose data it stores. */
 export const queriesOnServer = (ds: DataSource | undefined, s: Pick<UiState, "shareViewOnly" | "versionPreview">): boolean =>
   isLiveSource(ds)
-  || (ds !== undefined && libraryMode() === "server" && (!ds.sheet || ds.sheet.private === true) && (ds.snapshot !== undefined || !sendsDraftQueries(s)));
+  || (ds !== undefined && libraryMode() === "server" && (ds.snapshot !== undefined || !sendsDraftQueries(s)));
 
 type UiState = InteractionState & {
   sparklineTooSmall: Record<string, true>;

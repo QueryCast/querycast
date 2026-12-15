@@ -10,12 +10,13 @@ import { isRemoved } from "../abuse";
 import { allows } from "../access";
 import type { AppBindings, AppDeps } from "../app";
 import { SHA256_PATTERN } from "../blobs/blobStore";
-import { bindingsOfReport, brokenSourceCounts, foreignRebindAttempt } from "../bindings/store";
+import { bindingsOfReport, brokenSourceCounts, foreignRebindAttempt, isPublicSheet } from "../bindings/store";
 import { sharedWith } from "../links/grants";
 import { LimitExceeded, createLimits } from "../limits";
 import { WorkspaceGone, createReportStore } from "../reports/store";
 import { createVersionStore } from "../reports/versions";
 import { FORBIDDEN, createGuard, type Scope } from "./guard";
+import { forViewer } from "../reports/forViewer";
 import { bindingsView, REBIND_FORBIDDEN } from "./bindings";
 import { credentialOwner, googleConnectEnabled } from "./google";
 
@@ -55,7 +56,7 @@ export function reportRoutes(deps: AppDeps): Hono<AppBindings> {
   /** Beyond edit access: a rename needs management, and nobody but its owner retargets a bound source. */
   async function refuseSave(c: Context<AppBindings>, scope: Scope, id: string, baseRev: number, report: Report): Promise<string | null> {
     const owner = credentialOwner(c.get("principal"));
-    const foreignBindings = (await bindingsOfReport(db, id)).filter((b) => b.credentialUserId !== owner);
+    const foreignBindings = (await bindingsOfReport(db, id)).filter((b) => !isPublicSheet(b) && b.credentialUserId !== owner);
     if (allows(scope.access, "manage") && foreignBindings.length === 0) return null;
     // A stale save is left to conflict as usual: a rename or rebind bumps `rev`.
     const current = await db.selectFrom("reports").select(["name", "rev", "json"]).where("id", "=", id).executeTakeFirst();
@@ -102,7 +103,8 @@ export function reportRoutes(deps: AppDeps): Hono<AppBindings> {
     const scope = await guard.report(c, c.req.param("id"));
     const found = scope && (await storeIn(scope.workspaceId).get(c.req.param("id")));
     if (!found) return c.json(NOT_FOUND, 404);
-    return c.json({ ...found, access: scope.access, bindings: await bindingsView(deps, found.id, c.get("principal"), { editor: allows(scope.access, "edit") }) });
+    const editor = allows(scope.access, "edit");
+    return c.json({ ...(editor ? found : forViewer(found)), access: scope.access, bindings: await bindingsView(deps, found.id, c.get("principal"), { editor }) });
   });
 
   app.put("/api/reports/:id", async (c) => {

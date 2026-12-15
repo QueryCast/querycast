@@ -543,7 +543,8 @@ function validateDataSource(raw: unknown, path: string, seenParameterIds: Set<st
     fileName: expectString(obj.fileName, `${path}.fileName`),
     fields: fieldsRaw.map((f, i) => validateField(f, `${path}.fields[${i}]`)),
   };
-  if (kind === "sheets") ds.sheet = validateSheetRef(obj.sheet, `${path}.sheet`);
+  // The server leaves it out for someone who can't edit.
+  if (kind === "sheets" && obj.sheet !== undefined) ds.sheet = validateSheetRef(obj.sheet, `${path}.sheet`);
   if (kind === "bigquery") ds.bigquery = validateBigQueryRef(obj.bigquery, `${path}.bigquery`);
   if (kind === "postgres") ds.postgres = validatePostgresRef(obj.postgres, `${path}.postgres`);
   if (kind === "csv" && obj.workbookSheet !== undefined) ds.workbookSheet = expectString(obj.workbookSheet, `${path}.workbookSheet`, true);

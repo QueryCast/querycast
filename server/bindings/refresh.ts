@@ -19,7 +19,9 @@ import { createTokenMinter, type AccessTokenCache } from "../google/tokenCache";
 import type { Logger } from "../log";
 import { isBrokenReason, isCredentialReason, type BrokenReason, type RefreshReason } from "../../src/data/refreshRules";
 import { credentialStillEdits } from "./editAccess";
-import { bindingFor, brokenReasonOf, retryAfter, type Binding } from "./store";
+import { ImportError, type Importer } from "../duckdb/importer";
+import { PublicSheetError, type PublicSheetReader } from "../google/publicSheet";
+import { bindingFor, brokenReasonOf, isPublicSheet, retryAfter, type Binding } from "./store";
 
 export const REFRESH_NOW_COOLDOWN_SECONDS = 60;
 /** A process that dies mid-refresh frees the binding when this runs out. */
@@ -27,6 +29,7 @@ export const LOCK_SECONDS = 5 * 60;
 /** Waited after a Google 429 that named no `Retry-After`. */
 export const DEFAULT_RATE_LIMIT_SECONDS = 60;
 export const DEFAULT_MAX_QUEUED = 20;
+const PUBLIC_FETCH_TIMEOUT_MS = 60_000;
 
 /** `user:<id>`, `implicit`, or `share-link:<id>`. */
 export type RefreshTrigger = string;
@@ -61,10 +64,10 @@ export type StartResult =
 
 export type RefresherDeps = {
   db: Db;
-  api: GoogleApi;
-  credentials: Credentials;
-  tokenCache?: AccessTokenCache;
-  blobs: Pick<BlobStore, "put">;
+  /** Absent when Google connection isn't set up: only public sheets refresh. */
+  google?: { api: GoogleApi; credentials: Credentials; tokenCache?: AccessTokenCache };
+  publicSheets?: { read: PublicSheetReader; importer: Importer };
+  blobs: Pick<BlobStore, "put" | "putFile">;
   log: Logger;
   auth: AuthMode;
   now: () => Date;
@@ -97,8 +100,8 @@ function limiter(size: number, maxQueued: number) {
 }
 
 export function createRefresher(deps: RefresherDeps) {
-  const { db, api, credentials, blobs, log, now } = deps;
-  const minter = createTokenMinter({ credentials, api, cache: deps.tokenCache, log });
+  const { db, google, publicSheets, blobs, log, now } = deps;
+  const minter = google && createTokenMinter({ credentials: google.credentials, api: google.api, cache: google.tokenCache, log });
   const run = limiter(Math.max(1, deps.concurrency ?? 2), Math.max(0, deps.maxQueued ?? DEFAULT_MAX_QUEUED));
   const inFlight = new Map<string, Promise<RefreshResult>>();
 
@@ -158,15 +161,20 @@ export function createRefresher(deps: RefresherDeps) {
       );
     try {
       if (options.noCapacity) throw new NoCapacity();
-      startRevision = (await credentials.get(binding.credentialUserId))?.revision ?? null;
-      result = await fetchAndPublish(binding);
+      if (isPublicSheet(binding)) {
+        result = await fetchAndPublishPublic(binding);
+      } else {
+        startRevision = (await google?.credentials.get(binding.credentialUserId))?.revision ?? null;
+        result = await fetchAndPublish(binding);
+      }
       if (result.outcome === "rejected" && result.reason === "not_editor") {
         await recordAs("error");
       } else if (result.outcome === "rejected") {
         await release(binding);
       }
     } catch (error) {
-      result = { outcome: "failed", reason: failureReasonOf(error), ...(error instanceof GoogleError && error.retryAfterSeconds && { retryAfterSeconds: error.retryAfterSeconds }) };
+      const retryAfterSeconds = error instanceof GoogleError || error instanceof PublicSheetError ? error.retryAfterSeconds : undefined;
+      result = { outcome: "failed", reason: failureReasonOf(error), ...(retryAfterSeconds && { retryAfterSeconds }) };
       if (result.reason === "error") log.error(`sheet refresh ${binding.id}: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`);
       await recordAs(result.reason, result.retryAfterSeconds);
     }
@@ -174,12 +182,46 @@ export function createRefresher(deps: RefresherDeps) {
     return result;
   }
 
+  async function fetchAndPublishPublic(binding: Binding): Promise<RefreshResult> {
+    if (!publicSheets) throw new Error("Public sheets need the query engine");
+    const { read, importer } = publicSheets;
+    const maxBytes = deps.maxRefreshBytes;
+    const signal = AbortSignal.timeout(PUBLIC_FETCH_TIMEOUT_MS);
+    const body = await read(binding, { maxBytes, signal });
+    const file = await importer.receive(body, { gzip: false, maxBytes, maxHeld: Infinity, signal }).catch((error: unknown) => {
+      if (error instanceof ImportError) throw new PublicSheetError(error.status === 413 ? "sheet_too_large" : "unavailable");
+      throw error;
+    });
+    try {
+      if (file.size === 0) throw new EmptySheet();
+      const parquet = await importer.convert(file, { name: "sheet.csv", type: "text/csv" }, maxBytes, () => {}, new AbortController().signal);
+      const { rowCount } = await importer.detect(binding.workspaceId, parquet);
+      return await store(binding, { hash: parquet.sha256, size: parquet.size, rowCount, put: (key) => blobs.putFile(key, parquet.path) });
+    } finally {
+      await file.release();
+    }
+  }
+
+  async function store(
+    binding: Binding,
+    read: { hash: string; size: number; rowCount: number; put: (key: { workspaceId: string; sha256: string }) => Promise<unknown>; credentialRevision?: number },
+  ): Promise<RefreshResult> {
+    const { put, ...next } = read;
+    const changed = next.hash !== binding.snapshotHash;
+    if (changed) await put({ workspaceId: binding.workspaceId, sha256: next.hash });
+    const checkedAt = now().toISOString();
+    const rejected = await publish(binding, { ...next, checkedAt, changed });
+    if (rejected) return { outcome: "rejected", reason: rejected };
+    return { outcome: changed ? "updated" : "unchanged", hash: next.hash, rowCount: next.rowCount, checkedAt };
+  }
+
   async function fetchAndPublish(binding: Binding): Promise<RefreshResult> {
+    if (!google || !minter) throw new Error("Google connection is not set up");
     if (!(await credentialStillEditsReport(db, binding))) return { outcome: "rejected", reason: "not_editor" };
     const { values, credentialRevision } = await minter.withAccessToken(
       binding.credentialUserId,
       async (token, revision) => ({
-        values: await api.fetchValues(token.accessToken, binding.fileId, binding.range, { maxBytes: deps.maxRefreshBytes }),
+        values: await google.api.fetchValues(token.accessToken, binding.fileId, binding.range, { maxBytes: deps.maxRefreshBytes }),
         credentialRevision: revision,
       }),
       { requiredScope: DRIVE_FILE_SCOPE, scope: DRIVE_FILE_SCOPE },
@@ -188,12 +230,7 @@ export function createRefresher(deps: RefresherDeps) {
     if (table.columns.length === 0) throw new EmptySheet();
     const bytes = textTableToParquet(table, { compress: (page) => gzipSync(page) });
     const hash = createHash("sha256").update(bytes).digest("hex");
-    const changed = hash !== binding.snapshotHash;
-    if (changed) await blobs.put({ workspaceId: binding.workspaceId, sha256: hash }, bytes);
-    const checkedAt = now().toISOString();
-    const rejected = await publish(binding, { hash, rowCount: table.rows.length, size: bytes.byteLength, checkedAt, changed, credentialRevision });
-    if (rejected) return { outcome: "rejected", reason: rejected };
-    return { outcome: changed ? "updated" : "unchanged", hash, rowCount: table.rows.length, checkedAt };
+    return store(binding, { hash, size: bytes.byteLength, rowCount: table.rows.length, put: (key) => blobs.put(key, bytes), credentialRevision });
   }
 
   function credentialStillEditsReport(trx: Db, binding: Binding): Promise<boolean> {
@@ -206,19 +243,21 @@ export function createRefresher(deps: RefresherDeps) {
 
   async function publish(
     binding: Binding,
-    next: { hash: string; rowCount: number; size: number; checkedAt: string; changed: boolean; credentialRevision: number },
+    next: { hash: string; rowCount: number; size: number; checkedAt: string; changed: boolean; credentialRevision?: number },
   ): Promise<PublishRejection | null> {
     const rejection = await db.transaction().execute(async (trx): Promise<PublishRejection | null> => {
       const row = await trx.selectFrom("sheet_bindings").select(["revision", "lock_token"]).where("id", "=", binding.id).executeTakeFirst();
       if (!row || Number(row.revision) !== binding.revision) return "binding_changed";
       if (row.lock_token !== binding.lockToken) return "lock_lost";
-      const credential = await trx
-        .selectFrom("google_credentials")
-        .select(["status", "revision"])
-        .where("user_id", "=", binding.credentialUserId)
-        .executeTakeFirst();
-      if (!credential || credential.status !== "active" || Number(credential.revision) !== next.credentialRevision) return "credential_changed";
-      if (!(await credentialStillEditsReport(trx, binding))) return "not_editor";
+      if (!isPublicSheet(binding)) {
+        const credential = await trx
+          .selectFrom("google_credentials")
+          .select(["status", "revision"])
+          .where("user_id", "=", binding.credentialUserId)
+          .executeTakeFirst();
+        if (!credential || credential.status !== "active" || Number(credential.revision) !== next.credentialRevision) return "credential_changed";
+        if (!(await credentialStillEditsReport(trx, binding))) return "not_editor";
+      }
       if (next.changed) {
         await trx
           .insertInto("blobs")
@@ -235,6 +274,7 @@ export function createRefresher(deps: RefresherDeps) {
           lock_token: null,
           lock_until: null,
           failure_count: 0,
+          broken_reason: null,
           updated_at: next.checkedAt,
         })
         .where("id", "=", binding.id)
@@ -278,7 +318,8 @@ export function createRefresher(deps: RefresherDeps) {
         failure_count: eb("failure_count", "+", 1),
         last_failure_at: atIso,
         updated_at: atIso,
-        ...(lasting && { status: "broken" as const, broken_reason: reason }),
+        ...(lasting && { status: "broken" as const }),
+        ...((lasting || isPublicSheet(binding)) && { broken_reason: reason }),
         ...(reason === "rate_limited" && { backoff_until: iso(at.getTime() + (retryAfterSeconds ?? DEFAULT_RATE_LIMIT_SECONDS) * 1000) }),
       }))
       .where("id", "=", binding.id)
@@ -324,6 +365,7 @@ class EmptySheet extends Error {}
 class NoCapacity extends Error {}
 
 function failureReasonOf(error: unknown): FailureReason {
+  if (error instanceof PublicSheetError) return error.reason;
   if (error instanceof EmptySheet) return "empty";
   if (error instanceof NoCapacity) return "no_capacity";
   if (error instanceof GoogleError) return error.kind === "unauthorized" ? "no_access" : error.kind;

@@ -15,6 +15,7 @@ import type { Logger } from "./log";
 import type { AssetSource } from "./routes/assets";
 import { createAesGcmCipher, loadCredentialsKey } from "./google/credentials";
 import { createGoogleApi } from "./google/google";
+import type { SheetFetch } from "./google/publicSheet";
 import type { GoogleConnectDeps } from "./routes/google";
 import type { PostgresDeps } from "./routes/postgres";
 import { createPostgresPools } from "./postgres/client";
@@ -27,8 +28,8 @@ export type RunningServer = {
   stop(): Promise<void>;
 };
 
-/** `googleConnect` and `postgres` are for tests. `extensions` is how the hosted service adds its own layer; self-hosting sets neither. */
-export type StartOverrides = { googleConnect?: GoogleConnectDeps; postgres?: PostgresDeps; extensions?: ExtensionsFactory };
+/** `googleConnect`, `postgres` and `sheetFetch` are for tests. `extensions` is how the hosted service adds its own layer; self-hosting sets neither. */
+export type StartOverrides = { googleConnect?: GoogleConnectDeps; postgres?: PostgresDeps; sheetFetch?: SheetFetch; extensions?: ExtensionsFactory };
 
 /** A key that is set but unusable stops startup, rather than quietly turning the feature off. */
 export function googleConnectFrom(settings: Settings, log: Logger): GoogleConnectDeps | undefined {
@@ -84,7 +85,7 @@ export async function startServer(settings: Settings, log: Logger, assets: Asset
     throw err;
   }
   const snapshots = createSnapshotEngine({ dir: join(settings.dataDir, "query-cache"), memoryMb: settings.queryMemoryMb, diskMb: settings.queryCacheMb, log });
-  const app = createApp({ db: database.db, settings, log, assets, auth, blobs, googleConnect, postgres, snapshots, ...(extensions && { extensions }) });
+  const app = createApp({ db: database.db, settings, log, assets, auth, blobs, googleConnect, postgres, snapshots, sheetFetch: overrides.sheetFetch, ...(extensions && { extensions }) });
   let server;
   try {
     // Bun refuses request bodies over 128 MB by default, which is too little for an uploaded file.

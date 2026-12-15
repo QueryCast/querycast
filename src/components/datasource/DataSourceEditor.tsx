@@ -66,7 +66,8 @@ function DataSourceEditorBody({
   const refreshResult = status?.refreshFieldsResult;
   const needsFile = status?.state === "needs-file" || status?.state === "none";
   const isPrivateSheet = ds.kind === "sheets" && ds.sheet?.private === true;
-  const boundState = isPrivateSheet ? binding : undefined;
+  const serverSheet = ds.kind === "sheets" && libraryMode() === "server";
+  const boundState = serverSheet ? binding : undefined;
   const bound = boundState !== undefined;
   // A lasting failure of the connection shows here; one of the sheet shows under its tab.
   const credentialFailure = failure?.area === "credentials" && failure.lasting ? failure : undefined;
@@ -140,7 +141,7 @@ function DataSourceEditorBody({
 
       {isPrivateSheet && <SheetTabSection key={ds.id} ds={ds} disabled={busy} pickTab={prompt?.kind === "pick-tab"} failure={failure} />}
 
-      {isPrivateSheet && libraryMode() === "server" && (
+      {serverSheet && (
         <div className="border-b border-zinc-200 bg-zinc-50 px-3 py-3 sm:px-4">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-700">
@@ -179,7 +180,7 @@ function DataSourceEditorBody({
                   onClick={() => void refreshSheet(ds.id)}
                   disabled={refreshingNow || busy}
                   aria-busy={refreshingNow || undefined}
-                  title="Read the sheet again now, on the server, with the owner's Google connection."
+                  title={isPrivateSheet ? "Read the sheet again now, on the server, with the owner's Google connection." : "Read the sheet again now."}
                 >
                   {refreshingNow ? (
                     <>
@@ -236,7 +237,9 @@ function DataSourceEditorBody({
             </Notice>
           )}
           <p className="text-xs text-zinc-500 text-pretty">
-            Viewers see the saved data snapshot, so they don't need a Google account.
+            {isPrivateSheet
+              ? "Viewers see the saved data snapshot, so they don't need a Google account."
+              : "The server reads this sheet from Google and keeps a copy, which is what viewers see."}
           </p>
           {boundState && (
             <FreshnessSection

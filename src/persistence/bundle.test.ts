@@ -132,14 +132,6 @@ describe("export with data", () => {
     expect(read.files.map((f) => f.fileId).sort()).toEqual(["ds_a", "img_logo"]);
   });
 
-  it("does not bundle Google Sheets sources: they are fetched live", async () => {
-    const { report, deps, exported } = staticApp();
-    report.dataSources.push(csvSource("ds_sheet", "live", { kind: "sheets", sheet: { id: "abc", published: true } }));
-    const { missing } = await buildBundle(report, deps);
-    expect(missing).toEqual([]);
-    expect(exported).not.toContain("ds_sheet");
-  });
-
   it("bundles a private sheet's snapshot, keeping its reference", async () => {
     const { report, deps } = staticApp();
     const ownerBytes = fakeParquet("ds_owner");

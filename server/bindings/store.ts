@@ -13,6 +13,10 @@ import type { GridRange } from "../google/google";
 import type { Db, SheetBindingsTable, SheetBindingStatus } from "../db/schema";
 import { uuidv7 } from "../ids";
 
+/** Stands in for a credential's user on a sheet anyone can open, which is read without one and is any editor's to change. */
+export const PUBLIC_SHEET = "public";
+export const isPublicSheet = (binding: Pick<Binding, "credentialUserId">): boolean => binding.credentialUserId === PUBLIC_SHEET;
+
 export type Binding = {
   id: string;
   workspaceId: string;
@@ -164,11 +168,20 @@ export type BindingTarget = {
   workspaceId: string;
   reportId: string;
   dataSourceId: string;
-  /** Always the signed-in user's own credential owner. */
+  /** Always the signed-in user's own credential owner, or `PUBLIC_SHEET`. */
   credentialUserId: string;
   fileId: string;
   range: GridRange;
 };
+
+export function bindsTo(binding: Binding, target: BindingTarget): boolean {
+  const { range } = target;
+  return (
+    binding.credentialUserId === target.credentialUserId &&
+    binding.fileId === target.fileId &&
+    (["sheetId", "startRowIndex", "endRowIndex", "startColumnIndex", "endColumnIndex"] as const).every((key) => binding.range[key] === range[key])
+  );
+}
 
 /** The revision bumps, so a refresh that read the old binding cannot publish. */
 export async function upsertBinding(db: Db, target: BindingTarget, now: Date): Promise<Binding> {
@@ -214,6 +227,8 @@ export async function upsertBinding(db: Db, target: BindingTarget, now: Date): P
         refresh_requested_at: null,
         created_at: at,
       })
+      // Two tabs opening the report at once both bind it.
+      .onConflict((oc) => oc.columns(["report_id", "data_source_id"]).doNothing())
       .execute();
   }
   return (await bindingFor(db, target.reportId, target.dataSourceId))!;

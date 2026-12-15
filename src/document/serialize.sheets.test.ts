@@ -28,11 +28,10 @@ describe("sheet data sources in a saved report", () => {
     expect(serializeReport(parsed.report)).toBe(json);
   });
 
-  it("must say where the sheet is", () => {
+  it("may leave out where the sheet is, as the server does for a view link", () => {
     const { sheet: _omit, ...withoutSheet } = sheet();
     const parsed = parseReport(serializeReport(reportWith(withoutSheet as DataSource)));
-    expect(parsed).toMatchObject({ ok: false });
-    expect(parsed.ok ? "" : parsed.error).toMatch(/dataSources\[0\]\.sheet/);
+    expect(parsed.ok && parsed.report.dataSources[0]).toMatchObject({ kind: "sheets" });
   });
 
   it("does not carry a sheet location on a CSV source", () => {

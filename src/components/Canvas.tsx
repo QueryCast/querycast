@@ -69,7 +69,7 @@ export function Canvas() {
   if (nextFeedback) setFieldsFeedback(nextFeedback);
 
   const snapshotSources = sources.filter(
-    (source) => source.sheet?.private && source.snapshot,
+    (source) => source.kind === "sheets" && source.snapshot,
   );
 
   useEffect(() => {

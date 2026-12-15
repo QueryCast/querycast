@@ -6,7 +6,7 @@ import { noteConnectionBroken, type GoogleConnectionDeps } from "./googleConnect
 
 export type ServerSnapshot = { hash: string; rowCount: number; asOf: string };
 
-export type BindingTarget = { fileId: string; sheetId: number; range?: string };
+export type BindingTarget = { fileId: string; sheetId: number; range?: string } | { public: true; fileId: string; sheetId?: number; range?: string };
 
 export type BindResult =
   | { ok: true; snapshot: ServerSnapshot | null; freshnessSeconds: number | null; refreshError?: string; refreshReason?: RefreshReason }
@@ -148,6 +148,7 @@ export type BoundState = {
   refreshing: boolean;
   canRebind: boolean;
   owner?: string;
+  public?: true;
   pendingUpdate: PendingBoundUpdate | null;
   failure?: BoundSourceFailure;
 };
@@ -184,6 +185,7 @@ export const useBoundSources = create<{
             refreshing: b.refreshing,
             canRebind: b.canRebind !== false,
             ...(b.owner ? { owner: b.owner } : {}),
+            ...(b.public ? { public: true as const } : {}),
             ...(b.failure ? { failure: b.failure } : {}),
             pendingUpdate: null,
           },
@@ -217,7 +219,7 @@ export const useBoundSources = create<{
     }),
   clearOwned: () =>
     set((current) => ({
-      bound: Object.fromEntries(Object.entries(current.bound).filter(([, entry]) => !entry.canRebind)),
+      bound: Object.fromEntries(Object.entries(current.bound).filter(([, entry]) => !entry.canRebind || entry.public)),
     })),
   clearReconnected: () =>
     set((current) => ({
@@ -233,7 +235,7 @@ export const useBoundSources = create<{
     set((current) => ({
       bound: Object.fromEntries(
         Object.entries(current.bound).map(([id, entry]) =>
-          entry.canRebind ? [id, { ...entry, refreshing: false, failure: { kind: "broken", reason: "account_replaced", failedAt: at } }] : [id, entry],
+          entry.canRebind && !entry.public ? [id, { ...entry, refreshing: false, failure: { kind: "broken", reason: "account_replaced", failedAt: at } }] : [id, entry],
         ),
       ),
       bannerDismissed: false,

@@ -148,12 +148,6 @@ describe("GET /api/reports/:id/bindings/status — response shape & privacy", ()
     const body = (await res.json()) as { bindings: Record<string, StatusEntry> };
     expect(body.bindings.ds1).toEqual(first);
   });
-
-  it("answers 404 when Google connection is off", async () => {
-    const server = await serve();
-    const created = await server.reports.create(sheetReport("Plain"));
-    expect((await server.request(`/api/reports/${created.id}/bindings/status`)).status).toBe(404);
-  });
 });
 
 describe("GET /api/reports/:id/bindings/status — authorisation (same as the view, share links included)", () => {

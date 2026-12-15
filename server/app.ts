@@ -21,6 +21,8 @@ import { createRefresher, type Refresher } from "./bindings/refresh";
 import { createCredentials } from "./google/credentials";
 import { createAccessTokenCache } from "./google/tokenCache";
 import type { SnapshotEngine } from "./duckdb/engine";
+import { createImporter, type Importer } from "./duckdb/importer";
+import { createPublicSheetReader, type SheetFetch } from "./google/publicSheet";
 import type { ServerExtensions } from "./extensions";
 import { meRoutes } from "./routes/me";
 import { reportRoutes } from "./routes/reports";
@@ -80,6 +82,10 @@ export type AppDeps = {
   postgres?: PostgresDeps;
   /** Answers queries on local sources. Absent only in tests that don't need it. */
   snapshots?: SnapshotEngine;
+  /** One per app, so its limits on files read at once are the instance's. */
+  importer?: Importer;
+  /** Reads public Google Sheets; tests answer for Google. */
+  sheetFetch?: SheetFetch;
   /** `null` serves the API alone. */
   assets: AssetSource | null;
   /** One per app, so its row-lock bookkeeping and concurrency limit are the instance's. */
@@ -98,6 +104,7 @@ export function createApp(options: AppOptions): Hono<AppBindings> {
     ? { ...options.googleConnect, tokenCache: options.googleConnect.tokenCache ?? createAccessTokenCache(now) }
     : undefined;
   const deps: AppDeps = { ...options, googleConnect, authorise: options.authorise ?? createAuthorise(options.db, now) };
+  deps.importer ??= deps.snapshots && createImporter(deps.snapshots);
   deps.refresher = options.refresher ?? refresherFor(deps);
   const app = new Hono<AppBindings>();
   app.onError((err, c) => {
@@ -164,15 +171,17 @@ function securityHeaders(settings: AppDeps["settings"]): MiddlewareHandler {
 }
 
 export function refresherFor(deps: AppDeps): Refresher | null {
-  if (!deps.googleConnect || !googleConnectEnabled(deps)) return null;
+  const googleConnect = googleConnectEnabled(deps) ? deps.googleConnect : undefined;
+  if (!googleConnect && !deps.importer) return null;
   const now = deps.now ?? (() => new Date());
-  const tokenCache = deps.googleConnect.tokenCache;
+  const tokenCache = googleConnect?.tokenCache;
   const admits = admitsEmail(deps.settings);
   return createRefresher({
     db: deps.db,
-    api: deps.googleConnect.api,
-    credentials: createCredentials(deps.db, deps.googleConnect.cipher, now, (owner) => tokenCache?.invalidate(owner)),
-    tokenCache,
+    ...(googleConnect && {
+      google: { api: googleConnect.api, credentials: createCredentials(deps.db, googleConnect.cipher, now, (owner) => tokenCache?.invalidate(owner)), tokenCache },
+    }),
+    ...(deps.importer && { publicSheets: { read: createPublicSheetReader(deps.sheetFetch ?? fetch, now), importer: deps.importer } }),
     blobs: deps.blobs,
     log: deps.log,
     auth: deps.settings.auth,

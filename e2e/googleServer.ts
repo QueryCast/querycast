@@ -23,6 +23,8 @@ const scopeOf = (scope: string | Person) => (typeof scope === "string" ? scope :
 
 export const google = {
   setSheet: (fileId: string, sheetId: number, values: string[][]) => control("/google/sheet", { fileId, sheetId, values }),
+  /** `null`: nobody but its owner can open it. Answers how often the server has read it. */
+  setPublicSheet: async (fileId: string, csv: string | null) => (await control<{ reads: number }>("/google/public-sheet", { fileId, csv })).reads,
   deleteSheet: (fileId: string, sheetId: number) => control("/google/delete-sheet", { fileId, sheetId }),
   expire: (who: Person) => control("/google/expire", { sub: who.googleSub }),
   hold: (what: HoldKind, scope: string | Person) => control("/google/hold", { what, scope: scopeOf(scope) }),

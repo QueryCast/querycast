@@ -8,7 +8,7 @@ import { UNPACKED_PER_SNAPSHOT, type SourceDraftRequest, type UploadLine } from 
 import { allows } from "../access";
 import type { AppBindings, AppDeps } from "../app";
 import { PARQUET_TYPE } from "../blobs/kind";
-import { ImportError, createImporter, type Received } from "../duckdb/importer";
+import { ImportError, type Received } from "../duckdb/importer";
 import { SnapshotQueryError, type Snapshot, type SnapshotEngine } from "../duckdb/engine";
 import { cardinalitiesOf, detectFields, profileOf, sampleColumn, type RawQuery } from "../duckdb/profile";
 import { draftProblem, snapshotHashOf, snapshotOf } from "../duckdb/service";
@@ -36,11 +36,10 @@ const PROBLEMS: Record<SnapshotQueryError["kind"], { status: 400 | 404 | 429; er
 export function sourceRoutes(deps: AppDeps): Hono<AppBindings> {
   const app = new Hono<AppBindings>();
   const { db, blobs, log } = deps;
-  const engine = deps.snapshots;
-  if (!engine) return app;
+  const { snapshots: engine, importer } = deps;
+  if (!engine || !importer) return app;
   const guard = createGuard(deps);
   const limits = createLimits(db, deps.settings, deps.extensions);
-  const importer = createImporter(engine);
   const now = deps.now ?? (() => new Date());
 
   type Asked = { engine: SnapshotEngine; snapshot: Snapshot; raw: RawQuery; body: SourceDraftRequest & Record<string, unknown>; fields: NonNullable<ReturnType<typeof checkedFields>> };
