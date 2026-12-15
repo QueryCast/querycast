@@ -4,7 +4,7 @@ If an issue could expose data, credentials or reports, bypass access controls or
 please report it privately. On this repository's **Security** tab, select **Report a vulnerability**.
 Keep the details out of public issues, discussions and pull requests.
 
-Include the affected version or commit, static or server deployment, relevant configuration, what
+Include the affected version or commit, how you run the server, relevant configuration, what
 you expected and what happened. A minimal example using synthetic data helps us reproduce the issue.
 Only test systems and accounts you control. Remove secrets, live share links, connection strings,
 customer data and session cookies from examples and screenshots.

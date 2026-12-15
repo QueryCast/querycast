@@ -4,6 +4,7 @@ QueryCast includes software and data under their own licenses. The [license and 
 collection](docs/third-party-licenses.txt) groups packages with identical notices. It covers the installed
 runtime dependency tree for [this lockfile](bun.lock), including packages used only in particular builds.
 It includes the upstream ECharts notices and the d3 terms supplied with ECharts.
+It also covers the build tools whose code or styles end up in the browser bundle.
 
 ## Bundled data and engine
 
@@ -12,6 +13,7 @@ It includes the upstream ECharts notices and the d3 terms supplied with ECharts.
   records the layers and simplification used to produce these files.
 - The server runs queries with [DuckDB](https://github.com/duckdb/duckdb/blob/v2.0.1/LICENSE) 2.0.1 through
   `@duckdb/node-api`, both under the MIT license in the collection.
+  DuckDB's native library contains other libraries and Unicode data, whose licenses are at the end of the collection.
 
 ## Compiled releases
 

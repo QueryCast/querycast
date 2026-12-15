@@ -115,7 +115,7 @@ How fresh a report's data is depends on the source:
 | --- | --- |
 | File | Never: it is the file you added. |
 | Public Google Sheet | Each time the report opens: it shows the last copy at once, then loads the sheet again. **Refresh sheet** in the **Data** menu loads it on demand. |
-| Private Google Sheet | On a server with a Google connection, as often as its **Data freshness** setting says. Otherwise, when its author opens the report. |
+| Private Google Sheet | On a server with a Google connection, as often as its **Data freshness** setting says. Otherwise, only when an editor chooses **Refresh sheet** in the **Data** menu. |
 | BigQuery, PostgreSQL | Queries are live; cached results are reused for the source's **Data freshness**. |
 
 ### Private sheets on a server
