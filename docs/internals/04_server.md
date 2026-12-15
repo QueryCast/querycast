@@ -50,6 +50,25 @@ bucket. Bytes never pass through the JSON API.
 - A blob stays alive while something references it: a `blob_refs` row (written whenever a report or version is saved),
   a `report_files` row, or a sheet binding's snapshot hash (`server/blobs/refs.ts`).
 
+## DuckDB for view links
+
+View links' queries on files and private sheets run in DuckDB inside the server (`server/duckdb/engine.ts`). It starts on
+the first such query. One instance answers every report within `--query-memory-mb`; building a table takes a second,
+short-lived one under the same limit, one build at a time, so DuckDB can briefly use twice that.
+
+- `<data dir>/query-cache` holds one DuckDB file per data snapshot and field definition. It is only a cache: emptied when
+  the engine starts, rebuilt from the blob store on demand, and trimmed to `--query-cache-mb`, least recently used first.
+  A build's own files and spilled queries come on top, each within the same limit again. A data snapshot that takes two
+  minutes to build is refused until the server restarts. Two servers can't share a data directory.
+- Statements run on DuckDB's own threads, and the server only polls for the result. The client library's `run` waits on a
+  thread Bun shares with file access and password hashing, so as many slow charts as there are cores would stall
+  every request.
+- Statements come only from the planner. The instance also has no access to the network, to extensions or to files
+  outside the cache, as a second barrier.
+- `scripts/compile-server.mjs` puts DuckDB's native library inside the compiled binary, which unpacks it into the cache
+  folder on first use. `bun build --compile` alone makes a binary whose view links fail, so anything that compiles its own
+  entry point uses the script too.
+
 ## Garbage collection
 
 `querycast job gc` (`server/jobs/gc.ts`) thins versions older than 30 days to the newest of each day, deletes blobs

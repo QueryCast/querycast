@@ -52,7 +52,8 @@ a route that doesn't.
 
 - A report the principal can't see answers exactly like a report that doesn't exist, so access never reveals that a report
   exists. A principal who can see it but not perform the action gets 403.
-- A share link is a secret token stored only as its SHA-256 hash. View links need no account. Edit links require sign-in
+- A share link is a secret token stored only as its SHA-256 hash. View links need no account, and reach the report, its
+  images and its charts' results, never a data snapshot ([view links](03_data-sources.md#view-links)). Edit links require sign-in
   and create a **grant**: edit access to that one report and the bytes it and its saved versions reference (version
   previews need them, and restoring one would reference them again), nothing else in the workspace, and none of the
   owner's powers.

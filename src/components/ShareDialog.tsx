@@ -205,7 +205,7 @@ export function ShareDialog({
         <div className="flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-[13px] text-amber-950">
           <Icon name="warning" size={16} className="mt-0.5 shrink-0 text-amber-700" />
           <p className="min-w-0 leading-snug">
-            Anyone with this link can see and download all of this report&apos;s data.
+            Anyone with a view link can see and download what this report shows, including every row of its tables.
           </p>
         </div>
 

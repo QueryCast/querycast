@@ -1,5 +1,7 @@
 // Polls bound-sheet status without auto-loading snapshots; interval checks pass ?view=1 so wall dashboards refresh.
+import { showNewServerData } from "../data/actions";
 import { useDocumentStore } from "../document/store";
+import { sendsDraftQueries, useUiStore } from "../ui/store";
 import { bindingStatusDeps, libraryMode, reportSession } from "./library";
 import { fetchBindingStatus, useBoundSources, type BindingStatus, type BoundState } from "./sheetBindings";
 
@@ -229,7 +231,14 @@ export function startBoundPolling(): void {
     getGeneration: () => useBoundSources.getState().generation,
     getLoadedHashes: () =>
       Object.fromEntries(useDocumentStore.getState().report.dataSources.map((ds) => [ds.id, ds.snapshot?.hash ?? null])),
-    updateBound: (dsId, state) => useBoundSources.getState().update(dsId, state),
+    updateBound: (dsId, state) => {
+      const { pendingUpdate } = state;
+      if (pendingUpdate && !sendsDraftQueries(useUiStore.getState())) {
+        showNewServerData(dsId, pendingUpdate);
+        state = { ...state, pendingUpdate: null };
+      }
+      useBoundSources.getState().update(dsId, state);
+    },
     subscribeBound: (listener) => useBoundSources.subscribe(listener),
     visibilityTarget: typeof document !== "undefined" ? document : null,
   });

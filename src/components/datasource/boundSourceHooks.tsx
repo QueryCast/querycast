@@ -3,7 +3,6 @@ import { failureNotice, type FailureNotice } from "../../app/refreshFailure";
 import { useBoundSources } from "../../app/sheetBindings";
 import { reconnectBoundSheet } from "../../data/actions";
 import { useDataStatus, type SourceStatus } from "../../data/status";
-import { sheetDataCredentials } from "../../document/sheets";
 import type { DataSource } from "../../document/types";
 import { useAsyncAction } from "../../hooks/useAsyncAction";
 import { useUiStore } from "../../ui/store";
@@ -33,8 +32,8 @@ export function sourcePrompt(
   ds: DataSource,
   context: { bound: boolean; shareViewOnly: boolean; status: SourceStatus | undefined; serverKeepsSheets: boolean },
 ): SourcePrompt {
-  const ownersSheet = ds.kind === "sheets" && ds.sheet?.private === true && sheetDataCredentials(ds.sheet) === "owner";
-  if (!ownersSheet || context.bound || context.shareViewOnly || context.status?.snapshotting || !context.serverKeepsSheets) return null;
+  const privateSheet = ds.kind === "sheets" && ds.sheet?.private === true;
+  if (!privateSheet || context.bound || context.shareViewOnly || context.status?.snapshotting || !context.serverKeepsSheets) return null;
   if (ds.sheet!.gid === undefined) return { kind: "pick-tab" };
   if (context.status?.bindError) return { kind: "bind-failed", error: context.status.bindError };
   return { kind: "reconnect" };

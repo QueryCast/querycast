@@ -9,8 +9,8 @@ or server and why, so no add-data button decides that for itself.
 
 | | Local source | Live source |
 | --- | --- | --- |
-| Where queries run | DuckDB-WASM in the browser | Where the data lives, through the server |
-| What reaches the browser | Every row | Query results only |
+| Where queries run | DuckDB-WASM in the browser; through a view link, DuckDB on the server | Where the data lives, through the server |
+| What reaches the browser | Every row; through a view link, query results only | Query results only |
 | Works without a server | Yes | No |
 | Caching | Query results in memory; snapshots in IndexedDB | A result cache in the server database, per binding |
 | Today | Files (CSV, TSV, Excel, Parquet, JSON), Google Sheets | BigQuery, PostgreSQL |
@@ -60,13 +60,27 @@ How a local source's rows are stored:
 - **No server**: the static app keeps the original file in IndexedDB per report. A report with no snapshot and no stored
   file asks whoever opens it to attach the file.
 
-Google Sheets are local sources. Public and published sheets are fetched by each browser. Private sheets use the
-report's data credentials: on the owner's, the server keeps a shared data snapshot fresh; on the viewer's, each viewer's
-browser fetches the sheet with their own Google sign-in and nothing is stored. See
+Google Sheets are local sources. Public and published sheets are fetched by each browser. A private sheet is read with
+its owner's Google account into a data snapshot everyone shares, which the server can keep fresh. See
 [06_google-credentials.md](06_google-credentials.md).
 
-A shared report hands every viewer the whole dataset of its local sources, since their queries run in the browser. The
-share dialog says so.
+### View links
+
+A view link's holder may see what the report shows and nothing else, so its local sources' rows stay on the server.
+`queriesOnServer()` (`src/ui/store.ts`) sends those queries down the live sources' path below, where
+`server/duckdb/service.ts` is one more backend: it compiles the saved widget for native DuckDB and reads the data
+snapshot the report's own rows name. Share links can't download data snapshots or typed snapshots
+(`server/access.ts`), and a view link never starts DuckDB-WASM.
+
+- **Public sheets are the exception.** The viewer's browser reads them from Google, where anyone can read them anyway.
+  The server holds no data snapshot of one.
+- **Editors stay in the browser.** The backend refuses them, so a report has one engine per audience. Opening a saved
+  version is editing too, though it looks read-only.
+- **Two DuckDB versions must agree.** The browser's is older than the server's. They share `duckdbDialect`, except that
+  native DuckDB's `date_trunc` answers a timestamp, so `server/duckdb/values.ts` casts date buckets back to dates and
+  turns results into the values DuckDB-WASM returns. Check both when upgrading either.
+- **New data shows at once.** The server answers from the newest data snapshot, so a view link asks everything again as
+  soon as it learns of one, instead of offering **Update**: otherwise one page would mix old and new numbers.
 
 ## Live sources
 

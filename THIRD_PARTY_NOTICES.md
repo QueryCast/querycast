@@ -14,6 +14,9 @@ It includes the upstream Apache Arrow and ECharts notices and the d3 terms suppl
   target DuckDB 1.1.1. The collection includes the MIT licenses for [DuckDB](https://github.com/duckdb/duckdb/blob/v1.1.1/LICENSE)
   and [DuckDB-Wasm](https://github.com/duckdb/duckdb-wasm/blob/5cf0ddc70dbb4a4c7273d106b117974217c2aed0/LICENSE).
 
+- The server runs view links' queries with [DuckDB](https://github.com/duckdb/duckdb/blob/v2.0.1/LICENSE) 2.0.1 through
+  `@duckdb/node-api`, both under the MIT license in the collection.
+
 ## Compiled releases
 
 Download the core license and notices alongside the executable from the same release. In the Docker image,

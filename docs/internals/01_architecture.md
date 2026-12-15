@@ -5,7 +5,8 @@
 - **Static app.** The Vite build in `dist/`, with no server. Reports and files live in the browser's IndexedDB. Local
   sources only.
 - **Server.** One Hono app (`server/app.ts`) that serves the API and, when built, the same `dist/`. It adds a report
-  library, data snapshots, sign-in, share links, server-side Google refresh and live sources.
+  library, data snapshots, sign-in, share links, server-side Google refresh and live sources, and answers view links'
+  queries.
 
 Report and file storage crosses one seam: `src/persistence/repositories.ts` defines the report and file repositories,
 with an IndexedDB implementation and an HTTP one, and both must pass the same contract suite (`repositoryContract.ts`).
@@ -14,7 +15,7 @@ refresh), never to run a different code path for the same feature.
 
 ## One server for hosted and self-hosted
 
-Self-host is the server compiled with `bun build --compile` into one executable per platform, with `dist/` embedded
+Self-host is the server compiled with Bun into one executable per platform, with `dist/` and DuckDB embedded
 (`scripts/build-release.sh`). Hosted runs the same app in a container. Settings decide the difference: database (SQLite
 file or Postgres), blob store (local disk or an S3-compatible bucket) and auth (`none` or `accounts`).
 
@@ -23,7 +24,7 @@ Rules that keep it one server:
 - No host-specific code or environment variables. Settings are `QUERYCAST_*` (`server/settings.ts`), with `PORT` and
   `DATABASE_URL` accepted as fallbacks; `GET /healthz` is the health check.
 - No state on the host: the database and the blob store hold everything, so several instances can run behind a load
-  balancer. Set `QUERYCAST_AUTH_SECRET` when running several: without it, each instance generates its own session
+  balancer. The query cache in the data directory can be deleted at any time the server is stopped. Set `QUERYCAST_AUTH_SECRET` when running several: without it, each instance generates its own session
   secret in its data directory.
 - Scheduled work is a subcommand that runs and exits (`querycast job gc`), so any scheduler can run it.
 - Long work (live source queries) runs as a job the browser checks on, never as a long HTTP request.

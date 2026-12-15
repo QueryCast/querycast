@@ -394,6 +394,6 @@ describe("who is told", () => {
       ((await (await server.request(`/api/reports/${ctx.reportId}/bindings/status`, { headers })).json()) as { bindings: Record<string, Record<string, unknown>> }).bindings.ds1!;
     for (const who of [ada, grace, viaLink]) expect(Object.keys(await status(who)).sort()).toEqual(["asOf", "hash", "status"]);
     const linkView = (await shared()).ds1!;
-    expect(linkView).toEqual({ snapshot: { hash: expect.any(String), rowCount: 2, asOf: expect.any(String), download: expect.anything() }, refreshing: false, freshnessSeconds: HOUR });
+    expect(linkView).toEqual({ snapshot: { hash: expect.any(String), rowCount: 2, asOf: expect.any(String) }, refreshing: false, freshnessSeconds: HOUR });
   });
 });

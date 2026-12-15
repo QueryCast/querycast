@@ -1,7 +1,7 @@
 import { use, useEffect, useRef, useState } from "react";
 import { useLiveQuery } from "../../data/liveQuery";
 import { useDataStatus } from "../../data/status";
-import { isLiveSource, type ActiveFilter, type DataSource, type DataWidget, type DimensionRef, type Field, type QuerySpec, type ScalarValue, type Theme } from "../../document/types";
+import type { ActiveFilter, DataSource, DataWidget, DimensionRef, Field, QuerySpec, ScalarValue, Theme } from "../../document/types";
 import { useElementSize } from "../../hooks/useElementSize";
 import { useQueryBundle } from "../../hooks/useQueryBundle";
 import { useDocumentStore } from "../../document/store";
@@ -30,7 +30,7 @@ import type { DateRangeAnchors } from "../../query/widgetDateRange";
 import type { ChartQueryBundle, SparklineMeta } from "../../query/widgetQueryBundle";
 import { drillIntoElement, filterByBreakdown, filterByElement, handleElementClick, handleTableSort } from "../../ui/interaction";
 import { PrintTheme } from "../../ui/print";
-import { sendsDraftQueries, useUiStore } from "../../ui/store";
+import { queriesOnServer, sendsDraftQueries, useUiStore } from "../../ui/store";
 import { formatDimensionValue, isCount, metricLabel } from "../../widgets/format";
 import { canShowSparkline } from "../../widgets/charts/sparkline";
 import { chartSummary } from "../../widgets/chartSummary";
@@ -166,7 +166,7 @@ export function WidgetContent({ widget, ds, theme }: Props) {
   const sendsDrafts = useUiStore(sendsDraftQueries);
   const latLongSetup = Boolean(issue) && editing && ds !== undefined && offersLatLongSetup(widget, ds.fields);
 
-  const live = isLiveSource(ds);
+  const live = useUiStore((s) => queriesOnServer(ds, s));
   const savedFilters = useSavedFilters(widget);
   const savedCalendar = useDocumentStore((s) => s.report.calendar);
   const namedPeriods = useDocumentStore((s) => s.report.namedPeriods);

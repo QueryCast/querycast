@@ -14,6 +14,7 @@ import { createAccessTokenCache } from "../google/tokenCache";
 import type { ServerExtensions } from "../extensions";
 import type { Refresher } from "../bindings/refresh";
 import { createLocalBlobStore, type LocalBlobStore } from "../blobs/localBlobStore";
+import { createSnapshotEngine } from "../duckdb/engine";
 import { openDatabase, selectDatabase, type Database } from "../db";
 import { DEFAULT_WORKSPACE_ID } from "../db/schema";
 import { silentLogger } from "../log";
@@ -162,6 +163,8 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
   const dir = options.blobDir ?? mkdtempSync(join(tmpdir(), "querycast-blobs-"));
   let nowMs = Date.now();
   const blobs = createLocalBlobStore({ dir, baseUrl: options.settings?.baseUrl ?? null, now: () => nowMs });
+  const cacheDir = mkdtempSync(join(tmpdir(), "querycast-queries-"));
+  const snapshots = createSnapshotEngine({ dir: cacheDir, memoryMb: 512, diskMb: 512, log: silentLogger });
   let app: ReturnType<typeof createApp>;
   let refresher: Refresher | null = null;
   let auth: Auth | undefined;
@@ -218,6 +221,7 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
       log,
       googleConnect,
       ...(options.postgres && { postgres: options.postgres }),
+      snapshots,
       refresher,
       ...(options.refreshLimits && { refreshLimits: options.refreshLimits }),
       now,
@@ -265,6 +269,8 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
       return { cookie: `${context.authCookies.sessionToken.name}=${token}.${await makeSignature(token, context.secret)}` };
     },
     async close() {
+      await snapshots.close();
+      rmSync(cacheDir, { recursive: true, force: true });
       await database.close();
       if (!options.blobDir) rmSync(dir, { recursive: true, force: true });
     },
@@ -281,7 +287,7 @@ export function sheetReport(name: string, ids: readonly string[] = ["ds1", "ds2"
       kind: "sheets" as const,
       fileName: `Sheet ${id}`,
       fields: [{ id: "f_region", name: "region", sourceName: "region", type: "text" as const, role: "dimension" as const }],
-      sheet: { id: "1AbcFile", published: false, private: true, gid: "7", dataCredentials: "owner" as const },
+      sheet: { id: "1AbcFile", published: false, private: true, gid: "7" },
     })),
   };
 }

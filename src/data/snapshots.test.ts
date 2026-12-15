@@ -67,7 +67,7 @@ describe("snapshotMissing (the save on a server)", () => {
     const snapshotted: string[] = [];
     const done = snapshotMissing(sources, {
       snapshotsEnabled: true,
-      isEligible: (ds) => ds.kind === "csv" || ds.sheet?.dataCredentials === "owner",
+      isEligible: (ds) => ds.kind === "csv" || ds.sheet?.private === true,
       isLoaded: (ds) => (options.loaded ?? sources.map((s) => s.id)).includes(ds.id),
       pending: (ds) => options.inFlight?.[ds.id],
       snapshot: async (ds) => void snapshotted.push(ds.id),
@@ -81,11 +81,11 @@ describe("snapshotMissing (the save on a server)", () => {
     expect(snapshotted).toEqual(["ds_new"]);
   });
 
-  it("includes an owner's-credentials private sheet and skips a viewer's one", async () => {
-    const sheet = (id: string, dataCredentials: "owner" | "viewer"): DataSource => ({ id, name: id, kind: "sheets", fileName: id, fields: [], sheet: { id, private: true, dataCredentials } as DataSource["sheet"] });
-    const { snapshotted, done } = run([sheet("ds_owner", "owner"), sheet("ds_viewer", "viewer")]);
+  it("includes a private sheet and skips a public one", async () => {
+    const sheet = (id: string, isPrivate: boolean): DataSource => ({ id, name: id, kind: "sheets", fileName: id, fields: [], sheet: { id, published: false, ...(isPrivate ? { private: true } : {}) } });
+    const { snapshotted, done } = run([sheet("ds_private", true), sheet("ds_public", false)]);
     await done;
-    expect(snapshotted).toEqual(["ds_owner"]);
+    expect(snapshotted).toEqual(["ds_private"]);
   });
 
   it("skips a source whose data is not loaded, and everything when the library is not a server", async () => {

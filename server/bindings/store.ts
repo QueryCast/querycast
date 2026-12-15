@@ -5,7 +5,6 @@
  */
 
 import { parseReport, serializeReport } from "../../src/document/serialize";
-import { sheetDataCredentials } from "../../src/document/sheets";
 import type { DataSource, Report } from "../../src/document/types";
 import { normalizeA1Range, parseA1Range } from "../../src/data/sheetValues";
 import { BROKEN_REASONS, CREDENTIAL_BROKEN_REASONS, DEFAULT_FRESHNESS_SECONDS, isBrokenReason, type BrokenReason } from "../../src/data/refreshRules";
@@ -564,12 +563,11 @@ function sourceChangedBoundTarget(currentDs: DataSource | undefined, incomingDs:
       (next.gid ?? "") !== (prev.gid ?? "") ||
       normalizedRange(next.range) !== normalizedRange(prev.range) ||
       Boolean(next.private) !== Boolean(prev.private) ||
-      Boolean(next.published) !== Boolean(prev.published) ||
-      sheetDataCredentials(next) !== sheetDataCredentials(prev)
+      Boolean(next.published) !== Boolean(prev.published)
     );
   }
   const next = incomingDs.sheet;
-  if (!next || !next.private || next.published || sheetDataCredentials(next) !== "owner") return true;
+  if (!next || !next.private || next.published) return true;
   if (next.id !== binding.fileId) return true;
   if (next.gid !== undefined && Number(next.gid) !== binding.range.sheetId) return true;
   return !rangeMatchesBinding(next.range, binding.range);

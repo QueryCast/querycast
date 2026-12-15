@@ -359,7 +359,7 @@ describe("view share links with accounts", () => {
     expect([cascaded.status, await cascaded.json()]).toEqual([unknown.status, unknownBody]);
   });
 
-  it("limits blob downloads to hashes the linked report references (data snapshots, typed snapshots, images), even in the same workspace", async () => {
+  it("never serves a source's rows, only the images the linked report shows", async () => {
     const server = await start({ settings: { auth: "accounts" } });
     const cookie = await signIn(server);
 
@@ -431,18 +431,20 @@ describe("view share links with accounts", () => {
     const { token } = (await (await createShareLink(server, cookie, reportA.id, { label: "External" })).json()) as CreatedLink;
     const headers = { [SHARE_HEADER]: token };
 
-    // Allowed: Report A's data snapshot, typed snapshot, and image (by hash and by file route).
-    for (const [hash, expectedText] of [
-      [dataSnapHash, "PAR1-report-a-data"],
-      [typedSnapHash, "PAR1-report-a-typed"],
-      [imageHash, "PNG-report-a-logo"],
-    ] as const) {
-      const signedRes = await server.request(`/api/blobs/${hash}`, { headers });
-      expect(signedRes.status, hash).toBe(200);
-      const signed = (await signedRes.json()) as { url: string };
-      const bytesRes = await server.request(signed.url);
-      expect(bytesRes.status).toBe(200);
-      expect(await bytesRes.text()).toBe(expectedText);
+    const signedRes = await server.request(`/api/blobs/${imageHash}`, { headers });
+    expect(signedRes.status).toBe(200);
+    const signed = (await signedRes.json()) as { url: string };
+    expect(await (await server.request(signed.url)).text()).toBe("PNG-report-a-logo");
+
+    for (const path of [
+      `/api/blobs/${dataSnapHash}`,
+      `/api/blobs/${typedSnapHash}`,
+      `/api/blobs/${dataSnapHash}?report=${reportA.id}`,
+      `/api/reports/${reportA.id}/files/ds_a`,
+      `/api/reports/${reportA.id}/files/ds_a.typed`,
+    ]) {
+      expect((await server.request(path, { headers })).status, path).toBe(404);
+      expect((await server.request(path, { headers: { cookie } })).status, path).toBe(200);
     }
 
     const imgFileRes = await server.request(`/api/reports/${reportA.id}/files/img_logo_a`, { headers });
@@ -496,7 +498,7 @@ describe("view share links with accounts", () => {
     expect((await createShareLink(server, cookie, report.id, { label: "Past", expiresAt: new Date(Date.now() - 1000).toISOString() })).status).toBe(400);
   });
 
-  it("scopes a share link in another workspace to that workspace's report and blobs only", async () => {
+  it("scopes a share link in another workspace to that workspace's report only", async () => {
     const OTHER_WORKSPACE = "00000000-0000-7000-8000-0000000000aa";
     const server = await start({ settings: { auth: "accounts" } });
     const cookie = await signIn(server);
@@ -543,7 +545,6 @@ describe("view share links with accounts", () => {
 
     const headers = { [SHARE_HEADER]: token };
     expect((await server.request("/api/share", { headers })).status).toBe(200);
-    expect((await server.request(`/api/blobs/${otherHash}`, { headers })).status).toBe(200);
     expect((await server.request(`/api/blobs/${defaultHash}`, { headers })).status).toBe(404);
     expect((await server.request(`/api/reports/${defaultReport.id}`, { headers })).status).toBe(404);
   });

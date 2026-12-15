@@ -256,11 +256,11 @@ describe("Refresh now", () => {
     expect((await bind(ctx, { fileId: FILE, sheetId: 7 }, "ds1", viaLink)).status).toBeGreaterThanOrEqual(400);
     expect(google.fetches.length).toBe(fetches);
 
-    // The view link does see the bound snapshot, with its time, and can read its bytes through the report.
+    // The view link sees the bound snapshot's time, never its bytes.
     const shared = await (await server.request("/api/share", { headers: viaLink })).json();
     const snapshot = shared.bindings.ds1.snapshot;
-    expect(snapshot).toMatchObject({ rowCount: 2, asOf: expect.any(String) });
-    expect((await server.request(`/api/blobs/${snapshot.hash}?report=${ctx.reportId}`, { headers: viaLink })).status).toBe(200);
+    expect(snapshot).toEqual({ hash: expect.any(String), rowCount: 2, asOf: expect.any(String) });
+    expect((await server.request(`/api/blobs/${snapshot.hash}?report=${ctx.reportId}`, { headers: viaLink })).status).toBe(404);
   });
 });
 

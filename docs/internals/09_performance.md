@@ -1,7 +1,7 @@
 # Performance
 
-Local sources keep every row in the browser, so interactions run against local DuckDB-WASM. Live sources query where
-the data lives, behind browser and server caches and rate limits. [03_data-sources.md](03_data-sources.md) explains the
+Local sources keep every row in an editor's browser, so interactions run against local DuckDB-WASM. View links ask DuckDB
+on the server instead. Live sources query where the data lives, behind browser and server caches and rate limits. [03_data-sources.md](03_data-sources.md) explains the
 split.
 
 ## Measuring
@@ -46,6 +46,17 @@ Breaking any of these shows up at once in `perf:1m`:
 - **SQL must stay byte-stable.** Query results are cached by SQL hash ([`store.ts`](../../src/query/store.ts)), so a
   planner change that alters SQL text for the same query makes repeated interactions miss
   ([03_data-sources.md](03_data-sources.md#one-planner-several-dialects)).
+
+## View links on local sources
+
+The server answers in milliseconds (a few for most charts on 1M rows), so the round trip is most of the wait, and a
+viewer downloads neither the rows nor DuckDB.
+
+- **The first query pays for the table.** It copies the data snapshot from the blob store, then casts and sorts it.
+  Everyone after that shares the table until it is evicted, the data changes or the server restarts.
+- **No result cache.** Looking one up would cost about as much as the query.
+- **Reports take turns.** The report with the fewest statements running goes next, so one busy link can't hold up the
+  rest. Its rate limits are far above a warehouse's, since a query costs only this server's time.
 
 ## Live-source caching and rate limits
 

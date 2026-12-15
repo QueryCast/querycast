@@ -140,16 +140,15 @@ describe("export with data", () => {
     expect(exported).not.toContain("ds_sheet");
   });
 
-  it("bundles an owner's-credentials private sheet's snapshot, keeping its reference, and never a viewer's private sheet", async () => {
-    const { report, deps, exported } = staticApp();
+  it("bundles a private sheet's snapshot, keeping its reference", async () => {
+    const { report, deps } = staticApp();
     const ownerBytes = fakeParquet("ds_owner");
     const ownerHash = await sha256Hex(ownerBytes);
-    const sheet = (id: string, dataCredentials: "owner" | "viewer") => csvSource(id, id, { kind: "sheets", sheet: { id: `g_${id}`, published: false, private: true, dataCredentials } });
-    report.dataSources.push(
-      { ...sheet("ds_owner", "owner"), snapshot: { hash: ownerHash, rowCount: 9, createdAt: "2025-05-05T00:00:00.000Z" } },
-      sheet("ds_viewer", "viewer"),
-    );
-    const stored = { ds_owner: new File([ownerBytes as BlobPart], "ds_owner.parquet", { type: SNAPSHOT_TYPE }), ds_viewer: new File(["secret\n1\n"], "v.csv", { type: "text/csv" }) };
+    report.dataSources.push({
+      ...csvSource("ds_owner", "ds_owner", { kind: "sheets", sheet: { id: "g_ds_owner", published: false, private: true } }),
+      snapshot: { hash: ownerHash, rowCount: 9, createdAt: "2025-05-05T00:00:00.000Z" },
+    });
+    const stored = { ds_owner: new File([ownerBytes as BlobPart], "ds_owner.parquet", { type: SNAPSHOT_TYPE }) };
     const readFile = async (fileId: string) => (stored as Record<string, File>)[fileId] ?? (await deps.readFile(fileId));
 
     const { bytes, missing } = await buildBundle(report, { ...deps, readFile });
@@ -159,13 +158,10 @@ describe("export with data", () => {
     expect(read.files.map((f) => f.fileId).sort()).toEqual(["ds_a", "ds_b", "ds_owner", "img_logo"]);
     expect(new Uint8Array(await read.files.find((f) => f.fileId === "ds_owner")!.file.arrayBuffer())).toEqual(ownerBytes);
     expect(read.report.dataSources.find((d) => d.id === "ds_owner")!.snapshot).toEqual({ hash: ownerHash, rowCount: 9, createdAt: "2025-05-05T00:00:00.000Z" });
-    expect(read.report.dataSources.find((d) => d.id === "ds_viewer")!.snapshot).toBeUndefined();
-    expect(exported).not.toContain("ds_viewer");
 
     const { files, reports } = setup();
     const imported = await importBundle(read, { reports, files });
     expect(await files.list(imported.id)).toContain("ds_owner");
-    expect(await files.list(imported.id)).not.toContain("ds_viewer");
   });
 
   it("imports into a library: the report opens with its files and snapshot references", async () => {

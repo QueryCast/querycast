@@ -79,7 +79,7 @@ test("open times of a large bound sheet, changed vs unchanged", async ({ page, b
     const report = {
       ...current.report,
       id,
-      dataSources: [{ ...current.report.dataSources[0], kind: "sheets", sheet: { id: "1AbcFile", published: false, private: true, gid: "7", dataCredentials: "owner" } }],
+      dataSources: [{ ...current.report.dataSources[0], kind: "sheets", sheet: { id: "1AbcFile", published: false, private: true, gid: "7" } }],
       pages: [{ ...current.report.pages[0], widgets: [{ id: "w_rows", type: "scorecard", dataSourceId: dsId, layout: { x: 0, y: 0, w: 6, h: 4 }, query: { dimensions: [], metrics: [{ fieldId: "*", agg: "count" }], filters: [], sort: [] }, style: {} }] }],
     };
     expect((await request.put(`/api/reports/${encodeURIComponent(id)}?baseRev=${current.rev}`, { headers: { "content-type": "application/json" }, data: JSON.stringify(report) })).ok()).toBe(true);

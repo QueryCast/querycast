@@ -49,20 +49,20 @@ describe("parseShareRouteToken / isShareRoute", () => {
 });
 
 describe("kickOffEarlyBoot", () => {
-  it("starts both library init and DuckDB engine on report and share routes", () => {
+  it("starts both library init and DuckDB engine on a report route", () => {
     const prepareLibrary = vi.fn().mockResolvedValue("server");
     const startEngine = vi.fn().mockResolvedValue(undefined);
     kickOffEarlyBoot({ pathname: "/r/rep-1", prepareLibrary, startEngine });
-    kickOffEarlyBoot({ pathname: "/s/tok-1", prepareLibrary, startEngine });
-    expect(prepareLibrary).toHaveBeenCalledTimes(2);
-    expect(startEngine).toHaveBeenCalledTimes(2);
+    expect(prepareLibrary).toHaveBeenCalledTimes(1);
+    expect(startEngine).toHaveBeenCalledTimes(1);
   });
 
-  it("starts library init but does not boot DuckDB on non-report routes", () => {
+  it("starts library init but does not boot DuckDB on a view link, whose queries run on the server, or the library", () => {
     const prepareLibrary = vi.fn().mockResolvedValue("server");
     const startEngine = vi.fn().mockResolvedValue(undefined);
+    kickOffEarlyBoot({ pathname: "/s/tok-1", prepareLibrary, startEngine });
     kickOffEarlyBoot({ pathname: "/", prepareLibrary, startEngine });
-    expect(prepareLibrary).toHaveBeenCalledTimes(1);
+    expect(prepareLibrary).toHaveBeenCalledTimes(2);
     expect(startEngine).not.toHaveBeenCalled();
   });
 

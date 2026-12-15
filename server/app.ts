@@ -20,6 +20,7 @@ import { postgresRoutes, type PostgresDeps } from "./routes/postgres";
 import { createRefresher, type Refresher } from "./bindings/refresh";
 import { createCredentials } from "./google/credentials";
 import { createAccessTokenCache } from "./google/tokenCache";
+import type { SnapshotEngine } from "./duckdb/engine";
 import type { ServerExtensions } from "./extensions";
 import { meRoutes } from "./routes/me";
 import { reportRoutes } from "./routes/reports";
@@ -76,6 +77,8 @@ export type AppDeps = {
   googleConnect?: GoogleConnectDeps;
   /** Absent (no credentials key): PostgreSQL sources are hidden and their routes answer 404. */
   postgres?: PostgresDeps;
+  /** Answers view links' queries on local sources. Absent only in tests that don't need it. */
+  snapshots?: SnapshotEngine;
   /** `null` serves the API alone. */
   assets: AssetSource | null;
   /** One per app, so its row-lock bookkeeping and concurrency limit are the instance's. */

@@ -1,12 +1,11 @@
-import type { KeyboardEvent } from "react";
 import { formatExactTime, formatRelativeTime } from "../../app/formatTime";
+import { libraryMode } from "../../app/library";
 import { useBoundSources } from "../../app/sheetBindings";
-import { changeSheetCredentials, refreshDataSourceFields, refreshSheet } from "../../data/actions";
+import { refreshDataSourceFields, refreshSheet } from "../../data/actions";
 import { useDataStatus } from "../../data/status";
-import { sheetDataCredentials } from "../../document/sheets";
 import { useDocumentStore } from "../../document/store";
 import { useNow } from "../../hooks/useUntracked";
-import { isLiveSource, type DataCredentials, type DataSource } from "../../document/types";
+import { isLiveSource, type DataSource } from "../../document/types";
 import type { FailureNotice } from "../../app/refreshFailure";
 import type { BoundState } from "../../app/sheetBindings";
 import type { SourceStatus } from "../../data/status";
@@ -25,19 +24,6 @@ import { ParametersSection } from "./ParametersSection";
 import { PreviewTable } from "./PreviewTable";
 import { refreshFieldsMessage } from "./refreshFieldsMessage";
 import { SheetTabSection } from "./SheetTabSection";
-
-const CREDENTIAL_OPTIONS: { value: DataCredentials; label: string; description: string }[] = [
-  {
-    value: "owner",
-    label: "Owner's",
-    description: "Viewers see a saved data snapshot from your Google account.",
-  },
-  {
-    value: "viewer",
-    label: "Viewer's",
-    description: "Each viewer signs in with Google to load live data they can access.",
-  },
-];
 
 export function DataSourceEditor() {
   const id = useUiStore((s) => s.activeDataSourceId);
@@ -78,10 +64,8 @@ function DataSourceEditorBody({
   const refreshResult = status?.refreshFieldsResult;
   const needsFile = status?.state === "needs-file" || status?.state === "none";
   const isPrivateSheet = ds.kind === "sheets" && ds.sheet?.private === true;
-  const credentials = isPrivateSheet && ds.sheet ? sheetDataCredentials(ds.sheet) : undefined;
-  const boundState = credentials === "owner" ? binding : undefined;
+  const boundState = isPrivateSheet ? binding : undefined;
   const bound = boundState !== undefined;
-  const lockedByOther = Boolean(boundState && !boundState.canRebind);
   // A lasting failure of the connection shows here; one of the sheet shows under its tab.
   const credentialFailure = failure?.area === "credentials" && failure.lasting ? failure : undefined;
   const refreshingNow = Boolean(status?.refreshingSheet);
@@ -152,22 +136,21 @@ function DataSourceEditorBody({
 
       {isPrivateSheet && <SheetTabSection key={ds.id} ds={ds} disabled={busy} pickTab={prompt?.kind === "pick-tab"} failure={failure} />}
 
-      {isPrivateSheet && credentials && (
+      {isPrivateSheet && libraryMode() === "server" && (
         <div className="border-b border-zinc-200 bg-zinc-50 px-3 py-3 sm:px-4">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-700">
-              <Icon name="lock" size={14} className="shrink-0 text-zinc-500" />
-              <span>Data credentials</span>
+              <Icon name="clock" size={14} className="shrink-0 text-zinc-500" />
+              <span>Data snapshot</span>
             </div>
             <div className="flex flex-wrap items-center justify-end gap-2">
-              {credentials === "owner" && status?.snapshotting ? (
+              {status?.snapshotting ? (
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-xs font-medium text-indigo-700">
                   <Spinner size={11} className="shrink-0 text-indigo-600" />
                   <span>Saving data snapshot…</span>
                 </span>
-              ) : credentials === "owner" && ds.snapshot ? (
+              ) : ds.snapshot ? (
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200 bg-white px-2.5 py-0.5 text-xs text-zinc-500">
-                  <Icon name="clock" size={12} className="shrink-0 text-zinc-400" />
                   <span>
                     Data as of{" "}
                     <time dateTime={ds.snapshot.createdAt} title={formatExactTime(ds.snapshot.createdAt)} className="tabular-nums text-zinc-700">
@@ -243,59 +226,14 @@ function DataSourceEditorBody({
               {refreshNowResult.message}
             </Notice>
           )}
-          {credentials === "owner" && status?.snapshotError && (
+          {status?.snapshotError && (
             <Notice tone="warning" className="mb-2">
               {status.snapshotError}
             </Notice>
           )}
-          <div
-            role="radiogroup"
-            aria-label="Data credentials"
-            onKeyDown={(e: KeyboardEvent<HTMLDivElement>) => {
-              if (lockedByOther) return;
-              if (e.key === "ArrowRight" || e.key === "ArrowDown" || e.key === "ArrowLeft" || e.key === "ArrowUp") {
-                e.preventDefault();
-                const next: DataCredentials = credentials === "owner" ? "viewer" : "owner";
-                changeSheetCredentials(ds.id, next);
-                const buttons = e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]');
-                buttons[next === "owner" ? 0 : 1]?.focus();
-              }
-            }}
-            className="grid grid-cols-1 gap-2 sm:grid-cols-2"
-          >
-            {CREDENTIAL_OPTIONS.map((option) => {
-              const selected = option.value === credentials;
-              return (
-                <button
-                  key={option.value}
-                  type="button"
-                  role="radio"
-                  aria-checked={selected}
-                  disabled={lockedByOther}
-                  tabIndex={selected ? 0 : -1}
-                  onClick={() => changeSheetCredentials(ds.id, option.value)}
-                  className={`flex items-start gap-2.5 rounded-lg border px-3 py-2 text-left transition-colors duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none disabled:cursor-not-allowed disabled:opacity-60 ${
-                    selected
-                      ? "border-indigo-500 bg-white ring-1 ring-indigo-500/20"
-                      : "border-zinc-200 bg-white/70 hover:border-zinc-300 hover:bg-white"
-                  }`}
-                >
-                  <span
-                    aria-hidden="true"
-                    className={`mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border transition-colors ${
-                      selected ? "border-indigo-600 bg-indigo-600" : "border-zinc-300 bg-white"
-                    }`}
-                  >
-                    {selected && <span className="size-1.5 rounded-full bg-white" />}
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-xs font-semibold text-zinc-900">{option.label}</span>
-                    <span className="mt-0.5 block text-xs text-zinc-500 text-pretty">{option.description}</span>
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+          <p className="text-xs text-zinc-500 text-pretty">
+            Viewers see the saved data snapshot, so they don't need a Google account.
+          </p>
           {boundState && (
             <FreshnessSection
               key={ds.id}

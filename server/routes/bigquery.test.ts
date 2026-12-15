@@ -1388,6 +1388,22 @@ describe("BigQuery live queries: viewer scope, sharing, job races, cache upkeep"
     expect(await limited.json()).toMatchObject({ status: "error", code: "rate_limited" });
   });
 
+  it("never runs a viewer's query on a binding left from before its source became a local one", async () => {
+    const ctx = await setupServer({ accounts: true });
+    await bind(ctx);
+    const viewer = await viewLink(ctx);
+    const dataSources = ctx.report.dataSources.map((source) => ({ ...source, kind: "csv" as const }));
+    await ctx.server.database.db
+      .updateTable("reports")
+      .set({ json: serializeReport({ ...ctx.report, id: ctx.reportId, dataSources }) })
+      .where("id", "=", ctx.reportId)
+      .execute();
+    ctx.bq.resetLogs();
+    const res = await query(ctx, { kind: "widget", widgetId: ctx.barWidget.id, interaction: { filters: {}, drill: {} } }, viewer);
+    expect(res.status).toBe(404);
+    expect(ctx.bq.queries).toHaveLength(0);
+  });
+
   it("rejects a viewer's huge tablePage that would overflow OFFSET with 400 invalid_spec before reaching BigQuery", async () => {
     const ctx = await setupServer({ accounts: true });
     await bind(ctx, { freshnessSeconds: 0 });

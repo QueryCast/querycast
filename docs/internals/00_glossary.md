@@ -65,18 +65,13 @@ _Avoid_: Dataset, connection, file
 **Local source**:
 A data source whose rows are loaded into the browser and queried there with DuckDB: a file (CSV, TSV, Excel, Parquet or
 JSON), or a Google Sheet. Its rows come from a data snapshot, the original file, or a fresh fetch. Every interaction is a
-local query.
+local query; through a view link, the server runs it on the data snapshot and the rows never reach the browser.
 _Avoid_: Snapshot source, offline source, extract
 
 **Live source**:
 A data source queried where the data lives, through the server, which runs the shared query plan in the source's own SQL
 dialect and caches results (BigQuery and PostgreSQL today). Its rows never reach the browser, only query results. `isLiveSource()`.
 _Avoid_: Warehouse source, remote source, direct query
-
-**Data credentials**:
-Whose Google access a data source uses to read a private sheet: the owner's (everyone sees what the author can) or the
-viewer's (each person sees only what they can open themselves).
-_Avoid_: Auth mode, sharing mode
 
 **Sheet tab**:
 The tab of a Google Sheet a sheet data source reads, optionally narrowed to an A1 range. Always addressed by its id, so
@@ -224,8 +219,8 @@ need the original file.
 _Avoid_: Upload, extract, cache
 
 **Data freshness**:
-How old data may get before the next view refreshes it on the server: a private sheet's data snapshot on owner's
-credentials (15 minutes to daily, or manual only), or a live source's cached query results (which also offer no cache).
+How old data may get before the next view refreshes it on the server: a private sheet's data snapshot
+(15 minutes to daily, or manual only), or a live source's cached query results (which also offer no cache).
 _Avoid_: Refresh schedule, refresh interval, sync
 
 **Typed snapshot**:

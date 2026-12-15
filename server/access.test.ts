@@ -65,6 +65,8 @@ type RouteCase = {
 
 const uploadBytes = new TextEncoder().encode("x,y\n3,4\n");
 
+const OWN_PAGE = { origin: "http://querycast.test", "x-requested-with": "QueryCast" };
+
 const ROUTES: Record<string, RouteCase> = {
   "GET /api/reports": { call: (s) => s.server.request("/api/reports"), none: 403, view: 200, edit: 200 },
   "POST /api/reports": {
@@ -104,6 +106,19 @@ const ROUTES: Record<string, RouteCase> = {
   // Reading the report is enough; the copy goes into the caller's own workspace, which needs edit.
   "POST /api/reports/:id/copy": { call: (s) => s.server.request(`/api/reports/${s.report.id}/copy`, { method: "POST" }), none: 404, view: 403, edit: 201 },
   "DELETE /api/reports/:id": { call: (s) => s.server.request(`/api/reports/${s.report.id}`, { method: "DELETE" }), none: 204, view: 403, edit: 403 },
+  "POST /api/reports/:reportId/live/query": {
+    call: (s) => s.server.request(`/api/reports/${s.report.id}/live/query`, { method: "POST", body: "not a query", headers: OWN_PAGE }),
+    none: 404,
+    view: 400,
+    edit: 400,
+  },
+  "GET /api/reports/:reportId/live/jobs/:jobId": { call: (s) => s.server.request(`/api/reports/${s.report.id}/live/jobs/none`), none: 404, view: 404, edit: 404 },
+  "DELETE /api/reports/:reportId/live/jobs/:jobId": {
+    call: (s) => s.server.request(`/api/reports/${s.report.id}/live/jobs/none`, { method: "DELETE", headers: OWN_PAGE }),
+    none: 404,
+    view: 204,
+    edit: 204,
+  },
   "GET /api/reports/:id/files": { call: (s) => s.server.request(`/api/reports/${s.report.id}/files`), none: 200, view: 200, edit: 200 },
   "PUT /api/reports/:id/files/:fileId": {
     call: (s) => s.server.request(`/api/reports/${s.report.id}/files/ds_2`, jsonInit("PUT", { sha256: s.fileSha, name: "copy.csv", type: "text/csv" })),

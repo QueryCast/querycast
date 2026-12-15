@@ -1,6 +1,6 @@
 # Google credentials and server-side data access
 
-Private Google Sheets on the owner's data credentials and every live source run on a credential the server stores. This
+Private Google Sheets on a server and every live source run on a credential the server stores. This
 page is the trust model for both.
 
 ## One encrypted credential per user
@@ -34,7 +34,7 @@ gets each bound sheet's latest snapshot in its JSON instead, so it still opens.
 
 ## Refresh on view
 
-An owner's-credential sheet is one shared data snapshot with a data freshness setting. There is no background schedule:
+A bound sheet is one shared data snapshot with a data freshness setting. There is no background schedule:
 when someone views a report after the snapshot expires, they get the current snapshot at once and the server refreshes it
 in the background (`server/bindings/refresh.ts`).
 
@@ -46,8 +46,8 @@ in the background (`server/bindings/refresh.ts`).
 - Without a credentials key or a Google client secret, the feature is hidden and private sheets refresh when their author
   opens the report.
 
-The server never builds typed snapshots (that would need native DuckDB and a second copy of the browser's type logic), so a
-refreshed source opens from its data snapshot.
+The server never writes typed snapshots: DuckDB-WASM would have to read what a newer DuckDB wrote. A refreshed source
+opens from its data snapshot.
 
 ## Google's rules we depend on
 

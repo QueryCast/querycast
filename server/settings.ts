@@ -35,6 +35,9 @@ export type Settings = {
   maxSnapshotMb: number;
   maxShareLinksPerReport: number;
   maxRefreshMb: number;
+  /** For the DuckDB engine that answers view links' queries on files and sheets. */
+  queryMemoryMb: number;
+  queryCacheMb: number;
   /** Cache-miss rate limits. */
   bigqueryViewLinkPerMin: number;
   bigqueryViewLinkPerHour: number;
@@ -185,6 +188,22 @@ export const SETTINGS: readonly SettingDef[] = [
     defaultText: "50",
     description: "Largest sheet the server reads when it refreshes a private sheet, in MB. Bigger sheets are refused before they are parsed.",
     validate: (value) => (/^\d+(\.\d+)?$/.test(value) && Number(value) > 0 ? null : "must be a number of megabytes greater than 0"),
+  },
+  {
+    key: "queryMemoryMb",
+    flag: "query-memory-mb",
+    env: "QUERYCAST_QUERY_MEMORY_MB",
+    defaultText: "1024",
+    description: "Memory the server may use to answer view links' queries on files and sheets, in MB. Bigger queries spill to the data dir.",
+    validate: (value) => (/^\d+$/.test(value) && Number(value) >= 128 ? null : "must be a whole number of megabytes, at least 128"),
+  },
+  {
+    key: "queryCacheMb",
+    flag: "query-cache-mb",
+    env: "QUERYCAST_QUERY_CACHE_MB",
+    defaultText: "5120",
+    description: "Disk space in the data dir for prepared copies of the data view links query, in MB. They are rebuilt when needed.",
+    validate: (value) => (/^\d+$/.test(value) && Number(value) >= 1 ? null : "must be a positive integer"),
   },
   {
     key: "maxShareLinksPerReport",
@@ -535,6 +554,8 @@ export function resolveSettings(argv: readonly string[], env: Record<string, str
     maxSnapshotMb: raw.maxSnapshotMb ? Number(raw.maxSnapshotMb) : 500,
     maxShareLinksPerReport: raw.maxShareLinksPerReport ? Number(raw.maxShareLinksPerReport) : 20,
     maxRefreshMb: raw.maxRefreshMb ? Number(raw.maxRefreshMb) : 50,
+    queryMemoryMb: raw.queryMemoryMb ? Number(raw.queryMemoryMb) : 1024,
+    queryCacheMb: raw.queryCacheMb ? Number(raw.queryCacheMb) : 5120,
     bigqueryViewLinkPerMin: raw.bigqueryViewLinkPerMin ? Number(raw.bigqueryViewLinkPerMin) : 120,
     bigqueryViewLinkPerHour: raw.bigqueryViewLinkPerHour ? Number(raw.bigqueryViewLinkPerHour) : 600,
     bigqueryBindingPerMin: raw.bigqueryBindingPerMin ? Number(raw.bigqueryBindingPerMin) : 240,

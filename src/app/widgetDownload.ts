@@ -3,7 +3,7 @@ import { runLiveQuery } from "../data/liveQuery";
 import { useDataStatus } from "../data/status";
 import { findDataWidget, resolvePage } from "../document/selectors";
 import { useDocumentStore } from "../document/store";
-import { isLiveSource, type DataWidget } from "../document/types";
+import type { DataWidget } from "../document/types";
 import { sqlSourceFor } from "../hooks/useSqlSource";
 import { downloadBlob } from "../persistence/fileIO";
 import { resolveCalendar, todayIso } from "../query/calendar";
@@ -19,7 +19,7 @@ import {
 import type { QueryResult } from "../query/result";
 import { appliedFilters, savedFilterPredicates } from "../query/savedFilters";
 import { planWidget, widgetForDownload } from "../query/widgetData";
-import { useUiStore } from "../ui/store";
+import { queriesOnServer, useUiStore } from "../ui/store";
 import { widgetCsv } from "../widgets/csv";
 import { autoTitle } from "../widgets/title";
 
@@ -42,7 +42,7 @@ export async function downloadWidgetData(widgetId: string): Promise<WidgetDownlo
     throw new Error(state === "needs-file" || state === "none" ? "This chart's data isn't available." : "The data is still loading. Try again in a moment.");
   }
 
-  const live = isLiveSource(ds);
+  const live = queriesOnServer(ds, ui);
   const calendar = resolveCalendar(report);
   const today = todayIso(undefined, calendar.timeZone);
   const pageId = resolvePage(report.pages, ui.activePageId)?.id ?? null;

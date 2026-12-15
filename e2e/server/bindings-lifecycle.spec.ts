@@ -99,7 +99,6 @@ test("a co-editor sees the tab picker locked with the connection owner's name, w
   const dialog = coeditor.page.getByRole("dialog");
   await expect(dialog.getByRole("button", { name: "Change tab" })).toBeDisabled();
   await expect(dialog.getByTestId("sheet-rebind-locked")).toContainText(ada.email);
-  await expect(dialog.getByRole("radio", { name: /Viewer's/i })).toBeDisabled();
   await expect(dialog.getByRole("button", { name: "Refresh now" })).toBeEnabled();
   await coeditor.close();
 });

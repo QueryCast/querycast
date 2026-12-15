@@ -22,6 +22,7 @@ import type {
   SavedFilter,
   ScalarValue,
 } from "../../src/document/types";
+import { drillLevels } from "../../src/query/effectiveSpec";
 import { isIsoDate, resolveCalendar, todayIso, toIsoDate } from "../../src/query/calendar";
 import type { ComparisonStatus } from "../../src/query/comparisonSpec";
 import { DialectError, type SqlDialect } from "../../src/query/dialect";
@@ -103,8 +104,8 @@ export type LiveServiceResponse = {
 export type LiveBinding = {
   reportId: string;
   dataSourceId: string;
-  /** Whose stored credential the source runs on. */
-  credentialOwner: string;
+  /** Whose stored credential the source runs on; `null` for one that needs none. */
+  credentialOwner: string | null;
   revision: number;
   freshnessSeconds: number;
   lastErrorReason: string | null;
@@ -129,9 +130,14 @@ export type LiveTarget = {
   run(sql: string): Promise<LiveStart>;
 };
 
+/** The report as its row holds it, never as a caller sent it. */
+export type SavedReport = { report: Report; workspaceId: string };
+
 export type LiveBackend = {
   readonly dialect: SqlDialect;
-  find(reportId: string, dataSourceId: string): Promise<LiveTarget | null>;
+  /** Replaces the shared limits for a source whose queries cost nothing per statement. */
+  readonly rateLimiter?: BigQueryRateLimiter;
+  find(reportId: string, dataSourceId: string, saved: SavedReport): Promise<LiveTarget | null>;
   /** A refusal before anything runs, such as a connection whose account was replaced. */
   refuse?(binding: LiveBinding, isEditor: boolean): LiveServiceResponse | null;
   getCached(key: LiveCacheKey, now: Date): Promise<QueryResult | null>;
@@ -145,6 +151,7 @@ export type LiveBackend = {
   errorResponse(error: unknown, fail: FailResponse, log: Logger, context: string): LiveServiceResponse | null;
   /** Says whose connection stopped working when its owner can no longer edit the report. */
   readonly ownerCannotEditMessage: string;
+  serves(source: DataSource): boolean;
 };
 
 export type LiveCacheKey = { reportId: string; dataSourceId: string; bindingRevision: number; sqlHash: string; freshnessSeconds: number };
@@ -285,20 +292,27 @@ function viewerDimensionOf(widget: DataWidget, ds: DataSource, kind: "range" | "
   return undefined;
 }
 
+type MayFilter = (clause: FilterClause) => boolean;
+
 /**
- * Only fields the viewer UI filters on (controls, chart dimensions, drill levels). Narrowing a range on any other
- * field would let a view link rebuild row values the report only shows aggregated (each salary behind a SUM).
+ * Only the filters the viewer UI can send: values at a date level a chart, control or drill level uses, text from an
+ * input, and ranges from a range control. Anything finer would let a view link split up what the report only shows
+ * aggregated (one day of a yearly total, each salary behind a SUM).
  */
-function viewerFilterFieldsOnSource(report: Report, dataSourceId: string): Set<string> {
-  const refs = new Set<string>();
+function viewerFilters(report: Report, dataSourceId: string, fields: readonly Field[]): MayFilter {
+  const types = new Map(fields.map((f) => [f.id, f.type]));
+  const level = (dim: DimensionRef) => `${(types.get(dim.fieldId) === "date" && dim.granularity) || ""}:${dim.fieldId}`;
+  const allowed: Record<FilterClause["kind"], Set<string>> = { in: new Set(), contains: new Set(), range: new Set() };
   for (const page of report.pages) {
     for (const widget of page.widgets) {
       if (!isDataWidget(widget) || widget.dataSourceId !== dataSourceId) continue;
-      for (const dim of widget.query.dimensions) refs.add(dim.fieldId);
-      if (widget.drill) for (const dim of widget.drill.hierarchy) refs.add(dim.fieldId);
+      const [first] = widget.query.dimensions;
+      if (first && RANGE_CONTROL_TYPES.has(widget.type)) allowed.range.add(first.fieldId);
+      else if (first && widget.type === "input") allowed.contains.add(first.fieldId);
+      else for (const dim of [...widget.query.dimensions, ...(drillLevels(widget) ?? [])]) allowed.in.add(level(dim));
     }
   }
-  return refs;
+  return ({ kind, dimension }) => types.has(dimension.fieldId) && allowed[kind].has(kind === "in" ? level(dimension) : dimension.fieldId);
 }
 
 /**
@@ -372,7 +386,7 @@ function isBound(value: unknown): boolean {
 }
 
 /** Rebuilt from known shapes only, so a request can't smuggle in a `saved` predicate or a non-scalar value. */
-function sanitizeFilterClauses(clauses: readonly FilterClause[] | undefined, validFieldIds: ReadonlySet<string>): FilterClause[] {
+function sanitizeFilterClauses(clauses: readonly FilterClause[] | undefined, mayFilter: MayFilter): FilterClause[] {
   if (clauses === undefined) return [];
   if (!Array.isArray(clauses)) throw new SpecError("Invalid filter clauses.", 400, "invalid_spec");
   const out: FilterClause[] = [];
@@ -381,9 +395,6 @@ function sanitizeFilterClauses(clauses: readonly FilterClause[] | undefined, val
     const dim = clause?.dimension as Partial<DimensionRef> | undefined;
     if (!clause || typeof clause !== "object" || !dim || typeof dim !== "object" || typeof dim.fieldId !== "string") {
       throw new SpecError("Invalid filter clause.", 400, "invalid_spec");
-    }
-    if (!validFieldIds.has(dim.fieldId)) {
-      throw new SpecError(`Unknown field "${dim.fieldId}" in filter.`, 400, "invalid_spec");
     }
     if (dim.granularity !== undefined && !GRANULARITIES.has(dim.granularity)) {
       throw new SpecError("Invalid filter granularity.", 400, "invalid_spec");
@@ -403,6 +414,7 @@ function sanitizeFilterClauses(clauses: readonly FilterClause[] | undefined, val
     } else {
       throw new SpecError("Invalid filter clause.", 400, "invalid_spec");
     }
+    if (!mayFilter(out.at(-1)!)) throw new SpecError(`Can't filter on field "${dim.fieldId}" this way.`, 400, "invalid_spec");
   }
   return out;
 }
@@ -411,7 +423,7 @@ function sanitizeFilterClauses(clauses: readonly FilterClause[] | undefined, val
 function sanitizeFilterState(
   filters: FilterState | undefined,
   dataSourceId: string,
-  validFieldIds: ReadonlySet<string>,
+  mayFilter: MayFilter,
   viewerReport: Report | null,
 ): FilterState {
   if (!filters || typeof filters !== "object") return {};
@@ -422,9 +434,9 @@ function sanitizeFilterState(
       throw new SpecError("Invalid filter.", 400, "invalid_spec");
     }
     const clean = entry.clause
-      ? sanitizeFilterClauses([entry.clause], validFieldIds)
+      ? sanitizeFilterClauses([entry.clause], mayFilter)
       : entry.clauses && entry.clauses.length > 0
-        ? sanitizeFilterClauses(entry.clauses, validFieldIds)
+        ? sanitizeFilterClauses(entry.clauses, mayFilter)
         : [];
     if (clean.length === 0) continue;
     const sourceWidgetId = entry.sourceWidgetId;
@@ -442,7 +454,7 @@ function sanitizeInteraction(
   raw: LiveWidgetQueryRequest["interaction"] | undefined,
   widgetId: string,
   dataSourceId: string,
-  filterFieldIds: ReadonlySet<string>,
+  mayFilter: MayFilter,
   viewerReport: Report | null,
 ): LiveWidgetQueryRequest["interaction"] {
   const input = (raw && typeof raw === "object" ? raw : {}) as Partial<LiveWidgetQueryRequest["interaction"]>;
@@ -465,7 +477,7 @@ function sanitizeInteraction(
     throw new SpecError("Invalid metric choice.", 400, "invalid_spec");
   }
   return {
-    filters: sanitizeFilterState(input.filters, dataSourceId, filterFieldIds, viewerReport),
+    filters: sanitizeFilterState(input.filters, dataSourceId, mayFilter, viewerReport),
     drill: drillPath && drillPath.length > 0 ? { [widgetId]: drillPath } : {},
     ...(sort !== undefined && { tableSort: { [widgetId]: sort.map((s) => ({ column: s.column, dir: s.dir })) } }),
     ...(input.tablePage !== undefined && { tablePage: input.tablePage }),
@@ -591,9 +603,9 @@ function compileRequest(
     ...(paramBindings.length > 0 && { parameters: paramBindings }),
   };
   const validFieldIds = new Set(fields.map((f) => f.id));
-  const filterFieldIds: ReadonlySet<string> = isEditor
-    ? validFieldIds
-    : new Set([...viewerFilterFieldsOnSource(report, binding.dataSourceId)].filter((id) => validFieldIds.has(id)));
+  const mayFilter: MayFilter = isEditor
+    ? (clause) => validFieldIds.has(clause.dimension.fieldId)
+    : viewerFilters(report, binding.dataSourceId, fields);
 
   if (request.kind === "widget") {
     let widget: DataWidget;
@@ -622,7 +634,7 @@ function compileRequest(
     const download = request.download === true;
     if (download) widget = widgetForDownload(widget);
 
-    const interaction = sanitizeInteraction(request.interaction, widget.id, binding.dataSourceId, filterFieldIds, isEditor ? null : report);
+    const interaction = sanitizeInteraction(request.interaction, widget.id, binding.dataSourceId, mayFilter, isEditor ? null : report);
 
     // A browser-sent "today" would let a viewer slide a saved "last 7 days" to any week in the past.
     const today = isEditor && typeof request.today === "string" && isIsoDate(request.today)
@@ -719,7 +731,7 @@ function compileRequest(
       savedFilterPreds = savedFilterPredicates(rawSaved);
     }
 
-    const filters = sanitizeFilterState(request.filters, binding.dataSourceId, filterFieldIds, isEditor ? null : report);
+    const filters = sanitizeFilterState(request.filters, binding.dataSourceId, mayFilter, isEditor ? null : report);
     return {
       kind: "single",
       sql: planControlQuery(widget, source, filters, savedFilterPreds),
@@ -765,7 +777,7 @@ function compileRequest(
     basePredicates = savedFilterPredicates(rawSaved);
   }
 
-  const dynamicClauses = allowDynamicFilters ? sanitizeFilterClauses(request.filters, filterFieldIds) : [];
+  const dynamicClauses = allowDynamicFilters ? sanitizeFilterClauses(request.filters, mayFilter) : [];
   const predicates: FilterPredicate[] = [...basePredicates, ...dynamicClauses];
 
   if (request.kind === "range") {
@@ -808,8 +820,8 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
   const starting = new Map<string, Promise<StartOutcome>>();
   const recentBounds = new Map<string, { result: QueryResult; atMs: number }>();
 
-  function boundsKeyOf(reportId: string, dataSourceId: string, revision: number, sql: string): string {
-    return [reportId, dataSourceId, revision, hashLiveSql(sql)].join("\u0000");
+  function boundsKeyOf({ binding, runKey }: LiveTarget, sql: string): string {
+    return [binding.reportId, binding.dataSourceId, binding.revision, runKey, hashLiveSql(sql)].join("\u0000");
   }
 
   function rememberBounds(key: string, result: QueryResult): void {
@@ -926,6 +938,10 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
     return outcome.result;
   }
 
+  async function ownerStillEdits({ credentialOwner, reportId }: LiveBinding, workspaceId: string): Promise<boolean> {
+    return credentialOwner === null || credentialStillEdits(db, deps.editAccess, { credentialOwner, reportId, workspaceId });
+  }
+
   type ExecCtx = {
     backend: LiveBackend;
     target: LiveTarget;
@@ -940,7 +956,7 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
 
   async function startExecution(sql: string, sqlHash: string, key: string, ctx: ExecCtx): Promise<StartOutcome> {
     const { binding } = ctx.target;
-    const acquired = await rateLimiter.acquireWaiting(
+    const acquired = await (ctx.backend.rateLimiter ?? rateLimiter).acquireWaiting(
       { bindingKey: `${binding.reportId}:${binding.dataSourceId}`, ...(ctx.viewLinkKey && { viewLinkKey: ctx.viewLinkKey }) },
       inFlightWaitMs,
     );
@@ -1110,12 +1126,7 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
             target: job.target,
             bypassCache: false,
             ...(job.viewLinkKey && { viewLinkKey: job.viewLinkKey }),
-            ownerStillEdits: () =>
-              credentialStillEdits(db, deps.editAccess, {
-                credentialOwner: job.target.binding.credentialOwner,
-                reportId: job.reportId,
-                workspaceId: job.workspaceId,
-              }),
+            ownerStillEdits: () => ownerStillEdits(job.target.binding, job.workspaceId),
           });
           if (!live()) {
             if (rc.ok) await cancelSlotsBestEffort([rc.slot]);
@@ -1152,9 +1163,21 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
         return { status: 400, body: { status: "error", error: "Invalid query request.", code: "invalid_spec" } };
       }
 
+      const reportRow = await db.selectFrom("reports").select(["json", "workspace_id"]).where("id", "=", reportId).executeTakeFirst();
+      if (!reportRow) {
+        return { status: 404, body: { status: "error", error: "Report not found.", code: "invalid_spec" } };
+      }
+      const parsedReport = parseReport(reportRow.json);
+      if (!parsedReport.ok) {
+        return { status: 500, body: { status: "error", error: "Saved report could not be read.", code: "invalid_spec" } };
+      }
+
       let found: { backend: LiveBackend; target: LiveTarget } | null = null;
+      const saved = parsedReport.report.dataSources.find((source) => source.id === request.dataSourceId);
       for (const backend of deps.backends) {
-        const target = await backend.find(reportId, request.dataSourceId);
+        // A binding can outlive the kind of source it was made for, and a viewer gets only what the report shows now.
+        if (!caller.isEditor && saved && !backend.serves(saved)) continue;
+        const target = await backend.find(reportId, request.dataSourceId, { report: parsedReport.report, workspaceId: reportRow.workspace_id });
         if (target) {
           found = { backend, target };
           break;
@@ -1177,15 +1200,6 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
       const refused = backend.refuse?.(binding, caller.isEditor);
       if (refused) return refused;
 
-      const reportRow = await db.selectFrom("reports").select(["json", "workspace_id"]).where("id", "=", reportId).executeTakeFirst();
-      if (!reportRow) {
-        return { status: 404, body: { status: "error", error: "Report not found.", code: "invalid_spec" } };
-      }
-      const parsedReport = parseReport(reportRow.json);
-      if (!parsedReport.ok) {
-        return { status: 500, body: { status: "error", error: "Saved report could not be read.", code: "invalid_spec" } };
-      }
-
       const now = nowFn();
       let plan: CompiledPlan;
       try {
@@ -1206,11 +1220,7 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
         bypassCache,
         viewLinkKey: caller.viewLinkKey,
         ownerStillEdits: () =>
-          (ownerEditCheck ??= credentialStillEdits(db, deps.editAccess, {
-            credentialOwner: binding.credentialOwner,
-            reportId,
-            workspaceId: reportRow.workspace_id,
-          })),
+          (ownerEditCheck ??= ownerStillEdits(binding, reportRow.workspace_id)),
       };
 
       let anchorReachedSource = false;
@@ -1223,7 +1233,7 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
         plan.anchorSql
       ) {
         let anchorResult: Awaited<ReturnType<typeof startOneSql>>;
-        const anchorKey = boundsKeyOf(reportId, binding.dataSourceId, binding.revision, plan.anchorSql);
+        const anchorKey = boundsKeyOf(target, plan.anchorSql);
         const recalled = recalledBounds(anchorKey);
         try {
           anchorResult = recalled
@@ -1270,7 +1280,7 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
 
       const boundsKey =
         !caller.isEditor && request.kind === "range" && plan.kind === "single" && plan.sql
-          ? boundsKeyOf(reportId, binding.dataSourceId, binding.revision, plan.sql)
+          ? boundsKeyOf(target, plan.sql)
           : undefined;
       const entries: [string, string][] =
         plan.kind === "single"

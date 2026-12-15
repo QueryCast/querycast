@@ -21,6 +21,7 @@ export function bigqueryBackend(deps: { db: Db; bq: BigQueryApi; minter: TokenMi
   return {
     dialect: bigqueryDialect,
     ownerCannotEditMessage: OWNER_CANNOT_EDIT_MESSAGE,
+    serves: (source) => source.kind === "bigquery",
 
     async find(reportId, dataSourceId) {
       const binding = await getBigQueryBinding(db, reportId, dataSourceId);

@@ -35,14 +35,10 @@ export type Field = NumberFormatSettings & {
   nativeType?: string;
 };
 
-export type DataCredentials = "owner" | "viewer";
-
 export type SheetRef = {
   id: string;
   published: boolean;
   private?: boolean;
-  /** Only valid when `private` is true; omitted defaults to "owner". */
-  dataCredentials?: DataCredentials;
   /** Sheets API sheetId; private sheets are fetched by this id, never by tab title. */
   gid?: string;
   range?: string;

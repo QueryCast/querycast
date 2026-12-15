@@ -81,7 +81,7 @@ test.describe("view share links on a server with accounts", () => {
       await owner.getByRole("button", { name: "Share" }).click();
       const dialog = owner.getByRole("dialog", { name: /Share Board Q4/ });
       await expect(dialog).toBeVisible();
-      await expect(dialog.getByText("Anyone with this link can see and download all of this report's data.")).toBeVisible();
+      await expect(dialog.getByText("Anyone with a view link can see and download what this report shows, including every row of its tables.")).toBeVisible();
 
       const future = new Date(Date.now() + 14 * 24 * 3600 * 1000);
       const expiryStr = `${future.getFullYear()}-${String(future.getMonth() + 1).padStart(2, "0")}-${String(future.getDate()).padStart(2, "0")}`;
@@ -103,10 +103,13 @@ test.describe("view share links on a server with accounts", () => {
 
       const anonCtx = await browser.newContext({ baseURL: baseUrl });
       const anon = await anonCtx.newPage();
+      const dataRequests: string[] = [];
+      anon.on("request", (request) => void (/\/api\/blobs\/|\/files\/|duckdb/.test(request.url()) && dataRequests.push(request.url())));
       try {
         await anon.goto(firstUrl);
         await expect(anon.getByRole("heading", { name: "Board Q4" })).toBeVisible();
         await expect(anon.getByText("350")).toBeVisible();
+        expect(dataRequests, "the server runs the queries, so the browser loads neither the data nor DuckDB").toEqual([]);
 
         expect(await anonCtx.cookies()).toEqual([]);
         await expect(anon.getByRole("button", { name: "Edit", exact: true })).toHaveCount(0);

@@ -1,6 +1,6 @@
 import { useLiveQuery } from "../../data/liveQuery";
 import { useDocumentStore } from "../../document/store";
-import { isLiveSource, type DataSource, type DataWidget, type FilterState, type ScalarValue } from "../../document/types";
+import type { DataSource, DataWidget, FilterState, ScalarValue } from "../../document/types";
 import { useDebouncedValue } from "../../hooks/useDebouncedValue";
 import { useSavedFilters, useShownPageId } from "../../hooks/useSavedFilters";
 import { useSourceParameters, useSqlSource } from "../../hooks/useSqlSource";
@@ -20,7 +20,7 @@ import {
 import { buildControlOptionsQuery, controlSavedFilterError, OPTION_LIMIT } from "../../query/options";
 import { buildRangeQuery } from "../../query/sql";
 import { useQuery } from "../../query/useQuery";
-import { sendsDraftQueries, useUiStore } from "../../ui/store";
+import { queriesOnServer, sendsDraftQueries, useUiStore } from "../../ui/store";
 
 export type Option = { value: ScalarValue; count: number };
 
@@ -72,7 +72,7 @@ export function useControlPlanError(ds: DataSource | undefined, widget: DataWidg
 }
 
 export function useOptions(ds: DataSource | undefined, widget: DataWidget, search: string): OptionsResult {
-  const live = isLiveSource(ds);
+  const live = useUiStore((s) => queriesOnServer(ds, s));
   const filters = useUiStore((s) => (widget.cascadeOptions === false ? NO_FILTERS : s.filters));
   // Cross-filters from other widgets may be week or fiscal buckets, and calculated fields may reference parameters.
   const source = useSqlSource(ds);
@@ -181,7 +181,7 @@ export function useOptions(ds: DataSource | undefined, widget: DataWidget, searc
 }
 
 function useRangeQuery(ds: DataSource | undefined, widget: DataWidget, enabled: boolean) {
-  const live = isLiveSource(ds);
+  const live = useUiStore((s) => queriesOnServer(ds, s));
   const dimension = widget.query.dimensions[0];
   const source = useSqlSource(enabled ? ds : undefined);
   const savedFilters = useSavedFilters(widget);

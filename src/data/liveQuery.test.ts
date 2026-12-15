@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useBigQueryBindings } from "../app/bigqueryBindings";
-import { markLiveSourcesReady } from "../app/boot";
+import { markServerSourcesReady } from "../app/boot";
 import { useDocumentStore } from "../document/store";
 import type { DataSource, DataWidget, Report } from "../document/types";
 import { shouldQueryTypedTable } from "../hooks/useTypedTableInfo";
@@ -590,7 +590,7 @@ describe("live-source scan guards", () => {
         { id: "ds_csv", name: "Local", kind: "csv", fileName: "local.csv", fields: [] },
       ],
     };
-    markLiveSourcesReady(report);
+    markServerSourcesReady(report);
     expect(useDataStatus.getState().sources.ds_bq?.state).toBe("ready");
     expect(useDataStatus.getState().sources.ds_csv?.state).toBe("none");
   });
@@ -604,7 +604,7 @@ describe("live-source scan guards", () => {
       id: "rep_live_sync",
       dataSources: [bqSource],
     });
-    markLiveSourcesReady(useDocumentStore.getState().report);
+    markServerSourcesReady(useDocumentStore.getState().report);
 
     warmRawTables();
     expect(duckdbQuery).not.toHaveBeenCalled();
