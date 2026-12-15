@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // Usage: node scripts/perf-1m.mjs [--csv path] [--rows 1000000] [--runs 5] [--delay 0] [--mbps 100] [--url url] [--json out.json]
 // Uploads a generated file to a server with throwaway data, then times edits and filters on a page of eight widgets until
-// every result is in. `--delay` adds that many ms to each request. `--url` measures a running server, whose app must be
+// every result is in. `--delay` adds that many ms to each round trip. `--url` measures a running server, whose app must be
 // built with VITE_PERF_HANDLE=1.
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium } from "playwright";
@@ -47,6 +48,23 @@ if (!url) {
   }
 }
 
+// Chromium's own latency setting is the least a response may take, so it would hide the server's time.
+let proxy;
+if (delay > 0) {
+  const target = new URL(url);
+  proxy = createServer((client) => {
+    const upstream = connect(Number(target.port || 80), target.hostname);
+    for (const [from, to] of [[client, upstream], [upstream, client]]) {
+      from.setNoDelay(true);
+      from.on("data", (bytes) => setTimeout(() => to.writable && to.write(bytes), delay / 2));
+      from.on("end", () => setTimeout(() => to.end(), delay / 2));
+      from.on("error", () => to.destroy());
+    }
+  });
+  await new Promise((r) => proxy.listen(0, "127.0.0.1", r));
+  url = `http://localhost:${proxy.address().port}`;
+}
+
 const browser = await chromium.launch(process.env.PW_CHROMIUM ? { executablePath: process.env.PW_CHROMIUM } : {});
 try {
   const page = await browser.newPage({ viewport: { width: 1480, height: 1100 } });
@@ -56,7 +74,7 @@ try {
   await page.locator("#add-data-heading").waitFor();
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Network.enable");
-  await cdp.send("Network.emulateNetworkConditions", { offline: false, latency: delay, downloadThroughput: bytesPerSecond, uploadThroughput: bytesPerSecond });
+  await cdp.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: bytesPerSecond, uploadThroughput: bytesPerSecond });
 
   const started = Date.now();
   await page.locator('input[type=file][accept*="csv"]').first().setInputFiles(csv);
@@ -152,6 +170,7 @@ try {
   if (json) writeFileSync(json, JSON.stringify(result, null, 1));
 } finally {
   await browser.close();
+  proxy?.close();
   if (server && server.exitCode === null) {
     server.kill();
     await new Promise((r) => server.once("exit", r));

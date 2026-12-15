@@ -16,8 +16,9 @@ two opt-in checks:
 
 `perf:1m` uploads a generated 1M-row file to a throwaway server and times filters, new charts and edits to metrics,
 formulas and column types, with a new value each run so the browser's cache can't answer. The target is about 200 ms on a
-nearby server and 300 ms at `--delay 100`; nothing fails automatically. Column
-types and formulas may take longer. The snapshot open check holds the only wall-clock assertion in the repo.
+nearby server and 350 ms at `--delay 100`; nothing fails automatically. A new column type rebuilds the table, so it grows
+with the rows: about 0.6 s at 1M and 6 s at 10M on two cores. The snapshot open check holds the
+only wall-clock assertion in the repo.
 
 ## Local sources
 
