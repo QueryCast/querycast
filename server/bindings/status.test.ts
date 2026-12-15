@@ -31,7 +31,7 @@ const MORE_SALES = [...SALES, ["LATAM", "30"]];
 const HOUR = 3600;
 
 type Ctx = { server: TestServer; google: FakeGoogle; reportId: string; headers: Record<string, string> };
-type StatusEntry = { hash: string | null; status: "idle" | "refreshing"; asOf: string | null };
+type StatusEntry = { hash: string | null; rowCount: number | null; status: "idle" | "refreshing"; asOf: string | null };
 
 async function boundSheet(options: TestServerOptions = {}): Promise<Ctx> {
   const google = createFakeGoogle();
@@ -56,7 +56,7 @@ describe("GET /api/reports/:id/bindings/status — response shape & privacy", ()
     const body = (await res.json()) as { bindings: Record<string, Record<string, unknown>> };
     expect(Object.keys(body)).toEqual(["bindings"]);
     const entry = body.bindings.ds1!;
-    expect(Object.keys(entry).sort()).toEqual(["asOf", "hash", "status"]);
+    expect(Object.keys(entry).sort()).toEqual(["asOf", "hash", "rowCount", "status"]);
     expect(entry.hash).toMatch(/^[0-9a-f]{64}$/);
     expect(entry.status).toBe("idle");
     expect(typeof entry.asOf).toBe("string");
@@ -81,7 +81,7 @@ describe("GET /api/reports/:id/bindings/status — response shape & privacy", ()
     expect(brokenText).not.toContain("invalid_grant");
     expect(brokenText).not.toContain(FILE);
     const brokenBody = JSON.parse(brokenText) as { bindings: Record<string, StatusEntry> };
-    expect(Object.keys(brokenBody.bindings.ds1!).sort()).toEqual(["asOf", "hash", "status"]);
+    expect(Object.keys(brokenBody.bindings.ds1!).sort()).toEqual(["asOf", "hash", "rowCount", "status"]);
     expect(brokenBody.bindings.ds1).toEqual(entry);
   });
 
@@ -96,7 +96,7 @@ describe("GET /api/reports/:id/bindings/status — response shape & privacy", ()
     await held.started;
 
     const mid = ((await (await ctx.server.request(`/api/reports/${ctx.reportId}/bindings/status`)).json()) as { bindings: Record<string, StatusEntry> }).bindings.ds1!;
-    expect(mid).toEqual({ hash: first.hash, status: "refreshing", asOf: first.asOf });
+    expect(mid).toEqual({ hash: first.hash, rowCount: first.rowCount, status: "refreshing", asOf: first.asOf });
 
     held.release();
     await settled(ctx);
@@ -116,13 +116,13 @@ describe("GET /api/reports/:id/bindings/status — response shape & privacy", ()
 
     // Passive poll: does NOT start a refresh even though the binding is past its freshness.
     const passive = ((await (await ctx.server.request(`/api/reports/${ctx.reportId}/bindings/status`)).json()) as { bindings: Record<string, StatusEntry> }).bindings.ds1!;
-    expect(passive).toEqual({ hash: first.hash, status: "idle", asOf: first.asOf });
+    expect(passive).toEqual({ hash: first.hash, rowCount: first.rowCount, status: "idle", asOf: first.asOf });
     expect(ctx.google.fetches.length).toBe(fetches);
 
     // Per-interval check (?view=1): counts as a view and triggers refresh on view.
     const held = ctx.google.holdFetches();
     const viewed = ((await (await ctx.server.request(`/api/reports/${ctx.reportId}/bindings/status?view=1`)).json()) as { bindings: Record<string, StatusEntry> }).bindings.ds1!;
-    expect(viewed).toEqual({ hash: first.hash, status: "refreshing", asOf: first.asOf });
+    expect(viewed).toEqual({ hash: first.hash, rowCount: first.rowCount, status: "refreshing", asOf: first.asOf });
     await held.started;
     held.release();
     await settled(ctx);
@@ -199,7 +199,7 @@ describe("GET /api/reports/:id/bindings/status — authorisation (same as the vi
     expect((await server.request(`/api/reports/${r1.id}/bindings/status`, { headers: { cookie } })).status).toBe(200);
     const linkedRes = await server.request(`/api/reports/${r1.id}/bindings/status`, { headers: viaLink });
     expect(linkedRes.status).toBe(200);
-    expect(Object.keys(((await linkedRes.json()) as { bindings: Record<string, StatusEntry> }).bindings.ds1!).sort()).toEqual(["asOf", "hash", "status"]);
+    expect(Object.keys(((await linkedRes.json()) as { bindings: Record<string, StatusEntry> }).bindings.ds1!).sort()).toEqual(["asOf", "hash", "rowCount", "status"]);
     expect((await server.request(`/api/reports/${r2.id}/bindings/status`, { headers: viaLink })).status).toBe(404);
 
     // Per-interval ?view=1 through a share link triggers refresh on view and logs the share-link trigger.

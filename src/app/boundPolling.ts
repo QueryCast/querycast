@@ -147,7 +147,7 @@ export function createBoundPolling(deps: BoundPollingDeps): BoundPollingHandle {
         const refreshing = entry.status === "refreshing";
         if (refreshing) stillRefreshing = true;
         const loadedHash = loaded[dsId] ?? null;
-        const pendingUpdate = entry.hash !== null && entry.hash !== loadedHash ? { hash: entry.hash, asOf: entry.asOf } : null;
+        const pendingUpdate = entry.hash !== null && entry.hash !== loadedHash ? { hash: entry.hash, rowCount: entry.rowCount, asOf: entry.asOf } : null;
         deps.updateBound(dsId, { refreshing, pendingUpdate });
       }
       if (stillRefreshing) {

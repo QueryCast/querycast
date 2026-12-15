@@ -409,7 +409,7 @@ export function WidgetContent({ widget, ds, theme }: Props) {
         calendar={calendar}
         selectedValues={selectedValues}
         onElementClick={action !== "none" ? onElementClick : undefined}
-        onElementContextMenu={canMenu && snapshot.widget.query === effSpec ? onElementContextMenu : undefined}
+        onElementContextMenu={canMenu && snapshot.widget.query === effSpec && asking.drill[widget.id] === drill[widget.id] ? onElementContextMenu : undefined}
         sort={effSpec.sort}
         onHeaderSort={widget.type === "table" ? onHeaderSort : undefined}
         page={tablePage}

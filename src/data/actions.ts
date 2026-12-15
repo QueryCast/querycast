@@ -43,6 +43,7 @@ import {
   setBindingFreshness,
   unbindSheetSource,
   useBoundSources,
+  type PendingBoundUpdate,
   type RefreshNowResult,
   type ServerSnapshot,
 } from "../app/sheetBindings";
@@ -166,7 +167,10 @@ async function newPublicSheet(id: string, identity: SourceIdentity & { sheet: Sh
   }
   const { hash, rowCount, asOf } = bound.snapshot;
   const source: DataSource = { id, name: SHEET_LABEL, kind: "sheets", fileName: SHEET_LABEL, ...identity, rowCount, fields: [], snapshot: { hash, rowCount, createdAt: asOf } };
-  const fields = await fetchDetectedFields(source);
+  const fields = await fetchDetectedFields(source).catch((error: unknown) => {
+    void unbindSheetSource(googleConnectionDeps(), reportId, id).catch(() => undefined);
+    throw error;
+  });
   useBoundSources.getState().mark(id, true, { freshnessSeconds: bound.freshnessSeconds, public: true });
   return { ...source, fields };
 }
@@ -176,9 +180,9 @@ async function bindPublicSheet(reportId: string, dsId: string, sheet: SheetRef):
   const stillOpen = sameReport();
   const bound = await bindSheetSource(googleConnectionDeps(), reportId, dsId, publicTarget(sheet));
   if (!bound.ok) return bound;
-  const { snapshot, freshnessSeconds, refreshError, refreshReason } = bound;
+  const { snapshot, freshnessSeconds, refreshError, refreshReason, refreshLimitMb } = bound;
   if (stillOpen()) {
-    const failure: BoundSourceFailure | undefined = refreshError ? { kind: "temporary", failedAt: new Date().toISOString(), retryAfter: null, ...(refreshReason && { reason: refreshReason }) } : undefined;
+    const failure: BoundSourceFailure | undefined = refreshError ? { kind: "temporary", failedAt: new Date().toISOString(), retryAfter: null, ...(refreshReason && { reason: refreshReason }), ...(refreshLimitMb && { limitMb: refreshLimitMb }) } : undefined;
     useBoundSources.getState().mark(dsId, true, { freshnessSeconds, public: true, failure });
   }
   return snapshot && !refreshError ? { ok: true, outcome: "updated", snapshot } : { ok: false, error: refreshError ?? "The server couldn't read this sheet. Try again." };
@@ -340,11 +344,19 @@ async function refreshThroughServer(dsId: string, interactive: boolean, hadData:
   return { ok: true, rowCount: result.snapshot.rowCount };
 }
 
+function adoptPending(ds: DataSource, { hash, rowCount, asOf }: PendingBoundUpdate): string {
+  const rows = rowCount ?? ds.rowCount ?? 0;
+  const createdAt = asOf ?? new Date().toISOString();
+  doc().setDataSourceSnapshot(ds.id, { hash, rowCount: rows, createdAt });
+  doc().setDataSourceRowCount(ds.id, rows);
+  return createdAt;
+}
+
 /** New data of a source a view link shows: every chart asks again at once, so one page never mixes old and new numbers. */
-export function showNewServerData(dsId: string, update: { hash: string; asOf: string | null }): void {
+export function showNewServerData(dsId: string, update: PendingBoundUpdate): void {
   const ds = doc().report.dataSources.find((d) => d.id === dsId);
   if (!ds) return;
-  doc().setDataSourceSnapshot(dsId, { hash: update.hash, rowCount: ds.rowCount ?? 0, createdAt: update.asOf ?? new Date().toISOString() });
+  adoptPending(ds, update);
   status().setSource(dsId, { state: "ready" });
 }
 
@@ -355,8 +367,7 @@ export function applyBoundUpdates(): { updated: number; asOf: string | null } {
   for (const [dsId, { pendingUpdate }] of Object.entries(useBoundSources.getState().bound)) {
     const ds = pendingUpdate && doc().report.dataSources.find((d) => d.id === dsId);
     if (!ds) continue;
-    const asOf = pendingUpdate.asOf ?? new Date().toISOString();
-    doc().setDataSourceSnapshot(dsId, { hash: pendingUpdate.hash, rowCount: ds.rowCount ?? 0, createdAt: asOf });
+    const asOf = adoptPending(ds, pendingUpdate);
     showServerSource(dsId);
     useBoundSources.getState().update(dsId, { pendingUpdate: null });
     updated++;
@@ -525,11 +536,10 @@ export function refreshSheet(dsId: string, opts: RefreshSheetOptions = {}): Prom
       const ref: SheetRef = tab ? { ...withoutRange(currentBefore.sheet), gid: tab.gid, ...(tab.range ? { range: tab.range } : {}) } : currentBefore.sheet;
       const csv = await fetchPrivateSheetWithAuth(ref, { interactive, deps: opts.google });
       if (session !== reportSession) return null;
-      if (tab && doc().report.dataSources.some((d) => d.id === dsId)) doc().setSheetTab(dsId, tab);
       const current = doc().report.dataSources.find((d) => d.id === dsId);
       if (!current) return null;
       // attachFile starts from a clean status (while keeping refreshingSheet), which clears refreshError and needsAuth.
-      await attachFile(current, sheetFile(csv));
+      await attachFile(current, sheetFile(csv), () => tab && doc().setSheetTab(dsId, tab));
       if (session !== reportSession) return null;
       const after = doc().report.dataSources.find((d) => d.id === dsId);
       const latestStatus = status().sources[dsId];
@@ -622,13 +632,14 @@ export function listSourceSheetTabs(dsId: string, opts: { google?: GoogleDriveDe
   return listPrivateSheetTabs(ds.sheet.id, { interactive: true, deps: opts.google });
 }
 
-export function attachFile(ds: DataSource, file: File): Promise<void> {
+/** `onStored` runs just before the source takes the new rows, so what it changes is saved with them or not at all. */
+export function attachFile(ds: DataSource, file: File, onStored?: () => void): Promise<void> {
   return attachFileGuard.run(ds.id, async () => {
     const session = reportSession;
     if (status().sources[ds.id]?.state === "loading") return;
     status().setSource(ds.id, { state: "loading", fileName: file.name, phase: "reading", startedAt: Date.now() });
     try {
-      await attachByUpload(ds, file, session);
+      await attachByUpload(ds, file, session, onStored);
     } catch (e) {
       // The server keeps the data from before until a new file is read.
       if (session === reportSession) status().setSource(ds.id, { state: ds.snapshot ? "ready" : "needs-file", error: message(e), phase: undefined });
@@ -636,12 +647,13 @@ export function attachFile(ds: DataSource, file: File): Promise<void> {
   });
 }
 
-async function attachByUpload(ds: DataSource, file: File, session: number): Promise<void> {
+async function attachByUpload(ds: DataSource, file: File, session: number, onStored?: () => void): Promise<void> {
   const reportId = await savedReportId("Could not save the report before adding data.");
   const { columns, snapshot } = await uploadFile({ reportId, dataSourceId: ds.id }, file, { sheet: ds.workbookSheet, onPhase: showPhase(ds.id, session) });
   if (session !== reportSession) return;
   const current = doc().report.dataSources.find((source) => source.id === ds.id);
   if (!current) return;
+  onStored?.();
   // New rows are data, not an undo step.
   doc().setDataSourceSnapshot(ds.id, snapshot);
   doc().setDataSourceRowCount(ds.id, snapshot.rowCount);

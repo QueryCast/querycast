@@ -52,6 +52,7 @@ if (!url) {
 let proxy;
 if (delay > 0) {
   const target = new URL(url);
+  if (target.protocol !== "http:") throw new Error("--delay needs an http:// --url");
   proxy = createServer((client) => {
     const upstream = connect(Number(target.port || 80), target.hostname);
     for (const [from, to] of [[client, upstream], [upstream, client]]) {
@@ -97,7 +98,8 @@ try {
 
     // Settled: no query is running and none started for a while, since a chart may ask again once its first answer is in.
     const frame = () => new Promise((r) => requestAnimationFrame(() => r()));
-    const loading = () => [...qc.queries.getState().entries.values()].some((e) => e.status === "loading") || document.querySelector('[aria-busy="true"]') !== null;
+    const entries = () => [...qc.queries.getState().entries.values()];
+    const loading = () => entries().some((e) => e.status === "loading") || document.querySelector('[aria-busy="true"]') !== null;
     const settled = async () => {
       const from = performance.now();
       let quietSince = 0;
@@ -107,6 +109,8 @@ try {
         else if (quiet++ === 0) quietSince = performance.now();
         if (performance.now() - from > 60_000) throw new Error("queries did not settle");
       }
+      const failed = entries().find((e) => e.status === "error");
+      if (failed) throw new Error(`a query failed: ${failed.error}`);
       return quietSince;
     };
     const timed = async (action) => {
@@ -115,7 +119,7 @@ try {
       return (await settled()) - from;
     };
 
-    const last90 = { dateRange: { kind: "relative", preset: "last90", anchor: "latest" } };
+    const last90 = { dateRange: { kind: "fixed", from: "2024-10-02", to: "2024-12-30" } };
     const compared = { ...last90, comparison: "previousPeriod" };
     const out = {};
     out["first dashboard"] = [await timed(() => {
@@ -130,6 +134,8 @@ try {
         widget("c-date", "daterange", [24, 0, 16, 3], { dimensions: [dim("date")] }),
       ]) doc().addWidget(pageId, w);
     })];
+    // An empty chart is quick to answer, so it would make every number here look good.
+    if (entries().some((e) => e.status === "ready" && e.response.results?.main?.rows.length === 0)) throw new Error("a chart has no data");
 
     const filter = (key, clause) => qc.ui.getState().setFilter(key, { dataSourceId: ds.id, sourceWidgetId: key.replace(/^xf:/, ""), clause });
     const oneOf = (name, values) => ({ kind: "in", dimension: dim(name), values });

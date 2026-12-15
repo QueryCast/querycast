@@ -144,7 +144,9 @@ export function createRefresher(deps: RefresherDeps) {
       if (!current) return { kind: "refreshing" };
       return blocked(current, at, manual) ?? { kind: "refreshing", done: inFlight.get(binding.id) };
     }
-    const locked = { ...binding, lockToken: token };
+    // Another refresh may have stored newer data since the caller read the binding.
+    const current = await bindingFor(db, binding.reportId, binding.dataSourceId);
+    const locked = { ...(current?.revision === binding.revision ? current : binding), lockToken: token };
     const job = run.full() ? refresh(locked, trigger, { noCapacity: true }) : run(() => refresh(locked, trigger));
     const done = job.finally(() => inFlight.delete(binding.id));
     inFlight.set(binding.id, done);

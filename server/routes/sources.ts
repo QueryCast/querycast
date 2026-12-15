@@ -117,9 +117,10 @@ export function sourceRoutes(deps: AppDeps): Hono<AppBindings> {
       throw error;
     }
 
+    const isStored = (sha256: string) => db.selectFrom("blobs").select("sha256").where("workspace_id", "=", workspaceId).where("sha256", "=", sha256).executeTakeFirst();
     const read = async (send: (line: UploadLine) => void): Promise<UploadLine> => {
       const parquet = await importer.convert(file, source, maxUploadBytes * UNPACKED_PER_SNAPSHOT, () => send({ phase: "reading" }), gone.signal);
-      const refused = (await limits.refuseUploadSize(workspaceId, parquet.size, "This file's data takes")) ?? (await limits.refuseStorage(workspaceId, parquet.size));
+      const refused = (await limits.refuseUploadSize(workspaceId, parquet.size, "This file's data takes")) ?? (await isStored(parquet.sha256) ? null : await limits.refuseStorage(workspaceId, parquet.size));
       if (refused) return { error: refused.body.error };
       const { fields, columns, rowCount } = await importer.detect(workspaceId, parquet);
       if (gone.signal.aborted) return { error: "The upload was cancelled." };

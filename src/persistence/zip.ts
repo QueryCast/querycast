@@ -147,7 +147,10 @@ export async function readZip(bytes: Uint8Array, include: (name: string) => bool
     if (dataStart + compressedSize > bytes.length) throw notZip();
     const raw = bytes.subarray(dataStart, dataStart + compressedSize);
     let data: Uint8Array;
-    if (method === 0) data = raw.slice();
+    if (method === 0) {
+      if (raw.length > left) throw new ZipTooLargeError("This archive unpacks to more than can be read.");
+      data = raw.slice();
+    }
     else if (method === 8) data = await inflateRaw(raw, left);
     else throw new Error(`The zip entry ${name} uses an unsupported compression method.`);
     if (crc32(data) !== crc) throw new Error(`The zip entry ${name} is corrupt (checksum mismatch).`);

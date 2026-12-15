@@ -104,15 +104,16 @@ export function createImporter(engine: SnapshotEngine) {
         const to = join(folder, "data.parquet");
         const skip = format.id === "csv" || format.id === "tsv" ? noteLines(await Bun.file(path).slice(0, 64 * 1024).text()) : 0;
         try {
-          await engine.toParquet(folder, format.select(from, { skip }), to, maxBytes);
+          await engine.toParquet(folder, format.select(from, { skip }), to, maxBytes, signal);
         } catch (error) {
           if (!(error instanceof Error && error.message.includes("parallel=false"))) throw error;
-          await engine.toParquet(folder, format.select(from, { oneThread: true, skip }), to, maxBytes);
+          await engine.toParquet(folder, format.select(from, { oneThread: true, skip }), to, maxBytes, signal);
         }
         const hash = createHash("sha256");
         await pipeline(createReadStream(to), hash);
         return { path: to, size: (await stat(to)).size, sha256: hash.digest("hex") };
       } catch (error) {
+        if (signal.aborted) throw new ImportError("The upload was cancelled.");
         throw readingProblem(error, source.name);
       } finally {
         done.resolve();

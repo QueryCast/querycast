@@ -86,6 +86,11 @@ const relsPath = (part: string) => {
 
 /** What a sheet, its shared text and its styles may unpack to: they are read whole. */
 const MAX_UNPACKED_BYTES = 256 * 1024 * 1024;
+/** Excel's own last column, XFD. */
+const MAX_COLUMNS = 16_384;
+/** Counting the empty ones that make every row as wide as the widest: a few bytes of XML can ask for billions. */
+const MAX_CELLS = 100_000_000;
+const tooLarge = () => new WorkbookError("This sheet is too large to read as Excel. Save it as CSV, then add that file instead.");
 
 async function readBytes(file: File): Promise<Uint8Array> {
   const bytes = new Uint8Array(await file.arrayBuffer());
@@ -102,7 +107,7 @@ async function readParts(bytes: Uint8Array, names: ReadonlySet<string>): Promise
     const entries = await readZip(bytes, (name) => names.has(name), MAX_UNPACKED_BYTES);
     return new Map(entries.map((entry) => [entry.name, decoder.decode(entry.data)]));
   } catch (e) {
-    if (e instanceof ZipTooLargeError) throw new WorkbookError("This sheet is too large to read as Excel. Save it as CSV, then add that file instead.");
+    if (e instanceof ZipTooLargeError) throw tooLarge();
     throw new WorkbookError(`This workbook could not be opened: ${e instanceof Error ? e.message : String(e)}`);
   }
 }
@@ -233,6 +238,7 @@ export async function workbookSheetToCsv(file: File, sheetName?: string): Promis
 
   const rows: { line: string; cells: number }[] = [];
   let width = 0;
+  let written = 0;
   for (const row of xml.matchAll(ROW)) {
     const cells: (string | null)[] = [];
     let col = -1;
@@ -240,12 +246,15 @@ export async function workbookSheetToCsv(file: File, sheetName?: string): Promis
       const attrs = attributes(cell[1]!);
       col = attrs.r ? columnIndex(attrs.r) : col + 1;
       if (col < 0) continue;
+      if (col >= MAX_COLUMNS) throw tooLarge();
       const text = value(attrs, cell[2] ?? "");
       if (text !== null) cells[col] = text;
     }
     if (cells.length === 0) continue;
-    rows.push({ line: Array.from(cells, (cell) => csvField(cell ?? null)).join(","), cells: cells.length });
+    written += cells.length;
     width = Math.max(width, cells.length);
+    if (written > MAX_CELLS || width * rows.length > MAX_CELLS) throw tooLarge();
+    rows.push({ line: Array.from(cells, (cell) => csvField(cell ?? null)).join(","), cells: cells.length });
   }
 
   const csv = rows.map(({ line, cells }) => `${line}${",".repeat(width - cells)}\n`);

@@ -60,7 +60,7 @@ export type SnapshotEngine = {
   /** An empty folder for one uploaded file, where `toParquet` may read. The caller removes it. */
   scratch(): Promise<string>;
   /** Writes what `select` reads to `to`. Both stay inside `folder`, which is all the statement can reach. */
-  toParquet(folder: string, select: string, to: string, maxBytes: number): Promise<void>;
+  toParquet(folder: string, select: string, to: string, maxBytes: number, signal?: AbortSignal): Promise<void>;
   close(): Promise<void>;
 };
 
@@ -371,7 +371,7 @@ export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEn
       return folder;
     },
 
-    async toParquet(folder, select, to, maxBytes) {
+    async toParquet(folder, select, to, maxBytes, signal) {
       const { api } = await engine();
       // Half the memory, so an upload leaves room for the charts being drawn meanwhile.
       const instance = await api.DuckDBInstance.create(":memory:", { ...limits, memory_limit: `${Math.max(1, Math.floor(options.memoryMb / 2))}MB`, temp_directory: join(folder, "spill") });
@@ -382,9 +382,10 @@ export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEn
         await confine(connection, folder);
         await execute(api, connection, `COPY (${select}) TO ${quoteLiteral(to)} (FORMAT PARQUET, COMPRESSION ZSTD)`, () => {
           stopped ||= performance.now() - startedAt > (options.buildTimeoutMs ?? BUILD_TIMEOUT_MS) || (statSync(to, { throwIfNoEntry: false })?.size ?? 0) > maxBytes;
-          return stopped;
+          return stopped || Boolean(signal?.aborted);
         });
       } catch (error) {
+        if (signal?.aborted) throw new SnapshotQueryError("cancelled");
         throw stopped ? new SnapshotQueryError("too-large") : error;
       } finally {
         connection.closeSync();

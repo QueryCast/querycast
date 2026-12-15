@@ -156,14 +156,14 @@ describe("fetchBindingStatus and applyBoundUpdates", () => {
   it("sends the share token header when present, and fails silently on errors", async () => {
     const H2 = "b".repeat(64);
     fetchMock.mockResolvedValueOnce(
-      answer(200, { bindings: { ds_bound: { hash: H2, status: "idle", asOf: "2026-11-28T11:00:00.000Z" } } }),
+      answer(200, { bindings: { ds_bound: { hash: H2, rowCount: 5, status: "idle", asOf: "2026-11-28T11:00:00.000Z" } } }),
     );
     const shared = await fetchBindingStatus(
       { fetch: fetchMock, shareToken: () => "tok-share" },
       "r1",
       { asView: true },
     );
-    expect(shared).toEqual({ ds_bound: { hash: H2, status: "idle", asOf: "2026-11-28T11:00:00.000Z" } });
+    expect(shared).toEqual({ ds_bound: { hash: H2, rowCount: 5, status: "idle", asOf: "2026-11-28T11:00:00.000Z" } });
     const [url, init] = fetchMock.mock.calls[0]!;
     expect(url).toBe("/api/reports/r1/bindings/status?view=1");
     expect(new Headers(init?.headers).get("x-querycast-share-token")).toBe("tok-share");
@@ -197,12 +197,13 @@ describe("fetchBindingStatus and applyBoundUpdates", () => {
       // Same hash with a newer asOf exercises snapshot patching without invoking DuckDB in unit tests.
       const newAsOf = "2026-11-28T11:15:00.000Z";
       useBoundSources.getState().reset({ ds_bound: { snapshot: null, refreshing: false, freshnessSeconds: 3600 } });
-      useBoundSources.getState().update("ds_bound", { pendingUpdate: { hash: HASH, asOf: newAsOf } });
+      useBoundSources.getState().update("ds_bound", { pendingUpdate: { hash: HASH, rowCount: 5, asOf: newAsOf } });
 
       const result = await applyBoundUpdates();
       expect(result).toEqual({ updated: 1, asOf: newAsOf });
       expect(useBoundSources.getState().bound.ds_bound!.pendingUpdate).toBeNull();
-      expect(useDocumentStore.getState().report.dataSources[0]!.snapshot!.createdAt).toBe(newAsOf);
+      expect(useDocumentStore.getState().report.dataSources[0]!.snapshot).toMatchObject({ createdAt: newAsOf, rowCount: 5 });
+      expect(useDocumentStore.getState().report.dataSources[0]!.rowCount).toBe(5);
 
       const ui = useUiStore.getState();
       expect(ui.activePageId).toBe(page2.id);

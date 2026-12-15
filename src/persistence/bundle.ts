@@ -142,7 +142,13 @@ export async function importBundle(
 ): Promise<StoredReport> {
   // A hand-edited bundle may still carry data: URL images in report.json; they become files like any imported report's.
   const { report, images } = detachEmbeddedImages(bundle.report);
-  const stored = await deps.reports.create({ ...report, id: importedReportId(report.id) });
+  const held = new Set(bundle.files.map(({ fileId }) => fileId));
+  const dataSources = report.dataSources.map((source) => {
+    if (!source.snapshot || held.has(source.id)) return source;
+    const { snapshot: _missing, ...bare } = source;
+    return bare;
+  });
+  const stored = await deps.reports.create({ ...report, dataSources, id: importedReportId(report.id) });
   const all = [...bundle.files, ...images];
   await Promise.all(all.map(({ fileId, file }) => deps.files.put(stored.id, fileId, file)));
   return stored;

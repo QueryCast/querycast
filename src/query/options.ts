@@ -41,7 +41,7 @@ export function buildControlOptionsQuery(
   const dimension = widget.query.dimensions[0];
   if (!dimension) return null;
   const dynamic = widget.cascadeOptions === false ? [] : filtersFromOtherWidgets(widget, filters);
-  const predicates: readonly FilterPredicate[] = savedFilters.length > 0 ? [...savedFilters, ...dynamic] : dynamic;
+  const predicates: readonly FilterPredicate[] = [...savedFilters, ...widget.query.filters, ...dynamic];
   return search
     ? buildOptionsSearchQuery(dimension, source, search, OPTION_LIMIT, predicates)
     : buildDistinctValuesQuery(dimension, source, predicates, OPTION_LIMIT);

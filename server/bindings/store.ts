@@ -183,8 +183,11 @@ export function bindsTo(binding: Binding, target: BindingTarget): boolean {
   );
 }
 
-/** The revision bumps, so a refresh that read the old binding cannot publish. */
-export async function upsertBinding(db: Db, target: BindingTarget, now: Date): Promise<Binding> {
+/**
+ * Binds the source, in place of `replacing`: the binding the caller checked it may replace. `null` when another request
+ * bound it to something else meanwhile. The revision bumps, so a refresh that read the old binding cannot publish.
+ */
+export async function saveBinding(db: Db, target: BindingTarget, replacing: Binding | null, now: Date): Promise<Binding | null> {
   const at = now.toISOString();
   const where = {
     credential_user_id: target.credentialUserId,
@@ -203,12 +206,12 @@ export async function upsertBinding(db: Db, target: BindingTarget, now: Date): P
     last_failure_at: null,
     updated_at: at,
   };
-  const existing = await bindingFor(db, target.reportId, target.dataSourceId);
-  if (existing) {
+  if (replacing) {
     await db
       .updateTable("sheet_bindings")
-      .set({ ...where, revision: existing.revision + 1 })
-      .where("id", "=", existing.id)
+      .set({ ...where, revision: replacing.revision + 1 })
+      .where("id", "=", replacing.id)
+      .where("revision", "=", replacing.revision)
       .execute();
   } else {
     await db
@@ -231,7 +234,8 @@ export async function upsertBinding(db: Db, target: BindingTarget, now: Date): P
       .onConflict((oc) => oc.columns(["report_id", "data_source_id"]).doNothing())
       .execute();
   }
-  return (await bindingFor(db, target.reportId, target.dataSourceId))!;
+  const saved = await bindingFor(db, target.reportId, target.dataSourceId);
+  return saved && bindsTo(saved, target) ? saved : null;
 }
 
 /** Not a re-bind: the revision stays, so a refresh that is running still publishes. */

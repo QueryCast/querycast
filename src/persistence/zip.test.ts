@@ -40,6 +40,8 @@ describe("zip", () => {
     rv.setUint16(cd + 10, 8, true); // central: method
     rv.setUint32(cd + 20, compressed.length, true); // central: compressed size
     rv.setUint32(rebuilt.length - 22 + 16, cd, true); // end record: central directory offset
+    await expect(readZip(rebuilt, () => true, 10)).rejects.toThrow(/unpacks/);
+    await expect(readZip(stored, () => true, 10)).rejects.toThrow(/unpacks/);
     const entries = await readZip(rebuilt);
     expect(new TextDecoder().decode(entries[0]!.data)).toBe("hello hello hello hello hello");
   });

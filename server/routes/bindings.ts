@@ -11,7 +11,7 @@ import type { AppBindings, AppDeps } from "../app";
 import type { BlobStore, SignedRequest } from "../blobs/blobStore";
 import { createBigQueryRateLimiter } from "../bigquery/rateLimit";
 import { createLimits } from "../limits";
-import { PUBLIC_SHEET, bindingFor, bindsTo, brokenReasonOf, isPublicSheet, liveBindingsOfReport, deleteBinding, refreshDue, retryAfter, setFreshness, upsertBinding, type Binding } from "../bindings/store";
+import { PUBLIC_SHEET, bindingFor, bindsTo, brokenReasonOf, isPublicSheet, liveBindingsOfReport, deleteBinding, refreshDue, retryAfter, setFreshness, saveBinding, type Binding } from "../bindings/store";
 import { triggerOf, type Refresher, type RefreshResult, type StartResult } from "../bindings/refresh";
 import type { Db } from "../db/schema";
 import { createCredentials, SERVER_CREDENTIAL_OWNER } from "../google/credentials";
@@ -34,7 +34,7 @@ export type BoundSourceView = {
   failure?: BoundSourceFailure;
 };
 /** Share links see this too, so it never carries Google errors. */
-export type BindingStatusEntry = { hash: string | null; status: "idle" | "refreshing"; asOf: string | null };
+export type BindingStatusEntry = { hash: string | null; rowCount: number | null; status: "idle" | "refreshing"; asOf: string | null };
 
 export type BoundSourceFailure =
   | { kind: "temporary"; failedAt: string; retryAfter: string | null; reason?: RefreshReason; limitMb?: number }
@@ -177,12 +177,14 @@ function reasonAnswer(reason: RefreshReason, maxRefreshMb: number, options: { br
   return { status: reasonStatus(reason), body, ...(retryAfterSeconds && { retryAfterSeconds }) };
 }
 
+const CHANGED: Answer = { status: 409, body: { error: "The data source changed while it was refreshing. Try again.", code: "binding_changed" } };
+
 function failureAnswer(result: Extract<RefreshResult, { outcome: "failed" | "rejected" }>, maxRefreshMb: number): Answer {
   if (result.outcome === "failed") return reasonAnswer(result.reason, maxRefreshMb, { retryAfterSeconds: result.retryAfterSeconds });
   if (result.reason === "not_editor") {
     return { status: 409, body: { error: "The Google connection's owner can't edit this report any more, so it can't refresh.", code: "not_editor" } };
   }
-  return { status: 409, body: { error: "The data source changed while it was refreshing. Try again.", code: result.reason } };
+  return { ...CHANGED, body: { ...CHANGED.body, code: result.reason } };
 }
 
 export function bindingRoutes(deps: AppDeps, refresher: Refresher | null): Hono<AppBindings> {
@@ -234,6 +236,7 @@ export function bindingRoutes(deps: AppDeps, refresher: Refresher | null): Hono<
       const refreshing = await checkRefreshing(deps, binding, at, viewer, asView && !brokenCredentials.has(binding.credentialUserId));
       bindings[binding.dataSourceId] = {
         hash: binding.snapshotHash,
+        rowCount: binding.rowCount,
         status: refreshing ? "refreshing" : "idle",
         asOf: binding.lastCheckedAt,
       };
@@ -269,7 +272,8 @@ export function bindingRoutes(deps: AppDeps, refresher: Refresher | null): Hono<
     const result = await started.done!;
     if (result.outcome === "failed" || result.outcome === "rejected") return failureAnswer(result, maxRefreshMb);
     const current = await bindingFor(db, binding.reportId, binding.dataSourceId);
-    return { status: 200, body: { outcome: result.outcome, snapshot: current && (await snapshotOf(blobs, current, { rows: true })) } };
+    if (current?.revision !== binding.revision) return CHANGED;
+    return { status: 200, body: { outcome: result.outcome, snapshot: await snapshotOf(blobs, current, { rows: true }) } };
   }
 
   const send = (c: Context<AppBindings>, answer: Answer) => {
@@ -278,15 +282,16 @@ export function bindingRoutes(deps: AppDeps, refresher: Refresher | null): Hono<
   };
 
   /** The binding stays even if this fails. */
-  const firstRefresh = async (c: Context<AppBindings>, binding: Binding): Promise<Response> => {
+  const firstRefresh = async (c: Context<AppBindings>, binding: Binding | null): Promise<Response> => {
+    if (!binding) return send(c, CHANGED);
     const first = await outcomeOf(await refresher.start(binding, triggerOf(c.get("principal")!), { startsCooldown: true }), binding);
     const current = await bindingFor(db, binding.reportId, binding.dataSourceId);
-    const snapshot = current ? await snapshotOf(blobs, current, { rows: true }) : null;
-    const { outcome, error, code, reason } = first.body as { outcome?: string; error?: string; code?: string; reason?: string };
+    const snapshot = current?.revision === binding.revision ? await snapshotOf(blobs, current, { rows: true }) : null;
+    const { outcome, error, code, reason, limitMb } = first.body as { outcome?: string; error?: string; code?: string; reason?: string; limitMb?: number };
     return c.json({
       snapshot,
       freshnessSeconds: current?.freshnessSeconds ?? null,
-      refresh: first.status < 300 ? { ok: true, outcome } : { ok: false, error, code, ...(reason && { reason }) },
+      refresh: first.status < 300 ? { ok: true, outcome } : { ok: false, error, code, ...(reason && { reason }), ...(limitMb && { limitMb }) },
     });
   };
 
@@ -310,14 +315,14 @@ export function bindingRoutes(deps: AppDeps, refresher: Refresher | null): Hono<
       return asPublicReader(c, owner, async () => {
         const next = { ...to, credentialUserId: PUBLIC_SHEET };
         // Two editors opening the report at once ask for the same sheet: the second joins the first's read.
-        return firstRefresh(c, existing && bindsTo(existing, next) ? existing : await upsertBinding(db, next, nowFn()));
+        return firstRefresh(c, existing && bindsTo(existing, next) ? existing : await saveBinding(db, next, existing ?? null, nowFn()));
       });
     }
     if (!credentials) return c.json(NOT_SET_UP, 404);
     const credential = await credentials.get(owner);
     if (!credential) return c.json({ error: reasonMessage("not_connected"), code: "not_connected", reason: "not_connected" }, 409);
     if (credential.status !== "active") return c.json({ error: reasonMessage("credential_broken"), code: "reconnect", reason: "credential_broken" }, 409);
-    return firstRefresh(c, await upsertBinding(db, { ...to, credentialUserId: owner }, nowFn()));
+    return firstRefresh(c, await saveBinding(db, { ...to, credentialUserId: owner }, existing ?? null, nowFn()));
   });
 
   // Any editor of the report, not only the credential's user.

@@ -125,10 +125,34 @@ async function textWithin(body: ReadableStream<Uint8Array>, maxBytes: number): P
   return text;
 }
 
+/** The records of CSV whose every cell is quoted, without their line ends. A quoted cell may hold line breaks. */
+function quotedRecords(text: string): string[] {
+  const records: string[] = [];
+  let quoted = false;
+  let from = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    // An escaped quote is two of them, so it leaves this as it was.
+    if (code === 34) quoted = !quoted;
+    else if (code === 10 && !quoted) {
+      records.push(text.slice(from, text[i - 1] === "\r" ? i - 1 : i));
+      from = i + 1;
+    }
+  }
+  if (from < text.length) records.push(text.slice(from));
+  return records;
+}
+
 /** The visualization endpoint pads every row out to the grid's width with empty quoted cells. */
-function withoutEmptyColumns(text: string): string {
-  const rows = text.split(/(?<=")\r?\n(?=")/);
-  const padding = (row: string) => /(?:,"")*\s*$/.exec(row)![0].trimEnd();
-  const shared = Math.min(...rows.map((row) => padding(row).length));
-  return shared === 0 ? text : rows.map((row) => `${row.trimEnd().slice(0, -shared)}\n`).join("");
+export function withoutEmptyColumns(text: string): string {
+  const empty = ',""';
+  const records = quotedRecords(text);
+  let shared = Infinity;
+  for (const record of records) {
+    let end = record.length;
+    while (record.length - end < shared && record.endsWith(empty, end)) end -= empty.length;
+    shared = Math.min(shared, record.length - end);
+    if (shared === 0) return text;
+  }
+  return records.map((record) => `${record.slice(0, record.length - shared)}\n`).join("");
 }

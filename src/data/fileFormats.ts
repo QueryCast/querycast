@@ -67,13 +67,15 @@ export const FILE_FORMATS: readonly FileFormat[] = [
 
 /**
  * Lines of notes above the header, as Google Analytics exports have. DuckDB takes them for the header, since they differ
- * in width from the rows and short rows are padded. A first line with a delimiter in it is a header such as "#,name".
+ * in width from the rows and short rows are padded. A first line with a delimiter in it is a header such as "#,name", and
+ * one above lines with a single column is a header such as "#tag".
  */
 export function noteLines(start: string): number {
+  const delimited = /[,;|\t]/;
   const lines = start.split(/\r\n|\n|\r/);
-  if (!lines[0]!.replace(/^\uFEFF/, "").startsWith("#") || /[,;|\t]/.test(lines[0]!)) return 0;
+  if (!lines[0]!.replace(/^\uFEFF/, "").startsWith("#") || delimited.test(lines[0]!)) return 0;
   const header = lines.findIndex((line) => line.trim() !== "" && !line.replace(/^\uFEFF/, "").startsWith("#"));
-  return Math.max(0, header);
+  return header > 0 && delimited.test(lines[header]!) ? header : 0;
 }
 
 export function fileFormatOf(file: Pick<File, "name" | "type">): FileFormat {

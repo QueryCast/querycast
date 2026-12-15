@@ -17,7 +17,8 @@ e2e on the defaults), and stop them when done. Stop only the process you started
 
 Build once, then run against a throwaway data directory outside the repo:
 `VITE_PERF_HANDLE=1 bun run build && bun server/main.ts --port <port> --data-dir <scratch dir>`. It defaults to
-`--auth none`, bound to localhost; view and edit links need `--auth accounts`. Never point `--data-dir` at real data.
+`--auth none`, bound to localhost; view and edit links need
+`--auth accounts --base-url http://localhost:<port>`. Never point `--data-dir` at real data.
 
 To see edits without rebuilding, put the Vite dev server in front of it:
 `QUERYCAST_DEV_SERVER=http://127.0.0.1:<port> bun run dev --port <other port> --strictPort`.

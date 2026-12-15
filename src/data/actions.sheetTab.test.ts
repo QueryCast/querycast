@@ -6,6 +6,7 @@ import { createFakeSheetsApi, type FakeSheetsApi } from "../test/fakeSheetsApi";
 import { changeSheetTab } from "./actions";
 import { clearGoogleToken, DRIVE_FILE_SCOPE, type GoogleDriveDeps } from "./googleDrive";
 import { useDataStatus } from "./status";
+import { uploadFile } from "./uploadFile";
 
 const FILE = "1PrivTabs";
 
@@ -88,6 +89,12 @@ describe("changeSheetTab", () => {
     expect(attached).toEqual([]);
     expect(sheet()).toMatchObject({ gid: "0", tabName: "Notes" });
     expect(useDataStatus.getState().sources.ds_priv?.state).toBe("ready");
+  });
+
+  it("a tab whose rows can't be stored leaves the source on its current tab", async () => {
+    vi.mocked(uploadFile).mockRejectedValueOnce(new Error("This workspace is full."));
+    expect(await changeSheetTab("ds_priv", { tab: { sheetId: 512, title: "Sales" } }, { google: deps })).toMatchObject({ ok: false });
+    expect(sheet()).toMatchObject({ gid: "0", tabName: "Notes" });
   });
 
   it("refuses a range that names its tab without fetching", async () => {

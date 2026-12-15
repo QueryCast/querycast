@@ -49,7 +49,7 @@ describe("bound-sheet status polling", () => {
     const start = Date.now();
     const fetchStatus = vi.fn(async (reportId: string, o: { asView: boolean }) => {
       calls.push({ reportId, asView: o.asView, at: Date.now() - start });
-      return opts.fetchStatus ? opts.fetchStatus(reportId, o) : { ds1: { hash: H1, status: "idle" as const, asOf: T1 } };
+      return opts.fetchStatus ? opts.fetchStatus(reportId, o) : { ds1: { hash: H1, rowCount: 2, status: "idle" as const, asOf: T1 } };
     });
     const visibility = opts.visibility ?? fakeVisibility();
     const handle = createBoundPolling({
@@ -67,7 +67,7 @@ describe("bound-sheet status polling", () => {
   }
 
   it("polls every 5 s while refreshing, sets pendingUpdate when a newer hash publishes, clears refreshing, and stops", async () => {
-    let reply: Record<string, BindingStatus> = { ds1: { hash: H1, status: "refreshing", asOf: T1 } };
+    let reply: Record<string, BindingStatus> = { ds1: { hash: H1, rowCount: 2, status: "refreshing", asOf: T1 } };
     useBoundSources.getState().reset({ ds1: { snapshot: null, refreshing: true, freshnessSeconds: 3600 } });
     const { handle, calls } = setup({ fetchStatus: async () => reply });
 
@@ -76,12 +76,12 @@ describe("bound-sheet status polling", () => {
     expect(calls).toEqual([{ reportId: "r1", asView: false, at: 5_000 }]);
     expect(useBoundSources.getState().bound.ds1).toMatchObject({ refreshing: true, pendingUpdate: null });
 
-    reply = { ds1: { hash: H2, status: "idle", asOf: T2 } };
+    reply = { ds1: { hash: H2, rowCount: 2, status: "idle", asOf: T2 } };
     await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
     expect(calls).toHaveLength(2);
     expect(useBoundSources.getState().bound.ds1).toMatchObject({
       refreshing: false,
-      pendingUpdate: { hash: H2, asOf: T2 },
+      pendingUpdate: { hash: H2, rowCount: 2, asOf: T2 },
     });
 
     await vi.advanceTimersByTimeAsync(60_000);
@@ -92,7 +92,7 @@ describe("bound-sheet status polling", () => {
   it("stops polling after 2 min (24 polls at 5 s) if the source stays refreshing", async () => {
     useBoundSources.getState().reset({ ds1: { snapshot: null, refreshing: true, freshnessSeconds: 3600 } });
     const { handle, calls } = setup({
-      fetchStatus: async () => ({ ds1: { hash: H1, status: "refreshing", asOf: T1 } }),
+      fetchStatus: async () => ({ ds1: { hash: H1, rowCount: 2, status: "refreshing", asOf: T1 } }),
     });
 
     await vi.advanceTimersByTimeAsync(POLL_MAX_MS + 60_000);
@@ -106,7 +106,7 @@ describe("bound-sheet status polling", () => {
   it("shows no pill when the hash is unchanged, and clears the editor's refreshing flag", async () => {
     useBoundSources.getState().reset({ ds1: { snapshot: null, refreshing: true, freshnessSeconds: 3600 } });
     const { handle } = setup({
-      fetchStatus: async () => ({ ds1: { hash: H1, status: "idle", asOf: T2 } }),
+      fetchStatus: async () => ({ ds1: { hash: H1, rowCount: 2, status: "idle", asOf: T2 } }),
     });
 
     await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
@@ -116,7 +116,7 @@ describe("bound-sheet status polling", () => {
 
   it("re-checks when the tab becomes visible (and ignores hidden transitions)", async () => {
     useBoundSources.getState().reset({ ds1: { snapshot: null, refreshing: false, freshnessSeconds: 3600 } });
-    let reply: Record<string, BindingStatus> = { ds1: { hash: H2, status: "idle", asOf: T2 } };
+    let reply: Record<string, BindingStatus> = { ds1: { hash: H2, rowCount: 2, status: "idle", asOf: T2 } };
     const { handle, calls, visibility } = setup({ fetchStatus: async () => reply });
 
     visibility.set("hidden");
@@ -126,16 +126,16 @@ describe("bound-sheet status polling", () => {
     visibility.set("visible");
     await vi.advanceTimersByTimeAsync(0);
     expect(calls).toEqual([{ reportId: "r1", asView: false, at: 0 }]);
-    expect(useBoundSources.getState().bound.ds1!.pendingUpdate).toEqual({ hash: H2, asOf: T2 });
+    expect(useBoundSources.getState().bound.ds1!.pendingUpdate).toEqual({ hash: H2, rowCount: 2, asOf: T2 });
 
-    reply = { ds1: { hash: H2, status: "refreshing", asOf: T2 } };
+    reply = { ds1: { hash: H2, rowCount: 2, status: "refreshing", asOf: T2 } };
     visibility.set("visible");
     await vi.advanceTimersByTimeAsync(0);
     expect(useBoundSources.getState().bound.ds1!.refreshing).toBe(true);
 
-    reply = { ds1: { hash: H3, status: "idle", asOf: T2 } };
+    reply = { ds1: { hash: H3, rowCount: 2, status: "idle", asOf: T2 } };
     await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
-    expect(useBoundSources.getState().bound.ds1).toMatchObject({ refreshing: false, pendingUpdate: { hash: H3, asOf: T2 } });
+    expect(useBoundSources.getState().bound.ds1).toMatchObject({ refreshing: false, pendingUpdate: { hash: H3, rowCount: 2, asOf: T2 } });
     handle.stop();
   });
 
@@ -150,9 +150,9 @@ describe("bound-sheet status polling", () => {
       fetchStatus: async (_id, opts) => {
         step++;
         if (opts.asView && step === 1) {
-          return { ds1: { hash: H1, status: "idle", asOf: T1 }, ds2: { hash: H1, status: "refreshing", asOf: T1 } };
+          return { ds1: { hash: H1, rowCount: 2, status: "idle", asOf: T1 }, ds2: { hash: H1, rowCount: 2, status: "refreshing", asOf: T1 } };
         }
-        return { ds1: { hash: H1, status: "idle", asOf: T1 }, ds2: { hash: H2, status: "idle", asOf: T2 } };
+        return { ds1: { hash: H1, rowCount: 2, status: "idle", asOf: T1 }, ds2: { hash: H2, rowCount: 2, status: "idle", asOf: T2 } };
       },
     });
 
@@ -166,7 +166,7 @@ describe("bound-sheet status polling", () => {
     await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
     expect(calls).toHaveLength(2);
     expect(calls[1]).toEqual({ reportId: "r1", asView: false, at: 905_000 });
-    expect(useBoundSources.getState().bound.ds2).toMatchObject({ refreshing: false, pendingUpdate: { hash: H2, asOf: T2 } });
+    expect(useBoundSources.getState().bound.ds2).toMatchObject({ refreshing: false, pendingUpdate: { hash: H2, rowCount: 2, asOf: T2 } });
 
     await vi.advanceTimersByTimeAsync(895_000);
     expect(calls).toHaveLength(3);
@@ -201,7 +201,7 @@ describe("bound-sheet status polling", () => {
     await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
     expect(calls).toHaveLength(1);
     useBoundSources.getState().reset({ ds1: { snapshot: null, refreshing: false, freshnessSeconds: 3600 } });
-    resolveSlow({ ds1: { hash: H2, status: "idle", asOf: T2 } });
+    resolveSlow({ ds1: { hash: H2, rowCount: 2, status: "idle", asOf: T2 } });
     await vi.advanceTimersByTimeAsync(0);
     expect(useBoundSources.getState().bound.ds1!.pendingUpdate).toBeNull();
 

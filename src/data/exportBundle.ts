@@ -10,7 +10,7 @@ export async function exportReportWithData(report: Report): Promise<string[]> {
     // By the hash this report records, so another tab's newer data never ends up in it.
     readSnapshot: (source) =>
       source.snapshot
-        ? fileRepository.getByHash(source.snapshot.hash, `${source.id}.parquet`, SNAPSHOT_TYPE, report.id).catch(() => null)
+        ? fileRepository.getByHash(source.snapshot.hash, `${source.id}.parquet`, SNAPSHOT_TYPE, report.id)
         : Promise.resolve(null),
     readImage: (fileId) => readCachedFile(report, fileId),
   });

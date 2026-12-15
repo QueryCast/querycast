@@ -15,7 +15,7 @@ bun run dev                               # in another terminal: the app on the 
 ```
 
 The dev server passes `/api` and `/blobs` on to the server at port 8080; set `QUERYCAST_DEV_SERVER` for another address.
-To run what a release runs, `bun run build` and open the server itself, which then serves `dist/`.
+To run what a release runs, `bun run build` first, then start the server and open it: it looks for `dist/` when it starts.
 
 The server keeps its data in `./querycast-data` unless `--data-dir` says otherwise. Run `bun server/main.ts --help` for
 its options; the self-hosting guide documents them: [self-hosting.md](../user/self-hosting.md).

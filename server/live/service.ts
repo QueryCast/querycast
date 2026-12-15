@@ -838,7 +838,7 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
   const jobs = new Map<string, PendingJob>();
   const executions = new Map<string, Execution>();
   /** Statements whose `jobs.query` call is under way, so a second identical miss waits for it instead. */
-  const starting = new Map<string, Promise<StartOutcome>>();
+  const starting = new Map<string, { outcome: Promise<StartOutcome>; signal: AbortSignal | undefined }>();
   const recentBounds = new Map<string, { result: QueryResult; atMs: number }>();
 
   function boundsKeyOf({ binding, runKey }: LiveTarget, sql: string): string {
@@ -1024,18 +1024,21 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
   async function startOrJoin(sql: string, sqlHash: string, key: string, ctx: ExecCtx): Promise<{ outcome: StartOutcome; led: boolean }> {
     const existing = starting.get(key);
     if (existing) {
-      // Its starter may have left and stopped it: then this caller starts its own.
-      const joined = await existing.catch(() => null);
+      const joined = await existing.outcome.catch((error: unknown) => {
+        // Its starter left and stopped it, so this caller starts its own.
+        if (existing.signal?.aborted) return null;
+        throw error;
+      });
       if (joined) return { outcome: joined, led: false };
       return startOrJoin(sql, sqlHash, key, ctx);
     }
-    const start = startExecution(sql, sqlHash, key, ctx);
+    const start = { outcome: startExecution(sql, sqlHash, key, ctx), signal: ctx.signal };
     starting.set(key, start);
     const done = () => {
       if (starting.get(key) === start) starting.delete(key);
     };
-    start.then(done, done);
-    return { outcome: await start, led: true };
+    start.outcome.then(done, done);
+    return { outcome: await start.outcome, led: true };
   }
 
   async function startOneSql(

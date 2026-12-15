@@ -51,7 +51,9 @@ export async function cardinalitiesOf(engine: SnapshotEngine, snapshot: Snapshot
 async function sampleColumns(query: RawQuery, columns: readonly string[], rowCount: number): Promise<(string | null)[][]> {
   const step = Math.max(1, Math.ceil(rowCount / SAMPLE_SIZE));
   const names = columns.map(quoteIdent).join(", ");
-  const { rows } = await query((from) => `SELECT ${names} FROM (SELECT ${names}, row_number() OVER () AS "_qc_row" FROM ${from}) WHERE ("_qc_row" - 1) % ${step} = 0 LIMIT ${SAMPLE_SIZE}`);
+  let row = "_qc_row";
+  while (columns.some((column) => column.toLowerCase() === row)) row += "_";
+  const { rows } = await query((from) => `SELECT ${names} FROM (SELECT ${names}, row_number() OVER () AS ${row} FROM ${from}) WHERE (${row} - 1) % ${step} = 0 LIMIT ${SAMPLE_SIZE}`);
   return columns.map((_, c) => rows.map((row) => (row[c] === null || row[c] === undefined ? null : String(row[c]))));
 }
 

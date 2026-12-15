@@ -80,6 +80,7 @@ describe("uploading a file", () => {
   it("keeps a header that starts with # and values that do", async () => {
     const { upload } = await editor();
     expect(await upload("name=a.csv", bytesOf("#,tag\n1,#a\n2,#b\n"))).toMatchObject({ done: true, columns: ["#", "tag"], snapshot: { rowCount: 2 } });
+    expect(await upload("name=a.csv", bytesOf("#tag\n#a\nb\n"))).toMatchObject({ done: true, columns: ["#tag"], snapshot: { rowCount: 2 } });
   });
 
   it("says why a file can't be read, without naming the server's files", async () => {
@@ -90,6 +91,8 @@ describe("uploading a file", () => {
     };
     expect(await problem("name=a.csv", new Uint8Array(Buffer.from("a,b\ncaf\xe9,1\n", "latin1")))).toMatch(/not saved as UTF-8/);
     expect(await problem("name=a.xlsx", bytesOf("not a workbook"))).toMatch(/workbook|Excel/i);
+    const farCell = '<row><c r="A1"><v>1</v></c></row><row><c r="ZZZZZZ2"><v>2</v></c></row>';
+    expect(await problem("name=a.xlsx", workbook({ First: farCell }))).toMatch(/too large to read as Excel/);
     for (const name of ["a.json", "a.parquet"]) {
       const said = await problem(`name=${name}`, bytesOf('{"a":'));
       expect(said).toMatch(/^This file could not be read: /);

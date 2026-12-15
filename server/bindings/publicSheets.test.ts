@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createEmptyReport } from "../../src/document/factory";
 import type { Report } from "../../src/document/types";
 import type { SheetFetch } from "../google/publicSheet";
+import { PUBLIC_SHEET, bindingFor, saveBinding } from "./store";
 import { startTestServer, type TestServer, type TestServerOptions } from "../test/harness";
 
 const open: TestServer[] = [];
@@ -102,11 +103,26 @@ describe("a public sheet", () => {
   });
 
   it("whose owner turned off downloading still loads, without the grid's empty columns", async () => {
-    const google = fakeSheet((url) => (url.pathname.endsWith("/gviz/tq") ? csv('"region","note","",""\n"EMEA","line 1\nline 2","",""\n"APAC","","",""\n') : signIn()));
+    const google = fakeSheet((url) => (url.pathname.endsWith("/gviz/tq") ? csv('"region","note","",""\n"EMEA","line 1\n""line"" 2,""","",""\n"APAC","","",""\n') : signIn()));
     const { bind, server, path, cookie } = await start(google.sheetFetch);
     expect((await bind()).body.snapshot.rowCount).toBe(2);
     const fields = (await (await server.request(`${path}/sources/ds/fields`, send("POST", { cookie }, {}))).json()) as { fields: { sourceName: string }[] };
     expect(fields.fields.map((f) => f.sourceName)).toEqual(["region", "note"]);
+  });
+
+  it("doesn't replace a binding another editor made after this one was checked", async () => {
+    const google = fakeSheet(() => csv(ROWS));
+    const { bind, server, path } = await start(google.sheetFetch);
+    await bind();
+    const reportId = path.split("/").at(-1)!;
+    const checked = (await bindingFor(server.database.db, reportId, "ds"))!;
+    const target = { workspaceId: checked.workspaceId, reportId, dataSourceId: "ds", credentialUserId: PUBLIC_SHEET, fileId: "other", range: checked.range };
+    const theirs = await saveBinding(server.database.db, target, checked, new Date());
+    expect(theirs).toMatchObject({ fileId: "other" });
+    for (const replacing of [checked, null]) {
+      expect(await saveBinding(server.database.db, { ...target, fileId: "mine" }, replacing, new Date())).toBeNull();
+    }
+    expect(await bindingFor(server.database.db, reportId, "ds")).toEqual(theirs);
   });
 
   it("gives the same data snapshot when nothing changed", async () => {

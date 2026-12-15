@@ -19,9 +19,9 @@ function usedSource(ds: DataSource, query: unknown): DataSource {
   for (let added = true; added; ) {
     added = false;
     for (const field of ds.fields) {
-      if (fields.has(field) || !text.includes(field.id)) continue;
+      if (fields.has(field) || !text.includes(JSON.stringify(field.id).slice(1, -1))) continue;
       fields.add(field);
-      text += field.formula;
+      text += JSON.stringify(field.formula);
       added = true;
     }
   }
