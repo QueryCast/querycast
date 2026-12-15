@@ -60,6 +60,9 @@ short-lived one under the same limit, one build at a time, so DuckDB can briefly
   the engine starts, rebuilt from the blob store on demand, and trimmed to `--query-cache-mb`, least recently used first.
   A build's own files and spilled queries come on top, each within the same limit again. A data snapshot that takes two
   minutes to build is refused until the server restarts. Two servers can't share a data directory.
+- Statements run on DuckDB's own threads, and the server only polls for the result. The client library's `run` waits on a
+  thread Bun shares with file access and password hashing, so as many slow charts as there are cores would stall
+  every request.
 - Statements come only from the planner. The instance also has no access to the network, to extensions or to files
   outside the cache, as a second barrier.
 - `scripts/compile-server.mjs` puts DuckDB's native library inside the compiled binary, which unpacks it into the cache

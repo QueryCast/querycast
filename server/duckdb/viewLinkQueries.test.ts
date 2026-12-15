@@ -1,7 +1,7 @@
 /** View links on local sources: results come from the server, and only what the saved report shows. */
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { readdir, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -166,7 +166,7 @@ describe("the snapshot engine", () => {
     }
   });
 
-  it("lets nobody hold up the rest: a cancelled statement leaves the queue, and a build that takes too long is refused for good", async () => {
+  it("lets nobody hold up the rest: slow statements leave room for quick ones and for file access, a cancelled statement leaves the queue, and a build that takes too long is refused for good", async () => {
     const dir = mkdtempSync(join(tmpdir(), "querycast-engine-"));
     const engine = createSnapshotEngine({ dir, memoryMb: 256, diskMb: 100, log: silentLogger, buildTimeoutMs: 1_500 });
     const ENDLESS = "SELECT count(*) FROM range(1000000000000) a(x) WHERE x % 7 = 3";
@@ -183,7 +183,10 @@ describe("the snapshot engine", () => {
     });
     try {
       await engine.query(table("a"), "SELECT 1").result;
-      const busy = Array.from({ length: 8 }, () => engine.query(table("a"), ENDLESS));
+      const busy = Array.from({ length: 7 }, () => engine.query(table("a"), ENDLESS));
+      expect((await engine.query(table("a"), 'SELECT count(*) FROM "ds_snapshot"').result).rows).toEqual([[3]]);
+      busy.push(engine.query(table("a"), ENDLESS));
+      await Promise.all(Array.from({ length: 20 }, () => stat(dir).then(() => readdir(dir))));
       const settled = Promise.allSettled(busy.map((query) => query.result));
       const waiting = engine.query(table("a"), "SELECT 1");
       setTimeout(() => waiting.cancel(), 50);

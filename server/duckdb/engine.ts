@@ -4,8 +4,9 @@
  * emptied on first use, and a table is rebuilt from its data snapshot whenever it is missing.
  */
 import { mkdir, rename, rm, stat } from "node:fs/promises";
+import { availableParallelism } from "node:os";
 import { join, resolve } from "node:path";
-import type { DuckDBConnection, DuckDBInstance } from "@duckdb/node-api";
+import type { DuckDBConnection, DuckDBInstance, DuckDBResult } from "@duckdb/node-api";
 import { quoteIdent, quoteLiteral } from "../../src/data/tables";
 import type { QueryResult } from "../../src/query/result";
 import type { Logger } from "../log";
@@ -49,10 +50,31 @@ export type SnapshotEngine = {
 
 export type SnapshotEngineOptions = { dir: string; memoryMb: number; diskMb: number; log: Logger; buildTimeoutMs?: number };
 
+type Api = typeof import("@duckdb/node-api") & { bindings: typeof import("@duckdb/node-bindings") };
 type Attached = { alias: string; path: string; bytes: number; users: number; ready: Promise<void> };
 type Waiting = { key: string; start: (connection: DuckDBConnection) => void };
 /** `leave` takes a statement that is still waiting out of the queue; set only while it waits. */
 type Ticket = { stopped: SnapshotQueryErrorKind | null; leave: (() => void) | null };
+
+/**
+ * Runs a statement on DuckDB's own threads. `connection.run` would hold one of the few threads Bun shares with file
+ * access and password hashing for as long as it takes, so a few slow charts would stall the whole server.
+ */
+async function execute({ bindings }: Api, connection: DuckDBConnection, sql: string, stopped = () => false): Promise<DuckDBResult> {
+  const pending = await connection.start(sql);
+  try {
+    const startedAt = performance.now();
+    for (;;) {
+      if (stopped()) connection.interrupt();
+      const state = bindings.pending_execute_check_state(pending["pending_result"]);
+      if (state === bindings.PendingState.RESULT_READY) return await pending.getResult();
+      if (state === bindings.PendingState.ERROR) throw new Error(bindings.pending_error(pending["pending_result"]));
+      await Bun.sleep(Math.min(20, 1 + (performance.now() - startedAt) / 20));
+    }
+  } finally {
+    pending.closeSync();
+  }
+}
 
 export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEngine {
   const dir = resolve(options.dir);
@@ -61,6 +83,10 @@ export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEn
     max_temp_directory_size: `${Math.floor(options.diskMb)}MB`,
     autoinstall_known_extensions: "false",
     autoload_known_extensions: "false",
+    // DuckDB counts the calling thread, which `execute` never lends it.
+    threads: String(availableParallelism() + 1),
+    // Without this a few slow statements keep every thread until they finish.
+    scheduler_process_partial: "true",
   };
   const tables = new Map<string, Attached>();
   const running = new Map<string, number>();
@@ -69,13 +95,13 @@ export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEn
   let builds: Promise<unknown> = Promise.resolve();
   let started: Promise<Engine> | null = null;
 
-  type Engine = { api: typeof import("@duckdb/node-api"); instance: DuckDBInstance; admin: DuckDBConnection; idle: DuckDBConnection[] };
+  type Engine = { api: Api; instance: DuckDBInstance; admin: DuckDBConnection; idle: DuckDBConnection[] };
 
   async function start(): Promise<Engine> {
     await rm(dir, { recursive: true, force: true });
     await mkdir(dir, { recursive: true });
     nativeDir.path = dir;
-    const api = await import("@duckdb/node-api");
+    const api = { ...(await import("@duckdb/node-api")), bindings: (await import("@duckdb/node-bindings")).default };
     const instance = await api.DuckDBInstance.create(":memory:", {
       ...limits,
       temp_directory: join(dir, "spill"),
@@ -116,8 +142,8 @@ export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEn
       }, options.buildTimeoutMs ?? BUILD_TIMEOUT_MS);
       try {
         await connection.run(`CREATE TEMP VIEW ${quoteIdent(table.rawTable)} AS SELECT * FROM read_parquet(${quoteLiteral(raw)})`);
-        await connection.run(table.createSql);
-        await connection.run("CHECKPOINT");
+        await execute(api, connection, table.createSql, () => late);
+        await execute(api, connection, "CHECKPOINT", () => late);
       } catch (error) {
         throw late ? new SnapshotQueryError("too-large") : error;
       } finally {
@@ -233,7 +259,8 @@ export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEn
         const timer = setTimeout(() => stop("timeout"), STATEMENT_TIMEOUT_MS);
         try {
           await connection.run(`USE ${quoteIdent(alias)}`);
-          const reader = await connection.runAndReadUntil(sql, MAX_ROWS + 1);
+          const reader = new api.DuckDBResultReader(await execute(api, connection, sql, () => ticket.stopped !== null));
+          await reader.readUntil(MAX_ROWS + 1);
           const rows = reader.getRows();
           const truncated = rows.length > MAX_ROWS;
           return {
