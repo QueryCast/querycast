@@ -9,6 +9,7 @@ import { pipeline } from "node:stream/promises";
 import { typedTableSql } from "../../src/data/cast";
 import { rawTableFor, tableFor } from "../../src/data/tables";
 import { isLiveSource } from "../../src/document/types";
+import { isCalculatedField } from "../../src/query/formula";
 import { bindingFor } from "../bindings/store";
 import { createBigQueryRateLimiter } from "../bigquery/rateLimit";
 import type { BlobStore } from "../blobs/blobStore";
@@ -31,6 +32,7 @@ export function snapshotBackend(deps: { db: Db; blobs: Pick<BlobStore, "stream">
     dialect: nativeDuckdbDialect,
     rateLimiter: createBigQueryRateLimiter(LIMITS, () => deps.now().getTime()),
     ownerCannotEditMessage: SOURCE_UNAVAILABLE,
+    serves: (source) => !isLiveSource(source),
 
     async find(reportId, dataSourceId, { report, workspaceId }) {
       const ds = report.dataSources.find((source) => source.id === dataSourceId);
@@ -45,10 +47,12 @@ export function snapshotBackend(deps: { db: Db; blobs: Pick<BlobStore, "stream">
         key,
         createSql,
         rawTable: rawTableFor(SOURCE_ID),
-        async download(path: string) {
+        columns: ds.fields.filter((field) => !isCalculatedField(field)).map((field) => field.sourceName),
+        async download(path: string, signal: AbortSignal) {
           const bytes = await blobs.stream({ workspaceId, sha256 });
           if (!bytes) return false;
-          await pipeline(Readable.from(bytes as unknown as AsyncIterable<Uint8Array>), createWriteStream(path));
+          signal.throwIfAborted();
+          await pipeline(Readable.from(bytes as unknown as AsyncIterable<Uint8Array>), createWriteStream(path), { signal });
           return true;
         },
       };

@@ -150,6 +150,7 @@ export type LiveBackend = {
   errorResponse(error: unknown, fail: FailResponse, log: Logger, context: string): LiveServiceResponse | null;
   /** Says whose connection stopped working when its owner can no longer edit the report. */
   readonly ownerCannotEditMessage: string;
+  serves(source: DataSource): boolean;
 };
 
 export type LiveCacheKey = { reportId: string; dataSourceId: string; bindingRevision: number; sqlHash: string; freshnessSeconds: number };
@@ -813,8 +814,8 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
   const starting = new Map<string, Promise<StartOutcome>>();
   const recentBounds = new Map<string, { result: QueryResult; atMs: number }>();
 
-  function boundsKeyOf(reportId: string, dataSourceId: string, revision: number, sql: string): string {
-    return [reportId, dataSourceId, revision, hashLiveSql(sql)].join("\u0000");
+  function boundsKeyOf({ binding, runKey }: LiveTarget, sql: string): string {
+    return [binding.reportId, binding.dataSourceId, binding.revision, runKey, hashLiveSql(sql)].join("\u0000");
   }
 
   function rememberBounds(key: string, result: QueryResult): void {
@@ -1166,7 +1167,10 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
       }
 
       let found: { backend: LiveBackend; target: LiveTarget } | null = null;
+      const saved = parsedReport.report.dataSources.find((source) => source.id === request.dataSourceId);
       for (const backend of deps.backends) {
+        // A binding can outlive the kind of source it was made for, and a viewer gets only what the report shows now.
+        if (!caller.isEditor && saved && !backend.serves(saved)) continue;
         const target = await backend.find(reportId, request.dataSourceId, { report: parsedReport.report, workspaceId: reportRow.workspace_id });
         if (target) {
           found = { backend, target };
@@ -1223,7 +1227,7 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
         plan.anchorSql
       ) {
         let anchorResult: Awaited<ReturnType<typeof startOneSql>>;
-        const anchorKey = boundsKeyOf(reportId, binding.dataSourceId, binding.revision, plan.anchorSql);
+        const anchorKey = boundsKeyOf(target, plan.anchorSql);
         const recalled = recalledBounds(anchorKey);
         try {
           anchorResult = recalled
@@ -1270,7 +1274,7 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
 
       const boundsKey =
         !caller.isEditor && request.kind === "range" && plan.kind === "single" && plan.sql
-          ? boundsKeyOf(reportId, binding.dataSourceId, binding.revision, plan.sql)
+          ? boundsKeyOf(target, plan.sql)
           : undefined;
       const entries: [string, string][] =
         plan.kind === "single"

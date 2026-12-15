@@ -17,7 +17,7 @@ import { plainValue } from "./values";
 const CONNECTIONS = 8;
 const MAX_WAITING = 1_000;
 const STATEMENT_TIMEOUT_MS = 30_000;
-/** Others wait behind a build, and a tiny Parquet file can hold billions of repeated rows. */
+/** Others wait behind a build: storage can stall, and a tiny Parquet file can hold billions of repeated rows. */
 const BUILD_TIMEOUT_MS = 120_000;
 export const MAX_ROWS = 50_000;
 const MB = 1024 * 1024;
@@ -35,7 +35,9 @@ export type SnapshotTable = {
   /** Names the table's content: the same key always holds the same rows and types. */
   key: string;
   /** Writes the data snapshot's bytes to `path`, or answers false when it is not stored. */
-  download(path: string): Promise<boolean>;
+  download(path: string, signal: AbortSignal): Promise<boolean>;
+  /** The data snapshot's columns the table reads. One it no longer has reads as NULL, as in the browser. */
+  columns: string[];
   /** Creates the typed table from the view `rawTable`, which reads the data snapshot. */
   createSql: string;
   rawTable: string;
@@ -55,6 +57,20 @@ type Attached = { alias: string; path: string; bytes: number; users: number; rea
 type Waiting = { key: string; start: (connection: DuckDBConnection) => void };
 /** `leave` takes a statement that is still waiting out of the queue; set only while it waits. */
 type Ticket = { stopped: SnapshotQueryErrorKind | null; leave: (() => void) | null };
+
+async function within<T>(ms: number, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  const late = Promise.withResolvers<never>();
+  const timer = setTimeout(() => {
+    controller.abort();
+    late.reject(new SnapshotQueryError("timeout"));
+  }, ms);
+  try {
+    return await Promise.race([work(controller.signal), late.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /**
  * Runs a statement on DuckDB's own threads. `connection.run` would hold one of the few threads Bun shares with file
@@ -129,7 +145,8 @@ export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEn
     const raw = `${path}.parquet`;
     const partial = `${path}.partial`;
     try {
-      if (!(await table.download(raw))) throw new SnapshotQueryError("missing");
+      const timeoutMs = options.buildTimeoutMs ?? BUILD_TIMEOUT_MS;
+      if (!(await within(timeoutMs, (signal) => table.download(raw, signal)))) throw new SnapshotQueryError("missing");
       const instance = await api.DuckDBInstance.create(partial, {
         ...limits,
         temp_directory: `${path}.spill`,
@@ -139,9 +156,13 @@ export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEn
       const timer = setTimeout(() => {
         late = true;
         connection.interrupt();
-      }, options.buildTimeoutMs ?? BUILD_TIMEOUT_MS);
+      }, timeoutMs);
       try {
-        await connection.run(`CREATE TEMP VIEW ${quoteIdent(table.rawTable)} AS SELECT * FROM read_parquet(${quoteLiteral(raw)})`);
+        const source = `read_parquet(${quoteLiteral(raw)})`;
+        const stored = new Set((await connection.run(`SELECT * FROM ${source} LIMIT 0`)).columnNames().map((name) => name.toLowerCase()));
+        const missing = new Map(table.columns.filter((name) => !stored.has(name.toLowerCase())).map((name) => [name.toLowerCase(), name]));
+        const columns = ["*", ...[...missing.values()].map((name) => `NULL::VARCHAR AS ${quoteIdent(name)}`)];
+        await connection.run(`CREATE TEMP VIEW ${quoteIdent(table.rawTable)} AS SELECT ${columns.join(", ")} FROM ${source}`);
         await execute(api, connection, table.createSql, () => late);
         await execute(api, connection, "CHECKPOINT", () => late);
       } catch (error) {
@@ -259,8 +280,10 @@ export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEn
         const timer = setTimeout(() => stop("timeout"), STATEMENT_TIMEOUT_MS);
         try {
           await connection.run(`USE ${quoteIdent(alias)}`);
-          const reader = new api.DuckDBResultReader(await execute(api, connection, sql, () => ticket.stopped !== null));
-          await reader.readUntil(MAX_ROWS + 1);
+          // The whole result is held in memory before it is read, so the cap has to be in the statement.
+          const capped = `SELECT * FROM (${sql}) LIMIT ${MAX_ROWS + 1}`;
+          const reader = new api.DuckDBResultReader(await execute(api, connection, capped, () => ticket.stopped !== null));
+          await reader.readAll();
           const rows = reader.getRows();
           const truncated = rows.length > MAX_ROWS;
           return {

@@ -34,9 +34,10 @@ data source, local and live source, data snapshot, workspace, share link and so 
 ## Ways to hurt yourself
 
 1. **Assuming every query runs in the browser.** Live sources compile the same query plan on the server, and so do a
-   view link's local sources (`queriesOnServer()` in `src/ui/store.ts`). For behaviour
-   that depends on where queries run, check `isLiveSource()` from `src/document/types.ts`, not one source type such as
-   `kind === "bigquery"`; that check is only for one source's own setup UI and bindings.
+   view link's local sources (`queriesOnServer()` in `src/ui/store.ts`). For behaviour that
+   depends on where queries run, check `queriesOnServer()`; for what differs between local and live sources, check
+   `isLiveSource()` from `src/document/types.ts`. Never check one source type such as `kind === "bigquery"`: that is
+   only for one source's own setup UI and bindings.
    `querycast/no-source-kind-check` enforces this in `src/query`, `src/widgets` and `src/ui`.
 2. **Trusting the report JSON on the server.** Anything that reaches a data source or a credential (sheet ids, table
    names, which widget a viewer may query) comes from server-side rows, never from report JSON a caller sent.

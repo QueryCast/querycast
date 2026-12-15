@@ -64,6 +64,7 @@ export function postgresBackend(deps: { db: Db; cipher: Cipher; pools: PostgresP
   return {
     dialect: postgresDialect,
     ownerCannotEditMessage: POSTGRES_OWNER_CANNOT_EDIT_MESSAGE,
+    serves: (source) => source.kind === "postgres",
 
     async find(reportId, dataSourceId) {
       const binding = await getPostgresBinding(db, reportId, dataSourceId);

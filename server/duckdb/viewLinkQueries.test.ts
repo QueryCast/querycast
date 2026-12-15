@@ -125,6 +125,15 @@ describe("a view link on a local source", () => {
     }
   });
 
+  it("keeps answering after a sheet loses a column", async () => {
+    const { ask } = await shared((hash) => {
+      const report = payroll(hash);
+      report.dataSources[0]!.fields = [...FIELDS, field("bonus", "number", "metric")];
+      return report;
+    });
+    expect((await ask({ kind: "widget", widgetId: "by_region" })).body.results.main.rows).toEqual([["EMEA", 300.5], ["APAC", 50]]);
+  });
+
   it("reads only a data snapshot stored for its own workspace, and leaves editors to their browser", async () => {
     const unknown = await shared(() => payroll("a".repeat(64)));
     expect((await unknown.ask({ kind: "widget", widgetId: "by_region" })).status).toBe(404);
@@ -143,6 +152,7 @@ describe("the snapshot engine", () => {
     const table = (key: string) => ({
       key,
       rawTable: "raw_snapshot",
+      columns: [],
       createSql: typedTableSql({ id: "snapshot", fields: FIELDS }),
       download: async (path: string) => {
         downloads += 1;
@@ -166,7 +176,7 @@ describe("the snapshot engine", () => {
     }
   });
 
-  it("lets nobody hold up the rest: slow statements leave room for quick ones and for file access, a cancelled statement leaves the queue, and a build that takes too long is refused for good", async () => {
+  it("lets nobody hold up the rest: slow statements leave room for quick ones and for file access, a cancelled statement leaves the queue, and a build that takes too long is refused for good, and a stalled download gives way", async () => {
     const dir = mkdtempSync(join(tmpdir(), "querycast-engine-"));
     const engine = createSnapshotEngine({ dir, memoryMb: 256, diskMb: 100, log: silentLogger, buildTimeoutMs: 1_500 });
     const ENDLESS = "SELECT count(*) FROM range(1000000000000) a(x) WHERE x % 7 = 3";
@@ -174,6 +184,7 @@ describe("the snapshot engine", () => {
     const table = (key: string, createSql = typedTableSql({ id: "snapshot", fields: FIELDS })) => ({
       key,
       rawTable: "raw_snapshot",
+      columns: [],
       createSql,
       download: async (path: string) => {
         downloads += 1;
@@ -198,6 +209,11 @@ describe("the snapshot engine", () => {
       const huge = table("huge", `CREATE TABLE "ds_snapshot" AS ${ENDLESS}`);
       for (let attempt = 0; attempt < 2; attempt++) await expect(engine.query(huge, "SELECT 1").result).rejects.toMatchObject({ kind: "too-large" });
       expect(downloads).toBe(1);
+
+      const stalled = engine.query({ ...table("stalled"), download: () => new Promise(() => undefined) }, "SELECT 1");
+      const behind = engine.query(table("b"), "SELECT 1");
+      await expect(stalled.result).rejects.toMatchObject({ kind: "timeout" });
+      expect((await behind.result).rows).toEqual([[1]]);
     } finally {
       await engine.close();
       rmSync(dir, { recursive: true, force: true });
