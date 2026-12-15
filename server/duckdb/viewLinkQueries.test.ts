@@ -165,4 +165,39 @@ describe("the snapshot engine", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("lets nobody hold up the rest: a cancelled statement leaves the queue, and a build that takes too long is refused for good", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "querycast-engine-"));
+    const engine = createSnapshotEngine({ dir, memoryMb: 256, diskMb: 100, log: silentLogger, buildTimeoutMs: 300 });
+    const ENDLESS = "SELECT count(*) FROM range(1000000000000) a(x) WHERE x % 7 = 3";
+    let downloads = 0;
+    const table = (key: string, createSql = typedTableSql({ id: "snapshot", fields: FIELDS })) => ({
+      key,
+      rawTable: "raw_snapshot",
+      createSql,
+      download: async (path: string) => {
+        downloads += 1;
+        await writeFile(path, parquet());
+        return true;
+      },
+    });
+    try {
+      await engine.query(table("a"), "SELECT 1").result;
+      const busy = Array.from({ length: 8 }, () => engine.query(table("a"), ENDLESS));
+      const settled = Promise.allSettled(busy.map((query) => query.result));
+      const waiting = engine.query(table("a"), "SELECT 1");
+      setTimeout(() => waiting.cancel(), 50);
+      await expect(waiting.result).rejects.toMatchObject({ kind: "cancelled" });
+      for (const query of busy) query.cancel();
+      expect((await settled).map((result) => result.status)).toEqual(Array(8).fill("rejected"));
+
+      downloads = 0;
+      const huge = table("huge", `CREATE TABLE "ds_snapshot" AS ${ENDLESS}`);
+      for (let attempt = 0; attempt < 2; attempt++) await expect(engine.query(huge, "SELECT 1").result).rejects.toMatchObject({ kind: "too-large" });
+      expect(downloads).toBe(1);
+    } finally {
+      await engine.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

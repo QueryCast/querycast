@@ -78,6 +78,8 @@ export function snapshotBackend(deps: { db: Db; blobs: Pick<BlobStore, "stream">
       switch (error.kind) {
         case "missing":
           return fail(404, "no_access", "The stored data is missing.", SOURCE_UNAVAILABLE);
+        case "too-large":
+          return fail(400, "timeout", "The data is too large to query here.", "This data source is too large to show through a view link.");
         case "timeout":
           return fail(400, "timeout", "The query took too long.", "This visualization took too long to load. Try narrowing your filters.");
         case "busy":

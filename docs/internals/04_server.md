@@ -58,7 +58,8 @@ short-lived one under the same limit, one build at a time, so DuckDB can briefly
 
 - `<data dir>/query-cache` holds one DuckDB file per data snapshot and field definition. It is only a cache: emptied when
   the engine starts, rebuilt from the blob store on demand, and trimmed to `--query-cache-mb`, least recently used first.
-  Two servers can't share a data directory.
+  A build's own files and spilled queries come on top, each within the same limit again. A data snapshot that takes two
+  minutes to build is refused until the server restarts. Two servers can't share a data directory.
 - Statements come only from the planner. The instance also has no access to the network, to extensions or to files
   outside the cache, as a second barrier.
 - `scripts/compile-server.mjs` puts DuckDB's native library inside the compiled binary, which unpacks it into the cache

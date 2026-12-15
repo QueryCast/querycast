@@ -16,10 +16,12 @@ import { plainValue } from "./values";
 const CONNECTIONS = 8;
 const MAX_WAITING = 1_000;
 const STATEMENT_TIMEOUT_MS = 30_000;
+/** Others wait behind a build, and a tiny Parquet file can hold billions of repeated rows. */
+const BUILD_TIMEOUT_MS = 120_000;
 export const MAX_ROWS = 50_000;
 const MB = 1024 * 1024;
 
-export type SnapshotQueryErrorKind = "timeout" | "busy" | "cancelled" | "missing";
+export type SnapshotQueryErrorKind = "timeout" | "busy" | "cancelled" | "missing" | "too-large";
 
 export class SnapshotQueryError extends Error {
   constructor(readonly kind: SnapshotQueryErrorKind) {
@@ -45,14 +47,21 @@ export type SnapshotEngine = {
   close(): Promise<void>;
 };
 
-export type SnapshotEngineOptions = { dir: string; memoryMb: number; diskMb: number; log: Logger };
+export type SnapshotEngineOptions = { dir: string; memoryMb: number; diskMb: number; log: Logger; buildTimeoutMs?: number };
 
 type Attached = { alias: string; path: string; bytes: number; users: number; ready: Promise<void> };
 type Waiting = { key: string; start: (connection: DuckDBConnection) => void };
+/** `leave` takes a statement that is still waiting out of the queue; set only while it waits. */
+type Ticket = { stopped: SnapshotQueryErrorKind | null; leave: (() => void) | null };
 
 export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEngine {
   const dir = resolve(options.dir);
-  const memory = `${Math.floor(options.memoryMb)}MB`;
+  const limits = {
+    memory_limit: `${Math.floor(options.memoryMb)}MB`,
+    max_temp_directory_size: `${Math.floor(options.diskMb)}MB`,
+    autoinstall_known_extensions: "false",
+    autoload_known_extensions: "false",
+  };
   const tables = new Map<string, Attached>();
   const running = new Map<string, number>();
   const waiting: Waiting[] = [];
@@ -68,10 +77,8 @@ export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEn
     nativeDir.path = dir;
     const api = await import("@duckdb/node-api");
     const instance = await api.DuckDBInstance.create(":memory:", {
-      memory_limit: memory,
+      ...limits,
       temp_directory: join(dir, "spill"),
-      autoinstall_known_extensions: "false",
-      autoload_known_extensions: "false",
     });
     const admin = await instance.connect();
     // The planner builds every statement; this keeps files and the network out of reach should one ever go wrong.
@@ -98,18 +105,24 @@ export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEn
     try {
       if (!(await table.download(raw))) throw new SnapshotQueryError("missing");
       const instance = await api.DuckDBInstance.create(partial, {
-        memory_limit: memory,
+        ...limits,
         temp_directory: `${path}.spill`,
-        autoinstall_known_extensions: "false",
-        autoload_known_extensions: "false",
       });
+      const connection = await instance.connect();
+      let late = false;
+      const timer = setTimeout(() => {
+        late = true;
+        connection.interrupt();
+      }, options.buildTimeoutMs ?? BUILD_TIMEOUT_MS);
       try {
-        const connection = await instance.connect();
         await connection.run(`CREATE TEMP VIEW ${quoteIdent(table.rawTable)} AS SELECT * FROM read_parquet(${quoteLiteral(raw)})`);
         await connection.run(table.createSql);
         await connection.run("CHECKPOINT");
-        connection.closeSync();
+      } catch (error) {
+        throw late ? new SnapshotQueryError("too-large") : error;
       } finally {
+        clearTimeout(timer);
+        connection.closeSync();
         instance.closeSync();
       }
       await rename(partial, path);
@@ -144,7 +157,10 @@ export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEn
       options.log.debug(`prepared a data snapshot for view links in ${Math.round(performance.now() - startedAt)} ms`);
       await evict(current);
     });
-    builds = entry.ready.catch(() => {
+    builds = entry.ready.catch(async (error: unknown) => {
+      await rm(path, { force: true }).catch(() => undefined);
+      // One that took too long would again: keep refusing it instead of holding up everyone's builds each time.
+      if (error instanceof SnapshotQueryError && error.kind === "too-large") return;
       if (tables.get(table.key) === entry) tables.delete(table.key);
     });
     return entry;
@@ -176,12 +192,21 @@ export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEn
     }
   }
 
-  async function withConnection<T>(current: Engine, key: string, use: (connection: DuckDBConnection) => Promise<T>): Promise<T> {
+  async function withConnection<T>(current: Engine, key: string, ticket: Ticket, use: (connection: DuckDBConnection) => Promise<T>): Promise<T> {
+    if (ticket.stopped) throw new SnapshotQueryError(ticket.stopped);
     if (waiting.length >= MAX_WAITING) throw new SnapshotQueryError("busy");
-    const connection = await new Promise<DuckDBConnection>((start) => {
-      waiting.push({ key, start });
+    const connection = await new Promise<DuckDBConnection>((start, reject) => {
+      const item = { key, start };
+      ticket.leave = () => {
+        const at = waiting.indexOf(item);
+        if (at === -1) return;
+        waiting.splice(at, 1);
+        reject(new SnapshotQueryError(ticket.stopped!));
+      };
+      waiting.push(item);
       next(current);
     });
+    ticket.leave = null;
     try {
       return await use(connection);
     } finally {
@@ -195,14 +220,15 @@ export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEn
 
   return {
     query(table, sql) {
-      let stopped: SnapshotQueryErrorKind | null = null;
+      const ticket: Ticket = { stopped: null, leave: null };
       let active: DuckDBConnection | null = null;
       const stop = (kind: SnapshotQueryErrorKind) => {
-        stopped ??= kind;
+        ticket.stopped ??= kind;
         active?.interrupt();
+        ticket.leave?.();
       };
       const run = async ({ api }: Engine, connection: DuckDBConnection, alias: string): Promise<QueryResult> => {
-        if (stopped) throw new SnapshotQueryError(stopped);
+        if (ticket.stopped) throw new SnapshotQueryError(ticket.stopped);
         active = connection;
         const timer = setTimeout(() => stop("timeout"), STATEMENT_TIMEOUT_MS);
         try {
@@ -216,7 +242,7 @@ export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEn
             ...(truncated && { truncated }),
           };
         } catch (error) {
-          throw stopped ? new SnapshotQueryError(stopped) : error;
+          throw ticket.stopped ? new SnapshotQueryError(ticket.stopped) : error;
         } finally {
           clearTimeout(timer);
           active = null;
@@ -224,7 +250,7 @@ export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEn
         }
       };
       const result = engine().then((current) =>
-        withTable(current, table, (alias) => withConnection(current, table.key, (connection) => run(current, connection, alias))),
+        withTable(current, table, (alias) => withConnection(current, table.key, ticket, (connection) => run(current, connection, alias))),
       );
       return { result, cancel: () => stop("cancelled") };
     },

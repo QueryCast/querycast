@@ -112,7 +112,7 @@ export async function reportShowsImage(db: Db, workspaceId: string, reportId: st
     .where("report_files.report_id", "=", reportId)
     .where("report_files.sha256", "=", sha256)
     .where("report_files.file_id", "in", fileIds)
-    .where("blobs.kind", "!=", "snapshot")
+    .where("blobs.kind", "=", "image")
     .executeTakeFirst();
   return Boolean(file);
 }
