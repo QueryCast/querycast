@@ -34,8 +34,8 @@ edit link also removes the people who joined through it.
 Anyone with a view link can see and download what the report shows, and nothing more: the server answers each chart and
 control, and the file or sheet behind them stays on the server. Check these before you share:
 
-- A table that shows every row lets viewers page through every row and download them as a CSV, up to 50,000
-  rows (a public Google Sheet has no such limit).
+- A table that shows every row lets viewers page through every row and download them as a CSV. A very long
+  download is cut off, and QueryCast says so when it is.
 - Viewers can use every control, drill-down and optional metric the report offers, including on hidden pages. The names
   of fields no chart uses are visible to someone who looks for them, but their values aren't.
 - A public Google Sheet is read from Google by each viewer's browser, so viewers can find and open the sheet itself.
