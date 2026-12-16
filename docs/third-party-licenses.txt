@@ -3973,6 +3973,7 @@ For the lib/nodejs/lib/thrift/json_parse.js:
 ========================================================================
 
 utf8proc (bundled in DuckDB v2.0.1)
+Its Unicode data is derived from a modified version of the Unicode data files.
 
 ## utf8proc license ##
 
