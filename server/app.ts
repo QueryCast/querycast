@@ -52,6 +52,7 @@ export type AppDeps = {
         | "googleClientSecret"
         | "googleApiKey"
         | "baseUrl"
+        | "clientIpHeader"
         | "maxShareLinksPerReport"
         | "maxRefreshMb"
         | "bigqueryViewLinkPerMin"

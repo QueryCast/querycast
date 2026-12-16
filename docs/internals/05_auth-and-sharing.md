@@ -17,8 +17,9 @@ cookie. QueryCast keeps everything after sign-in: workspaces, memberships, share
   whoever controls a provider account for that address takes over the QueryCast one. Provider tokens are not stored;
   Google data access is a separate credential ([06_google-credentials.md](06_google-credentials.md)).
 - **Rate limits live in the database**, so they hold across instances. They key on the client address from
-  `clientKey()`, which trusts the last `X-Forwarded-For` entry when `QUERYCAST_BASE_URL` is set: a server reached
-  directly at that URL, with no proxy in front, lets clients choose their own key.
+  `clientKey()`, which trusts the last entry of `QUERYCAST_CLIENT_IP_HEADER` (`X-Forwarded-For` by default) when
+  `QUERYCAST_BASE_URL` is set: a server reached directly at that URL, with no proxy in front, lets clients choose their
+  own key. A host with several proxies of its own can put one of them last, which spreads one client over several keys.
 - **Sessions last 7 days and are never extended.** QueryCast never sees the provider again after sign-in, so a fixed
   lifetime is what ends access for someone turned off there. Over HTTPS the session cookie is `__Host-` prefixed, so
   another subdomain of the same site can't plant its own session in the browser.

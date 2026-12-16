@@ -199,12 +199,12 @@ export function admitsEmail(settings: Pick<Settings, "auth"> & Partial<Pick<Sett
 }
 
 /**
- * Behind a proxy the client is the last `X-Forwarded-For` entry, the one the proxy appended; earlier entries are
- * whatever the client sent, so they are never trusted. Without a proxy the header is ignored.
+ * Behind a proxy the client is the last entry of the proxy's header, the one it appended; earlier entries are
+ * whatever the client sent, so they are never trusted. Without a proxy (`null`) every header is ignored.
  */
-export function clientKey(c: Context<AppBindings>, behindProxy: boolean): string {
-  if (behindProxy) {
-    const entries = (c.req.header("x-forwarded-for") ?? "").split(",").map((entry) => entry.trim()).filter(Boolean);
+export function clientKey(c: Context<AppBindings>, proxyHeader: string | null): string {
+  if (proxyHeader) {
+    const entries = (c.req.header(proxyHeader) ?? "").split(",").map((entry) => entry.trim()).filter(Boolean);
     if (entries.length > 0) return withoutPort(entries[entries.length - 1]!);
   }
   return c.env?.clientAddress ?? "unknown";
@@ -269,14 +269,14 @@ export function authRoutes(deps: AppDeps): Hono<AppBindings> {
   if (!auth) throw new Error("--auth accounts needs Better Auth");
   const admits = admitsEmail(settings);
   const workspaces = settings.workspaces ?? "shared";
-  const behindProxy = Boolean(settings.baseUrl);
+  const proxyHeader = settings.baseUrl ? (settings.clientIpHeader ?? "x-forwarded-for") : null;
   const ownOrigin = new URL(settings.baseUrl!).origin;
   const foreignOrigin = (origin: string | undefined) => origin !== undefined && origin !== ownOrigin;
 
   // Better Auth keys its rate limits on this header alone, so a client can't pick its own bucket.
   app.on(["GET", "POST"], `${AUTH_BASE_PATH}/*`, (c) => {
     const headers = new Headers(c.req.raw.headers);
-    headers.set(CLIENT_IP_HEADER, clientKey(c, behindProxy));
+    headers.set(CLIENT_IP_HEADER, clientKey(c, proxyHeader));
     return auth.handler(new Request(c.req.raw, { headers }));
   });
 

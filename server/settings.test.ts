@@ -82,6 +82,7 @@ describe("settings", () => {
       databaseUrl: null,
       auth: "none",
       baseUrl: null,
+      clientIpHeader: "x-forwarded-for",
       authSecret: null,
       passwordSignIn: true,
       googleSignIn: false,
