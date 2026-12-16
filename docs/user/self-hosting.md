@@ -14,7 +14,7 @@ docker run --rm -p 127.0.0.1:8080:8080 -v querycast-data:/data -e QUERYCAST_AUTH
 Open http://127.0.0.1:8080. This trial disables sign-in, so keep the port bound to loopback. The `querycast-data`
 volume keeps reports between runs. For bind mounts, give UID 10001 write access to the data directory.
 
-For a permanent installation, pin a release tag such as `ghcr.io/querycast/querycast:v0.1.0` so that upgrades happen
+For a permanent installation, pin a release tag such as `ghcr.io/querycast/querycast:v0.2.0` so that upgrades happen
 when you choose, and replace `-e QUERYCAST_AUTH=none` with `-e QUERYCAST_BASE_URL=https://reports.example.com` using
 your own origin. Sign-in is on by default in the image. See [Signing in](#signing-in), and set up
 [backups](#backups-and-restoring). The image is Linux x64 only; on arm64, use the executable.
@@ -291,7 +291,7 @@ Give it the same settings as the server (`--data-dir`, `QUERYCAST_DATABASE_URL`,
 With Docker, mount your data volume and a host backup directory writable by UID 10001.
 
 ```bash
-docker run --rm -e QUERYCAST_AUTH=none -v querycast-data:/data -v "$PWD/backup:/backup" ghcr.io/querycast/querycast:v0.1.0 backup /backup --data-dir /data
+docker run --rm -e QUERYCAST_AUTH=none -v querycast-data:/data -v "$PWD/backup:/backup" ghcr.io/querycast/querycast:v0.2.0 backup /backup --data-dir /data
 ```
 
 To restore, stop the server and run `querycast restore` with the settings of the server you are restoring to:
