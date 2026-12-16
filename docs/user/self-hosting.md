@@ -150,6 +150,10 @@ Set `QUERYCAST_ABUSE_EMAIL` and every view link shows a "Report abuse" link that
 
 Neither deletes anything. To delete an account and everything in its workspace, use `querycast user remove`.
 
+Release binaries are unsigned. If you prefer to build from source, follow the [quick start](#from-source).
+The server serves license information at `/LICENSE.txt` and `/third-party-licenses.txt`. Official binaries
+also include Bun runtime notices and relinking instructions at `/bun-notices.txt`.
+
 ### Behind a proxy
 
 For a TLS reverse proxy, point Caddy at the locally bound server:
@@ -163,10 +167,6 @@ reports.example.com {
 Bind the server to the proxy's side only (`QUERYCAST_HOST=127.0.0.1` when the proxy runs on the same machine). The server trusts the `X-Forwarded-For` the proxy adds for sign-in rate limits, so anyone who can reach it directly can set their own and skip them.
 
 It uses the last address in that header. Some hosts, such as Railway, put their own proxy's address last, so the limits stop working. Set `QUERYCAST_CLIENT_IP_HEADER` to the header your host documents for the client's address, such as `X-Real-IP`. Name only a header the host always sets itself: if clients can send their own, they can skip the limits.
-
-Release binaries are unsigned. If you prefer to build from source, follow the [quick start](#from-source).
-The server serves license information at `/LICENSE.txt` and `/third-party-licenses.txt`. Official binaries
-also include Bun runtime notices and relinking instructions at `/bun-notices.txt`.
 
 ### Private Google Sheets
 
