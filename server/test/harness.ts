@@ -70,6 +70,7 @@ export type TestServerOptions = {
       | "bigqueryBindingMaxInFlight"
       | "bigqueryViewLinkMaxInFlight"
       | "baseUrl"
+      | "clientIpHeader"
       | "microsoftClientId"
       | "microsoftClientSecret"
       | "oidcIssuer"
@@ -190,6 +191,7 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
       ...(options.settings?.bigqueryBindingMaxInFlight !== undefined && { bigqueryBindingMaxInFlight: options.settings.bigqueryBindingMaxInFlight }),
       ...(options.settings?.bigqueryViewLinkMaxInFlight != null && { bigqueryViewLinkMaxInFlight: options.settings.bigqueryViewLinkMaxInFlight }),
       baseUrl: options.settings?.baseUrl ?? (options.settings?.auth === "accounts" ? ORIGIN : null),
+      ...(options.settings?.clientIpHeader !== undefined && { clientIpHeader: options.settings.clientIpHeader }),
       googleClientSecret: options.settings?.googleClientSecret ?? null,
       passwordSignIn: options.settings?.passwordSignIn ?? true,
       googleSignIn: options.settings?.googleSignIn ?? false,

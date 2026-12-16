@@ -153,6 +153,15 @@ describe("rate limits", () => {
     expect(blocked.status).toBe(429);
   });
 
+  it("key on the configured header alone, when the proxy names the client in another one", async () => {
+    const server = await start({ settings: { clientIpHeader: "X-Real-IP" } });
+    const attempt = (client: string, proxy: string) =>
+      server.requestFrom("10.0.0.1", "/api/auth/sign-in/email", json({ email: "ada@example.com", password: "wrong" }, { "x-real-ip": client, "x-forwarded-for": proxy }));
+    for (let i = 0; i < 5; i++) await attempt("203.0.113.7", `198.51.100.${i}`);
+    expect((await attempt("203.0.113.7", "198.51.100.9")).status).toBe(429);
+    expect((await attempt("203.0.113.8", "198.51.100.9")).status).toBe(401);
+  });
+
   it("refuse a body larger than any real request before it is read, signed in or not", async () => {
     const server = await start();
     expect((await server.request("/api/auth/sign-in/email", json({ email: "ada@example.com", password: "x".repeat(100_000) }))).status).toBe(413);

@@ -23,6 +23,8 @@ export type Settings = {
   auth: AuthMode;
   /** The public origin of the server: sign-in redirects and signed links point at it. Required with `accounts`. */
   baseUrl: string | null;
+  /** The header naming the client behind a proxy. Only used with `baseUrl`. */
+  clientIpHeader: string;
   /** `null`: a random secret kept in the data dir. Servers sharing a database need the same one. */
   authSecret: string | null;
   passwordSignIn: boolean;
@@ -153,8 +155,17 @@ export const SETTINGS: readonly SettingDef[] = [
     env: "QUERYCAST_BASE_URL",
     defaultText: "unset (required with --auth accounts; links use the address the page was opened at)",
     description:
-      "Public URL of this server, e.g. https://reports.example.com. Sign-in redirects and signed links point at it. Setting it also tells the server it sits behind a reverse proxy that appends X-Forwarded-For.",
+      "Public URL of this server, e.g. https://reports.example.com. Sign-in redirects and signed links point at it. Setting it also tells the server it sits behind a reverse proxy; see --client-ip-header.",
     validate: (value) => (/^https?:\/\/[^\s/]+(\/\S*)?$/i.test(value) ? null : "must be a URL starting with http:// or https://"),
+  },
+  {
+    key: "clientIpHeader",
+    flag: "client-ip-header",
+    env: "QUERYCAST_CLIENT_IP_HEADER",
+    defaultText: "X-Forwarded-For",
+    description:
+      "Header the reverse proxy puts the client's address in, for sign-in rate limits. Its last entry counts. Name only a header the proxy always sets itself, or clients can choose their own address.",
+    validate: (value) => (/^[a-z0-9-]+$/i.test(value) ? null : "must be a header name, such as X-Real-IP"),
   },
   {
     key: "authSecret",
@@ -548,6 +559,7 @@ export function resolveSettings(argv: readonly string[], env: Record<string, str
     databaseUrl: raw.databaseUrl ?? null,
     auth,
     baseUrl,
+    clientIpHeader: raw.clientIpHeader ?? "x-forwarded-for",
     authSecret: raw.authSecret?.trim() || null,
     ...signIn,
     microsoftTenant: raw.microsoftTenant ?? "common",
