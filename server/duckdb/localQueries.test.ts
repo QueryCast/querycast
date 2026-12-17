@@ -14,6 +14,7 @@ import { DEFAULT_WORKSPACE_ID } from "../db/schema";
 import { silentLogger } from "../log";
 import { startTestServer, type TestServer } from "../test/harness";
 import { createSnapshotEngine } from "./engine";
+import { detectFields } from "./profile";
 
 const SHARE_HEADER = "x-querycast-share-token";
 const open: TestServer[] = [];
@@ -299,13 +300,37 @@ describe("the snapshot engine", () => {
       downloads = 0;
       const huge = table("huge", `CREATE TABLE "ds_snapshot" AS ${ENDLESS}`);
       for (let attempt = 0; attempt < 2; attempt++) await expect(engine.query(huge, "SELECT 1").result).rejects.toMatchObject({ kind: "too-large" });
-      // Nor does asking with other field types start it again.
-      await expect(engine.query({ ...huge, key: "other types", createSql: typedTableSql({ id: "snapshot", fields: FIELDS }) }, "SELECT 1").result).rejects.toMatchObject({ kind: "too-large" });
+      // Another set of field types on the same snapshot still builds and runs.
+      const other = { ...huge, key: "other types", createSql: typedTableSql({ id: "snapshot", fields: FIELDS }) };
+      expect((await engine.query(other, 'SELECT count(*) FROM "ds_snapshot"').result).rows).toEqual([[3]]);
       expect(downloads).toBe(1);
 
-      const wide = "SELECT repeat('x', 1000000) || i AS text FROM range(50) r(i)";
+      const wide = 'SELECT 1 AS __result_row, 2 AS "row", repeat(\'x\', 1000000) || i AS text FROM range(50) r(i)';
       await expect(engine.query(table("a"), wide).result).rejects.toMatchObject({ kind: "result-too-large" });
       expect((await engine.query(table("a"), "SELECT 1").result).rows).toEqual([[1]]);
+
+      const sampled = {
+        key: "raw sampled",
+        workspaceId: "w",
+        download: async (path: string) => {
+          const longPath = `https://storage.example.com/${"a".repeat(120)}`;
+          const bytes = textTableToParquet({
+            columns: ["spaced_text", "padded_num", "signed_img", "signed_page"],
+            rows: [
+              [`42${" ".repeat(120)}units`, `${" ".repeat(120)}42${" ".repeat(120)}`, `${longPath}/photo.png?sig=${"b".repeat(200)}`, `${longPath}/page?file=photo.png&sig=${"b".repeat(200)}`],
+            ],
+          });
+          await writeFile(path, bytes);
+          return true;
+        },
+      };
+      const detected = await detectFields((sql) => engine.queryRaw(sampled, sql).result);
+      expect(detected.fields.map((f) => [f.sourceName, f.type, f.semantic])).toEqual([
+        ["spaced_text", "text", undefined],
+        ["padded_num", "number", undefined],
+        ["signed_img", "text", "image"],
+        ["signed_page", "text", "url"],
+      ]);
 
       const stalled = engine.query({ ...table("stalled"), snapshot: { key: "raw stalled", workspaceId: "w", download: () => new Promise(() => undefined) } }, "SELECT 1");
       const behind = engine.query(table("b"), "SELECT 1");

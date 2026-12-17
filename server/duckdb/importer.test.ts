@@ -13,6 +13,7 @@ import { silentLogger } from "../log";
 import { ORIGIN, startTestServer, type TestServer } from "../test/harness";
 import { createSnapshotEngine } from "./engine";
 import { createImporter } from "./importer";
+import { createTurns } from "./turns";
 
 const open: TestServer[] = [];
 afterEach(async () => {
@@ -143,4 +144,30 @@ it("reads one uploaded file's folder only, and leaves nothing behind", async () 
     await engine.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+it("gives each person one job before anyone's next, whenever they joined, and carries on after one that fails", async () => {
+  const turns = createTurns();
+  const order: string[] = [];
+  const held = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
+  const started = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
+  const job = (owner: string, name: string) => {
+    held.set(name, Promise.withResolvers());
+    started.set(name, Promise.withResolvers());
+    return turns.run(owner, async () => {
+      order.push(name);
+      started.get(name)!.resolve();
+      await held.get(name)!.promise;
+    });
+  };
+  const failed = job("ada", "ada 1").catch((error: unknown) => error);
+  const rest = [job("ada", "ada 2"), job("bob", "bob 1")];
+  held.get("ada 1")!.reject(new Error("unreadable"));
+  expect(await failed).toMatchObject({ message: "unreadable" });
+  await started.get("bob 1")!.promise;
+  // Eve joins while Bob's job runs: Ada has waited longer.
+  rest.push(job("eve", "eve 1"), job("bob", "bob 2"));
+  for (const name of ["bob 1", "ada 2", "eve 1", "bob 2"]) held.get(name)!.resolve();
+  await Promise.all(rest);
+  expect(order).toEqual(["ada 1", "bob 1", "ada 2", "eve 1", "bob 2"]);
 });

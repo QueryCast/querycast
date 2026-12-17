@@ -130,8 +130,6 @@ export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEn
   const waiting: Waiting[] = [];
   let sequence = 0;
   const builds = createTurns();
-  /** Data snapshots that took too long to build. They would again, whatever the field types. */
-  const slow = new Set<string>();
   let started: Promise<Engine> | null = null;
 
   type Engine = { api: Api; instance: DuckDBInstance; admin: DuckDBConnection; idle: DuckDBConnection[] };
@@ -218,8 +216,9 @@ export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEn
 
   function add(key: string, entry: Cached, make: () => Promise<void>): Cached {
     entry.ready = make();
-    entry.ready.catch(async () => {
-      if (cache.get(key) === entry) cache.delete(key);
+    entry.ready.catch(async (error: unknown) => {
+      // One that took too long would again: keep refusing it instead of holding up everyone's builds each time.
+      if (!(error instanceof SnapshotQueryError && error.kind === "too-large") && cache.get(key) === entry) cache.delete(key);
       await rm(entry.path, { force: true }).catch(() => undefined);
     });
     return entry;
@@ -239,9 +238,8 @@ export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEn
     const alias = `snapshot_${++sequence}`;
     const path = join(dir, "tables", `${alias}.duckdb`);
     const entry: Cached = { alias, path, bytes: 0, users: 0, ready: Promise.resolve() };
-    return add(table.key, entry, async () => {
-      if (slow.has(table.snapshot.key)) throw new SnapshotQueryError("too-large");
-      await withSnapshot(current, table.snapshot, null, (raw) =>
+    return add(table.key, entry, () =>
+      withSnapshot(current, table.snapshot, null, (raw) =>
         // One at a time: a build may use the whole memory limit.
         builds.run(table.snapshot.workspaceId, async () => {
           // Everyone who asked has gone, as when an editor changes a type again while this one was waiting.
@@ -249,19 +247,15 @@ export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEn
             cache.delete(table.key);
             throw new SnapshotQueryError("cancelled");
           }
-          if (slow.has(table.snapshot.key)) throw new SnapshotQueryError("too-large");
           const startedAt = performance.now();
-          await build(current, table, raw, path).catch((error: unknown) => {
-            if (error instanceof SnapshotQueryError && error.kind === "too-large") slow.add(table.snapshot.key);
-            throw error;
-          });
+          await build(current, table, raw, path);
           await current.admin.run(`ATTACH ${quoteLiteral(path)} AS ${quoteIdent(alias)} (READ_ONLY)`);
           entry.bytes = (await stat(path)).size;
           options.log.debug(`prepared a data snapshot in ${Math.round(performance.now() - startedAt)} ms`);
           await evict(current);
         }),
-      );
-    });
+      ),
+    );
   }
 
   async function withCached<T>(key: string, ticket: Ticket | null, make: () => Cached, use: (entry: Cached) => Promise<T>): Promise<T> {
@@ -354,7 +348,7 @@ export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEn
         };
         // A result is held whole, outside DuckDB's memory limit, before any of it can be read. A table is inside it.
         await read(`CREATE OR REPLACE TEMP TABLE querycast_result AS SELECT * FROM (${sql}) LIMIT ${MAX_ROWS + 1}`);
-        const size = await read(`SELECT sum(strlen(__result_row::VARCHAR)) FROM ${RESULT} __result_row`);
+        const size = await read(`SELECT sum(strlen(row(*COLUMNS(*))::VARCHAR)) FROM ${RESULT}`);
         if (Number(size.getRows()[0]?.[0] ?? 0) > MAX_RESULT_BYTES) throw new SnapshotQueryError("result-too-large");
         const reader = await read(`SELECT * FROM ${RESULT}`);
         const rows = reader.getRows();

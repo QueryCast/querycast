@@ -64,8 +64,8 @@ briefly use two and a half times the setting.
   by one job. One person's unfinished uploads can take half the room for uploads, and one that stalls is dropped.
 - `<data dir>/query-cache` holds each data snapshot in use and one DuckDB file per snapshot and set of field types. It is only a cache: emptied when
   the engine starts, rebuilt from the blob store on demand, and trimmed to `--query-cache-mb`, least recently used first.
-  A build's own files and spilled queries come on top, each within the same limit again. A data snapshot that takes two
-  minutes to build is refused until the server restarts, whatever its field types. Two servers can't share a data directory.
+  A build's own files and spilled queries come on top, each within the same limit again. A typed table that takes two
+  minutes to build is refused until the server restarts. Two servers can't share a data directory.
 - Statements run on DuckDB's own threads, and the server only polls for the result. The client library's `run` waits on a
   thread Bun shares with file access and password hashing, so as many slow charts as there are cores would stall
   every request.

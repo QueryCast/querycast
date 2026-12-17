@@ -13,6 +13,9 @@ import { SNAPSHOT_TABLE, typedTableOf } from "./service";
 export type RawQuery = (sql: (from: string) => string) => Promise<QueryResult>;
 
 const SAMPLE_TEXT = 100;
+const TRIM_SPACE = quoteLiteral("^[[:space:]\\p{Z}]+|[[:space:]\\p{Z}]+$");
+const URL_PATTERN = quoteLiteral("^https?://[^[:space:]\\p{Z}]+$");
+const URL_PATH = quoteLiteral("^[^?#]*");
 const TYPED = quoteIdent(SNAPSHOT_TABLE);
 
 export async function profileOf(engine: SnapshotEngine, snapshot: Snapshot, fields: readonly Field[]): Promise<SourceProfile> {
@@ -50,13 +53,26 @@ export async function cardinalitiesOf(engine: SnapshotEngine, snapshot: Snapshot
 
 /** Evenly spread over the whole file, so a format that first differs late in it still shows. */
 async function sampleColumns(query: RawQuery, columns: readonly string[], rowCount: number): Promise<(string | null)[][]> {
+  if (columns.length === 0) return [];
   const step = Math.max(1, Math.ceil(rowCount / SAMPLE_SIZE));
   const names = columns.map(quoteIdent).join(", ");
-  // Nothing longer is a number, a date or a place name, and whole documents would make the sample too large to read.
-  const starts = columns.map((column) => `left(${quoteIdent(column)}, ${SAMPLE_TEXT}) AS ${quoteIdent(column)}`).join(", ");
+  const trimmed = columns.map((column) => `regexp_replace(${quoteIdent(column)}, ${TRIM_SPACE}, '', 'g') AS ${quoteIdent(column)}`).join(", ");
+  // Trim before bounding so padded numbers survive; long values become a short marker (never a number/date) or a short URL keeping its path suffix for image detection.
+  const bounded = columns
+    .map((column) => {
+      const col = quoteIdent(column);
+      return (
+        `CASE WHEN ${col} IS NULL OR strlen(${col}) <= ${SAMPLE_TEXT} THEN ${col} ` +
+        `WHEN regexp_matches(${col}, ${URL_PATTERN}, 'i') THEN 'https://x' || right(regexp_extract(${col}, ${URL_PATH}), 5) ` +
+        `ELSE '[...]' END AS ${col}`
+      );
+    })
+    .join(", ");
   let row = "_qc_row";
   while (columns.some((column) => column.toLowerCase() === row)) row += "_";
-  const { rows } = await query((from) => `SELECT ${starts} FROM (SELECT ${names}, row_number() OVER () AS ${row} FROM ${from}) WHERE (${row} - 1) % ${step} = 0 LIMIT ${SAMPLE_SIZE}`);
+  const { rows } = await query(
+    (from) => `SELECT ${bounded} FROM (SELECT ${trimmed} FROM (SELECT ${names}, row_number() OVER () AS ${row} FROM ${from}) WHERE (${row} - 1) % ${step} = 0 LIMIT ${SAMPLE_SIZE})`,
+  );
   return columns.map((_, c) => rows.map((row) => (row[c] === null || row[c] === undefined ? null : String(row[c]))));
 }
 
