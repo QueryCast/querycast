@@ -117,7 +117,7 @@ it("refuses calculated fields that double in size each time they use one another
   const fields = [...sales, ...doubling];
   expect(compileFormula("[f5] + 1", fields).type).toBe("number");
   expect(() => compileFormula("[f40] + 1", fields)).toThrow("too long");
-  expect(() => compileFormula(`GREATEST(${Array(3000).fill("1").join(", ")})`, sales, { dialect: bigqueryDialect })).toThrow("too long");
+  expect(() => compileFormula(`GREATEST(${Array(2777).fill("1").join(", ")})`, sales, { dialect: bigqueryDialect })).toThrow("written out for BigQuery");
 });
 
 it("detects parameter completion tokens after [@", () => {
