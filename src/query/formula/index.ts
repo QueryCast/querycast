@@ -24,6 +24,9 @@ type CompileOptions = {
   dialect?: SqlDialect;
 };
 
+/** Calculated fields are written out where they are used, so a few that use each other twice could grow without end. */
+const MAX_SQL_LENGTH = 50_000;
+
 function resolveReference(reference: FormulaReference, fields: readonly Field[], allowDisplayNames = false): Field {
   const byId = fields.find((field) => field.id === reference.name);
   if (byId) return byId;
@@ -78,9 +81,12 @@ export function compileFormula(
 
   function compile(node: FormulaExpression, allowDisplayNames = false, origin?: number): CompiledExpression {
     const operands: CompiledExpression[] = [];
+    let length = 0;
     const result = compileNode(node, allowDisplayNames, origin, (child) => {
       const value = compile(child, allowDisplayNames, origin);
       operands.push(value);
+      length += value.sql.length;
+      if (length > MAX_SQL_LENGTH) throw new FormulaError("This formula is too long once the fields it uses are written out", origin ?? child.position);
       return value;
     });
     // Aggregate calls consume their row-level arguments; everything else must not mix the two kinds.

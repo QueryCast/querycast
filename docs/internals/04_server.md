@@ -58,10 +58,14 @@ request. One instance answers every report within `--query-memory-mb`. Building 
 one under the same limit, and reading an uploaded file a third under half of it, one of each at a time, so DuckDB can
 briefly use two and a half times the setting.
 
+- A finished result sits outside DuckDB's memory limit until it is read. So each statement fills a temporary table, which
+  is inside it, and a result over 32 MB is refused before it reaches JavaScript.
+- Workspaces take turns for builds and statements, and people for reading uploads, so one with a lot to do delays others
+  by one job. One person's unfinished uploads can take half the room for uploads, and one that stalls is dropped.
 - `<data dir>/query-cache` holds each data snapshot in use and one DuckDB file per snapshot and set of field types. It is only a cache: emptied when
   the engine starts, rebuilt from the blob store on demand, and trimmed to `--query-cache-mb`, least recently used first.
   A build's own files and spilled queries come on top, each within the same limit again. A data snapshot that takes two
-  minutes to build is refused until the server restarts. Two servers can't share a data directory.
+  minutes to build is refused until the server restarts, whatever its field types. Two servers can't share a data directory.
 - Statements run on DuckDB's own threads, and the server only polls for the result. The client library's `run` waits on a
   thread Bun shares with file access and password hashing, so as many slow charts as there are cores would stall
   every request.

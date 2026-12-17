@@ -57,6 +57,8 @@ function openPostgres(url: string): Db {
   const pool = new Pool({ connectionString: url });
   // Without a listener, an idle client's error is an unhandled EventEmitter exception; pg discards the client itself.
   pool.on("error", () => {});
+  // The same for one lost in the middle of a query, whose own promise rejects.
+  pool.on("connect", (client) => client.on("error", () => {}));
   return new Kysely<Schema>({ dialect: new MigrationSafePostgresDialect({ pool }) });
 }
 

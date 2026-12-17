@@ -239,6 +239,7 @@ describe("the snapshot engine", () => {
       createSql: typedTableSql({ id: "snapshot", fields: FIELDS }),
       snapshot: {
         key: `raw ${key}`,
+        workspaceId: "w",
         download: async (path: string) => {
           downloads += 1;
           await writeFile(path, parquet());
@@ -274,6 +275,7 @@ describe("the snapshot engine", () => {
       createSql,
       snapshot: {
         key: `raw ${key}`,
+        workspaceId: "w",
         download: async (path: string) => {
           downloads += 1;
           await writeFile(path, parquet());
@@ -297,9 +299,15 @@ describe("the snapshot engine", () => {
       downloads = 0;
       const huge = table("huge", `CREATE TABLE "ds_snapshot" AS ${ENDLESS}`);
       for (let attempt = 0; attempt < 2; attempt++) await expect(engine.query(huge, "SELECT 1").result).rejects.toMatchObject({ kind: "too-large" });
+      // Nor does asking with other field types start it again.
+      await expect(engine.query({ ...huge, key: "other types", createSql: typedTableSql({ id: "snapshot", fields: FIELDS }) }, "SELECT 1").result).rejects.toMatchObject({ kind: "too-large" });
       expect(downloads).toBe(1);
 
-      const stalled = engine.query({ ...table("stalled"), snapshot: { key: "raw stalled", download: () => new Promise(() => undefined) } }, "SELECT 1");
+      const wide = "SELECT repeat('x', 1000000) || i AS text FROM range(50) r(i)";
+      await expect(engine.query(table("a"), wide).result).rejects.toMatchObject({ kind: "result-too-large" });
+      expect((await engine.query(table("a"), "SELECT 1").result).rows).toEqual([[1]]);
+
+      const stalled = engine.query({ ...table("stalled"), snapshot: { key: "raw stalled", workspaceId: "w", download: () => new Promise(() => undefined) } }, "SELECT 1");
       const behind = engine.query(table("b"), "SELECT 1");
       await expect(stalled.result).rejects.toMatchObject({ kind: "busy" });
       expect((await behind.result).rows).toEqual([[1]]);

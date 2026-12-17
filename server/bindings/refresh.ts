@@ -193,7 +193,7 @@ export function createRefresher(deps: RefresherDeps) {
     const maxBytes = deps.maxRefreshBytes;
     const signal = AbortSignal.timeout(PUBLIC_FETCH_TIMEOUT_MS);
     const body = await read(binding, { maxBytes, signal });
-    const file = await importer.receive(body, { gzip: false, maxBytes, maxHeld: Infinity, signal }).catch((error: unknown) => {
+    const file = await importer.receive(body, { gzip: false, maxBytes, maxHeld: Infinity, owner: binding.workspaceId, signal }).catch((error: unknown) => {
       throw error instanceof ImportError && error.status !== 413 ? new PublicSheetError("unavailable") : tooLarge(error);
     });
     try {

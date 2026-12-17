@@ -12,6 +12,7 @@ import { SNAPSHOT_TABLE, typedTableOf } from "./service";
 /** Runs one statement over the data's text columns; `sql` gets what to select from. */
 export type RawQuery = (sql: (from: string) => string) => Promise<QueryResult>;
 
+const SAMPLE_TEXT = 100;
 const TYPED = quoteIdent(SNAPSHOT_TABLE);
 
 export async function profileOf(engine: SnapshotEngine, snapshot: Snapshot, fields: readonly Field[]): Promise<SourceProfile> {
@@ -51,9 +52,11 @@ export async function cardinalitiesOf(engine: SnapshotEngine, snapshot: Snapshot
 async function sampleColumns(query: RawQuery, columns: readonly string[], rowCount: number): Promise<(string | null)[][]> {
   const step = Math.max(1, Math.ceil(rowCount / SAMPLE_SIZE));
   const names = columns.map(quoteIdent).join(", ");
+  // Nothing longer is a number, a date or a place name, and whole documents would make the sample too large to read.
+  const starts = columns.map((column) => `left(${quoteIdent(column)}, ${SAMPLE_TEXT}) AS ${quoteIdent(column)}`).join(", ");
   let row = "_qc_row";
   while (columns.some((column) => column.toLowerCase() === row)) row += "_";
-  const { rows } = await query((from) => `SELECT ${names} FROM (SELECT ${names}, row_number() OVER () AS ${row} FROM ${from}) WHERE (${row} - 1) % ${step} = 0 LIMIT ${SAMPLE_SIZE}`);
+  const { rows } = await query((from) => `SELECT ${starts} FROM (SELECT ${names}, row_number() OVER () AS ${row} FROM ${from}) WHERE (${row} - 1) % ${step} = 0 LIMIT ${SAMPLE_SIZE}`);
   return columns.map((_, c) => rows.map((row) => (row[c] === null || row[c] === undefined ? null : String(row[c]))));
 }
 

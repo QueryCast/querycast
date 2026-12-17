@@ -109,6 +109,9 @@ neither it nor its host reaches viewers or the report JSON.
   statement timeout, through the extended protocol (one statement, never a `;` list) and inside `DECLARE … CURSOR`,
   which refuses data-modifying statements; rows stop at a fixed cap and the transaction always rolls back. Advise a
   read-only database role anyway: the guard limits what QueryCast runs, not what the role may do.
+- **The server may be hostile.** Anyone who can add a source can point it at their own, which need not honour a timeout or
+  a row cap. So QueryCast closes a connection that takes too long or sends more than 32 MB, and the one that has sent the
+  most when all of them together pass 256 MB.
 - **Where it may connect** (`server/postgres/network.ts`). The host is resolved once, every address checked, and the
   connection opened to the checked address, so DNS can't swap it afterwards. Link-local and metadata addresses are always
   refused. Loopback and private ranges follow `QUERYCAST_POSTGRES_PRIVATE_NETWORKS`, denied by default with personal

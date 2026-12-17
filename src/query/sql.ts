@@ -32,6 +32,8 @@ export type SqlSource = {
   parameters?: readonly ParameterBinding[];
   /** Absent = DuckDB. */
   dialect?: SqlDialect;
+  /** How much SQL formulas may still add to this request's statements. Absent = any amount. */
+  formulaBudget?: { left: number };
 };
 
 export function dialectOf(source: Pick<SqlSource, "dialect">): SqlDialect {
@@ -73,6 +75,7 @@ function fieldExpr(field: Field, source: SqlSource): { sql: string; aggregated: 
     parameters: source.parameters,
     ...(source.dialect && { dialect: source.dialect }),
   });
+  if (source.formulaBudget && (source.formulaBudget.left -= sql.length) < 0) throw new Error("This uses too many calculated fields at once.");
   return { sql, aggregated };
 }
 

@@ -65,6 +65,8 @@ const JOB_ABANDONED_MS = 3 * 60_000;
  * uncached Live source. A minute-old bound only picks the sparkline's bucket size.
  */
 const RECENT_BOUNDS_MS = 60_000;
+/** For all of one request's statements, which one chart's formulas can fill many times over. */
+const MAX_FORMULA_SQL = 5_000_000;
 const RECENT_BOUNDS_MAX = 1_000;
 const JOB_SWEEP_INTERVAL_MS = 30_000;
 const DEFAULT_POLL_AFTER_MS = 500;
@@ -621,6 +623,7 @@ function compileRequest(
     fields,
     dialect,
     calendar,
+    formulaBudget: { left: MAX_FORMULA_SQL },
     ...(paramBindings.length > 0 && { parameters: paramBindings }),
   };
   const validFieldIds = new Set(fields.map((f) => f.id));

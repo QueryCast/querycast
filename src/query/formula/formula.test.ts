@@ -111,6 +111,13 @@ it("allows parameters inside and alongside aggregate functions", () => {
   expect(isAggregatedField(aggField, [...sales, aggField])).toBe(true);
 });
 
+it("refuses calculated fields that double in size each time they use one another", () => {
+  const doubling: Field[] = Array.from({ length: 40 }, (_, i) => ({ id: `f${i + 1}`, sourceName: "", name: `F${i + 1}`, type: "number", role: "metric", formula: i === 0 ? "[revenue] + 1" : `[f${i}] + [f${i}]` }));
+  const fields = [...sales, ...doubling];
+  expect(compileFormula("[f5] + 1", fields).type).toBe("number");
+  expect(() => compileFormula("[f40] + 1", fields)).toThrow("too long");
+});
+
 it("detects parameter completion tokens after [@", () => {
   expect(formulaCompletionToken("[Revenue] * (1 - [@Dis", 22)).toEqual({
     kind: "parameter",

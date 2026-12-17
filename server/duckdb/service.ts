@@ -56,6 +56,7 @@ export async function snapshotHashOf(
 export function snapshotOf(blobs: Pick<BlobStore, "stream">, workspaceId: string, sha256: string): Snapshot {
   return {
     key: `${workspaceId}/${sha256}`,
+    workspaceId,
     async download(path, signal) {
       const bytes = await blobs.stream({ workspaceId, sha256 });
       if (!bytes) return false;
@@ -129,6 +130,8 @@ export function snapshotBackend({ db, blobs, engine, now }: Deps): LiveBackend {
           return fail(404, "no_access", "This source's stored data is missing. Add its file again.", SOURCE_UNAVAILABLE);
         case "too-large":
           return fail(400, "timeout", "This data source is too large for this server to query.", "This data source is too large to show through a view link.");
+        case "result-too-large":
+          return fail(400, "invalid_spec", "This result is too large to show. Add a filter, or show fewer or shorter fields.", "This visualization is too large to show. Try narrowing your filters.");
         case "timeout":
           return fail(400, "timeout", "This took too long to load. Try narrowing your filters.", "This visualization took too long to load. Try narrowing your filters.");
         case "busy":

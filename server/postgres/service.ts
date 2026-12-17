@@ -50,6 +50,8 @@ export function postgresErrorResponse(error: PostgresError, fail: FailResponse, 
       return fail(429, "rate_limited", error.message, "This data source is temporarily busy. Try again in a moment.", 5);
     case "cancelled":
       return fail(404, "job_not_found", "The query was cancelled. Please try again.", "The query was cancelled. Please try again.");
+    case "too_large":
+      return fail(400, "invalid_spec", error.message, "This visualization is too large to show. Try narrowing your filters.");
     case "invalid_query":
       return fail(400, "invalid_spec", error.message, "This visualization couldn't be loaded.");
     case "unreachable":
