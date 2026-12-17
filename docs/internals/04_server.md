@@ -12,8 +12,8 @@ A hook's answer is trusted as is: keep it fast, since uploads, report creation a
 
 Storage counts each stored file once, whether saved reports, uploaded files or bound sheets use it. A sheet refresh that
 doesn't fit stores nothing, keeps the last data and is retried like any temporary failure, so it recovers once someone
-makes room. A refresh leaves the report's saved JSON naming the snapshot it was last saved with, so both count until the
-report is saved again. An upload through a signed URL counts from when the URL is given (`pending_uploads`) until a report registers
+makes room. A refresh leaves the report's saved JSON naming the snapshot it was last saved with. That one stays stored until
+the report is saved again but doesn't count (`blob_refs.superseded`), like an old version's data. An upload through a signed URL counts from when the URL is given (`pending_uploads`) until a report registers
 it or gc collects it, so on a server with limits gc has to run regularly.
 
 JSON request bodies are capped at 10 MB, and sign-in bodies at 64 KB, before they are read: Bun accepts a body as large as

@@ -191,7 +191,7 @@ describe("the SQLite database", () => {
       "015_report_version_authors",
       "016_postgres_sources",
       "017_report_blobs",
-      "018_pending_uploads",
+      "018_storage_counts",
     ]);
     expect(await migrateDatabase(target)).toEqual([]);
 
@@ -205,7 +205,7 @@ describe("the SQLite database", () => {
     const old = await openDatabase(behind, { migrate: false });
     await migrateToLatest(old.db, "012_google_credential_scopes");
     await old.close();
-    await expect(openDatabase(behind, { migrate: "new-only" })).rejects.toThrow(/missing migrations \(013_bigquery_bindings_and_cache, 014_suspensions_and_takedowns, 015_report_version_authors, 016_postgres_sources, 017_report_blobs, 018_pending_uploads\)\. Start the server or run `querycast migrate`/);
+    await expect(openDatabase(behind, { migrate: "new-only" })).rejects.toThrow(/missing migrations \(013_bigquery_bindings_and_cache, 014_suspensions_and_takedowns, 015_report_version_authors, 016_postgres_sources, 017_report_blobs, 018_storage_counts\)\. Start the server or run `querycast migrate`/);
   });
 
   it("012_google_credential_scopes backfills existing google_credentials and google_pending_credentials rows", async () => {
@@ -229,7 +229,7 @@ describe("the SQLite database", () => {
       "015_report_version_authors",
       "016_postgres_sources",
       "017_report_blobs",
-      "018_pending_uploads",
+      "018_storage_counts",
     ]);
     const expected = formatScopes(CONNECT_SCOPES);
     const cred = await database.db.selectFrom("google_credentials").select("scopes").where("user_id", "=", "server").executeTakeFirstOrThrow();
@@ -392,7 +392,7 @@ describe.skipIf(!postgresUrl)("the Postgres database", () => {
       "015_report_version_authors",
       "016_postgres_sources",
       "017_report_blobs",
-      "018_pending_uploads",
+      "018_storage_counts",
     ]);
     expect(await migrateDatabase(target)).toEqual([]);
 

@@ -3,7 +3,7 @@
  * nothing queries inside the report JSON. See docs/internals/04_server.md.
  */
 
-import type { Kysely } from "kysely";
+import type { Generated, Kysely } from "kysely";
 
 export const DEFAULT_WORKSPACE_ID = "00000000-0000-7000-8000-000000000000";
 
@@ -90,6 +90,8 @@ export interface BlobRefsTable {
   owner_kind: "report" | "version";
   owner_id: string;
   sha256: string;
+  /** 1: a data snapshot its sheet's binding has since replaced. Kept like any reference, but not counted as storage. */
+  superseded: Generated<number>;
 }
 
 /**

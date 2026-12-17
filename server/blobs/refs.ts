@@ -10,22 +10,22 @@ import { SHA256_PATTERN } from "./blobStore";
 export type RefOwner = { kind: "report" | "version"; id: string };
 
 /** A malformed row names nothing. */
-export function referencesOf(json: string): { hashes: string[]; fileIds: string[] } {
-  const hashes = new Set<string>();
+export function referencesOf(json: string): { hashes: string[]; fileIds: string[]; snapshots: { sourceId: string; hash: string }[] } {
+  const snapshots: { sourceId: string; hash: string }[] = [];
   const fileIds = new Set<string>();
   let report: any;
   try {
     report = JSON.parse(json);
   } catch {
-    return { hashes: [], fileIds: [] };
+    return { hashes: [], fileIds: [], snapshots };
   }
   for (const source of Array.isArray(report?.dataSources) ? report.dataSources : []) {
     if (typeof source?.id === "string") fileIds.add(source.id);
     const hash = source?.snapshot?.hash;
-    if (typeof hash === "string" && SHA256_PATTERN.test(hash)) hashes.add(hash);
+    if (typeof hash === "string" && SHA256_PATTERN.test(hash)) snapshots.push({ sourceId: String(source.id), hash });
   }
   for (const fileId of imageFileIds(report)) fileIds.add(fileId);
-  return { hashes: [...hashes], fileIds: [...fileIds] };
+  return { hashes: [...new Set(snapshots.map(({ hash }) => hash))], fileIds: [...fileIds], snapshots };
 }
 
 function imageFileIds(report: any): string[] {
@@ -72,24 +72,37 @@ export async function heldBlobs(db: Db, workspaceId: string, reportId: string, h
   return rows.map((row) => row.sha256);
 }
 
+/** Snapshots `json` names only for sheets whose binding has since stored a newer one: kept, but nobody sees them. */
+async function supersededBy(db: Db, reportId: string, json: string): Promise<Set<string>> {
+  const bindings = await db.selectFrom("sheet_bindings").select(["data_source_id", "snapshot_hash"]).where("report_id", "=", reportId).where("snapshot_hash", "is not", null).execute();
+  const current = new Map(bindings.map((binding) => [binding.data_source_id, binding.snapshot_hash]));
+  const { snapshots } = referencesOf(json);
+  const old = new Set(snapshots.filter(({ sourceId, hash }) => current.has(sourceId) && current.get(sourceId) !== hash).map(({ hash }) => hash));
+  for (const { sourceId, hash } of snapshots) if (!current.has(sourceId) || current.get(sourceId) === hash) old.delete(hash);
+  return old;
+}
+
 export async function writeRefs(db: Db, workspaceId: string, reportId: string, owner: RefOwner, json: string): Promise<void> {
   const { hashes, fileIds } = referencesOf(json);
   const shas = new Set(await heldBlobs(db, workspaceId, reportId, hashes));
-  if (fileIds.length > 0) {
-    const files = await db
-      .selectFrom("report_files")
-      .select("sha256")
-      .where("workspace_id", "=", workspaceId)
-      .where("report_id", "=", reportId)
-      .where("file_id", "in", fileIds)
-      .execute();
-    for (const file of files) shas.add(file.sha256);
-  }
+  const files =
+    fileIds.length === 0
+      ? []
+      : await db
+          .selectFrom("report_files")
+          .select("sha256")
+          .where("workspace_id", "=", workspaceId)
+          .where("report_id", "=", reportId)
+          .where("file_id", "in", fileIds)
+          .execute();
+  for (const file of files) shas.add(file.sha256);
+  const superseded = owner.kind === "report" ? await supersededBy(db, reportId, json) : new Set<string>();
+  for (const { sha256 } of files) superseded.delete(sha256);
   await db.deleteFrom("blob_refs").where("workspace_id", "=", workspaceId).where("owner_kind", "=", owner.kind).where("owner_id", "=", owner.id).execute();
   if (shas.size === 0) return;
   await db
     .insertInto("blob_refs")
-    .values([...shas].map((sha256) => ({ workspace_id: workspaceId, owner_kind: owner.kind, owner_id: owner.id, sha256 })))
+    .values([...shas].map((sha256) => ({ workspace_id: workspaceId, owner_kind: owner.kind, owner_id: owner.id, sha256, superseded: superseded.has(sha256) ? 1 : 0 })))
     .execute();
 }
 

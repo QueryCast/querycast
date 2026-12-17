@@ -9,7 +9,7 @@ import { gzipSync } from "node:zlib";
 import { sheetValuesToTable } from "../../src/data/sheetValues";
 import { textTableToParquet } from "../../src/data/textParquet";
 import type { Principal } from "../access";
-import { holdBlobs } from "../blobs/refs";
+import { holdBlobs, writeRefs } from "../blobs/refs";
 import type { BlobStore } from "../blobs/blobStore";
 import type { AuthMode } from "../settings";
 import type { ExpressionBuilder } from "kysely";
@@ -219,7 +219,7 @@ export function createRefresher(deps: RefresherDeps) {
     const { put, ...next } = read;
     const changed = next.hash !== binding.snapshotHash;
     if (changed) {
-      const noRoom = await deps.limits.refuseSheet(binding.workspaceId, binding.id, next);
+      const noRoom = await deps.limits.refuseSheet(binding.workspaceId, binding, next);
       if (noRoom) throw new LimitExceeded(noRoom);
       await put({ workspaceId: binding.workspaceId, sha256: next.hash });
     }
@@ -298,11 +298,15 @@ export function createRefresher(deps: RefresherDeps) {
         .executeTakeFirst();
       if (Number(updated.numUpdatedRows) === 0) return "lock_lost";
       if (next.changed) await holdBlobs(trx, binding.workspaceId, binding.reportId, [next.hash]);
+      if (guard) {
+        const report = await trx.selectFrom("reports").select("json").where("id", "=", binding.reportId).executeTakeFirst();
+        if (report) await writeRefs(trx, binding.workspaceId, binding.reportId, { kind: "report", id: binding.reportId }, report.json);
+      }
       return null;
     };
     return db.transaction().execute(async (trx) => {
       if (!guard) return write(trx);
-      await holdWorkspace(trx, binding.workspaceId);
+      if (!(await holdWorkspace(trx, binding.workspaceId))) return "binding_changed";
       return guard(trx, () => write(trx));
     });
   }
@@ -340,7 +344,8 @@ export function createRefresher(deps: RefresherDeps) {
         last_failure_at: atIso,
         updated_at: atIso,
         ...(lasting && { status: "broken" as const }),
-        broken_reason: lasting || isPublicSheet(binding) || reason === "storage_full" ? reason : null,
+        // Another sheet on the same credential may have just broken this one: that reason stays.
+        broken_reason: lasting ? reason : eb.case().when("status", "=", "active").then(isPublicSheet(binding) || reason === "storage_full" ? reason : null).else(eb.ref("broken_reason")).end(),
         ...(reason === "rate_limited" && { backoff_until: iso(at.getTime() + (retryAfterSeconds ?? DEFAULT_RATE_LIMIT_SECONDS) * 1000) }),
       }))
       .where("id", "=", binding.id)

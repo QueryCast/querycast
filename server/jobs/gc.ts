@@ -40,10 +40,11 @@ export async function collectGarbage(db: Db, blobs: BlobStore, now = Date.now())
     kept.delete(name);
     deleted++;
   }
-  // An upload counts for as long as its bytes are stored, or could still arrive.
-  for (const row of await db.selectFrom("pending_uploads").select(["workspace_id", "sha256"]).where("created_at", "<", new Date(cutoff).toISOString()).execute()) {
-    if (kept.has(`${row.workspace_id}/${row.sha256}`)) continue;
-    await db.deleteFrom("pending_uploads").where("workspace_id", "=", row.workspace_id).where("sha256", "=", row.sha256).execute();
+  // An upload counts for as long as nothing else keeps its bytes, or they could still arrive.
+  const cutoffIso = new Date(cutoff).toISOString();
+  for (const row of await db.selectFrom("pending_uploads").select(["workspace_id", "sha256"]).where("created_at", "<", cutoffIso).execute()) {
+    if (kept.has(`${row.workspace_id}/${row.sha256}`) && !(await isReferenced(db, row.workspace_id, row.sha256))) continue;
+    await db.deleteFrom("pending_uploads").where("workspace_id", "=", row.workspace_id).where("sha256", "=", row.sha256).where("created_at", "<", cutoffIso).execute();
   }
   return deleted;
 }

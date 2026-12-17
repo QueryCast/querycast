@@ -190,6 +190,11 @@ describe("workspace limits", () => {
     const kept = (await db.selectFrom("pending_uploads").select("sha256").executeTakeFirstOrThrow()).sha256 === sha256(new TextEncoder().encode(first)) ? first : second;
     const other = kept === first ? second : first;
 
+    // A smaller size for the same bytes doesn't make room: the URL already given takes them all.
+    const claim = { sha256: sha256(new TextEncoder().encode(kept)), size: 0 };
+    await server.request("/api/blobs/uploads", { method: "POST", headers: { ...ada, "content-type": "application/json" }, body: JSON.stringify(claim) });
+    expect((await askUpload(server, ada, other)).status).toBe(413);
+
     // Registered, it counts once, and deleting the report frees it.
     await uploadFile(server, ada, id, "ds_1", kept);
     expect(await db.selectFrom("pending_uploads").selectAll().execute()).toEqual([]);

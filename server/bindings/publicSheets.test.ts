@@ -235,10 +235,16 @@ describe("a sheet in a workspace with a storage limit", () => {
     expect(await query(link)).toHaveLength(2);
     expect((await report(link)).bindings.ds.failure).toBeUndefined();
 
-    // Data that takes no more room than what it replaces goes in, even at the limit.
+    // Data that takes no more room than what it replaces goes in, even at the limit and once the report is saved naming
+    // the data it replaces.
+    const saved = await report();
+    const document = saved.report as Report;
+    document.dataSources[0]!.snapshot = { hash: saved.bindings.ds.snapshot.hash, rowCount: 2, createdAt: new Date().toISOString() };
+    expect((await server.request(`${path}?baseRev=${saved.rev}`, send("PUT", { cookie }, document))).status).toBe(200);
+    expect(await used()).toBe(first);
     rows = ROWS.replace("10", "11");
     expect(await refresh()).toMatchObject([200, {}]);
-    expect(await used()).toBe(first);
+    expect([await used(), await stored()]).toEqual([first, 2]);
     storageBytes = 1_000_000;
     rows = `region,person,amount\n${Array.from({ length: 500 }, (_, i) => `R${i},P${i},${i}`).join("\n")}\n`;
     expect(await refresh()).toMatchObject([200, {}]);
