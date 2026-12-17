@@ -219,7 +219,7 @@ export function createRefresher(deps: RefresherDeps) {
     const { put, ...next } = read;
     const changed = next.hash !== binding.snapshotHash;
     if (changed) {
-      const noRoom = await deps.limits.refuseSheet(binding.workspaceId, binding, next);
+      const noRoom = await deps.limits.refuseSheet(binding.workspaceId, binding.id, next);
       if (noRoom) throw new LimitExceeded(noRoom);
       await put({ workspaceId: binding.workspaceId, sha256: next.hash });
     }

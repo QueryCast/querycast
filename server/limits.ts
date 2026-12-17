@@ -34,11 +34,8 @@ export class LimitExceeded extends Error {
 
 const mb = (bytes: number) => `${Number((bytes / MB).toFixed(1))} MB`;
 
-/** A sheet binding, as it was before a refresh. */
-export type Replaced = { id: string; reportId: string; snapshotHash: string | null };
-
-/** `besides`: leaves out the snapshot this binding holds, and its report's reference to it. */
-const usedNow = (besides?: Replaced) => (eb: ExpressionBuilder<Schema, "blobs">) =>
+/** `besides`: leaves out what only this sheet binding uses, and its report's reference to it. */
+const usedNow = (besides?: string) => (eb: ExpressionBuilder<Schema, "blobs">) =>
   eb.or([
     eb.exists(
       eb
@@ -58,7 +55,7 @@ const usedNow = (besides?: Replaced) => (eb: ExpressionBuilder<Schema, "blobs">)
             ),
           ),
         )
-        .$if(Boolean(besides?.snapshotHash), (query) => query.where((own) => own.not(own.and([own("blob_refs.owner_id", "=", besides!.reportId), own("blob_refs.sha256", "=", besides!.snapshotHash!)])))),
+        .$if(besides !== undefined, (query) => query.where((ref) => ref.or([ref("blob_refs.binding_id", "is", null), ref("blob_refs.binding_id", "!=", besides!)]))),
     ),
     eb.exists(
       eb
@@ -73,7 +70,7 @@ const usedNow = (besides?: Replaced) => (eb: ExpressionBuilder<Schema, "blobs">)
         .select("sheet_bindings.id")
         .whereRef("sheet_bindings.workspace_id", "=", "blobs.workspace_id")
         .whereRef("sheet_bindings.snapshot_hash", "=", "blobs.sha256")
-        .$if(besides !== undefined, (query) => query.where("sheet_bindings.id", "!=", besides!.id)),
+        .$if(besides !== undefined, (query) => query.where("sheet_bindings.id", "!=", besides!)),
     ),
   ]);
 
@@ -95,7 +92,7 @@ export function createLimits(db: Db, settings: Pick<Settings, "maxSnapshotMb">, 
     };
   }
 
-  async function storageUsed(workspaceId: string, executor: Db = db, besides?: Replaced): Promise<number> {
+  async function storageUsed(workspaceId: string, executor: Db = db, besides?: string): Promise<number> {
     const row = await executor
       .selectFrom("blobs")
       .select((eb) => eb.fn.sum<number | string | null>("size").as("bytes"))
@@ -105,7 +102,7 @@ export function createLimits(db: Db, settings: Pick<Settings, "maxSnapshotMb">, 
     return Number(row?.bytes ?? 0);
   }
 
-  async function isUsed(workspaceId: string, sha256: string, besides?: Replaced): Promise<boolean> {
+  async function isUsed(workspaceId: string, sha256: string, besides?: string): Promise<boolean> {
     return Boolean(await db.selectFrom("blobs").select("sha256").where("workspace_id", "=", workspaceId).where("sha256", "=", sha256).where(usedNow(besides)).executeTakeFirst());
   }
 
@@ -184,11 +181,11 @@ export function createLimits(db: Db, settings: Pick<Settings, "maxSnapshotMb">, 
       });
     },
 
-    /** Whether a sheet's new snapshot fits once it replaces the one `binding` holds. `guardFor` still decides. */
-    async refuseSheet(workspaceId: string, binding: Replaced, next: { hash: string; size: number }): Promise<Refusal | null> {
+    /** Whether a sheet's new snapshot fits once it replaces the one `bindingId` holds. `guardFor` still decides. */
+    async refuseSheet(workspaceId: string, bindingId: string, next: { hash: string; size: number }): Promise<Refusal | null> {
       const { storageBytes } = await limits(workspaceId);
-      if (storageBytes === null || (await isUsed(workspaceId, next.hash, binding))) return null;
-      const [before, others] = await Promise.all([storageUsed(workspaceId), storageUsed(workspaceId, db, binding)]);
+      if (storageBytes === null || (await isUsed(workspaceId, next.hash, bindingId))) return null;
+      const [before, others] = await Promise.all([storageUsed(workspaceId), storageUsed(workspaceId, db, bindingId)]);
       const after = others + next.size;
       return after > before && after > storageBytes ? storageRefusal(next.size, others, storageBytes) : null;
     },
