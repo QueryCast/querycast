@@ -21,9 +21,12 @@ export async function collectGarbage(db: Db, blobs: BlobStore, now = Date.now())
   // A binding whose source no saved revision holds (bound, then undone before saving) stops keeping its snapshot.
   await dropOrphanBindings(db, new Date(cutoff));
   let deleted = 0;
+  const kept = new Set<string>();
   for (const listed of await blobs.list()) {
-    if (!(Date.parse(listed.modifiedAt) < cutoff)) continue;
     const key = { workspaceId: listed.workspaceId, sha256: listed.sha256 };
+    const name = `${key.workspaceId}/${key.sha256}`;
+    kept.add(name);
+    if (!(Date.parse(listed.modifiedAt) < cutoff)) continue;
     if (await isReferenced(db, key.workspaceId, key.sha256)) continue;
     const current = await blobs.head(key);
     if (!current || !(Date.parse(current.modifiedAt) < cutoff)) continue;
@@ -34,7 +37,13 @@ export async function collectGarbage(db: Db, blobs: BlobStore, now = Date.now())
     }
     if (await isReferenced(db, key.workspaceId, key.sha256)) continue;
     await blobs.delete(key);
+    kept.delete(name);
     deleted++;
+  }
+  // An upload counts for as long as its bytes are stored, or could still arrive.
+  for (const row of await db.selectFrom("pending_uploads").select(["workspace_id", "sha256"]).where("created_at", "<", new Date(cutoff).toISOString()).execute()) {
+    if (kept.has(`${row.workspace_id}/${row.sha256}`)) continue;
+    await db.deleteFrom("pending_uploads").where("workspace_id", "=", row.workspace_id).where("sha256", "=", row.sha256).execute();
   }
   return deleted;
 }

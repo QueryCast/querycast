@@ -208,6 +208,44 @@ describe("a sheet that stops being shared", () => {
   });
 });
 
+describe("a sheet in a workspace with a storage limit", () => {
+  it("counts towards it, and keeps its last data when the new data doesn't fit", async () => {
+    let rows = ROWS;
+    let storageBytes: number | null = null;
+    const google = fakeSheet(() => csv(rows));
+    const limitsFor = async () => ({ maxReports: null, storageBytes, maxFileBytes: null });
+    const { bind, server, path, cookie, report, query, viewer } = await start(google.sheetFetch, { extensions: { limitsFor } });
+    const refresh = async () => {
+      server.advanceSeconds(120);
+      const res = await server.request(`${path}/bindings/ds/refresh`, send("POST", { cookie }));
+      return [res.status, await res.json()];
+    };
+    const used = async () => ((await (await server.request("/api/me", { headers: { cookie } })).json()) as { limits: { storageUsedBytes: number } }).limits.storageUsedBytes;
+    const stored = async () => (await server.blobs.list()).length;
+    await bind();
+    const first = await used();
+    expect(first).toBeGreaterThan(0);
+
+    storageBytes = first;
+    rows = `region,person,amount\n${Array.from({ length: 500 }, (_, i) => `R${i * 7919},P${i * 104729},${i}`).join("\n")}\n`;
+    expect(await refresh()).toMatchObject([413, { reason: "storage_full" }]);
+    expect([await used(), await stored()]).toEqual([first, 1]);
+    expect((await report()).bindings.ds.failure).toMatchObject({ kind: "temporary", reason: "storage_full" });
+    const link = await viewer();
+    expect(await query(link)).toHaveLength(2);
+    expect((await report(link)).bindings.ds.failure).toBeUndefined();
+
+    // Data that takes no more room than what it replaces goes in, even at the limit.
+    rows = ROWS.replace("10", "11");
+    expect(await refresh()).toMatchObject([200, {}]);
+    expect(await used()).toBe(first);
+    storageBytes = 1_000_000;
+    rows = `region,person,amount\n${Array.from({ length: 500 }, (_, i) => `R${i},P${i},${i}`).join("\n")}\n`;
+    expect(await refresh()).toMatchObject([200, {}]);
+    expect((await report()).bindings.ds.failure).toBeUndefined();
+  });
+});
+
 describe("a view link", () => {
   it("is never told which sheet the data comes from, and can't bind, refresh or download it", async () => {
     const google = fakeSheet(() => csv(ROWS));

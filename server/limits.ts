@@ -1,11 +1,12 @@
 /**
  * Enforces the limits `ServerExtensions.limitsFor` sets; with no extension there are none beyond --max-snapshot-mb.
- * Storage counts the bytes reports use now. Old versions also hold bytes, but nobody can see or delete them, so they
- * don't count against a limit.
+ * Storage counts the bytes reports and bound sheets use now. Old versions also hold bytes, but nobody can see or delete
+ * them, so they don't count against a limit.
  */
 
 import type { ExpressionBuilder } from "kysely";
 import type { Db, Schema } from "./db/schema";
+import { holdWorkspace } from "./db/workspaceLock";
 import type { ServerExtensions } from "./extensions";
 import type { Settings } from "./settings";
 
@@ -33,7 +34,8 @@ export class LimitExceeded extends Error {
 
 const mb = (bytes: number) => `${Number((bytes / MB).toFixed(1))} MB`;
 
-const usedNow = (eb: ExpressionBuilder<Schema, "blobs">) =>
+/** `besides`: leaves out this sheet binding. */
+const usedNow = (besides?: string) => (eb: ExpressionBuilder<Schema, "blobs">) =>
   eb.or([
     eb.exists(
       eb
@@ -50,9 +52,19 @@ const usedNow = (eb: ExpressionBuilder<Schema, "blobs">) =>
         .whereRef("report_files.workspace_id", "=", "blobs.workspace_id")
         .whereRef("report_files.sha256", "=", "blobs.sha256"),
     ),
+    eb.exists(
+      eb
+        .selectFrom("sheet_bindings")
+        .select("sheet_bindings.id")
+        .whereRef("sheet_bindings.workspace_id", "=", "blobs.workspace_id")
+        .whereRef("sheet_bindings.snapshot_hash", "=", "blobs.sha256")
+        .$if(besides !== undefined, (query) => query.where("sheet_bindings.id", "!=", besides!)),
+    ),
   ]);
 
 const refusal = (status: Refusal["status"], error: string, extra: { limitMb?: number } = {}): Refusal => ({ status, body: { error, limit: true, ...extra } });
+
+export type Limits = ReturnType<typeof createLimits>;
 
 export function createLimits(db: Db, settings: Pick<Settings, "maxSnapshotMb">, extensions?: ServerExtensions) {
   const serverCap = Math.floor(settings.maxSnapshotMb * MB);
@@ -68,14 +80,18 @@ export function createLimits(db: Db, settings: Pick<Settings, "maxSnapshotMb">, 
     };
   }
 
-  async function storageUsed(workspaceId: string, executor: Db = db): Promise<number> {
+  async function storageUsed(workspaceId: string, executor: Db = db, besides?: string): Promise<number> {
     const row = await executor
       .selectFrom("blobs")
       .select((eb) => eb.fn.sum<number | string | null>("size").as("bytes"))
       .where("workspace_id", "=", workspaceId)
-      .where(usedNow)
+      .where(usedNow(besides))
       .executeTakeFirst();
     return Number(row?.bytes ?? 0);
+  }
+
+  async function isUsed(workspaceId: string, sha256: string, besides?: string): Promise<boolean> {
+    return Boolean(await db.selectFrom("blobs").select("sha256").where("workspace_id", "=", workspaceId).where("sha256", "=", sha256).where(usedNow(besides)).executeTakeFirst());
   }
 
   async function reportCount(workspaceId: string, executor: Db = db): Promise<number> {
@@ -117,6 +133,43 @@ export function createLimits(db: Db, settings: Pick<Settings, "maxSnapshotMb">, 
     },
 
     refuseStorage,
+
+    /**
+     * Makes room for bytes a client uploads itself. They count from here until the report that uses them registers them
+     * or gc collects them, so uploads that are never registered can't fill the server.
+     */
+    async reserveUpload(workspaceId: string, sha256: string, size: number): Promise<Refusal | null> {
+      const own = await limits(workspaceId);
+      const { storageBytes } = own;
+      if (storageBytes === null || (await isUsed(workspaceId, sha256))) return null;
+      const at = new Date().toISOString();
+      return db.transaction().execute(async (trx) => {
+        await holdWorkspace(trx, workspaceId);
+        const waiting = await trx
+          .selectFrom("pending_uploads")
+          .select((eb) => eb.fn.sum<number | string | null>("size").as("bytes"))
+          .where("workspace_id", "=", workspaceId)
+          .where("sha256", "!=", sha256)
+          .executeTakeFirst();
+        const used = (await storageUsed(workspaceId, trx)) + Number(waiting?.bytes ?? 0);
+        if (used + size > storageBytes) return storageRefusal(size, used, storageBytes);
+        await trx
+          .insertInto("pending_uploads")
+          .values({ workspace_id: workspaceId, sha256, size, created_at: at })
+          .onConflict((oc) => oc.columns(["workspace_id", "sha256"]).doUpdateSet({ size, created_at: at }))
+          .execute();
+        return null;
+      });
+    },
+
+    /** Whether a sheet's new snapshot fits once it replaces the one `bindingId` holds. `guardFor` still decides. */
+    async refuseSheet(workspaceId: string, bindingId: string, next: { hash: string; size: number }): Promise<Refusal | null> {
+      const { storageBytes } = await limits(workspaceId);
+      if (storageBytes === null || (await isUsed(workspaceId, next.hash, bindingId))) return null;
+      const [before, others] = await Promise.all([storageUsed(workspaceId), storageUsed(workspaceId, db, bindingId)]);
+      const after = others + next.size;
+      return after > before && after > storageBytes ? storageRefusal(next.size, others, storageBytes) : null;
+    },
 
     /**
      * The enforcing check, for every write that can add a report or count new bytes. Early checks like `refuseStorage`

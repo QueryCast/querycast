@@ -7,9 +7,9 @@ import { blobKindOf } from "../blobs/kind";
 import { deleteReportRefs, heldBlobs, holdBlobs, referencesOf, registered, writeRefs } from "../blobs/refs";
 import { bindingsOfReport, dropRemovedSourceBindings, withBindingSnapshots } from "../bindings/store";
 import { DEFAULT_WORKSPACE_ID, type BlobKind, type Db, type ReportsTable } from "../db/schema";
+import { holdWorkspace } from "../db/workspaceLock";
 import { uuidv7 } from "../ids";
 import type { WriteGuard } from "../limits";
-import { PostgresAdapter } from "kysely";
 
 /** The workspace was deleted, with its account, while a write to it was waiting. */
 export class WorkspaceGone extends Error {}
@@ -49,17 +49,9 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
   const workspaceId = options.workspaceId ?? DEFAULT_WORKSPACE_ID;
   const now = options.now ?? (() => new Date());
   const inWorkspace = <Q extends { where: (...args: any[]) => Q }>(query: Q): Q => query.where("workspace_id", "=", workspaceId);
-  // Writes to one workspace take turns on its row, as SQLite's single writer already makes them, and so wait for
-  // an account deletion that holds it rather than deadlocking with it.
   const guarded = <T>(write: (trx: Db) => Promise<T>): Promise<T> =>
     db.transaction().execute(async (trx) => {
-      const held = await trx
-        .selectFrom("workspaces")
-        .select("id")
-        .where("id", "=", workspaceId)
-        .$if(trx.getExecutor().adapter instanceof PostgresAdapter, (query) => query.forNoKeyUpdate())
-        .executeTakeFirst();
-      if (!held) throw new WorkspaceGone();
+      if (!(await holdWorkspace(trx, workspaceId))) throw new WorkspaceGone();
       return options.guard ? options.guard(trx, () => write(trx)) : write(trx);
     });
 
@@ -306,6 +298,7 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
           .onConflict((oc) => oc.columns(["workspace_id", "sha256"]).doNothing())
           .execute();
         await holdBlobs(trx, workspaceId, reportId, [file.sha256]);
+        await trx.deleteFrom("pending_uploads").where("workspace_id", "=", workspaceId).where("sha256", "=", file.sha256).execute();
         const values = {
           workspace_id: workspaceId,
           report_id: reportId,

@@ -17,6 +17,8 @@ import type { Db, Schema } from "../db/schema";
 import { CredentialUnavailable, type Credentials } from "../google/credentials";
 import { DRIVE_FILE_SCOPE, GoogleError, type GoogleApi } from "../google/google";
 import { createTokenMinter, type AccessTokenCache } from "../google/tokenCache";
+import { holdWorkspace } from "../db/workspaceLock";
+import { LimitExceeded, type Limits } from "../limits";
 import type { Logger } from "../log";
 import { isBrokenReason, isCredentialReason, type BrokenReason, type RefreshReason } from "../../src/data/refreshRules";
 import { credentialStillEdits } from "./editAccess";
@@ -69,6 +71,7 @@ export type RefresherDeps = {
   google?: { api: GoogleApi; credentials: Credentials; tokenCache?: AccessTokenCache };
   publicSheets?: { read: PublicSheetReader; importer: Importer };
   blobs: Pick<BlobStore, "put" | "putFile">;
+  limits: Pick<Limits, "refuseSheet" | "guardFor">;
   log: Logger;
   auth: AuthMode;
   now: () => Date;
@@ -215,7 +218,11 @@ export function createRefresher(deps: RefresherDeps) {
   ): Promise<RefreshResult> {
     const { put, ...next } = read;
     const changed = next.hash !== binding.snapshotHash;
-    if (changed) await put({ workspaceId: binding.workspaceId, sha256: next.hash });
+    if (changed) {
+      const noRoom = await deps.limits.refuseSheet(binding.workspaceId, binding.id, next);
+      if (noRoom) throw new LimitExceeded(noRoom);
+      await put({ workspaceId: binding.workspaceId, sha256: next.hash });
+    }
     const checkedAt = now().toISOString();
     const rejected = await publish(binding, { ...next, checkedAt, changed });
     if (rejected) return { outcome: "rejected", reason: rejected };
@@ -252,7 +259,8 @@ export function createRefresher(deps: RefresherDeps) {
     binding: Binding,
     next: { hash: string; rowCount: number; size: number; checkedAt: string; changed: boolean; credentialRevision?: number },
   ): Promise<PublishRejection | null> {
-    const rejection = await db.transaction().execute(async (trx): Promise<PublishRejection | null> => {
+    const guard = next.changed ? await deps.limits.guardFor(binding.workspaceId) : undefined;
+    const write = async (trx: Db): Promise<PublishRejection | null> => {
       const row = await trx.selectFrom("sheet_bindings").select(["revision", "lock_token"]).where("id", "=", binding.id).executeTakeFirst();
       if (!row || Number(row.revision) !== binding.revision) return "binding_changed";
       if (row.lock_token !== binding.lockToken) return "lock_lost";
@@ -291,8 +299,12 @@ export function createRefresher(deps: RefresherDeps) {
       if (Number(updated.numUpdatedRows) === 0) return "lock_lost";
       if (next.changed) await holdBlobs(trx, binding.workspaceId, binding.reportId, [next.hash]);
       return null;
+    };
+    return db.transaction().execute(async (trx) => {
+      if (!guard) return write(trx);
+      await holdWorkspace(trx, binding.workspaceId);
+      return guard(trx, () => write(trx));
     });
-    return rejection;
   }
 
   async function release(binding: Binding, extra: { backoff_until?: string } = {}): Promise<void> {
@@ -328,7 +340,7 @@ export function createRefresher(deps: RefresherDeps) {
         last_failure_at: atIso,
         updated_at: atIso,
         ...(lasting && { status: "broken" as const }),
-        ...((lasting || isPublicSheet(binding)) && { broken_reason: reason }),
+        broken_reason: lasting || isPublicSheet(binding) || reason === "storage_full" ? reason : null,
         ...(reason === "rate_limited" && { backoff_until: iso(at.getTime() + (retryAfterSeconds ?? DEFAULT_RATE_LIMIT_SECONDS) * 1000) }),
       }))
       .where("id", "=", binding.id)
@@ -376,6 +388,7 @@ class NoCapacity extends Error {}
 function failureReasonOf(error: unknown): FailureReason {
   if (error instanceof PublicSheetError) return error.reason;
   if (error instanceof EmptySheet) return "empty";
+  if (error instanceof LimitExceeded) return "storage_full";
   if (error instanceof NoCapacity) return "no_capacity";
   if (error instanceof GoogleError) return error.kind === "unauthorized" ? "no_access" : error.kind;
   if (error instanceof CredentialUnavailable) {

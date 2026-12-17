@@ -73,6 +73,14 @@ export interface ReportBlobsTable {
   sha256: string;
 }
 
+/** Bytes a client was let to upload to a workspace with a storage limit and hasn't registered; `reserveUpload` counts them. */
+export interface PendingUploadsTable {
+  workspace_id: string;
+  sha256: string;
+  size: number;
+  created_at: string;
+}
+
 /**
  * gc deletes only blobs with no row here and no `report_files` row. Owner ids are not foreign keys: a report's refs and
  * its versions' are deleted with it in code.
@@ -266,6 +274,7 @@ export interface Schema {
   report_versions: ReportVersionsTable;
   blob_refs: BlobRefsTable;
   report_blobs: ReportBlobsTable;
+  pending_uploads: PendingUploadsTable;
   users: UsersTable;
   memberships: MembershipsTable;
   share_links: ShareLinksTable;

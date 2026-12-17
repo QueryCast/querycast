@@ -487,6 +487,19 @@ const migrations: Record<string, Migration> = {
         .execute();
     },
   },
+
+  "018_pending_uploads": {
+    async up(db: Kysely<any>) {
+      await db.schema
+        .createTable("pending_uploads")
+        .addColumn("workspace_id", "text", (col) => col.notNull().references("workspaces.id").onDelete("cascade"))
+        .addColumn("sha256", "text", (col) => col.notNull())
+        .addColumn("size", "bigint", (col) => col.notNull())
+        .addColumn("created_at", "text", (col) => col.notNull())
+        .addPrimaryKeyConstraint("pending_uploads_pk", ["workspace_id", "sha256"])
+        .execute();
+    },
+  },
 };
 
 const provider: MigrationProvider = {

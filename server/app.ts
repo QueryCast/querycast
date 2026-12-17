@@ -6,6 +6,7 @@ import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { BlobStore } from "./blobs/blobStore";
 import type { Database } from "./db";
+import { createLimits } from "./limits";
 import type { Logger } from "./log";
 import { blobRoutes } from "./routes/blobs";
 import { assetRoutes, type AssetSource } from "./routes/assets";
@@ -183,6 +184,7 @@ export function refresherFor(deps: AppDeps): Refresher | null {
     }),
     ...(deps.importer && { publicSheets: { read: createPublicSheetReader(deps.sheetFetch ?? fetch, now), importer: deps.importer } }),
     blobs: deps.blobs,
+    limits: createLimits(deps.db, deps.settings, deps.extensions),
     log: deps.log,
     auth: deps.settings.auth,
     now,

@@ -118,15 +118,13 @@ describe("workspace limits", () => {
     const json = { ...ada, "content-type": "application/json" };
     const id = await createReport(server, ada, "Sales");
     const texts = Array.from({ length: 8 }, (_, i) => `col${i}\n${"x".repeat(12)}\n`);
-    for (const text of texts) {
-      const answer = (await (await askUpload(server, ada, text)).json()) as { url: string };
-      await server.fetch(`http://querycast.test${answer.url}`, { method: "PUT", body: new TextEncoder().encode(text) as BodyInit });
-    }
     const hashOf = (text: string) => sha256(new TextEncoder().encode(text));
+    const { id: workspaceId } = await server.database.db.selectFrom("users").select("id").where("email", "=", "ada@example.com").executeTakeFirstOrThrow();
+    for (const text of texts) await server.blobs.put({ workspaceId, sha256: hashOf(text) }, new TextEncoder().encode(text));
     const register = (text: string, fileId: string) =>
       server.request(`/api/reports/${id}/files/${fileId}`, { method: "PUT", headers: json, body: JSON.stringify({ sha256: hashOf(text), name: "data.csv", type: "text/csv" }) });
 
-    // Registrations sent together, each of which passed the upload check alone.
+    // Registrations sent together, for bytes stored when there was room for each.
     const statuses = (await Promise.all(texts.map((text, i) => register(text, `ds_${i}`)))).map((r) => r.status);
     expect(statuses.filter((s) => s === 204)).toHaveLength(1);
     const kept = texts[statuses.indexOf(204)]!;
@@ -137,7 +135,6 @@ describe("workspace limits", () => {
     // Registered once and then let go (a `blobs` row gc hasn't collected yet), bytes can't be counted back in by naming
     // them in a save.
     const db = server.database.db;
-    const workspaceId = (await db.selectFrom("users").select("id").where("email", "=", "ada@example.com").executeTakeFirstOrThrow()).id;
     const report = createEmptyReport("Sales");
     const hashes = texts.filter((t) => t !== kept).map(hashOf);
     for (const [i, hash] of hashes.entries()) {
@@ -179,6 +176,31 @@ describe("workspace limits", () => {
     const link = (await (await server.request(`/api/reports/${id}/links`, { method: "POST", headers: { ...ada, "content-type": "application/json" }, body: JSON.stringify({ label: "x", role: "view" }) })).json()) as { token: string };
     expect((await server.request(`/api/blobs/${hash}`, { headers: { [SHARE_TOKEN_HEADER]: link.token } })).status).toBe(404);
     expect(await collectGarbage(server.database.db, server.blobs, Date.now() + 2 * GC_GRACE_MS)).toBe(1);
+  });
+
+  it("counts uploads no report has registered until gc collects them, however often they are asked for", async () => {
+    const server = await startHosted({ extensions: limitedBy({ storageBytes: 20 }).extensions });
+    const ada = await server.signIn("ada@example.com");
+    const first = "a".repeat(12);
+    const second = "b".repeat(12);
+    // Sent together, since each fits alone.
+    expect((await Promise.all([first, second].map((text) => askUpload(server, ada, text)))).map((r) => r.status).sort()).toEqual([200, 413]);
+    const id = await createReport(server, ada, "Sales");
+    const db = server.database.db;
+    const kept = (await db.selectFrom("pending_uploads").select("sha256").executeTakeFirstOrThrow()).sha256 === sha256(new TextEncoder().encode(first)) ? first : second;
+    const other = kept === first ? second : first;
+
+    // Registered, it counts once, and deleting the report frees it.
+    await uploadFile(server, ada, id, "ds_1", kept);
+    expect(await db.selectFrom("pending_uploads").selectAll().execute()).toEqual([]);
+    await server.request(`/api/reports/${id}`, { method: "DELETE", headers: ada });
+    // Asking for the bytes again keeps them from gc, so they count again.
+    expect(await (await askUpload(server, ada, kept)).json()).toEqual({ exists: true });
+    expect((await askUpload(server, ada, other)).status).toBe(413);
+    await collectGarbage(db, server.blobs, Date.now() + GC_GRACE_MS / 2);
+    expect((await askUpload(server, ada, other)).status).toBe(413);
+    await collectGarbage(db, server.blobs, Date.now() + 2 * GC_GRACE_MS);
+    expect((await askUpload(server, ada, other)).status).toBe(200);
   });
 
   it("caps one file at the workspace's size, and never above the server's", async () => {
