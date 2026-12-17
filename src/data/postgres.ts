@@ -1,12 +1,14 @@
 /** Imported by the server too: no browser-only code. */
 
 /** `require` encrypts without checking the certificate, like libpq's; `verify-full` checks it and the host name. */
-export const POSTGRES_SSL_MODES = ["require", "verify-full", "disable"] as const;
+export const POSTGRES_SSL_MODES = ["verify-full", "require", "disable"] as const;
 export type PostgresSslMode = (typeof POSTGRES_SSL_MODES)[number];
+/** For a new connection whose URL or form doesn't say. */
+export const DEFAULT_POSTGRES_SSL_MODE: PostgresSslMode = "verify-full";
 
 export const POSTGRES_SSL_MODE_LABELS: Readonly<Record<PostgresSslMode, string>> = {
-  require: "Require (encrypted)",
   "verify-full": "Verify certificate",
+  require: "Encrypt only",
   disable: "Disable",
 };
 
@@ -34,7 +36,7 @@ export function validatePostgresConnection(raw: Partial<Record<keyof PostgresCon
   const user = text(raw.user);
   const password = typeof raw.password === "string" ? raw.password : "";
   const port = typeof raw.port === "string" && raw.port.trim() !== "" ? Number(raw.port) : (raw.port ?? 5432);
-  const sslmode = raw.sslmode ?? "require";
+  const sslmode = raw.sslmode ?? DEFAULT_POSTGRES_SSL_MODE;
 
   if (!host) return { ok: false, error: "Enter the server's host name." };
   if (host.length > MAX_PART || !HOST_RE.test(host)) return { ok: false, error: "That isn't a host name or IP address." };
@@ -83,7 +85,7 @@ export function parsePostgresUrl(raw: string): PostgresConnectionValidation {
     database: decode(url.pathname.replace(/^\//, "")),
     user: decode(url.username),
     password: decode(url.password),
-    sslmode: sslParam === null ? "require" : URL_SSL_MODES[sslParam],
+    sslmode: sslParam === null ? DEFAULT_POSTGRES_SSL_MODE : URL_SSL_MODES[sslParam],
   });
 }
 

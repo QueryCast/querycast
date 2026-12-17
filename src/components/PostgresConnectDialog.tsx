@@ -10,7 +10,7 @@ import {
   type PostgresRelation,
 } from "../app/postgresBindings";
 import { addPostgresSource, rebindPostgresSource } from "../data/actions";
-import { POSTGRES_SSL_MODE_LABELS, POSTGRES_SSL_MODES, type PostgresSslMode } from "../data/postgres";
+import { DEFAULT_POSTGRES_SSL_MODE, POSTGRES_SSL_MODE_LABELS, POSTGRES_SSL_MODES, type PostgresSslMode } from "../data/postgres";
 import { useAsyncAction } from "../hooks/useAsyncAction";
 import { ModalShell } from "./datasource/ModalShell";
 import { Button, IconButton } from "./ui/Button";
@@ -223,7 +223,7 @@ function ConnectionForm({
   const [database, setDatabase] = useState(editing?.database ?? "");
   const [user, setUser] = useState(editing?.user ?? "");
   const [password, setPassword] = useState("");
-  const [sslmode, setSslmode] = useState<PostgresSslMode>(editing?.sslmode ?? "require");
+  const [sslmode, setSslmode] = useState<PostgresSslMode>(editing?.sslmode ?? DEFAULT_POSTGRES_SSL_MODE);
   const save = useAsyncAction({ successMs: 0 });
 
   const request: PostgresConnectionRequest = useUrl ? { url } : { host, port: Number(port), database, user, password, sslmode };
@@ -278,7 +278,7 @@ function ConnectionForm({
               disabled={save.running}
               value={url}
               onChange={(e) => setUrl(e.target.value)}
-              placeholder="postgres://user:password@host:5432/database?sslmode=require"
+              placeholder="postgres://user:password@host:5432/database"
               autoComplete="off"
               spellCheck={false}
               className={`${INPUT} font-mono`}

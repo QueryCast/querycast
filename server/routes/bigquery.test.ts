@@ -235,7 +235,7 @@ describe("BigQuery server routes: bindings, preview, queries, cache, jobs, secur
     };
     expect(bound.binding).toMatchObject({
       freshnessSeconds: 900,
-      maxBytesBilled: 10_737_418_240,
+      maxBytesBilled: 1_073_741_824,
       billingProjectId: "billing-proj",
       location: "US",
       canRebind: true,
@@ -342,7 +342,7 @@ describe("BigQuery server routes: bindings, preview, queries, cache, jobs, secur
     ]);
     expect(ctx.bq.queries).toHaveLength(1);
     expect(ctx.bq.queries[0]!.sql).toContain("`my-gcp-proj.analytics.orders`");
-    expect(ctx.bq.queries[0]!.maxBytesBilled).toBe(10_737_418_240);
+    expect(ctx.bq.queries[0]!.maxBytesBilled).toBe(1_073_741_824);
 
     const r2 = await ctx.server.request(`/api/reports/${ctx.reportId}/live/query`, {
       method: "POST",
@@ -1066,7 +1066,7 @@ describe("BigQuery live queries: viewer scope, sharing, job races, cache upkeep"
     expect(removeCap.status).toBe(403);
     expect(await removeCap.json()).toMatchObject({ code: "rebind_forbidden" });
     expect((await patch({ maxBytesBilled: 100 * 1024 ** 3 }, graceSession)).status).toBe(403);
-    expect((await patch({ maxBytesBilled: 10_737_418_240, freshnessSeconds: 3600 }, graceSession)).status).toBe(200);
+    expect((await patch({ maxBytesBilled: 1_073_741_824, freshnessSeconds: 3600 }, graceSession)).status).toBe(200);
     expect((await patch({ maxBytesBilled: null }, ctx.ada)).status).toBe(200);
 
     const live = await patch({ freshnessSeconds: 0 }, graceSession);

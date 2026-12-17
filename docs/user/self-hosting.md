@@ -216,7 +216,7 @@ With a credentials key set (step 3 above; no Google setup needed), editors can a
 
 - **Use a read-only role** that can read only what reports should show: every viewer of a report sees what that role can read in the table. QueryCast itself runs each query read-only, with a 60-second timeout and at most 10,000 rows back, and never runs SQL you type.
 - **The connection stays on the server.** Its password is encrypted with the credentials key, it belongs to the editor who added it, and viewers never see it. Only that editor can change the table a source uses or switch it to Live; a co-editor can reconnect the source with their own connection once that editor can no longer edit the report.
-- **SSL**: `require` (the default) encrypts without checking the certificate, `verify-full` also checks it against the public certificate authorities, and `disable` sends everything, password included, in the clear. Servers that use their own certificate authority need `require` for now.
+- **SSL**: `verify-full` (the default) encrypts and checks the certificate against the public certificate authorities, `require` encrypts without checking it, and `disable` sends everything, password included, in the clear. Servers that use their own certificate authority need `require` for now.
 - **Network**: allow connections from the QueryCast server to the database. `QUERYCAST_POSTGRES_PRIVATE_NETWORKS=deny` (the default with personal workspaces) refuses loopback and private addresses, so people who sign up on a hosted server can't use the connection form to probe the network QueryCast runs in. Link-local and cloud metadata addresses are always refused.
 
 ### Storing files in a bucket (MinIO, S3, R2)

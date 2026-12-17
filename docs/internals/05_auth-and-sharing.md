@@ -9,8 +9,8 @@ cookie. QueryCast keeps everything after sign-in: workspaces, memberships, share
 - **Our migrations own its tables.** `users` is both Better Auth's user table and ours; the `auth_*` tables are its own.
   We never run its migrator. `server/auth.test.ts` fails when its expected schema drifts from ours after an upgrade.
 - **No sign-up.** Password accounts exist only through `querycast user add`, which prints a link where the owner sets
-  the password (`querycast user reset-password` prints a new one and ends that user's sessions). A password-only server
-  needs no allow-list, because only the operator makes accounts.
+  the password (`querycast user reset-password` prints a new one, and using it ends that user's sessions). A
+  password-only server needs no allow-list, because only the operator makes accounts.
 - **Identity providers** (Google, Microsoft, any OIDC issuer) can create accounts, so a server with any of them refuses
   to start without an allow-list. A user is created only with an email the provider marks as verified, and a sign-in
   never links to an existing account with the same email by a different method (`account_not_linked`): otherwise
@@ -53,7 +53,8 @@ a route that doesn't.
 
 - A report the principal can't see answers exactly like a report that doesn't exist, so access never reveals that a report
   exists. A principal who can see it but not perform the action gets 403.
-- A share link is a secret token stored only as its SHA-256 hash. View links need no account, and reach the report, its
+- A share link is a secret token, looked up by its SHA-256 hash. The token is stored too, so its owner can copy the link
+  again: whoever can read the database can open every link. View links need no account, and reach the report, its
   images and its charts' results, never a data snapshot ([view links](03_data-sources.md#view-links)). Edit links require sign-in
   and create a **grant**: edit access to that one report and the bytes it and its saved versions reference (version
   previews need them, and restoring one would reference them again), nothing else in the workspace, and none of the

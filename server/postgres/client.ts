@@ -84,7 +84,10 @@ function mapError(error: unknown): PostgresError {
   if (/does not support SSL/i.test(detail)) {
     return new PostgresError("ssl", "This server doesn't accept encrypted connections. Only if the database is on a network you trust, set SSL to Disable, or end the connection URL with ?sslmode=disable.", detail);
   }
-  if (/ssl|certificate|self[- ]signed/i.test(detail)) {
+  if (/self[- ]signed|unable to (?:verify|get)|certificate has expired|altname/i.test(`${code} ${detail}`)) {
+    return new PostgresError("ssl", "The server's certificate couldn't be verified. Check the host name. If your host signs its own certificates, set SSL to Encrypt only, or end the connection URL with ?sslmode=require.", detail);
+  }
+  if (/ssl|certificate/i.test(detail)) {
     return new PostgresError("ssl", "The encrypted connection failed. Check the SSL setting (sslmode in a connection URL), or the server's certificate.", detail);
   }
   if (/ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ECONNRESET|timeout|terminated|Connection terminated/i.test(detail) || code === "08006" || code === "08001") {

@@ -66,7 +66,7 @@ In the data source editor, the **BigQuery live** section sets:
 
 - **Data freshness**: how long a cached result is reused, from 15 minutes (the default) to 24 hours. **Live (no
   cache)** runs every query fresh; only the person who connected the table can choose it.
-- **Max bytes per query**: a query that would scan more than this (10 GB by default) is stopped instead of billed.
+- **Max bytes per query**: a query that would scan more than this (1 GB by default) is stopped instead of billed.
 - **Refresh now**: re-reads the table's fields from BigQuery and clears cached results.
 
 Cached results cost nothing, but the server limits how many uncached queries can run in a minute and in an hour, for
@@ -82,9 +82,10 @@ Queries run on the server as the database user you entered, so every viewer sees
 that can only read the tables you want to report on. QueryCast never writes to the database, and it needs PostgreSQL
 16 or later.
 
-**SSL** is **Require (encrypted)** by default: the connection is encrypted, but the server's certificate isn't checked.
-Choose **Verify certificate** to check it too, or **Disable** for a database on a network you trust. A pasted connection
-URL sets SSL with its `sslmode`: `?sslmode=disable` turns it off.
+**SSL** is **Verify certificate** by default: the connection is encrypted, and QueryCast checks that it reached your
+database and not something in between. Some hosts sign their certificates themselves, so that check fails. For those,
+choose **Encrypt only**. Choose **Disable** only for a database on a network you trust. A pasted connection URL
+sets SSL with its `sslmode`: `?sslmode=require` encrypts without the check, and `?sslmode=disable` turns SSL off.
 
 In the data source editor, the **PostgreSQL live** section sets **Data freshness**, as for BigQuery, and **Refresh
 now** re-reads the table's columns and clears cached results. The same query limits apply. Columns QueryCast can't

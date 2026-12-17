@@ -178,7 +178,7 @@ test("charts and controls on a BigQuery table run live through the server, filte
   await expect(cell(page, "w_score")).toContainText("250", { timeout: 30_000 });
 
   const calls = await bigquery.calls(ref.projectId);
-  expect(calls.queries.every((q) => q.billingProjectId === ref.projectId && q.maxBytesBilled === 10 * 1024 ** 3)).toBe(true);
+  expect(calls.queries.every((q) => q.billingProjectId === ref.projectId && q.maxBytesBilled === 1024 ** 3)).toBe(true);
   expect(calls.queries.some((q) => q.sql.includes("'EMEA'"))).toBe(true);
   expectNoSql(requests);
 

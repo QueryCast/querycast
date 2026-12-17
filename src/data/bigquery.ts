@@ -24,7 +24,7 @@ export const BIGQUERY_FRESHNESS_OPTIONS: readonly { seconds: BigQueryFreshnessCh
 export const GIB = 1024 * 1024 * 1024;
 
 /** Enforced by BigQuery itself as `maximumBytesBilled`. */
-export const DEFAULT_BIGQUERY_MAX_BYTES_BILLED = 10 * GIB;
+export const DEFAULT_BIGQUERY_MAX_BYTES_BILLED = GIB;
 
 export const BIGQUERY_MAX_BYTES_PRESETS: readonly { bytes: number | null; label: string }[] = [
   { bytes: 1 * GIB, label: "1 GB" },
