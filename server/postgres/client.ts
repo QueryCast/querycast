@@ -172,6 +172,9 @@ export type PostgresSession = {
 /** What each connection has sent for its current statement, or while connecting. */
 const received = new Map<ConnectingClient, number>();
 
+const MESSAGE_OVERHEAD_BYTES = 256;
+const FIELD_OVERHEAD_BYTES = 16;
+
 class ConnectingClient extends pg.Client {
   private closedFor: PostgresError | null = null;
 
@@ -187,6 +190,8 @@ class ConnectingClient extends pg.Client {
     const count = () => connection.stream.on("data", (chunk: Buffer) => this.receive(chunk.byteLength));
     if (config?.ssl) connection.once("sslconnect", count);
     else count();
+    // Tiny rows take far more memory here than on the wire.
+    connection.on("message", ({ fields }: { fields?: unknown[] }) => this.receive(MESSAGE_OVERHEAD_BYTES + (fields?.length ?? 0) * FIELD_OVERHEAD_BYTES));
     connection.once("end", () => received.delete(this));
   }
 
