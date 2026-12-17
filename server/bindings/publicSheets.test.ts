@@ -245,6 +245,14 @@ describe("a sheet in a workspace with a storage limit", () => {
     rows = ROWS.replace("10", "11");
     expect(await refresh()).toMatchObject([200, {}]);
     expect([await used(), await stored()]).toEqual([first, 2]);
+    // Unbound, the report shows the data it was saved with again, so that counts.
+    storageBytes = 1_000_000;
+    rows = "region\nEMEA\n";
+    await refresh();
+    expect(await used()).toBeLessThan(first);
+    expect((await server.request(`${path}/bindings/ds`, send("DELETE", { cookie }))).status).toBe(204);
+    expect(await used()).toBe(first);
+    await bind();
     storageBytes = 1_000_000;
     rows = `region,person,amount\n${Array.from({ length: 500 }, (_, i) => `R${i},P${i},${i}`).join("\n")}\n`;
     expect(await refresh()).toMatchObject([200, {}]);

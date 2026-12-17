@@ -490,7 +490,7 @@ const migrations: Record<string, Migration> = {
 
   "018_storage_counts": {
     async up(db: Kysely<any>) {
-      await db.schema.alterTable("blob_refs").addColumn("superseded", "integer", (col) => col.notNull().defaultTo(0)).execute();
+      await db.schema.alterTable("blob_refs").addColumn("superseded_by", "text").execute();
       await db.schema
         .createTable("pending_uploads")
         .addColumn("workspace_id", "text", (col) => col.notNull().references("workspaces.id").onDelete("cascade"))

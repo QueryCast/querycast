@@ -90,8 +90,8 @@ export interface BlobRefsTable {
   owner_kind: "report" | "version";
   owner_id: string;
   sha256: string;
-  /** 1: a data snapshot its sheet's binding has since replaced. Kept like any reference, but not counted as storage. */
-  superseded: Generated<number>;
+  /** The sheet binding that has since stored newer data. Kept like any reference, but not counted while that holds. */
+  superseded_by: Generated<string | null>;
 }
 
 /**

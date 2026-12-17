@@ -47,7 +47,17 @@ const usedNow = (besides?: Replaced) => (eb: ExpressionBuilder<Schema, "blobs">)
         .whereRef("blob_refs.workspace_id", "=", "blobs.workspace_id")
         .whereRef("blob_refs.sha256", "=", "blobs.sha256")
         .where("blob_refs.owner_kind", "=", "report")
-        .where("blob_refs.superseded", "=", 0)
+        .where((ref) =>
+          ref.not(
+            ref.exists(
+              ref
+                .selectFrom("sheet_bindings as newer")
+                .select("newer.id")
+                .whereRef("newer.id", "=", "blob_refs.superseded_by")
+                .whereRef("newer.snapshot_hash", "!=", "blob_refs.sha256"),
+            ),
+          ),
+        )
         .$if(Boolean(besides?.snapshotHash), (query) => query.where((own) => own.not(own.and([own("blob_refs.owner_id", "=", besides!.reportId), own("blob_refs.sha256", "=", besides!.snapshotHash!)])))),
     ),
     eb.exists(
@@ -146,7 +156,11 @@ export function createLimits(db: Db, settings: Pick<Settings, "maxSnapshotMb">, 
     async reserveUpload(workspaceId: string, sha256: string, size: number): Promise<Refusal | null> {
       const own = await limits(workspaceId);
       const { storageBytes } = own;
-      if (storageBytes === null || (await isUsed(workspaceId, sha256))) return null;
+      if (storageBytes === null) return null;
+      if (await isUsed(workspaceId, sha256)) {
+        await db.deleteFrom("pending_uploads").where("workspace_id", "=", workspaceId).where("sha256", "=", sha256).execute();
+        return null;
+      }
       const at = new Date().toISOString();
       return db.transaction().execute(async (trx) => {
         if (!(await holdWorkspace(trx, workspaceId))) return null;

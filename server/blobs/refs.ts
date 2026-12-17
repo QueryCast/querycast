@@ -72,37 +72,50 @@ export async function heldBlobs(db: Db, workspaceId: string, reportId: string, h
   return rows.map((row) => row.sha256);
 }
 
-/** Snapshots `json` names only for sheets whose binding has since stored a newer one: kept, but nobody sees them. */
-async function supersededBy(db: Db, reportId: string, json: string): Promise<Set<string>> {
-  const bindings = await db.selectFrom("sheet_bindings").select(["data_source_id", "snapshot_hash"]).where("report_id", "=", reportId).where("snapshot_hash", "is not", null).execute();
-  const current = new Map(bindings.map((binding) => [binding.data_source_id, binding.snapshot_hash]));
-  const { snapshots } = referencesOf(json);
-  const old = new Set(snapshots.filter(({ sourceId, hash }) => current.has(sourceId) && current.get(sourceId) !== hash).map(({ hash }) => hash));
-  for (const { sourceId, hash } of snapshots) if (!current.has(sourceId) || current.get(sourceId) === hash) old.delete(hash);
-  return old;
+/** Whether `json` names `hash` for this data source and no other. */
+const namedOnlyBy = (json: string, sourceId: string, hash: string) => referencesOf(json).snapshots.every((named) => named.hash !== hash || named.sourceId === sourceId);
+
+/**
+ * Before a sheet's binding takes a newer snapshot: the report's saved JSON still names `hash`, which nobody sees any
+ * more. The reference stays, so nothing is lost if the sheet is unbound, but stops counting as storage.
+ */
+export async function supersedeRef(db: Db, reportId: string, binding: { id: string; dataSourceId: string }, hash: string): Promise<void> {
+  const report = await db.selectFrom("reports").select("json").where("id", "=", reportId).executeTakeFirst();
+  if (!report || !namedOnlyBy(report.json, binding.dataSourceId, hash)) return;
+  await db.updateTable("blob_refs").set({ superseded_by: binding.id }).where("owner_kind", "=", "report").where("owner_id", "=", reportId).where("sha256", "=", hash).execute();
+}
+
+/** Marks a save keeps. It never makes one, since whoever writes the JSON could name any data the report was given. */
+async function supersededIn(db: Db, owner: RefOwner, json: string): Promise<Map<string, string>> {
+  const marked = await db
+    .selectFrom("blob_refs")
+    .innerJoin("sheet_bindings", "sheet_bindings.id", "blob_refs.superseded_by")
+    .select(["blob_refs.sha256", "sheet_bindings.id", "sheet_bindings.data_source_id"])
+    .where("blob_refs.owner_kind", "=", owner.kind)
+    .where("blob_refs.owner_id", "=", owner.id)
+    .execute();
+  return new Map(marked.filter((row) => namedOnlyBy(json, row.data_source_id, row.sha256)).map((row) => [row.sha256, row.id]));
 }
 
 export async function writeRefs(db: Db, workspaceId: string, reportId: string, owner: RefOwner, json: string): Promise<void> {
   const { hashes, fileIds } = referencesOf(json);
   const shas = new Set(await heldBlobs(db, workspaceId, reportId, hashes));
-  const files =
-    fileIds.length === 0
-      ? []
-      : await db
-          .selectFrom("report_files")
-          .select("sha256")
-          .where("workspace_id", "=", workspaceId)
-          .where("report_id", "=", reportId)
-          .where("file_id", "in", fileIds)
-          .execute();
-  for (const file of files) shas.add(file.sha256);
-  const superseded = owner.kind === "report" ? await supersededBy(db, reportId, json) : new Set<string>();
-  for (const { sha256 } of files) superseded.delete(sha256);
+  if (fileIds.length > 0) {
+    const files = await db
+      .selectFrom("report_files")
+      .select("sha256")
+      .where("workspace_id", "=", workspaceId)
+      .where("report_id", "=", reportId)
+      .where("file_id", "in", fileIds)
+      .execute();
+    for (const file of files) shas.add(file.sha256);
+  }
+  const superseded = await supersededIn(db, owner, json);
   await db.deleteFrom("blob_refs").where("workspace_id", "=", workspaceId).where("owner_kind", "=", owner.kind).where("owner_id", "=", owner.id).execute();
   if (shas.size === 0) return;
   await db
     .insertInto("blob_refs")
-    .values([...shas].map((sha256) => ({ workspace_id: workspaceId, owner_kind: owner.kind, owner_id: owner.id, sha256, superseded: superseded.has(sha256) ? 1 : 0 })))
+    .values([...shas].map((sha256) => ({ workspace_id: workspaceId, owner_kind: owner.kind, owner_id: owner.id, sha256, superseded_by: superseded.get(sha256) ?? null })))
     .execute();
 }
 
