@@ -71,6 +71,8 @@ export interface ReportBlobsTable {
   workspace_id: string;
   report_id: string;
   sha256: string;
+  /** The sheet binding that stored it, if one did. */
+  binding_id: Generated<string | null>;
 }
 
 /** Bytes a client was let to upload to a workspace with a storage limit and hasn't registered; `reserveUpload` counts them. */
@@ -90,8 +92,8 @@ export interface BlobRefsTable {
   owner_kind: "report" | "version";
   owner_id: string;
   sha256: string;
-  /** The sheet binding that has since stored newer data. Kept like any reference, but not counted while that holds. */
-  superseded_by: Generated<string | null>;
+  /** The sheet binding that stored it. Once that holds newer data, this is kept like any reference but not counted. */
+  binding_id: Generated<string | null>;
 }
 
 /**

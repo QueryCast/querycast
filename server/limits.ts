@@ -53,7 +53,7 @@ const usedNow = (besides?: Replaced) => (eb: ExpressionBuilder<Schema, "blobs">)
               ref
                 .selectFrom("sheet_bindings as newer")
                 .select("newer.id")
-                .whereRef("newer.id", "=", "blob_refs.superseded_by")
+                .whereRef("newer.id", "=", "blob_refs.binding_id")
                 .whereRef("newer.snapshot_hash", "!=", "blob_refs.sha256"),
             ),
           ),

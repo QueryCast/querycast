@@ -13,7 +13,7 @@ A hook's answer is trusted as is: keep it fast, since uploads, report creation a
 Storage counts each stored file once, whether saved reports, uploaded files or bound sheets use it. A sheet refresh that
 doesn't fit stores nothing, keeps the last data and is retried like any temporary failure, so it recovers once someone
 makes room. A refresh leaves the report's saved JSON naming the snapshot it was last saved with. That one stays stored until
-the report is saved again, but doesn't count while the binding holds newer data (`blob_refs.superseded_by`), like an old
+the report is saved again, but doesn't count while the binding holds newer data (`blob_refs.binding_id`), like an old
 version's. An upload through a signed URL counts from when the URL is given (`pending_uploads`) until a report registers
 it or gc collects it, so on a server with limits gc has to run regularly.
 

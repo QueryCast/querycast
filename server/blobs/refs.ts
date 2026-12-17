@@ -48,14 +48,15 @@ export async function registered(db: Db, workspaceId: string, hashes: readonly s
 
 /**
  * Records bytes the report was given: an upload, a sheet refresh, or a copy of a report that has them. Never because
- * saved JSON names them, since an edit-link editor writes that JSON and could name another report's data.
+ * saved JSON names them, since an edit-link editor writes that JSON and could name another report's data. `bindingId`:
+ * the sheet binding that stored them.
  */
-export async function holdBlobs(db: Db, workspaceId: string, reportId: string, hashes: readonly string[]): Promise<void> {
+export async function holdBlobs(db: Db, workspaceId: string, reportId: string, hashes: readonly string[], bindingId?: string): Promise<void> {
   if (hashes.length === 0) return;
   await db
     .insertInto("report_blobs")
-    .values([...new Set(hashes)].map((sha256) => ({ workspace_id: workspaceId, report_id: reportId, sha256 })))
-    .onConflict((oc) => oc.columns(["report_id", "sha256"]).doNothing())
+    .values([...new Set(hashes)].map((sha256) => ({ workspace_id: workspaceId, report_id: reportId, sha256, binding_id: bindingId ?? null })))
+    .onConflict((oc) => (bindingId ? oc.columns(["report_id", "sha256"]).doUpdateSet({ binding_id: bindingId }) : oc.columns(["report_id", "sha256"]).doNothing()))
     .execute();
 }
 
@@ -72,33 +73,23 @@ export async function heldBlobs(db: Db, workspaceId: string, reportId: string, h
   return rows.map((row) => row.sha256);
 }
 
-/** Whether `json` names `hash` for this data source and no other. */
-const namedOnlyBy = (json: string, sourceId: string, hash: string) => referencesOf(json).snapshots.every((named) => named.hash !== hash || named.sourceId === sourceId);
-
 /**
- * Before a sheet's binding takes a newer snapshot: the report's saved JSON still names `hash`, which nobody sees any
- * more. The reference stays, so nothing is lost if the sheet is unbound, but stops counting as storage.
+ * The binding that stored each of `snapshots`, for those named only for its own sheet. Once it holds newer data nobody
+ * sees them, and `usedNow` stops counting them. From `report_blobs`, so whoever writes the JSON can't choose them.
  */
-export async function supersedeRef(db: Db, reportId: string, binding: { id: string; dataSourceId: string }, hash: string): Promise<void> {
-  const report = await db.selectFrom("reports").select("json").where("id", "=", reportId).executeTakeFirst();
-  if (!report || !namedOnlyBy(report.json, binding.dataSourceId, hash)) return;
-  await db.updateTable("blob_refs").set({ superseded_by: binding.id }).where("owner_kind", "=", "report").where("owner_id", "=", reportId).where("sha256", "=", hash).execute();
-}
-
-/** Marks a save keeps. It never makes one, since whoever writes the JSON could name any data the report was given. */
-async function supersededIn(db: Db, owner: RefOwner, json: string): Promise<Map<string, string>> {
-  const marked = await db
-    .selectFrom("blob_refs")
-    .innerJoin("sheet_bindings", "sheet_bindings.id", "blob_refs.superseded_by")
-    .select(["blob_refs.sha256", "sheet_bindings.id", "sheet_bindings.data_source_id"])
-    .where("blob_refs.owner_kind", "=", owner.kind)
-    .where("blob_refs.owner_id", "=", owner.id)
+async function bindingsBehind(db: Db, reportId: string, snapshots: readonly { sourceId: string; hash: string }[]): Promise<Map<string, string>> {
+  const stored = await db
+    .selectFrom("report_blobs")
+    .innerJoin("sheet_bindings", "sheet_bindings.id", "report_blobs.binding_id")
+    .select(["report_blobs.sha256", "sheet_bindings.id", "sheet_bindings.data_source_id"])
+    .where("report_blobs.report_id", "=", reportId)
     .execute();
-  return new Map(marked.filter((row) => namedOnlyBy(json, row.data_source_id, row.sha256)).map((row) => [row.sha256, row.id]));
+  const ownOnly = stored.filter((row) => snapshots.every(({ sourceId, hash }) => hash !== row.sha256 || sourceId === row.data_source_id));
+  return new Map(ownOnly.map((row) => [row.sha256, row.id]));
 }
 
 export async function writeRefs(db: Db, workspaceId: string, reportId: string, owner: RefOwner, json: string): Promise<void> {
-  const { hashes, fileIds } = referencesOf(json);
+  const { hashes, fileIds, snapshots } = referencesOf(json);
   const shas = new Set(await heldBlobs(db, workspaceId, reportId, hashes));
   if (fileIds.length > 0) {
     const files = await db
@@ -110,12 +101,12 @@ export async function writeRefs(db: Db, workspaceId: string, reportId: string, o
       .execute();
     for (const file of files) shas.add(file.sha256);
   }
-  const superseded = await supersededIn(db, owner, json);
+  const behind = owner.kind === "report" ? await bindingsBehind(db, reportId, snapshots) : new Map<string, string>();
   await db.deleteFrom("blob_refs").where("workspace_id", "=", workspaceId).where("owner_kind", "=", owner.kind).where("owner_id", "=", owner.id).execute();
   if (shas.size === 0) return;
   await db
     .insertInto("blob_refs")
-    .values([...shas].map((sha256) => ({ workspace_id: workspaceId, owner_kind: owner.kind, owner_id: owner.id, sha256, superseded_by: superseded.get(sha256) ?? null })))
+    .values([...shas].map((sha256) => ({ workspace_id: workspaceId, owner_kind: owner.kind, owner_id: owner.id, sha256, binding_id: behind.get(sha256) ?? null })))
     .execute();
 }
 

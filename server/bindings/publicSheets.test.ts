@@ -237,14 +237,24 @@ describe("a sheet in a workspace with a storage limit", () => {
 
     // Data that takes no more room than what it replaces goes in, even at the limit and once the report is saved naming
     // the data it replaces.
-    const saved = await report();
-    const document = saved.report as Report;
-    document.dataSources[0]!.snapshot = { hash: saved.bindings.ds.snapshot.hash, rowCount: 2, createdAt: new Date().toISOString() };
-    expect((await server.request(`${path}?baseRev=${saved.rev}`, send("PUT", { cookie }, document))).status).toBe(200);
+    const save = async (hash: string) => {
+      const { report: document, rev } = (await report()) as { report: Report; rev: number };
+      document.dataSources[0]!.snapshot = { hash, rowCount: 2, createdAt: new Date().toISOString() };
+      return (await server.request(`${path}?baseRev=${rev}`, send("PUT", { cookie }, document))).status;
+    };
+    const before = (await report()).bindings.ds.snapshot.hash as string;
+    expect(await save(before)).toBe(200);
     expect(await used()).toBe(first);
     rows = ROWS.replace("10", "11");
     expect(await refresh()).toMatchObject([200, {}]);
     expect([await used(), await stored()]).toEqual([first, 2]);
+    // Nor does a save from a tab that was open before the refresh.
+    expect(await save(before)).toBe(200);
+    const unseen = (await report()).bindings.ds.snapshot.hash as string;
+    rows = ROWS.replace("10", "12");
+    expect(await refresh()).toMatchObject([200, {}]);
+    expect(await save(unseen)).toBe(200);
+    expect(await used()).toBe(first);
     // Unbound, the report shows the data it was saved with again, so that counts.
     storageBytes = 1_000_000;
     rows = "region\nEMEA\n";
