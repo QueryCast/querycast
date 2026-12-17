@@ -271,7 +271,6 @@ export function createRefresher(deps: RefresherDeps) {
           .values({ workspace_id: binding.workspaceId, sha256: next.hash, size: next.size, kind: "snapshot", created_at: next.checkedAt })
           .onConflict((oc) => oc.columns(["workspace_id", "sha256"]).doNothing())
           .execute();
-        await holdBlobs(trx, binding.workspaceId, binding.reportId, [next.hash]);
       }
       const updated = await trx
         .updateTable("sheet_bindings")
@@ -289,7 +288,9 @@ export function createRefresher(deps: RefresherDeps) {
         .where("revision", "=", binding.revision)
         .where("lock_token", "=", binding.lockToken)
         .executeTakeFirst();
-      return Number(updated.numUpdatedRows) > 0 ? null : "lock_lost";
+      if (Number(updated.numUpdatedRows) === 0) return "lock_lost";
+      if (next.changed) await holdBlobs(trx, binding.workspaceId, binding.reportId, [next.hash]);
+      return null;
     });
     return rejection;
   }
