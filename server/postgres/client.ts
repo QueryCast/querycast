@@ -66,7 +66,7 @@ const BLOCKED_MESSAGES: Readonly<Record<BlockedHost["reason"], string>> = {
 };
 
 const TIMED_OUT = `The query took longer than ${STATEMENT_TIMEOUT_MS / 1000} seconds. Narrow your filters or show fewer rows.`;
-const TOO_LARGE = "This result is too large to show. Narrow your filters, or show fewer rows or shorter fields.";
+const TOO_LARGE = "This result is too large to show. Narrow your filters, or show fewer rows, or fewer or shorter fields.";
 
 /** SQLSTATE classes and codes we tell apart; everything else is a generic failure. */
 function mapError(error: unknown): PostgresError {
