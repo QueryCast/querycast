@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import type { Field, Parameter } from "../../document/types";
+import { bigqueryDialect } from "../dialect";
 import { parameterBindings } from "../parameters";
 import { compileFormula, displayFormula, FormulaError, formulaFunctionNames, isAggregatedField } from "./index";
 import { formulaCompletionToken } from "./parser";
@@ -116,6 +117,7 @@ it("refuses calculated fields that double in size each time they use one another
   const fields = [...sales, ...doubling];
   expect(compileFormula("[f5] + 1", fields).type).toBe("number");
   expect(() => compileFormula("[f40] + 1", fields)).toThrow("too long");
+  expect(() => compileFormula(`GREATEST(${Array(3000).fill("1").join(", ")})`, sales, { dialect: bigqueryDialect })).toThrow("too long");
 });
 
 it("detects parameter completion tokens after [@", () => {

@@ -64,7 +64,7 @@ async function sampleColumns(query: RawQuery, columns: readonly string[], rowCou
       return (
         `CASE WHEN ${col} IS NULL OR strlen(${col}) <= ${SAMPLE_TEXT} THEN ${col} ` +
         `WHEN regexp_matches(${col}, ${URL_PATTERN}, 'i') THEN 'https://x' || right(regexp_extract(${col}, ${URL_PATH}), 5) ` +
-        `ELSE '[...]' END AS ${col}`
+        `ELSE '[...' || left(md5(${col}), 8) || ']' END AS ${col}`
       );
     })
     .join(", ");

@@ -236,12 +236,15 @@ class ConnectingClient extends pg.Client {
   }
 
   /** Runs `use` on this connection, and closes it if the server doesn't answer in time. */
-  async limited<T>(use: () => Promise<T>): Promise<T> {
+  async limited<T>(use: () => Promise<T>, timeoutMs = ANSWER_TIMEOUT_MS): Promise<T> {
     // A closed connection still gets a ROLLBACK; `reset` ignores it so its buffers aren't held for good.
     reset(this);
-    const timer = setTimeout(() => this.close(new PostgresError("timeout", TIMED_OUT)), ANSWER_TIMEOUT_MS);
+    const timer = setTimeout(() => this.close(new PostgresError("timeout", TIMED_OUT)), timeoutMs);
     try {
-      return await use();
+      const result = await use();
+      // The last of what was too much can arrive with the end of the answer.
+      if (this.closedFor) throw this.closedFor;
+      return result;
     } catch (error) {
       throw this.closedFor ?? error;
     } finally {
@@ -359,7 +362,8 @@ export function createPostgresPools(options: PoolOptions): PostgresPools {
   /** Rolls back and returns the client; one that failed mid-conversation is closed instead. */
   async function finish(client: LimitedClient): Promise<void> {
     let broken = false;
-    await client.limited(() => client.query("ROLLBACK")).catch(() => {
+    // A server that answers is quick to roll back, and the statement has already had its time.
+    await client.limited(() => client.query("ROLLBACK"), CONNECT_TIMEOUT_MS).catch(() => {
       broken = true;
     });
     client.release(broken || undefined);
