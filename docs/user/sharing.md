@@ -38,7 +38,7 @@ control, and the file or sheet behind them stays on the server. Check these befo
   download is cut off, and QueryCast says so when it is.
 - Viewers can use every control, drill-down and optional metric the report offers, including on hidden pages. The names
   of fields no chart uses are visible to someone who looks for them, but their values aren't. So are the names of the
-  BigQuery or PostgreSQL tables the report reads, with their projects, dataset or schema.
+  BigQuery or PostgreSQL tables the report reads, with their projects, datasets or schemas.
 
 People who join through an edit link can see all of the report's data.
 
