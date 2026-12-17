@@ -69,7 +69,7 @@ function payroll(hash: string): Report {
 }
 
 async function shared(report?: (hash: string) => Report) {
-  const server = await startTestServer({ settings: { auth: "accounts" } });
+  const server = await startTestServer({ settings: { auth: "accounts", allowedEmails: ["ada@example.com"] } });
   open.push(server);
   const { cookie } = await server.signIn("ada@example.com");
   const bytes = parquet();
@@ -204,6 +204,44 @@ describe("an editor on a local source", () => {
     await server.database.db.insertInto("report_files").values(file).execute();
     expect((await ask({ ...draft, snapshot: otherHash }, { cookie })).body.results.main.rows).toEqual([["Eve", 1]]);
     expect((await ask({ ...draft, snapshot: hash }, { cookie })).body.results.main.rows).toHaveLength(3);
+  });
+
+  it("can't reach another report's data through an edit link by naming it", async () => {
+    const { server, hash: otherHash, reportId: otherId, cookie } = await shared();
+    const owner = { cookie };
+    const mine = await server.request("/api/reports", { method: "POST", headers: owner, body: JSON.stringify(createEmptyReport("Shared")) });
+    const { id } = (await mine.json()) as { id: string };
+    const link = (await (await server.request(`/api/reports/${id}/links`, json("POST", { label: "Edit", role: "edit" }, owner))).json()) as { token: string };
+    const bea = await server.signIn("bea@example.com");
+    expect((await server.request("/api/share/join", { method: "POST", headers: { ...bea, [SHARE_HEADER]: link.token } })).status).toBe(200);
+
+    const save = async (headers: Record<string, string>, rev: number) =>
+      (await server.request(`/api/reports/${id}?baseRev=${rev}`, { method: "PUT", headers, body: JSON.stringify({ ...payroll(otherHash), id, name: "Shared" }) })).status;
+    const ask = (reportId: string, headers: Record<string, string>) =>
+      server.request(
+        `/api/reports/${reportId}/live/query`,
+        json("POST", { dataSourceId: "ds", sourceRevision: "", interaction: { filters: {}, drill: {} }, kind: "widget", widget: payroll(otherHash).pages[0]!.widgets[1], fields: FIELDS }, { origin: "http://querycast.test", "x-requested-with": "QueryCast", ...headers }),
+      );
+    const refused = async () => {
+      expect((await ask(id, bea)).status).toBe(404);
+      expect((await server.request(`/api/blobs/${otherHash}?report=${id}`, { headers: bea })).status).toBe(404);
+    };
+    expect(await save(bea, 1)).toBe(200);
+    await refused();
+    const attach = { sha256: otherHash, name: "ds.parquet", type: "application/vnd.apache.parquet" };
+    expect((await server.request(`/api/reports/${id}/files/ds`, json("PUT", attach, bea))).status).toBe(409);
+    await refused();
+    // The owner's next save carries the same JSON, and a version keeps it.
+    expect(await save(owner, 2)).toBe(200);
+    await server.request(`/api/reports/${id}/close`, { method: "POST", headers: owner });
+    await refused();
+    const copy = (await (await server.request(`/api/reports/${id}/copy`, { method: "POST", headers: owner })).json()) as { id: string };
+    expect((await ask(copy.id, owner)).status).toBe(404);
+    const duplicate = (await (await server.request(`/api/reports/${id}/duplicate`, { method: "POST", headers: owner })).json()) as { id: string };
+    expect((await ask(duplicate.id, owner)).status).toBe(404);
+    // Copies of a report that does have the data keep it.
+    const real = (await (await server.request(`/api/reports/${otherId}/duplicate`, { method: "POST", headers: owner })).json()) as { id: string };
+    expect((await ask(real.id, owner)).status).toBe(200);
   });
 
   it("sees a preview, parse failures, detected fields and a sample", async () => {

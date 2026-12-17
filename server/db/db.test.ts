@@ -190,6 +190,7 @@ describe("the SQLite database", () => {
       "014_suspensions_and_takedowns",
       "015_report_version_authors",
       "016_postgres_sources",
+      "017_report_blobs",
     ]);
     expect(await migrateDatabase(target)).toEqual([]);
 
@@ -203,7 +204,7 @@ describe("the SQLite database", () => {
     const old = await openDatabase(behind, { migrate: false });
     await migrateToLatest(old.db, "012_google_credential_scopes");
     await old.close();
-    await expect(openDatabase(behind, { migrate: "new-only" })).rejects.toThrow(/missing migrations \(013_bigquery_bindings_and_cache, 014_suspensions_and_takedowns, 015_report_version_authors, 016_postgres_sources\)\. Start the server or run `querycast migrate`/);
+    await expect(openDatabase(behind, { migrate: "new-only" })).rejects.toThrow(/missing migrations \(013_bigquery_bindings_and_cache, 014_suspensions_and_takedowns, 015_report_version_authors, 016_postgres_sources, 017_report_blobs\)\. Start the server or run `querycast migrate`/);
   });
 
   it("012_google_credential_scopes backfills existing google_credentials and google_pending_credentials rows", async () => {
@@ -226,12 +227,41 @@ describe("the SQLite database", () => {
       "014_suspensions_and_takedowns",
       "015_report_version_authors",
       "016_postgres_sources",
+      "017_report_blobs",
     ]);
     const expected = formatScopes(CONNECT_SCOPES);
     const cred = await database.db.selectFrom("google_credentials").select("scopes").where("user_id", "=", "server").executeTakeFirstOrThrow();
     const pending = await database.db.selectFrom("google_pending_credentials").select("scopes").where("user_id", "=", "server").executeTakeFirstOrThrow();
     expect(cred.scopes).toBe(expected);
     expect(pending.scopes).toBe(expected);
+  });
+
+  it("017_report_blobs gives each report what it, its versions, its files and its sheets already use", async () => {
+    const database = await openDatabase({ kind: "sqlite", path: ":memory:" }, { migrate: false });
+    open.push(database);
+    await migrateToLatest(database.db, "016_postgres_sources");
+    const now = "2026-12-06T00:00:00.000Z";
+    const ws = DEFAULT_WORKSPACE_ID;
+    const run = (query: ReturnType<typeof sql>) => query.execute(database.db);
+    for (const id of ["r1", "r2"]) {
+      await run(sql`insert into reports (id, workspace_id, name, rev, created_at, updated_at, json) values (${id}, ${ws}, ${id}, 1, ${now}, ${now}, '{}')`);
+    }
+    for (const sha of ["saved", "version", "file", "sheet", "unused"]) {
+      await run(sql`insert into blobs (workspace_id, sha256, size, kind, created_at) values (${ws}, ${sha}, 1, 'snapshot', ${now})`);
+    }
+    await run(sql`insert into report_versions (id, workspace_id, report_id, rev, kind, created_at, json) values ('v1', ${ws}, 'r1', 1, 'edit', ${now}, '{}')`);
+    for (const [kind, owner, sha] of [["report", "r1", "saved"], ["version", "v1", "version"], ["version", "v1", "saved"], ["report", "r1", "collected"]]) {
+      await run(sql`insert into blob_refs (workspace_id, owner_kind, owner_id, sha256) values (${ws}, ${kind}, ${owner}, ${sha})`);
+    }
+    await run(sql`insert into report_files (workspace_id, report_id, file_id, name, type, size, sha256, created_at) values (${ws}, 'r2', 'f', 'f', '', 1, 'file', ${now})`);
+    await run(sql`
+      insert into sheet_bindings (id, workspace_id, report_id, data_source_id, credential_user_id, file_id, sheet_id, revision, snapshot_hash, failure_count, status, created_at, updated_at)
+      values ('b', ${ws}, 'r2', 'ds', 'server', 'f', 0, 1, 'sheet', 0, 'active', ${now}, ${now})
+    `);
+
+    await migrateToLatest(database.db);
+    const rows = await database.db.selectFrom("report_blobs").select(["report_id", "sha256"]).orderBy("report_id").orderBy("sha256").execute();
+    expect(rows.map((row) => `${row.report_id} ${row.sha256}`)).toEqual(["r1 saved", "r1 version", "r2 file", "r2 sheet"]);
   });
 
   it("013_bigquery_bindings_and_cache enforces FKs, cascades cache rows on binding/report delete, and applies defaults", async () => {
@@ -359,6 +389,7 @@ describe.skipIf(!postgresUrl)("the Postgres database", () => {
       "014_suspensions_and_takedowns",
       "015_report_version_authors",
       "016_postgres_sources",
+      "017_report_blobs",
     ]);
     expect(await migrateDatabase(target)).toEqual([]);
 

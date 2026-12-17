@@ -64,6 +64,16 @@ export interface ReportVersionsTable {
 }
 
 /**
+ * Bytes a report may read: it was given them (`holdBlobs`). Report JSON can name any hash, so it never decides this.
+ * Not a reference: it goes with the blob when gc collects it.
+ */
+export interface ReportBlobsTable {
+  workspace_id: string;
+  report_id: string;
+  sha256: string;
+}
+
+/**
  * gc deletes only blobs with no row here and no `report_files` row. Owner ids are not foreign keys: a report's refs and
  * its versions' are deleted with it in code.
  */
@@ -255,6 +265,7 @@ export interface Schema {
   blobs: BlobsTable;
   report_versions: ReportVersionsTable;
   blob_refs: BlobRefsTable;
+  report_blobs: ReportBlobsTable;
   users: UsersTable;
   memberships: MembershipsTable;
   share_links: ShareLinksTable;

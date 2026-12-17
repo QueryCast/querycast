@@ -9,6 +9,7 @@ import { gzipSync } from "node:zlib";
 import { sheetValuesToTable } from "../../src/data/sheetValues";
 import { textTableToParquet } from "../../src/data/textParquet";
 import type { Principal } from "../access";
+import { holdBlobs } from "../blobs/refs";
 import type { BlobStore } from "../blobs/blobStore";
 import type { AuthMode } from "../settings";
 import type { ExpressionBuilder } from "kysely";
@@ -270,6 +271,7 @@ export function createRefresher(deps: RefresherDeps) {
           .values({ workspace_id: binding.workspaceId, sha256: next.hash, size: next.size, kind: "snapshot", created_at: next.checkedAt })
           .onConflict((oc) => oc.columns(["workspace_id", "sha256"]).doNothing())
           .execute();
+        await holdBlobs(trx, binding.workspaceId, binding.reportId, [next.hash]);
       }
       const updated = await trx
         .updateTable("sheet_bindings")

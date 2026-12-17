@@ -39,19 +39,42 @@ function imageFileIds(report: any): string[] {
   return out;
 }
 
-/**
- * A hash in report JSON counts only once its bytes are registered (a `blobs` row): otherwise any uploaded bytes could be
- * kept, and shared, without counting against the workspace's storage.
- */
+/** Those with a `blobs` row: bytes without one don't count against the workspace's storage. */
 export async function registered(db: Db, workspaceId: string, hashes: readonly string[]): Promise<string[]> {
   if (hashes.length === 0) return [];
   const rows = await db.selectFrom("blobs").select("sha256").where("workspace_id", "=", workspaceId).where("sha256", "in", hashes).execute();
   return rows.map((row) => row.sha256);
 }
 
+/**
+ * Records bytes the report was given: an upload, a sheet refresh, or a copy of a report that has them. Never because
+ * saved JSON names them, since an edit-link editor writes that JSON and could name another report's data.
+ */
+export async function holdBlobs(db: Db, workspaceId: string, reportId: string, hashes: readonly string[]): Promise<void> {
+  if (hashes.length === 0) return;
+  await db
+    .insertInto("report_blobs")
+    .values([...new Set(hashes)].map((sha256) => ({ workspace_id: workspaceId, report_id: reportId, sha256 })))
+    .onConflict((oc) => oc.columns(["report_id", "sha256"]).doNothing())
+    .execute();
+}
+
+/** Of `hashes`, the ones this report was given (`holdBlobs`). */
+export async function heldBlobs(db: Db, workspaceId: string, reportId: string, hashes: readonly string[]): Promise<string[]> {
+  if (hashes.length === 0) return [];
+  const rows = await db
+    .selectFrom("report_blobs")
+    .select("sha256")
+    .where("workspace_id", "=", workspaceId)
+    .where("report_id", "=", reportId)
+    .where("sha256", "in", hashes)
+    .execute();
+  return rows.map((row) => row.sha256);
+}
+
 export async function writeRefs(db: Db, workspaceId: string, reportId: string, owner: RefOwner, json: string): Promise<void> {
   const { hashes, fileIds } = referencesOf(json);
-  const shas = new Set(await registered(db, workspaceId, hashes));
+  const shas = new Set(await heldBlobs(db, workspaceId, reportId, hashes));
   if (fileIds.length > 0) {
     const files = await db
       .selectFrom("report_files")
@@ -121,7 +144,7 @@ export async function reportReferencesBlob(db: Db, workspaceId: string, reportId
     .executeTakeFirst();
   if (!report) return false;
   const { hashes, fileIds } = referencesOf(report.json);
-  if (hashes.includes(sha256) && (await registered(db, workspaceId, [sha256])).length > 0) return true;
+  if (hashes.includes(sha256) && (await heldBlobs(db, workspaceId, reportId, [sha256])).length > 0) return true;
   // A bound source's data snapshot, which the report JSON may not name yet.
   const bound = await db
     .selectFrom("sheet_bindings")

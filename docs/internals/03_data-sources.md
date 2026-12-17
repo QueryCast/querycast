@@ -76,7 +76,8 @@ its file. Importing a report file drops the snapshots this server doesn't store,
 A view link's holder may see what the report shows and nothing else. The server resolves their request from the saved
 report: which widget, which fields, which filters a control or chart on it can make, at the date level the report shows.
 Share links can't reach data snapshots, previews or uploads (`server/access.ts`, `server/routes/sources.ts`), and a
-report they open leaves out which Google Sheet a source reads.
+report they open leaves out which Google Sheet a source reads and replaces each data snapshot's hash with one that only
+shows when the data changed (`viewerHash()`).
 
 New data shows at once: the server answers from the newest data snapshot, so a view link asks everything again as soon as
 it learns of one, instead of offering **Update**. Otherwise one page would mix old and new numbers.

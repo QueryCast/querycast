@@ -17,6 +17,7 @@ const TABLES: ReadonlyArray<readonly [string, readonly string[]]> = [
   ["memberships", ["workspace_id", "user_id"]],
   ["reports", ["id"]],
   ["blobs", ["workspace_id", "sha256"]],
+  ["report_blobs", ["report_id", "sha256"]],
   ["report_files", ["report_id", "file_id"]],
   ["report_versions", ["id"]],
   ["blob_refs", ["workspace_id", "owner_kind", "owner_id", "sha256"]],

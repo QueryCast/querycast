@@ -199,7 +199,14 @@ describe("GET /api/reports/:id/bindings/status — authorisation (same as the vi
     expect((await server.request(`/api/reports/${r1.id}/bindings/status`, { headers: { cookie } })).status).toBe(200);
     const linkedRes = await server.request(`/api/reports/${r1.id}/bindings/status`, { headers: viaLink });
     expect(linkedRes.status).toBe(200);
-    expect(Object.keys(((await linkedRes.json()) as { bindings: Record<string, StatusEntry> }).bindings.ds1!).sort()).toEqual(["asOf", "hash", "rowCount", "status"]);
+    const linked = ((await linkedRes.json()) as { bindings: Record<string, StatusEntry> }).bindings.ds1!;
+    expect(Object.keys(linked).sort()).toEqual(["asOf", "hash", "rowCount", "status"]);
+    // A view link is never told the real hash, only one that changes with it, the same wherever it looks.
+    const stored = (await server.database.db.selectFrom("sheet_bindings").select("snapshot_hash").where("report_id", "=", r1.id).executeTakeFirstOrThrow()).snapshot_hash!;
+    const opened = await (await server.request(`/api/reports/${r1.id}`, { headers: viaLink })).text();
+    expect(opened).toContain(linked.hash!);
+    expect(opened).not.toContain(stored);
+    expect(linked.hash).not.toBe(stored);
     expect((await server.request(`/api/reports/${r2.id}/bindings/status`, { headers: viaLink })).status).toBe(404);
 
     // Per-interval ?view=1 through a share link triggers refresh on view and logs the share-link trigger.

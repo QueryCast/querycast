@@ -11,7 +11,7 @@ import { isCalculatedField } from "../../src/query/formula";
 import { bindingFor } from "../bindings/store";
 import { createBigQueryRateLimiter } from "../bigquery/rateLimit";
 import type { BlobStore } from "../blobs/blobStore";
-import { registered } from "../blobs/refs";
+import { heldBlobs } from "../blobs/refs";
 import type { Db } from "../db/schema";
 import { SOURCE_UNAVAILABLE, type LiveBackend, type SavedReport } from "../live/service";
 import { startWithin } from "../live/start";
@@ -38,7 +38,7 @@ export async function snapshotHashOf(
 ): Promise<string | undefined> {
   const bound = (await bindingFor(db, reportId, dataSourceId))?.snapshotHash;
   const named = report.dataSources.find((source) => source.id === dataSourceId)?.snapshot?.hash;
-  const saved = async () => (named ? (await registered(db, workspaceId, [named]))[0] : undefined);
+  const saved = async () => (named ? (await heldBlobs(db, workspaceId, reportId, [named]))[0] : undefined);
   if (!editor) return bound ?? (await saved());
   const file = await db
     .selectFrom("report_files")
