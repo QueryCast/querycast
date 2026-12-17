@@ -239,8 +239,9 @@ export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEn
     const alias = `snapshot_${++sequence}`;
     const path = join(dir, "tables", `${alias}.duckdb`);
     const entry: Cached = { alias, path, bytes: 0, users: 0, ready: Promise.resolve() };
-    return add(table.key, entry, () =>
-      withSnapshot(current, table.snapshot, null, (raw) =>
+    return add(table.key, entry, async () => {
+      if (slow.has(table.snapshot.key)) throw new SnapshotQueryError("too-large");
+      await withSnapshot(current, table.snapshot, null, (raw) =>
         // One at a time: a build may use the whole memory limit.
         builds.run(table.snapshot.workspaceId, async () => {
           // Everyone who asked has gone, as when an editor changes a type again while this one was waiting.
@@ -259,8 +260,8 @@ export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEn
           options.log.debug(`prepared a data snapshot in ${Math.round(performance.now() - startedAt)} ms`);
           await evict(current);
         }),
-      ),
-    );
+      );
+    });
   }
 
   async function withCached<T>(key: string, ticket: Ticket | null, make: () => Cached, use: (entry: Cached) => Promise<T>): Promise<T> {
@@ -352,8 +353,8 @@ export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEn
           return reader;
         };
         // A result is held whole, outside DuckDB's memory limit, before any of it can be read. A table is inside it.
-        await read(`CREATE TEMP TABLE querycast_result AS SELECT * FROM (${sql}) LIMIT ${MAX_ROWS + 1}`);
-        const size = await read(`SELECT sum(strlen(r::VARCHAR)) FROM ${RESULT} r`);
+        await read(`CREATE OR REPLACE TEMP TABLE querycast_result AS SELECT * FROM (${sql}) LIMIT ${MAX_ROWS + 1}`);
+        const size = await read(`SELECT sum(strlen(__result_row::VARCHAR)) FROM ${RESULT} __result_row`);
         if (Number(size.getRows()[0]?.[0] ?? 0) > MAX_RESULT_BYTES) throw new SnapshotQueryError("result-too-large");
         const reader = await read(`SELECT * FROM ${RESULT}`);
         const rows = reader.getRows();

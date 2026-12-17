@@ -196,8 +196,11 @@ class ConnectingClient extends pg.Client {
     const total = before + bytes;
     received.set(this, total);
     if (total > MAX_RESULT_BYTES) return this.close(new PostgresError("too_large", TOO_LARGE));
-    const all = [...received].sort(([, a], [, b]) => b - a);
-    if (all.reduce((sum, [, sent]) => sum + sent, 0) > MAX_RECEIVING_BYTES) all[0]![0].close(new PostgresError("busy", "The server is busy with other large results. Try again in a moment."));
+    let all = 0;
+    for (const sent of received.values()) all += sent;
+    if (all <= MAX_RECEIVING_BYTES) return;
+    const [largest] = [...received].reduce((most, next) => (next[1] > most[1] ? next : most));
+    largest.close(new PostgresError("busy", "The server is busy with other large results. Try again in a moment."));
   }
 
   private close(reason: PostgresError): void {
@@ -208,7 +211,8 @@ class ConnectingClient extends pg.Client {
 
   /** Runs `use` on this connection, and closes it if the server doesn't answer in time. */
   async limited<T>(use: () => Promise<T>): Promise<T> {
-    received.set(this, 0);
+    // A closed connection still gets a ROLLBACK; counting it again would hold its buffers for good.
+    if (received.has(this)) received.set(this, 0);
     const timer = setTimeout(() => this.close(new PostgresError("timeout", TIMED_OUT)), ANSWER_TIMEOUT_MS);
     try {
       return await use();
