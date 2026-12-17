@@ -151,6 +151,12 @@ describe("workspace limits", () => {
     const resave = await server.request(`/api/reports/${id}?baseRev=${await rev()}`, { method: "PUT", headers: json, body: serializeReport(report) });
     expect(resave.status).toBe(200);
     expect(await db.selectFrom("blob_refs").select("sha256").where("sha256", "in", hashes).execute()).toEqual([]);
+
+    // Nor for data the report was given before and no longer uses, as undoing a replaced file would.
+    for (const sha256 of hashes) await db.insertInto("report_blobs").values({ workspace_id: workspaceId, report_id: id, sha256 }).execute();
+    const over = await server.request(`/api/reports/${id}?baseRev=${await rev()}`, { method: "PUT", headers: json, body: serializeReport(report) });
+    expect(over.status).toBe(413);
+    expect(await over.json()).toMatchObject({ ok: false, reason: "error", limit: true });
     expect((await me(server, ada)).limits).toMatchObject({ storageUsedBytes: 18 });
 
     // New reports sent together stop at the report limit.
