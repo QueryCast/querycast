@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type MiddlewareHandler } from "hono";
 import type { LiveQueryRequest } from "../../src/query/liveProtocol";
 import { allows, type Principal } from "../access";
 import type { AppBindings, AppDeps } from "../app";
@@ -24,18 +24,40 @@ const QUERY_RATE_LIMITED = {
   error: "Too many queries right now. Please wait a moment and try again.",
   code: "rate_limited",
 } as const;
+const SESSION_COOKIE_NAMES = new Set(["__Host-querycast.session_token", "querycast.session_token"]);
+
+/** Hono dispatches HEAD to GET handlers, so HEAD must share the poll rate limit while DELETE cancels stay open. */
+const isLimitedMethod = (method: string) => method === "POST" || method === "GET" || method === "HEAD";
+
+function sessionCookieValue(header: string): string | undefined {
+  let fallback: string | undefined;
+  for (const part of header.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq < 0) continue;
+    const name = part.slice(0, eq).trim();
+    if (!SESSION_COOKIE_NAMES.has(name)) continue;
+    const value = part.slice(eq + 1).trim();
+    if (!value) continue;
+    if (name === "__Host-querycast.session_token") return value;
+    fallback ??= value;
+  }
+  return fallback;
+}
 
 export function queryCredentialOf(header: (name: string) => string | undefined): string | undefined {
   const shareToken = header(SHARE_TOKEN_HEADER);
-  if (shareToken !== undefined) return `share:${shareToken}`;
+  if (shareToken !== undefined) {
+    const trimmed = shareToken.trim();
+    return trimmed ? `share:${trimmed}` : undefined;
+  }
   const cookie = header("cookie");
-  if (cookie) return `cookie:${cookie}`;
-  return undefined;
+  const session = cookie ? sessionCookieValue(cookie) : undefined;
+  return session ? `session:${session}` : undefined;
 }
 
 export function queryCooldownMiddleware(limiter: QueryRequestLimiter) {
   return async (c: import("hono").Context<AppBindings>, next: import("hono").Next) => {
-    if (!limiter.hasBlocked() || (c.req.method !== "POST" && c.req.method !== "GET")) return next();
+    if (!limiter.hasBlocked() || !isLimitedMethod(c.req.method)) return next();
     const credential = queryCredentialOf((name) => c.req.header(name));
     const retryAfter = credential ? limiter.checkBlocked(credential) : null;
     if (retryAfter !== null) {
@@ -68,7 +90,11 @@ export function callerOf(principal: Principal, canEdit: boolean, reportId: strin
 }
 
 /** Every chart and control query, for live and local sources alike. */
-export function liveRoutes(deps: AppDeps, requestLimiter: QueryRequestLimiter = createQueryRequestLimiter(deps.queryRequestLimits, () => (deps.now ?? (() => new Date()))().getTime())): Hono<AppBindings> {
+export function liveRoutes(
+  deps: AppDeps,
+  requestLimiter: QueryRequestLimiter = createQueryRequestLimiter(deps.queryRequestLimits, () => (deps.now ?? (() => new Date()))().getTime()),
+  bodySizeLimit?: MiddlewareHandler,
+): Hono<AppBindings> {
   const app = new Hono<AppBindings>();
   const { db, settings, log, googleConnect } = deps;
   const nowFn = deps.now ?? (() => new Date());
@@ -108,8 +134,8 @@ export function liveRoutes(deps: AppDeps, requestLimiter: QueryRequestLimiter = 
   app.use(PREFIX, async (c, next) => {
     const principal = c.get("principal");
     if (!principal) return c.json({ error: "Unauthorized" }, 401);
-    if (c.req.method !== "GET" && crossSite(c, settings.baseUrl)) return c.json(CROSS_SITE, 403);
-    if (principal.kind !== "implicit" && (c.req.method === "POST" || c.req.method === "GET")) {
+    if (c.req.method !== "GET" && c.req.method !== "HEAD" && crossSite(c, settings.baseUrl)) return c.json(CROSS_SITE, 403);
+    if (principal.kind !== "implicit" && isLimitedMethod(c.req.method)) {
       const credential = queryCredentialOf((name) => c.req.header(name));
       const acquired = requestLimiter.acquire(callerKeyOf(principal), credential);
       if (!acquired.ok) {
@@ -125,6 +151,7 @@ export function liveRoutes(deps: AppDeps, requestLimiter: QueryRequestLimiter = 
     }
     return next();
   });
+  if (bodySizeLimit) app.use("/api/reports/:reportId/live/query", bodySizeLimit);
 
   app.post("/api/reports/:reportId/live/query", async (c) => {
     c.header("cache-control", "no-store");

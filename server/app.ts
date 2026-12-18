@@ -121,10 +121,14 @@ export function createApp(options: AppOptions): Hono<AppBindings> {
   // Bun accepts bodies as large as a data snapshot, which only the signed blob routes and file
   // uploads need; JSON is read whole.
   app.use(`${AUTH_BASE_PATH}/*`, bodyLimit({ maxSize: 64 * 1024, onError: tooLarge }));
-  const jsonLimit = bodyLimit({ maxSize: 10 * 1024 * 1024, onError: tooLarge });
-  app.use("/api/*", (c, next) => (/^\/api\/reports\/[^/]+\/sources\/[^/]+\/upload$/.test(c.req.path) ? next() : jsonLimit(c, next)));
   const queryRequestLimiter = createQueryRequestLimiter(deps.queryRequestLimits, () => now().getTime());
+  // Cooldown runs before body buffering and auth so blocked retries never consume chunked bodies or hit the database.
   app.use("/api/reports/:reportId/live/*", queryCooldownMiddleware(queryRequestLimiter));
+  const jsonLimit = bodyLimit({ maxSize: 10 * 1024 * 1024, onError: tooLarge });
+  // Query routes apply `jsonLimit` after admission so over-limit requests never buffer bodies either.
+  app.use("/api/*", (c, next) =>
+    /^\/api\/reports\/[^/]+\/(?:sources\/[^/]+\/upload|live\/query)$/.test(c.req.path) ? next() : jsonLimit(c, next),
+  );
   app.route("/", authRoutes(deps));
   app.use("*", async (c, next) => {
     const principal = c.get("principal");
@@ -138,7 +142,7 @@ export function createApp(options: AppOptions): Hono<AppBindings> {
   app.route("/", bindingRoutes(deps, deps.refresher ?? null));
   app.route("/", bigqueryRoutes(deps));
   app.route("/", postgresRoutes(deps));
-  app.route("/", liveRoutes(deps, queryRequestLimiter));
+  app.route("/", liveRoutes(deps, queryRequestLimiter, jsonLimit));
   app.route("/", sourceRoutes(deps));
   app.route("/", reportRoutes(deps));
   app.route("/", linkRoutes(deps));

@@ -294,19 +294,60 @@ describe("an editor on a local source", () => {
     expect(Number(limited.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
     expect(await limited.json()).toMatchObject({ status: "error", code: "rate_limited" });
 
-    // A second blocked retry is still refused during the cool-down; cancelling a job and other callers still work.
-    expect((await post(reportId, { dataSourceId: "ds", kind: "widget", widgetId: "by_region" }, viewer)).status).toBe(429);
+    // A second blocked retry (including HEAD polls and chunked bodies) is refused without reading the body; cancels and other callers still work.
+    let bodyReads = 0;
+    const unreadStream = () =>
+      new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            bodyReads += 1;
+            controller.enqueue(new TextEncoder().encode("{}"));
+            controller.close();
+          },
+        },
+        { highWaterMark: 0 },
+      );
+    const blockedChunked = await server.request(`/api/reports/${reportId}/live/query`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers(viewer) },
+      body: unreadStream(),
+    });
+    expect(blockedChunked.status).toBe(429);
+    expect(bodyReads).toBe(0);
+    expect((await server.request(`/api/reports/${reportId}/live/jobs/missing`, { method: "HEAD", headers: headers(viewer) })).status).toBe(429);
     expect((await server.request(`/api/reports/${reportId}/live/jobs/missing`, { method: "DELETE", headers: headers(viewer) })).status).toBe(204);
     const okWidget = widget("ok", "bar", { dimensions: [{ fieldId: "region" }], metrics: [{ fieldId: "salary", agg: "sum" }] });
     expect((await post(reportId, { dataSourceId: "ds", kind: "widget", widgetId: "by_region", widget: okWidget }, { cookie })).status).toBe(200);
     expect((await post(reportId, { dataSourceId: "ds", kind: "widget", widgetId: "by_region", widget: okWidget }, { cookie: otherCookie })).status).toBe(200);
 
-    // Signed-in user hits their own limit on invalid specs without affecting the other signed-in user.
+    // Signed-in user hits their own limit; appending changing unrelated cookies still hits the pre-auth cool-down without a session lookup.
     expect((await post(reportId, { dataSourceId: "ds" }, { cookie })).status).toBe(400);
     expect((await post(reportId, { dataSourceId: "ds" }, { cookie })).status).toBe(429);
+    let sessionLookups = 0;
+    const origGetSession = server.auth!.api.getSession.bind(server.auth!.api);
+    server.auth!.api.getSession = ((...args: Parameters<typeof origGetSession>) => {
+      sessionLookups += 1;
+      return origGetSession(...args);
+    }) as typeof origGetSession;
+    try {
+      const withExtraCookie = await server.request(`/api/reports/${reportId}/live/query`, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...headers({ cookie: `probe=1; ${cookie}; other=2` }) },
+        body: unreadStream(),
+      });
+      expect(withExtraCookie.status).toBe(429);
+      expect(sessionLookups).toBe(0);
+      expect(bodyReads).toBe(0);
+    } finally {
+      server.auth!.api.getSession = origGetSession;
+    }
     expect((await post(reportId, { dataSourceId: "ds", kind: "widget", widgetId: "by_region", widget: okWidget }, { cookie: otherCookie })).status).toBe(200);
 
-    // After the cool-down and refill window, the view link works again.
+    // After the cool-down and refill window, HEAD polls also spend budget and are limited.
+    server.advanceSeconds(1);
+    expect((await server.request(`/api/reports/${reportId}/live/jobs/missing`, { method: "HEAD", headers: headers(viewer) })).status).toBe(404);
+    expect((await server.request(`/api/reports/${reportId}/live/jobs/missing`, { method: "HEAD", headers: headers(viewer) })).status).toBe(429);
+
     server.advanceSeconds(2);
     expect((await post(reportId, { dataSourceId: "ds", kind: "widget", widgetId: "by_region" }, viewer)).status).toBe(200);
   });
