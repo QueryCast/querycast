@@ -29,6 +29,15 @@ const SESSION_COOKIE_NAMES = new Set(["__Host-querycast.session_token", "queryca
 /** Hono dispatches HEAD to GET handlers, so HEAD must share the poll rate limit while DELETE cancels stay open. */
 const isLimitedMethod = (method: string) => method === "POST" || method === "GET" || method === "HEAD";
 
+function decodeCookieValue(raw: string): string {
+  if (!raw.includes("%")) return raw;
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 function sessionCookieValue(header: string): string | undefined {
   let fallback: string | undefined;
   for (const part of header.split(";")) {
@@ -36,8 +45,9 @@ function sessionCookieValue(header: string): string | undefined {
     if (eq < 0) continue;
     const name = part.slice(0, eq).trim();
     if (!SESSION_COOKIE_NAMES.has(name)) continue;
-    const value = part.slice(eq + 1).trim();
-    if (!value) continue;
+    const raw = part.slice(eq + 1).trim();
+    if (!raw) continue;
+    const value = decodeCookieValue(raw);
     if (name === "__Host-querycast.session_token") return value;
     fallback ??= value;
   }

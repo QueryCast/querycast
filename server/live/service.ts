@@ -1166,8 +1166,6 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
             return JOB_NOT_FOUND;
           }
           if (!rc.ok) {
-            jobs.delete(jobId);
-            await cancelSlotsBestEffort(job.slots.values());
             return rateLimitedResponse(rc.rateLimited.retryAfterSeconds);
           }
           const previous = job.slots.get("rowCount");

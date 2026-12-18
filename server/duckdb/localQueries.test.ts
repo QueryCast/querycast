@@ -336,6 +336,14 @@ describe("an editor on a local source", () => {
         body: unreadStream(),
       });
       expect(withExtraCookie.status).toBe(429);
+      const eq = cookie.indexOf("=");
+      const encodedCookie = `${cookie.slice(0, eq + 1)}%${cookie.charCodeAt(eq + 1).toString(16).padStart(2, "0")}${cookie.slice(eq + 2)}`;
+      const withEncodedCookie = await server.request(`/api/reports/${reportId}/live/query`, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...headers({ cookie: encodedCookie }) },
+        body: unreadStream(),
+      });
+      expect(withEncodedCookie.status).toBe(429);
       expect(sessionLookups).toBe(0);
       expect(bodyReads).toBe(0);
     } finally {
