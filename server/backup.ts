@@ -185,6 +185,11 @@ async function backfillBlobs(store: BlobStore, tempPath: string, destBlobsDir: s
       if (await copyBlob(store, { workspaceId: row.workspace_id, sha256: row.sha256 }, destBlobsDir)) copied.add(name);
       else missing.push(name);
     }
+    // An upload not yet attached: its bytes may have arrived after the first pass, or never.
+    for (const row of await dump.db.selectFrom("pending_uploads").select(["workspace_id", "sha256"]).distinct().execute()) {
+      const name = `${row.workspace_id}/${row.sha256}`;
+      if (!copied.has(name) && (await copyBlob(store, { workspaceId: row.workspace_id, sha256: row.sha256 }, destBlobsDir))) copied.add(name);
+    }
     if (missing.length > 0) {
       throw new Error(`The blob store is missing ${missing.length} file${missing.length === 1 ? "" : "s"} that reports use, so this backup could not be restored: ${missing.join(", ")}`);
     }

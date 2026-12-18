@@ -19,6 +19,8 @@ import {
 } from "./blobStore";
 import { EMPTY_SHA256, presignUrl, signHeaders, type SigningCredentials } from "./sigv4";
 
+const DELETE_TIMEOUT_MS = 10_000;
+
 export type S3BlobStoreOptions = {
   endpoint: string;
   /** `auto` on R2; R2 and MinIO also accept the default `us-east-1`. */
@@ -72,10 +74,10 @@ export function createS3BlobStore(options: S3BlobStoreOptions): BlobStore {
   };
   const objectUrl = (key: BlobKey) => new URL(`${endpoint}/${bucket}/${key.workspaceId}/${key.sha256}`);
 
-  async function call(method: string, url: URL, init: { headers?: Record<string, string>; body?: Uint8Array | Blob; payloadHash?: string } = {}) {
+  async function call(method: string, url: URL, init: { headers?: Record<string, string>; body?: Uint8Array | Blob; payloadHash?: string; signal?: AbortSignal } = {}) {
     const headers = signHeaders({ method, url, headers: init.headers, payloadHash: init.payloadHash ?? EMPTY_SHA256, date: new Date(), credentials });
     try {
-      return await doFetch(url.toString(), { method, headers, body: init.body as BodyInit | undefined });
+      return await doFetch(url.toString(), { method, headers, body: init.body as BodyInit | undefined, signal: init.signal });
     } catch (err) {
       throw new Error(`S3 blob store: could not reach ${endpoint} (${err instanceof Error ? err.message : String(err)})`);
     }
@@ -245,7 +247,8 @@ export function createS3BlobStore(options: S3BlobStoreOptions): BlobStore {
 
     async delete(key) {
       assertKey(key);
-      const res = await call("DELETE", objectUrl(key));
+      // Gc deletes under a database transaction, which on SQLite every request waits behind.
+      const res = await call("DELETE", objectUrl(key), { signal: AbortSignal.timeout(DELETE_TIMEOUT_MS) });
       if (!res.ok && res.status !== 404) throw await failure(res, `deleting ${key.workspaceId}/${key.sha256}`);
       await res.body?.cancel();
     },
