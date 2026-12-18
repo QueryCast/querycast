@@ -20,7 +20,7 @@ describe("the one refresh reason table", () => {
     for (const reason of CREDENTIAL_BROKEN_REASONS) expect(reasonFix(reason)).toBe("reconnect");
     for (const reason of ["no_access", "not_found", "account_replaced"] as const) expect(reasonFix(reason)).toBe("pick-again");
     expect(reasonFix("too_large")).toBe("pick-smaller-range");
-    for (const temporary of ["rate_limited", "unavailable", "no_capacity", "empty", "rejected", "error"]) {
+    for (const temporary of ["rate_limited", "unavailable", "no_capacity", "storage_full", "empty", "rejected", "error"]) {
       expect(isRefreshReason(temporary)).toBe(true);
       expect(isBrokenReason(temporary)).toBe(false);
     }

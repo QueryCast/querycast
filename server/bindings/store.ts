@@ -11,6 +11,7 @@ import { BROKEN_REASONS, CREDENTIAL_BROKEN_REASONS, DEFAULT_FRESHNESS_SECONDS, i
 import { writeRefs } from "../blobs/refs";
 import type { GridRange } from "../google/google";
 import type { Db, SheetBindingsTable, SheetBindingStatus } from "../db/schema";
+import { holdWorkspace } from "../db/workspaceLock";
 import { uuidv7 } from "../ids";
 
 /** Stands in for a credential's user on a sheet anyone can open, which is read without one and is any editor's to change. */
@@ -451,10 +452,19 @@ export async function brokenSourcesOf(db: Db, credentialUserId: string): Promise
 /** A source unbound and bound again starts over at revision 1, so the revision alone doesn't tell. */
 export const isSameBinding = (a: Binding | null, b: Binding): a is Binding => a?.id === b.id && a.revision === b.revision;
 
-/** Only as the caller read it: `false` when it has since been replaced. Its lock goes with it, so no running refresh publishes. */
-export async function deleteBinding(db: Db, { id, revision }: Binding): Promise<boolean> {
-  const result = await db.deleteFrom("sheet_bindings").where("id", "=", id).where("revision", "=", revision).executeTakeFirst();
-  return Number(result.numDeletedRows) > 0;
+/**
+ * Only as the caller read it: `false` when it has since been replaced. Its lock goes with it, so no running refresh
+ * publishes, and its current snapshot moves onto the report in the same transaction so unlinking never loses data or
+ * resurrects a larger replaced snapshot.
+ */
+export async function deleteBinding(db: Db, existing: Binding): Promise<boolean> {
+  return db.transaction().execute(async (trx) => {
+    if (!(await holdWorkspace(trx, existing.workspaceId))) return false;
+    const result = await trx.deleteFrom("sheet_bindings").where("id", "=", existing.id).where("revision", "=", existing.revision).executeTakeFirst();
+    if (Number(result.numDeletedRows) === 0) return false;
+    await preserveBindingSnapshots(trx, [existing]);
+    return true;
+  });
 }
 
 /** Same semantics as the browser's `applyBoundSources`. */
@@ -508,10 +518,10 @@ export async function deleteBindingsForCredential(trx: Db, credentialUserId: str
   if (opts.workspaceId !== undefined) select = select.where("workspace_id", "=", opts.workspaceId);
   const rows = await select.execute();
   if (rows.length > 0) {
-    await preserveBindingSnapshots(trx, rows.map(bindingOf));
     let del = trx.deleteFrom("sheet_bindings").where("credential_user_id", "=", credentialUserId);
     if (opts.workspaceId !== undefined) del = del.where("workspace_id", "=", opts.workspaceId);
     deleted += Number((await del.executeTakeFirst()).numDeletedRows);
+    await preserveBindingSnapshots(trx, rows.map(bindingOf));
   }
   let delBq = trx.deleteFrom("bigquery_bindings").where("credential_owner", "=", credentialUserId);
   if (opts.workspaceId !== undefined) {
@@ -530,13 +540,13 @@ export async function deleteBindingsForReportUser(trx: Db, reportId: string, cre
     .where("credential_user_id", "=", credentialUserId)
     .execute();
   if (rows.length > 0) {
-    await preserveBindingSnapshots(trx, rows.map(bindingOf));
     const result = await trx
       .deleteFrom("sheet_bindings")
       .where("report_id", "=", reportId)
       .where("credential_user_id", "=", credentialUserId)
       .executeTakeFirst();
     deleted += Number(result.numDeletedRows);
+    await preserveBindingSnapshots(trx, rows.map(bindingOf));
   }
   for (const table of ["bigquery_bindings", "postgres_bindings"] as const) {
     const result = await trx.deleteFrom(table).where("report_id", "=", reportId).where("credential_owner", "=", credentialUserId).executeTakeFirst();

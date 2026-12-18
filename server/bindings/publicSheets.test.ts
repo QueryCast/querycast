@@ -208,6 +208,89 @@ describe("a sheet that stops being shared", () => {
   });
 });
 
+describe("a sheet in a workspace with a storage limit", () => {
+  it("counts once across saves, unlinks, shared data and rejected refreshes, and keeps its last data when new data doesn't fit", async () => {
+    let rows = ROWS;
+    let storageBytes: number | null = null;
+    let holdNext: { wait: Promise<void>; release: () => void } | null = null;
+    const google = fakeSheet(async () => {
+      if (holdNext) await holdNext.wait;
+      return csv(rows);
+    });
+    const limitsFor = async () => ({ maxReports: null, storageBytes, maxFileBytes: null });
+    const { bind, server, path, cookie, report, query, viewer } = await start(google.sheetFetch, { extensions: { limitsFor } });
+    const refresh = async (source = "ds") => {
+      server.advanceSeconds(120);
+      const res = await server.request(`${path}/bindings/${source}/refresh`, send("POST", { cookie }));
+      return [res.status, await res.json()];
+    };
+    const used = async () => ((await (await server.request("/api/me", { headers: { cookie } })).json()) as { limits: { storageUsedBytes: number } }).limits.storageUsedBytes;
+    const stored = async () => (await server.blobs.list()).length;
+    await bind();
+    const first = await used();
+    expect(first).toBeGreaterThan(0);
+
+    storageBytes = first;
+    rows = `region,person,amount\n${Array.from({ length: 500 }, (_, i) => `R${i * 7919},P${i * 104729},${i}`).join("\n")}\n`;
+    expect(await refresh()).toMatchObject([413, { reason: "storage_full" }]);
+    expect([await used(), await stored()]).toEqual([first, 1]);
+    expect((await report()).bindings.ds.failure).toMatchObject({ kind: "temporary", reason: "storage_full" });
+    const link = await viewer();
+    expect(await query(link)).toHaveLength(2);
+    expect((await report(link)).bindings.ds.failure).toBeUndefined();
+
+    // Same-size replacement goes in at the exact limit, even after saving the report or saving from a stale tab.
+    const save = async (hash: string) => {
+      const { report: document, rev } = (await report()) as { report: Report; rev: number };
+      document.dataSources[0]!.snapshot = { hash, rowCount: 2, createdAt: new Date().toISOString() };
+      return (await server.request(`${path}?baseRev=${rev}`, send("PUT", { cookie }, document))).status;
+    };
+    const before = (await report()).bindings.ds.snapshot.hash as string;
+    expect(await save(before)).toBe(200);
+    expect(await used()).toBe(first);
+    rows = ROWS.replace("10", "11");
+    expect(await refresh()).toMatchObject([200, {}]);
+    expect(await used()).toBe(first);
+    expect(await save(before)).toBe(200);
+    expect(await used()).toBe(first);
+
+    // Shrinking and unlinking keeps the smaller current snapshot on the report instead of resurrecting the larger old one.
+    rows = "region\nEMEA\n";
+    expect(await refresh()).toMatchObject([200, {}]);
+    const smaller = await used();
+    expect(smaller).toBeLessThan(first);
+    storageBytes = smaller;
+    expect((await server.request(`${path}/bindings/ds`, send("DELETE", { cookie }))).status).toBe(204);
+    expect(await used()).toBe(smaller);
+
+    // Re-linking and sharing identical data across two sheets counts once; diverging counts both and enforces the limit.
+    expect((await bind()).body).toMatchObject({ refresh: { ok: true } });
+    expect(await used()).toBe(smaller);
+    const { report: doc, rev } = (await report()) as { report: Report; rev: number };
+    doc.dataSources.push({ ...doc.dataSources[0]!, id: "ds2", name: "Second" });
+    expect((await server.request(`${path}?baseRev=${rev}`, send("PUT", { cookie }, doc))).status).toBe(200);
+    expect((await bind({ fileId: FILE }, { cookie }, "ds2")).body).toMatchObject({ refresh: { ok: true } });
+    expect(await used()).toBe(smaller);
+    rows = "region\nAPAC\n";
+    expect(await refresh("ds2")).toMatchObject([413, { reason: "storage_full" }]);
+    expect(await used()).toBe(smaller);
+
+    // A refresh rejected mid-flight (binding deleted while fetching) leaves no uncounted blob or pending upload.
+    storageBytes = 1_000_000;
+    const blobsBefore = await stored();
+    let release!: () => void;
+    holdNext = { wait: new Promise<void>((r) => { release = r; }), release };
+    rows = "region\nLATAM\n";
+    const racing = refresh("ds2");
+    await server.request(`${path}/bindings/ds2`, send("DELETE", { cookie }));
+    holdNext.release();
+    holdNext = null;
+    expect(await racing).toMatchObject([409, { code: "binding_changed" }]);
+    expect(await stored()).toBe(blobsBefore);
+    expect(await server.database.db.selectFrom("pending_uploads").selectAll().execute()).toEqual([]);
+  });
+});
+
 describe("a view link", () => {
   it("is never told which sheet the data comes from, and can't bind, refresh or download it", async () => {
     const google = fakeSheet(() => csv(ROWS));

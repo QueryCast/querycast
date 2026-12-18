@@ -223,6 +223,7 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
       now,
       assets: options.assets ?? null,
       authorise: (() => { throw new Error("unreachable"); }) as unknown as Authorise,
+      ...(options.extensions && { extensions: options.extensions }),
     } satisfies AppDeps);
     app = createApp({
       db: database.db,

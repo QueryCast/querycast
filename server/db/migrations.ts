@@ -5,7 +5,7 @@
 
 import { PostgresAdapter, PostgresDialect, sql, type ColumnDefinitionBuilder, type Kysely } from "kysely";
 import { Migrator, type Migration, type MigrationProvider } from "kysely/migration";
-import { referencesOf } from "../blobs/refs";
+import { referencesOf, writeRefs } from "../blobs/refs";
 import { DEFAULT_WORKSPACE_ID } from "./schema";
 
 const binaryColumn = (db: Kysely<any>) => (db.getExecutor().adapter instanceof PostgresAdapter ? "bytea" : "blob");
@@ -485,6 +485,42 @@ const migrations: Record<string, Migration> = {
         .columns(["workspace_id", "report_id", "sha256"])
         .expression(reports.union(versions).union(files).union(sheets))
         .execute();
+    },
+  },
+
+  "018_storage_counts": {
+    async up(db: Kysely<any>) {
+      await db.schema
+        .createTable("pending_uploads")
+        .addColumn("id", "text", (col) => col.primaryKey())
+        .addColumn("workspace_id", "text", (col) => col.notNull().references("workspaces.id").onDelete("cascade"))
+        .addColumn("sha256", "text", (col) => col.notNull())
+        .addColumn("size", "bigint", (col) => col.notNull())
+        .addColumn("created_at", "text", (col) => col.notNull())
+        .execute();
+      await db.schema.createIndex("pending_uploads_by_blob").on("pending_uploads").columns(["workspace_id", "sha256"]).execute();
+
+      // Remove stale uploaded copies and advisory report refs for already-bound sheets so each sheet counts once.
+      const bound = await db
+        .selectFrom("sheet_bindings")
+        .select(["workspace_id", "report_id", "data_source_id"])
+        .where("snapshot_hash", "is not", null)
+        .execute();
+      for (const row of bound) {
+        await db
+          .deleteFrom("report_files")
+          .where("workspace_id", "=", row.workspace_id)
+          .where("report_id", "=", row.report_id)
+          .where("file_id", "=", row.data_source_id)
+          .execute();
+      }
+      const reportIds = [...new Set(bound.map((row: { report_id: string }) => row.report_id))];
+      if (reportIds.length > 0) {
+        const reports = await db.selectFrom("reports").select(["id", "workspace_id", "json"]).where("id", "in", reportIds).execute();
+        for (const report of reports) {
+          await writeRefs(db, report.workspace_id, report.id, { kind: "report", id: report.id }, report.json);
+        }
+      }
     },
   },
 };

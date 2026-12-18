@@ -7,9 +7,9 @@ import { blobKindOf } from "../blobs/kind";
 import { deleteReportRefs, heldBlobs, holdBlobs, referencesOf, registered, writeRefs } from "../blobs/refs";
 import { bindingsOfReport, dropRemovedSourceBindings, withBindingSnapshots } from "../bindings/store";
 import { DEFAULT_WORKSPACE_ID, type BlobKind, type Db, type ReportsTable } from "../db/schema";
+import { holdWorkspace } from "../db/workspaceLock";
 import { uuidv7 } from "../ids";
-import type { WriteGuard } from "../limits";
-import { PostgresAdapter } from "kysely";
+import { stageBlobs, unstageBlobs, type WriteGuard } from "../limits";
 
 /** The workspace was deleted, with its account, while a write to it was waiting. */
 export class WorkspaceGone extends Error {}
@@ -25,7 +25,7 @@ export type StoredReportRow = ReportSummary & { report: Report };
 export type ReportStoreOptions = {
   workspaceId?: string;
   now?: () => Date;
-  blobs: Pick<BlobStore, "head" | "touch" | "copy">;
+  blobs: Pick<BlobStore, "head" | "touch" | "copy" | "delete">;
   /** Wraps every write that can add a report or bytes; see `createLimits().guardFor`. */
   guard?: WriteGuard | undefined;
 };
@@ -49,18 +49,10 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
   const workspaceId = options.workspaceId ?? DEFAULT_WORKSPACE_ID;
   const now = options.now ?? (() => new Date());
   const inWorkspace = <Q extends { where: (...args: any[]) => Q }>(query: Q): Q => query.where("workspace_id", "=", workspaceId);
-  // Writes to one workspace take turns on its row, as SQLite's single writer already makes them, and so wait for
-  // an account deletion that holds it rather than deadlocking with it.
-  const guarded = <T>(write: (trx: Db) => Promise<T>): Promise<T> =>
+  const guarded = <T>(write: (trx: Db) => Promise<T>, ignorePendingIds?: readonly string[]): Promise<T> =>
     db.transaction().execute(async (trx) => {
-      const held = await trx
-        .selectFrom("workspaces")
-        .select("id")
-        .where("id", "=", workspaceId)
-        .$if(trx.getExecutor().adapter instanceof PostgresAdapter, (query) => query.forNoKeyUpdate())
-        .executeTakeFirst();
-      if (!held) throw new WorkspaceGone();
-      return options.guard ? options.guard(trx, () => write(trx)) : write(trx);
+      if (!(await holdWorkspace(trx, workspaceId))) throw new WorkspaceGone();
+      return options.guard ? options.guard(trx, () => write(trx), ignorePendingIds) : write(trx);
     });
 
   async function row(id: string): Promise<ReportsTable | undefined> {
@@ -233,15 +225,21 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
               .execute();
       const kinds = new Map<string, BlobKind>(hashes.map((sha) => [sha, "snapshot"]));
       for (const file of files) kinds.set(file.sha256, blobKindOf(file.type));
-      // Bytes first, outside the transaction: a copy that fails later leaves unreferenced bytes for gc. Bytes already
-      // gone from the original stay named in the copy, which asks for that data again just as the original would.
-      const held = new Map<string, number>();
-      for (const sha256 of kinds.keys()) {
-        if (!(await options.blobs.copy({ workspaceId: from, sha256 }, workspaceId))) continue;
-        const info = await options.blobs.head({ workspaceId, sha256 });
-        if (info) held.set(sha256, info.size);
-      }
+      const allShas = [...kinds.keys()];
+      const sourceSizes =
+        allShas.length === 0
+          ? []
+          : await db.selectFrom("blobs").select(["sha256", "size"]).where("workspace_id", "=", from).where("sha256", "in", allShas).execute();
+      const sizeBySha = new Map(sourceSizes.map((row) => [row.sha256, Number(row.size)]));
+      const staged = await stageBlobs(
+        db,
+        workspaceId,
+        allShas.map((sha256) => ({ sha256, size: sizeBySha.get(sha256) ?? 0 })),
+        now,
+      );
+      if (!staged) throw new WorkspaceGone();
 
+      const held = new Map<string, number>();
       const values: ReportsTable = {
         id: copyId,
         workspace_id: workspaceId,
@@ -253,26 +251,51 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
         updated_by: by,
         json: copiedJson,
       };
-      return guarded(async (trx) => {
-        await trx.insertInto("reports").values(values).execute();
-        for (const [sha256, size] of held) {
-          await trx
-            .insertInto("blobs")
-            .values({ workspace_id: workspaceId, sha256, size, kind: kinds.get(sha256)!, created_at: timestamp })
-            .onConflict((oc) => oc.columns(["workspace_id", "sha256"]).doNothing())
-            .execute();
+      try {
+        // Bytes first, outside the transaction. Bytes already gone from the original stay named in the copy, which asks
+        // for that data again just as the original would.
+        for (const sha256 of allShas) {
+          if (!(await options.blobs.copy({ workspaceId: from, sha256 }, workspaceId))) continue;
+          const info = await options.blobs.head({ workspaceId, sha256 });
+          if (info) held.set(sha256, info.size);
         }
-        await holdBlobs(trx, workspaceId, copyId, [...held.keys()]);
-        for (const file of files) {
-          if (!held.has(file.sha256)) continue;
-          await trx
-            .insertInto("report_files")
-            .values({ ...file, workspace_id: workspaceId, size: Number(file.size), report_id: copyId, created_at: timestamp, created_by: by })
-            .execute();
-        }
-        await writeRefs(trx, workspaceId, copyId, { kind: "report", id: copyId }, values.json);
-        return summaryOf(values);
-      });
+        const summary = await guarded(
+          async (trx) => {
+            await trx.insertInto("reports").values(values).execute();
+            for (const [sha256, size] of held) {
+              await trx
+                .insertInto("blobs")
+                .values({ workspace_id: workspaceId, sha256, size, kind: kinds.get(sha256)!, created_at: timestamp })
+                .onConflict((oc) => oc.columns(["workspace_id", "sha256"]).doNothing())
+                .execute();
+            }
+            if (held.size > 0) {
+              await trx
+                .deleteFrom("pending_uploads")
+                .where("workspace_id", "=", workspaceId)
+                .where("sha256", "in", [...held.keys()])
+                .execute();
+            }
+            await holdBlobs(trx, workspaceId, copyId, [...held.keys()]);
+            for (const file of files) {
+              if (!held.has(file.sha256)) continue;
+              await trx
+                .insertInto("report_files")
+                .values({ ...file, workspace_id: workspaceId, size: Number(file.size), report_id: copyId, created_at: timestamp, created_by: by })
+                .execute();
+            }
+            await writeRefs(trx, workspaceId, copyId, { kind: "report", id: copyId }, values.json);
+            return summaryOf(values);
+          },
+          staged.map((s) => s.id),
+        );
+        const missing = staged.filter((s) => !held.has(s.sha256));
+        if (missing.length > 0) await unstageBlobs(db, options.blobs, workspaceId, missing).catch(() => undefined);
+        return summary;
+      } catch (error) {
+        await unstageBlobs(db, options.blobs, workspaceId, staged).catch(() => undefined);
+        throw error;
+      }
     },
 
     /** The blobs stay until gc finds nothing refers to them. */
@@ -287,7 +310,13 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
      * The report row is not touched, so this never conflicts with a save. `grantee`: the caller can open only this
      * report, so knowing the hash of data another one uses doesn't attach it here.
      */
-    async putFile(reportId: string, fileId: string, file: Omit<StoredFile, "size">, by: string | null = null, opts: { grantee?: boolean } = {}): Promise<PutFileResult> {
+    async putFile(
+      reportId: string,
+      fileId: string,
+      file: Omit<StoredFile, "size">,
+      by: string | null = null,
+      opts: { grantee?: boolean; ignorePendingIds?: readonly string[] } = {},
+    ): Promise<PutFileResult> {
       const stored = await options.blobs.head({ workspaceId, sha256: file.sha256 });
       if (!stored) return "no-blob";
       // Registering is a use: an old blob someone is re-registering must not be collected out from under them.
@@ -306,6 +335,7 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
           .onConflict((oc) => oc.columns(["workspace_id", "sha256"]).doNothing())
           .execute();
         await holdBlobs(trx, workspaceId, reportId, [file.sha256]);
+        await trx.deleteFrom("pending_uploads").where("workspace_id", "=", workspaceId).where("sha256", "=", file.sha256).execute();
         const values = {
           workspace_id: workspaceId,
           report_id: reportId,
@@ -325,7 +355,7 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
           )
           .execute();
         return "ok";
-      });
+      }, opts.ignorePendingIds);
     },
 
     async getFile(reportId: string, fileId: string): Promise<StoredFile | null> {

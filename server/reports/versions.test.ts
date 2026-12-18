@@ -39,7 +39,7 @@ async function setup() {
       at += ms;
     },
   };
-  const reports = createReportStore(database.db, { now: clock.now, blobs: { head: async () => null, touch: async () => {}, copy: async () => false } });
+  const reports = createReportStore(database.db, { now: clock.now, blobs: { head: async () => null, touch: async () => {}, copy: async () => false, delete: async () => {} } });
   const versions = createVersionStore(database.db, { now: clock.now });
   const created = await reports.create({ ...createEmptyReport(), name: "v" });
   const edit = async (name: string) => {

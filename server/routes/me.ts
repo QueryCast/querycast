@@ -23,7 +23,7 @@ export function meRoutes(deps: Pick<AppDeps, "db" | "authorise" | "settings" | "
     if (!principal) return c.json({ error: "Unauthorized" }, 401);
     const own = await guard.workspace(c);
     const library = Boolean(own && allows(own.access, "edit"));
-    const usage = own && library && deps.extensions?.limitsFor ? await createLimits(db, settings, deps.extensions).usage(own.workspaceId) : null;
+    const usage = own && library && deps.extensions?.limitsFor ? await createLimits(db, settings, deps.extensions, now).usage(own.workspaceId) : null;
     return c.json({
       email: principal.kind === "user" ? principal.email : null,
       library,

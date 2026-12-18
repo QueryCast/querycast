@@ -74,6 +74,18 @@ export interface ReportBlobsTable {
 }
 
 /**
+ * Bytes a client was let to upload (id `upload:<ws>:<sha>`) or the server is staging (UUID) before registration.
+ * `storageUsed` counts them so unregistered or mid-flight bytes can't escape a workspace's storage limit.
+ */
+export interface PendingUploadsTable {
+  id: string;
+  workspace_id: string;
+  sha256: string;
+  size: number;
+  created_at: string;
+}
+
+/**
  * gc deletes only blobs with no row here and no `report_files` row. Owner ids are not foreign keys: a report's refs and
  * its versions' are deleted with it in code.
  */
@@ -266,6 +278,7 @@ export interface Schema {
   report_versions: ReportVersionsTable;
   blob_refs: BlobRefsTable;
   report_blobs: ReportBlobsTable;
+  pending_uploads: PendingUploadsTable;
   users: UsersTable;
   memberships: MembershipsTable;
   share_links: ShareLinksTable;
