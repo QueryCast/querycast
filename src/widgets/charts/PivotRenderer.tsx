@@ -3,7 +3,6 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import type { CellPaint } from "./conditionalFormatting";
 import { compilePivotFormatting } from "./pivotFormatting";
 import type { Field, NumberFormatSettings, ScalarValue, SortSpec } from "../../document/types";
-import { isCoordinateSemantic, semanticOf } from "../../document/fieldSemantics";
 import { dimensionLabel, formatDimensionValue, formatMetricValue, resolveMetricFormat } from "../format";
 import type { ChartRendererProps } from "../types";
 import { gridLineColor, isDarkColor, withAlpha } from "./color";
@@ -164,50 +163,15 @@ export function pivotLayout({ table, fontFamily, r, c, metricLabels, metricField
   const valueWidth = (values: (PivotValues | null | undefined)[], m: number) => {
     const field = metricFields[m] ?? null;
     const format = formats[m]!;
-    const mode = format.numberFormat ?? "auto";
-    // Fixed-decimal and auto formats are monotonic in |n| per sign and decimal bucket, so only extremes need formatting.
-    const fixed = mode === "integer" || mode === "decimal2" || mode === "currency";
-    const auto = mode === "auto" && !(format.numberFormat === undefined && field !== null && isCoordinateSemantic(semanticOf(field)));
     let w = 0;
     const seen = new Set<string>();
-    const measure = (n: number) => {
-      const skeleton = formatMetricValue(n, field, format).replace(/\d/g, "0");
-      if (seen.has(skeleton)) return;
-      seen.add(skeleton);
-      w = Math.max(w, text(skeleton, boldFont));
-    };
-    let maxPos = -Infinity;
-    let minNeg = Infinity;
-    let maxPosDec1 = -Infinity;
-    let minNegDec1 = Infinity;
-    let maxPosDec2 = -Infinity;
-    let minNegDec2 = Infinity;
     for (const v of values) {
       const n = v?.[m];
       if (n === null || n === undefined || Number.isNaN(n)) continue;
-      if (!Number.isFinite(n)) {
-        measure(n);
-      } else if (fixed || (auto && Number.isInteger(n))) {
-        if (n >= 0) { if (n > maxPos) maxPos = n; }
-        else if (n < minNeg) minNeg = n;
-      } else if (auto && Math.abs(n) >= 1 && Math.abs(n) < 1e13) {
-        const r2 = Math.round(Math.abs(n) * 100);
-        if (r2 % 100 === 0) {
-          if (n >= 0) { if (n > maxPos) maxPos = n; }
-          else if (n < minNeg) minNeg = n;
-        } else if (r2 % 10 === 0) {
-          if (n >= 0) { if (n > maxPosDec1) maxPosDec1 = n; }
-          else if (n < minNegDec1) minNegDec1 = n;
-        } else {
-          if (n >= 0) { if (n > maxPosDec2) maxPosDec2 = n; }
-          else if (n < minNegDec2) minNegDec2 = n;
-        }
-      } else {
-        measure(n);
-      }
-    }
-    for (const n of [maxPos, minNeg, maxPosDec1, minNegDec1, maxPosDec2, minNegDec2]) {
-      if (Number.isFinite(n)) measure(n);
+      const skeleton = formatMetricValue(n, field, format).replace(/\d/g, "0");
+      if (seen.has(skeleton)) continue;
+      seen.add(skeleton);
+      w = Math.max(w, text(skeleton, boldFont));
     }
     return w;
   };
@@ -455,8 +419,9 @@ export function PivotRenderer(props: ChartRendererProps) {
   const scopeId = `qc-pivot-${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
   const scrollRef = useRef<HTMLDivElement>(null);
   const [scrollSizeRef, scrollBox] = useElementSize<HTMLDivElement>();
+  const tbodyRef = useRef<HTMLTableSectionElement>(null);
   const [scrollEdge, setScrollEdge] = useState<"start" | "mid" | "end">("start");
-  const [focusedRow, setFocusedRow] = useState<number | null>(null);
+  const [focused, setFocused] = useState<{ table: PivotTable; row: number } | null>(null);
 
   const model = usePivotModel(widget.query, widget.style, result, dimensionFields, metricFields, propMetricLabels, theme, calendar);
   const { table, c, r, metricCount, metricLabels, dimLabel, dimName, showRowTotals, showColumnTotals, showGrand, showMetricRow, note, value, formatting, levelSpans, subtotals, levels, hasGroups, hasAllGroupLevels, minLevel } =
@@ -498,7 +463,26 @@ export function PivotRenderer(props: ChartRendererProps) {
   const open = showGroups ? openAll : null;
   const shownRows = open ? open.rows : model.leafRows;
   const { start: visStart, end: visEnd } = usePivotVirtualizer(shownRows.length, scrollRef, width, bodyHeight, headerRowCount * ROW_H);
+  const focusedRow = focused?.table === table ? focused.row : null;
   const focusedPos = focusedRow !== null ? shownRows.indexOf(focusedRow) : -1;
+
+  // Drop stale focus tracking if a DOM update removes the focused control from <tbody> without firing blur.
+  useEffect(() => {
+    const tbody = tbodyRef.current;
+    if (focusedRow === null || !tbody) return;
+    const syncFocus = () => {
+      const active = document.activeElement;
+      if (!(active instanceof Element) || !tbody.contains(active)) {
+        setFocused(null);
+        return;
+      }
+      const row = Number(active.closest<HTMLTableRowElement>("tr[data-pivot-row]")?.dataset.pivotRow);
+      if (row !== focusedRow) setFocused(Number.isFinite(row) ? { table, row } : null);
+    };
+    const observer = new MutationObserver(syncFocus);
+    observer.observe(tbody, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [focusedRow, table]);
   const totalCols = rowHeaderCols + layout.data.length;
 
   const dark = isDarkColor(theme.surface);
@@ -692,15 +676,17 @@ export function PivotRenderer(props: ChartRendererProps) {
     );
   };
   // Keep a focused row mounted across scroll jumps so keyboard focus never drops to <body>.
+  // In the merged-header layout, start a segment at the focused row so its merged <th> stays on that row.
   const segments: [number, number][] = [];
   if (visEnd >= visStart) {
-    if (focusedPos < 0 || (focusedPos >= visStart && focusedPos <= visEnd)) {
+    if (focusedPos < 0 || focusedPos === visStart) {
       segments.push([visStart, visEnd]);
+    } else if (focusedPos > visStart && focusedPos <= visEnd) {
+      if (!showGroups) segments.push([visStart, focusedPos - 1], [focusedPos, visEnd]);
+      else segments.push([visStart, visEnd]);
     } else if (focusedPos < visStart) {
       if (focusedPos === visStart - 1) segments.push([focusedPos, visEnd]);
       else segments.push([focusedPos, focusedPos], [visStart, visEnd]);
-    } else if (focusedPos === visEnd + 1) {
-      segments.push([visStart, focusedPos]);
     } else {
       segments.push([visStart, visEnd], [focusedPos, focusedPos]);
     }
@@ -988,12 +974,13 @@ ${s} tfoot .qc-pv-rh{padding:0}
           </colgroup>
           <thead>{head}</thead>
           <tbody
+            ref={tbodyRef}
             onFocus={(e) => {
               const row = Number((e.target as HTMLElement).closest<HTMLTableRowElement>("tr[data-pivot-row]")?.dataset.pivotRow);
-              setFocusedRow(Number.isFinite(row) ? row : null);
+              setFocused(Number.isFinite(row) ? { table, row } : null);
             }}
             onBlur={(e) => {
-              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocusedRow(null);
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocused(null);
             }}
           >
             {body}
