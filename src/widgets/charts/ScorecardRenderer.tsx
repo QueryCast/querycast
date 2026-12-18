@@ -225,12 +225,13 @@ export function ScorecardRenderer(props: ChartRendererProps) {
       >
         {displayValue}
       </div>
+      {change && <span className="sr-only">{change.tooltip.replace(/\n/g, ", ")}</span>}
       {change && (
         <div
           data-testid="scorecard-delta"
           data-tone={deltaTone(change.delta, widget.style.lowerIsBetter === true)}
           title={change.tooltip}
-          aria-label={change.tooltip.replace(/\n/g, ", ")}
+          aria-hidden="true"
           style={{
             fontSize: deltaFontSize,
             lineHeight: 1.3,

@@ -189,6 +189,18 @@ test("charts and controls on a BigQuery table run live through the server, filte
   await viewer.page.goto(link);
   await expect(cell(viewer.page, "w_score")).toContainText("650", { timeout: 30_000 });
   await expect(cell(viewer.page, "w_bar").locator("canvas").first()).toBeVisible();
+  // View data on a live source shows the chart's aggregated rows and downloads CSV through the server (never raw rows).
+  await cell(viewer.page, "w_bar").hover();
+  await cell(viewer.page, "w_bar").getByRole("button", { name: "View data" }).click();
+  const barData = viewer.page.getByRole("dialog", { name: /Data for/ });
+  await expect(barData.getByRole("row")).toHaveCount(4);
+  await expect(barData).toContainText("EMEA");
+  await expect(barData).toContainText("250");
+  await expect(barData).not.toContainText("2026-01-15");
+  await barData.getByRole("button", { name: "Download CSV" }).click();
+  await expect(barData.getByTestId("download-outcome")).toContainText("Downloaded 3 rows.");
+  await viewer.page.keyboard.press("Escape");
+  await expect(barData).toHaveCount(0);
   // Print draws a second copy of every widget and opens the dialog only once each one has drawn.
   await viewer.page.evaluate(() => (window.print = () => void (document.body.dataset.printed = "1")));
   await viewer.page.getByRole("button", { name: "Print or save as PDF" }).click();

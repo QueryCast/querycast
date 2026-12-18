@@ -62,4 +62,6 @@ The server keeps the version you replaced, so you can restore it again if needed
 
 In view mode, choose **Print** to print all visible pages or save a PDF through your browser.
 For the results of one chart or table, use **Download data as CSV** on that widget. If the download
-reaches a source's row limit, narrow the results with a filter and download again.
+reaches a source's row limit, narrow the results with a filter and download again. On drawn charts, **View data** opens
+the same results as an accessible table where keyboard and screen-reader users can also cross-filter, drill down and
+download the CSV.

@@ -14,6 +14,18 @@ export type PageTabsPlacement = "bottom" | "top" | "left";
 type TabMenuState = { pageId: string; x: number; y: number };
 type PageMenuItem = { id: string; label: string; icon: IconName; disabled?: boolean; title?: string; onSelect: () => void };
 
+// Arrows move focus between tabs and Enter or Space opens one, so arrowing past a page doesn't load its charts.
+function moveTabFocus(e: React.KeyboardEvent<HTMLElement>, vertical: boolean) {
+  const [back, forward] = vertical ? ["ArrowUp", "ArrowDown"] : ["ArrowLeft", "ArrowRight"];
+  if (e.key !== back && e.key !== forward && e.key !== "Home" && e.key !== "End") return;
+  const tabs = [...e.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]')];
+  const i = tabs.indexOf(document.activeElement as HTMLElement);
+  if (i < 0) return;
+  e.preventDefault();
+  const next = e.key === "Home" ? 0 : e.key === "End" ? tabs.length - 1 : (i + (e.key === forward ? 1 : -1) + tabs.length) % tabs.length;
+  tabs[next]?.focus();
+}
+
 const TAB_ACTIVE = "bg-[color-mix(in_srgb,var(--qc-text)_9%,transparent)] text-[var(--qc-text)]";
 const TAB_IDLE = "text-[var(--qc-muted)] hover:bg-[color-mix(in_srgb,var(--qc-text)_5%,transparent)] hover:text-[var(--qc-text)]";
 
@@ -52,7 +64,7 @@ export function PageTabs({ placement = "bottom" }: { placement?: PageTabsPlaceme
         className="flex w-52 shrink-0 flex-col overflow-y-auto border-r border-[var(--qc-border)] bg-[var(--qc-surface)] px-2.5 py-3"
       >
         <div className="mb-1.5 px-2.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--qc-muted)]">Pages</div>
-        <div role="tablist" aria-label="Pages" aria-orientation="vertical" className="flex flex-col gap-0.5">
+        <div role="tablist" aria-label="Pages" aria-orientation="vertical" className="flex flex-col gap-0.5" onKeyDown={(e) => moveTabFocus(e, true)}>
           {shownPages.map((p) => {
             const isActive = p.id === active.id;
             return (
@@ -61,6 +73,7 @@ export function PageTabs({ placement = "bottom" }: { placement?: PageTabsPlaceme
                 type="button"
                 role="tab"
                 aria-selected={isActive}
+                tabIndex={isActive ? 0 : -1}
                 onClick={() => setActivePage(p.id)}
                 className={`flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-left text-[13px] transition-colors ${isActive ? `${TAB_ACTIVE} font-medium` : TAB_IDLE}`}
               >
@@ -118,12 +131,13 @@ export function PageTabs({ placement = "bottom" }: { placement?: PageTabsPlaceme
   const borderClass = placement === "top" ? "border-b" : "border-t";
 
   return (
-    <div
+    <nav
+      aria-label="Pages"
       data-page-nav={placement}
       className={`h-9 shrink-0 overflow-x-auto pointer-coarse:h-11 ${borderClass} border-[var(--qc-border)] bg-[var(--qc-surface)]`}
     >
       <ReportColumn className="h-full gap-0.5">
-        <div role="tablist" aria-label="Pages" className="flex h-full items-center gap-0.5">
+        <div role="tablist" aria-label="Pages" className="flex h-full items-center gap-0.5" onKeyDown={(e) => moveTabFocus(e, false)}>
           {shownPages.map((p) => (
             <Tab
               key={p.id}
@@ -165,7 +179,7 @@ export function PageTabs({ placement = "bottom" }: { placement?: PageTabsPlaceme
           {canvasWidgets(confirming).length === 1 ? "widget" : `${canvasWidgets(confirming).length} widgets`} will be deleted. You can undo this.
         </ConfirmDialog>
       )}
-    </div>
+    </nav>
   );
 }
 
@@ -238,6 +252,7 @@ function Tab({
         type="button"
         role="tab"
         aria-selected={active}
+        tabIndex={active ? 0 : -1}
         onClick={onSelect}
         onDoubleClick={onStartRename}
         onKeyDown={(e) => {
@@ -260,6 +275,7 @@ function Tab({
       {editing && onOpenMenu && (
         <button
           type="button"
+          tabIndex={active ? 0 : -1}
           aria-label={`Page options for ${page.name}`}
           title="Page options"
           onClick={(e) => {
@@ -274,6 +290,7 @@ function Tab({
       {canDelete && (
         <button
           type="button"
+          tabIndex={active ? 0 : -1}
           aria-label={`Delete ${page.name}`}
           title="Delete page"
           onClick={onDelete}

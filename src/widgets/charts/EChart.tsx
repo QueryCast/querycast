@@ -380,7 +380,7 @@ export function EChart({
         overflow: "hidden",
       }}
     >
-      <div ref={containerRef} style={{ width: safeW, height: safeH }} />
+      <div ref={containerRef} aria-hidden="true" style={{ width: safeW, height: safeH }} />
       {!ready && (
         <div className="absolute inset-0">
           <Skeleton type={type} />

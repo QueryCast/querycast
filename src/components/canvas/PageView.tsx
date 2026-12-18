@@ -24,6 +24,7 @@ import {
   EDIT_THRESHOLDS,
   flowingDecorations,
   PAGE_MAX_WIDTH,
+  readingOrder,
   VIEW_THRESHOLDS,
   visibleDecorations,
   type Breakpoint,
@@ -206,7 +207,9 @@ export function usePageGrid(page: Page, editing: boolean, bp: Breakpoint) {
   }));
   // Wide is the saved layout (the only editable one); the others are derived from it and never written back.
   const layout = gridLayout(widgets, flowing, bp);
-  return { hiddenReasons, allWidgets, widgets, background, flowing, bgLayout, layout };
+  // Tab and screen readers follow the DOM, so cells render in the reading order every breakpoint lays them out in.
+  const cells = readingOrder([...widgets, ...flowing].map((w, i) => ({ id: w.id, layout: w.layout, decoration: i >= widgets.length })));
+  return { hiddenReasons, allWidgets, widgets, background, flowing, bgLayout, layout, cells };
 }
 
 export function PageView() {
@@ -293,7 +296,7 @@ export function PageView() {
   const resizeFrom = useRef<GridLayoutItem | null>(null);
   const selectedWidgetIds = useUiStore((s) => s.selectedWidgetIds);
 
-  const { hiddenReasons, allWidgets, widgets, background, flowing, bgLayout, layout } = usePageGrid(page, editing, bp);
+  const { hiddenReasons, allWidgets, background, bgLayout, layout, cells } = usePageGrid(page, editing, bp);
 
   const gridConfig = { cols, rowHeight: GRID_ROW_HEIGHT, margin: GRID_MARGIN_PAIR, containerPadding: ZERO_PADDING };
   const dragConfig = { enabled: editing && wide, handle: ".qc-drag", cancel: ".qc-nodrag", threshold: DRAG_THRESHOLD_PX };
@@ -665,17 +668,18 @@ export function PageView() {
                   onResize={onResize}
                   onResizeStop={onResizeStop}
                 >
-                  {widgets.map((w) => (
-                    <GridCell
-                      key={w.id}
-                      widgetId={w.id}
-                      dimmedReason={hiddenReasons.get(w.id)}
-                      onWidgetContextMenu={editing ? openWidgetMenu : undefined}
-                    />
-                  ))}
-                  {flowing.map((d) => (
-                    <DecorationCell key={d.id} widgetId={d.id} onWidgetContextMenu={editing ? openWidgetMenu : undefined} />
-                  ))}
+                  {cells.map((c) =>
+                    c.decoration ? (
+                      <DecorationCell key={c.id} widgetId={c.id} onWidgetContextMenu={editing ? openWidgetMenu : undefined} />
+                    ) : (
+                      <GridCell
+                        key={c.id}
+                        widgetId={c.id}
+                        dimmedReason={hiddenReasons.get(c.id)}
+                        onWidgetContextMenu={editing ? openWidgetMenu : undefined}
+                      />
+                    ),
+                  )}
                 </GridLayout>
               )}
             </div>

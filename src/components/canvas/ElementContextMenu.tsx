@@ -18,7 +18,7 @@ export type ElementMenuItem =
 
 const MARGIN = 8;
 
-// Esc is swallowed so it does not also deselect the widget.
+// Esc is swallowed so it does not also deselect the widget. `container` keeps a menu opened from a modal dialog inside it.
 export function ElementContextMenu({
   x,
   y,
@@ -26,6 +26,8 @@ export function ElementContextMenu({
   onClose,
   ariaLabel = "Chart element actions",
   testId = "element-menu",
+  container,
+  returnFocus = false,
 }: {
   x: number;
   y: number;
@@ -33,9 +35,22 @@ export function ElementContextMenu({
   onClose: () => void;
   ariaLabel?: string;
   testId?: string;
+  container?: Element;
+  /** Restore focus to the trigger that opened the menu (used for button-opened menus, never right-click canvas menus). */
+  returnFocus?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ left: x, top: y });
+  const [opener] = useState(() => (returnFocus && document.activeElement instanceof HTMLElement ? document.activeElement : null));
+
+  // A keyboard user who closes the menu, or picks an item that doesn't move focus, lands back where they opened it.
+  useEffect(
+    () => () => {
+      const focus = document.activeElement;
+      if (opener?.isConnected && (focus === null || focus === document.body)) opener.focus({ preventScroll: true });
+    },
+    [opener],
+  );
 
   useLayoutEffect(() => {
     const el = ref.current;
@@ -99,6 +114,11 @@ export function ElementContextMenu({
       onKeyDown={(e) => {
         if (e.key === "ArrowDown") move(e, 1);
         else if (e.key === "ArrowUp") move(e, -1);
+        else if (e.key === "Tab") {
+          e.preventDefault();
+          e.stopPropagation();
+          onClose();
+        }
       }}
       className="fixed z-50 max-h-[calc(100vh-16px)] min-w-48 max-w-[calc(100vw-16px)] overflow-y-auto rounded-lg border border-zinc-200 bg-white p-1 text-[13px] text-zinc-800 shadow-lg lg:max-w-72"
     >
@@ -129,6 +149,6 @@ export function ElementContextMenu({
         ),
       )}
     </div>,
-    document.body,
+    container ?? document.body,
   );
 }

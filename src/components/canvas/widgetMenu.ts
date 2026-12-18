@@ -14,7 +14,8 @@ import {
   pasteStyleToWidgets,
 } from "../../widgets/actions";
 import { copyableStyle, reorderDecoration, summarizeSelection } from "../../widgets/canvasTools";
-import { canBeReportControl } from "../../widgets/meta";
+import { canBeReportControl, isDrawnChart } from "../../widgets/meta";
+import { specIssue } from "../../widgets/spec";
 import type { ElementMenuItem } from "./ElementContextMenu";
 
 const isMac = typeof navigator !== "undefined" && /mac/i.test(navigator.platform);
@@ -44,7 +45,23 @@ export function buildWidgetMenuItems(
       ? "Copied style isn't compatible with this selection"
       : undefined;
 
+  const fields = isDataWidget(primary) ? doc.report.dataSources.find((d) => d.id === primary.dataSourceId)?.fields : undefined;
   const items: ElementMenuItem[] = [
+    ...(selectedWidgets.length === 1 && isDataWidget(primary) && isDrawnChart(primary.type) && !specIssue(primary.type, primary.query, fields)
+      ? [
+          {
+            id: "view-data",
+            label: "View data",
+            icon: "table" as const,
+            onSelect: () => {
+              // Move focus off this unmounting menu item so ModalShell returns focus to the chart's trigger on close.
+              document.querySelector<HTMLElement>(`[data-widget-id="${CSS.escape(primary.id)}"] button[aria-label="View data"]`)?.focus({ preventScroll: true });
+              ui.setViewDataWidget(primary.id);
+            },
+          },
+          { kind: "separator" as const, id: "sep-data" },
+        ]
+      : []),
     {
       id: "copy",
       label: "Copy",

@@ -1,9 +1,23 @@
 import type { QueryResult } from "../../query/result";
 import type { CalendarSettings, Granularity, ScalarValue } from "../../document/types";
 import { bucketStart, shiftDate, toIsoDate, type PeriodOffset } from "../../query/calendar";
+import type { ChartRendererProps } from "../types";
 import { pivotBreakdown, seriesKey } from "./breakdown";
 
 export { seriesKey };
+
+/** Dates on the period's own date field move by the period's offset; anything else is matched by value. */
+export function comparisonDateAlignment({
+  widget,
+  comparisonStatus,
+  dimensionFields,
+  calendar,
+}: Pick<ChartRendererProps, "widget" | "comparisonStatus" | "dimensionFields" | "calendar">): ComparisonAlignmentInput["date"] {
+  const d0Field = dimensionFields[0] ?? null;
+  if (comparisonStatus?.state !== "on" || comparisonStatus.offset === undefined) return undefined;
+  if (d0Field?.type !== "date" || comparisonStatus.dateFieldId !== d0Field.id) return undefined;
+  return { offset: comparisonStatus.offset, granularity: widget.query.dimensions[0]?.granularity, calendar };
+}
 
 export type ComparisonAlignmentInput = {
   categories: ScalarValue[];

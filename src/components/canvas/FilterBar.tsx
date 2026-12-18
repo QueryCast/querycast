@@ -82,7 +82,7 @@ export function FilterBar() {
                   type="button"
                   aria-label={`Remove filter ${c.parts.map((part) => part.field).join(" and ")}`}
                   onClick={() => clearFilter(c.key)}
-                  className="flex size-5 shrink-0 items-center justify-center rounded text-[var(--qc-muted)] hover:bg-[color-mix(in_srgb,var(--qc-text)_10%,transparent)] hover:text-[var(--qc-text)]"
+                  className="flex size-6 shrink-0 items-center justify-center rounded text-[var(--qc-muted)] hover:bg-[color-mix(in_srgb,var(--qc-text)_10%,transparent)] hover:text-[var(--qc-text)]"
                 >
                   <Icon name="x" size={12} />
                 </button>
