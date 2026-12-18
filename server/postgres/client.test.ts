@@ -59,4 +59,47 @@ describe("PostgreSQL connections", () => {
       listener.close();
     }
   });
+
+  const message = (type: string, body: Buffer) => {
+    const head = Buffer.alloc(5);
+    head.write(type);
+    head.writeInt32BE(body.length + 4, 1);
+    return Buffer.concat([head, body]);
+  };
+  const EMPTY_ROW = message("D", Buffer.alloc(2));
+  it.each([
+    { flood: "large messages", first: Buffer.alloc(0), answer: message("N", Buffer.concat([Buffer.from("M"), Buffer.alloc(1_000_000, "x"), Buffer.alloc(2)])), most: 100_000_000 },
+    // Each takes about 20 times its size in memory.
+    { flood: "empty rows", first: message("T", Buffer.alloc(2)), answer: Buffer.concat(Array.from({ length: 1000 }, () => EMPTY_ROW)), most: 20_000_000 },
+  ])("close on a server that answers without end, with $flood", async ({ first, answer, most }) => {
+    let sent = 0;
+    const listener = createServer((socket) => {
+      socket.on("error", () => undefined);
+      socket.once("data", () => {
+        socket.write(Buffer.concat([message("R", Buffer.alloc(4)), message("Z", Buffer.from("I"))]));
+        socket.once("data", () => {
+          socket.write(first);
+          const flood = () => {
+            while (!socket.destroyed) {
+              sent += answer.length;
+              if (!socket.write(answer)) break;
+            }
+          };
+          socket.on("drain", flood);
+          flood();
+        });
+      });
+    });
+    await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
+    const pools = createPostgresPools({ privateNetworks: "allow" });
+    try {
+      const port = (listener.address() as AddressInfo).port;
+      const connection = { host: "127.0.0.1", port, database: "d", user: "u", password: "p", sslmode: "disable" as const };
+      await expect(pools.run("k", connection, "SELECT 1").result).rejects.toMatchObject({ kind: "too_large" });
+      expect(sent).toBeLessThan(most);
+    } finally {
+      await pools.close();
+      listener.close();
+    }
+  });
 });

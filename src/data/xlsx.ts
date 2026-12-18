@@ -90,6 +90,8 @@ const MAX_UNPACKED_BYTES = 256 * 1024 * 1024;
 const MAX_COLUMNS = 16_384;
 /** Counting the empty ones that make every row as wide as the widest: a few bytes of XML can ask for billions. */
 const MAX_CELLS = 100_000_000;
+/** Cells can share one long text, so a small workbook can hold far more of it than its file does. */
+const MAX_TEXT_LENGTH = 256 * 1024 * 1024;
 const tooLarge = () => new WorkbookError("This sheet is too large to read as Excel. Save it as CSV, then add that file instead.");
 
 async function readBytes(file: File): Promise<Uint8Array> {
@@ -239,6 +241,7 @@ export async function workbookSheetToCsv(file: File, sheetName?: string): Promis
   const rows: { line: string; cells: number }[] = [];
   let width = 0;
   let written = 0;
+  let textLength = 0;
   for (const row of xml.matchAll(ROW)) {
     const cells: (string | null)[] = [];
     let col = -1;
@@ -248,7 +251,10 @@ export async function workbookSheetToCsv(file: File, sheetName?: string): Promis
       if (col < 0) continue;
       if (col >= MAX_COLUMNS) throw tooLarge();
       const text = value(attrs, cell[2] ?? "");
-      if (text !== null) cells[col] = text;
+      if (text === null) continue;
+      cells[col] = text;
+      textLength += text.length;
+      if (textLength > MAX_TEXT_LENGTH) throw tooLarge();
     }
     if (cells.length === 0) continue;
     written += cells.length;

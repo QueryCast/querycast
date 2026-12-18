@@ -1,7 +1,7 @@
 import type { Field, FieldType, Parameter } from "../../document/types";
 import { parameterBindings, type ParameterBinding } from "../parameters";
 import { duckdbDialect, fieldDateKind, type SqlDialect } from "../dialect";
-import { compileScalarCall, isAggregateFunctionName, requireType, type CompiledExpression } from "./functions";
+import { compileScalarCall, isAggregateFunctionName, MAX_SQL_LENGTH, requireType, type CompiledExpression } from "./functions";
 import {
   FormulaError,
   mapFormulaReferences,
@@ -78,11 +78,15 @@ export function compileFormula(
 
   function compile(node: FormulaExpression, allowDisplayNames = false, origin?: number): CompiledExpression {
     const operands: CompiledExpression[] = [];
+    let length = 0;
     const result = compileNode(node, allowDisplayNames, origin, (child) => {
       const value = compile(child, allowDisplayNames, origin);
       operands.push(value);
+      length += value.sql.length;
+      if (length > MAX_SQL_LENGTH) throw new FormulaError("This formula is too long once the fields it uses are written out", origin ?? child.position);
       return value;
     });
+    if (result.sql.length > MAX_SQL_LENGTH) throw new FormulaError("This formula is too long once the fields it uses are written out", origin ?? node.position);
     // Aggregate calls consume their row-level arguments; everything else must not mix the two kinds.
     return node.kind === "literal" || node.kind === "parameter" || node.kind === "reference" || result.aggregate
       ? result

@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import type { Field, Parameter } from "../../document/types";
+import { bigqueryDialect } from "../dialect";
 import { parameterBindings } from "../parameters";
 import { compileFormula, displayFormula, FormulaError, formulaFunctionNames, isAggregatedField } from "./index";
 import { formulaCompletionToken } from "./parser";
@@ -109,6 +110,14 @@ it("allows parameters inside and alongside aggregate functions", () => {
   const aggField: Field = { id: "agg_net", sourceName: "", name: "Agg Net", type: "number", role: "metric", formula: "sum([revenue]) * (1 - [@p_disc])" };
   expect(isAggregatedField(aggField, [...sales, aggField], params)).toBe(true);
   expect(isAggregatedField(aggField, [...sales, aggField])).toBe(true);
+});
+
+it("refuses calculated fields that double in size each time they use one another", () => {
+  const doubling: Field[] = Array.from({ length: 40 }, (_, i) => ({ id: `f${i + 1}`, sourceName: "", name: `F${i + 1}`, type: "number", role: "metric", formula: i === 0 ? "[revenue] + 1" : `[f${i}] + [f${i}]` }));
+  const fields = [...sales, ...doubling];
+  expect(compileFormula("[f5] + 1", fields).type).toBe("number");
+  expect(() => compileFormula("[f40] + 1", fields)).toThrow("too long");
+  expect(() => compileFormula(`GREATEST(${Array(2777).fill("1").join(", ")})`, sales, { dialect: bigqueryDialect })).toThrow("written out for BigQuery");
 });
 
 it("detects parameter completion tokens after [@", () => {

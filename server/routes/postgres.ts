@@ -108,7 +108,7 @@ export function postgresRoutes(deps: AppDeps): Hono<AppBindings> {
   function failure(c: Context<AppBindings>, error: unknown, what: string) {
     if (!(error instanceof PostgresError)) throw error;
     log.warn(`PostgreSQL ${what} failed (${error.kind}): ${error.detail ?? error.message}`);
-    const status = error.kind === "not_found" ? 404 : error.kind === "no_access" ? 403 : error.kind === "busy" ? 429 : error.kind === "invalid_query" ? 400 : 502;
+    const status = error.kind === "not_found" ? 404 : error.kind === "no_access" ? 403 : error.kind === "busy" ? 429 : error.kind === "invalid_query" || error.kind === "too_large" ? 400 : 502;
     // oxlint-disable-next-line querycast/no-raw-error-to-client -- PostgresError messages are ours; the server's text stays in the log
     return c.json({ error: error.message, code: error.kind }, status);
   }

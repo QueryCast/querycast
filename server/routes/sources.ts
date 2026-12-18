@@ -28,6 +28,7 @@ const KEEP_ALIVE_MS = 10_000;
 const PROBLEMS: Record<SnapshotQueryError["kind"], { status: 400 | 404 | 429; error: string }> = {
   missing: { status: 404, error: "This source's stored data is missing. Add its file again." },
   "too-large": { status: 400, error: "This data source is too large for this server." },
+  "result-too-large": { status: 400, error: "This data source's values are too long to show." },
   timeout: { status: 400, error: "Reading this data source took too long." },
   busy: { status: 429, error: "The server is busy. Try again in a moment." },
   cancelled: { status: 400, error: "Reading this data source was cancelled." },
@@ -110,6 +111,7 @@ export function sourceRoutes(deps: AppDeps): Hono<AppBindings> {
       file = await importer.receive(c.req.raw.body, {
         gzip: c.req.query("gzip") === "1",
         maxBytes: maxUploadBytes * UNPACKED_PER_SNAPSHOT,
+        owner: by ?? workspaceId,
         signal: AbortSignal.any([gone.signal, c.req.raw.signal]),
       });
     } catch (error) {

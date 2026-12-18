@@ -33,8 +33,8 @@ Breaking any of these shows up in `perf:1m`, most of them only with `--delay`:
   type makes a new table; changing a formula doesn't.
 - **No result cache on the server.** Looking one up would cost about as much as the query.
 - **Superseded queries are cancelled.** A drag sends many, and the ones nobody waits for must not hold up the last.
-- **Reports take turns.** The report with the fewest statements running goes next, so one busy report or view link can't
-  hold up the rest. Rate limits are far above a warehouse's, since a query costs only this server's time.
+- **Workspaces and reports take turns.** The workspace with the fewest statements running goes next, then its data
+  snapshot with the fewest, so one busy workspace, report or view link can't hold up the rest. Rate limits are far above a warehouse's, since a query costs only this server's time.
 - **Files are compressed before they are sent**, in parts side by side. On a slow connection sending is most of an
   upload's time.
 

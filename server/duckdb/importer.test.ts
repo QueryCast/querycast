@@ -13,6 +13,7 @@ import { silentLogger } from "../log";
 import { ORIGIN, startTestServer, type TestServer } from "../test/harness";
 import { createSnapshotEngine } from "./engine";
 import { createImporter } from "./importer";
+import { createTurns } from "./turns";
 
 const open: TestServer[] = [];
 afterEach(async () => {
@@ -47,10 +48,11 @@ async function editor(settings: Record<string, unknown> = {}) {
 }
 
 const sheetXml = (rows: string) => `<worksheet><sheetData>${rows}</sheetData></worksheet>`;
-const workbook = (sheets: Record<string, string>) =>
+const workbook = (sheets: Record<string, string>, sharedStrings?: { name: string; data: Uint8Array }) =>
   writeZip([
     { name: "xl/workbook.xml", data: bytesOf(`<workbook><sheets>${Object.keys(sheets).map((name, i) => `<sheet name="${name}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join("")}</sheets></workbook>`) },
-    { name: "xl/_rels/workbook.xml.rels", data: bytesOf(`<Relationships>${Object.keys(sheets).map((_, i) => `<Relationship Id="rId${i + 1}" Target="worksheets/sheet${i + 1}.xml"/>`).join("")}</Relationships>`) },
+    { name: "xl/_rels/workbook.xml.rels", data: bytesOf(`<Relationships>${Object.keys(sheets).map((_, i) => `<Relationship Id="rId${i + 1}" Target="worksheets/sheet${i + 1}.xml"/>`).join("")}${sharedStrings ? '<Relationship Id="rIdText" Type="sharedStrings" Target="sharedStrings.xml"/>' : ""}</Relationships>`) },
+    ...(sharedStrings ? [sharedStrings] : []),
     ...Object.values(sheets).map((rows, i) => ({ name: `xl/worksheets/sheet${i + 1}.xml`, data: bytesOf(sheetXml(rows)) })),
   ]);
 const cells = (...values: string[]) => `<row>${values.map((v) => `<c t="str"><v>${v}</v></c>`).join("")}</row>`;
@@ -93,6 +95,10 @@ describe("uploading a file", () => {
     expect(await problem("name=a.xlsx", bytesOf("not a workbook"))).toMatch(/workbook|Excel/i);
     const farCell = '<row><c r="A1"><v>1</v></c></row><row><c r="ZZZZZZ2"><v>2</v></c></row>';
     expect(await problem("name=a.xlsx", workbook({ First: farCell }))).toMatch(/too large to read as Excel/);
+    // A small file whose cells all show the same long text.
+    const long = { name: "xl/sharedStrings.xml", data: bytesOf(`<sst><si><t>${"x".repeat(1_000_000)}</t></si></sst>`) };
+    const repeated = `<row>${'<c t="s"><v>0</v></c>'.repeat(300)}</row>`;
+    expect(await problem("name=a.xlsx", workbook({ First: repeated }, long))).toMatch(/too large to read as Excel/);
     for (const name of ["a.json", "a.parquet"]) {
       const said = await problem(`name=${name}`, bytesOf('{"a":'));
       expect(said).toMatch(/^This file could not be read: /);
@@ -115,7 +121,7 @@ it("reads one uploaded file's folder only, and leaves nothing behind", async () 
   try {
     const importer = createImporter(engine);
     const signal = new AbortController().signal;
-    const receive = (text: string) => importer.receive(new Blob([text]).stream(), { gzip: false, maxBytes: 1_000_000, signal });
+    const receive = (text: string) => importer.receive(new Blob([text]).stream(), { gzip: false, maxBytes: 1_000_000, owner: "ada", signal });
     const other = await receive("secret\n1\n");
     const mine = await receive("a\n1\n");
     await expect(engine.toParquet(mine.folder, `SELECT * FROM read_csv('${other.path}')`, join(mine.folder, "x.parquet"), 1_000_000)).rejects.toThrow(/Permission/);
@@ -124,8 +130,44 @@ it("reads one uploaded file's folder only, and leaves nothing behind", async () 
     expect((await importer.convert(again, { name: "a.csv", type: "" }, 1_000_000, () => undefined, signal)).sha256).toBe(one.sha256);
     await Promise.all([other, mine, again].map((file) => file.release()));
     expect(await readdir(join(dir, "cache", "uploads"))).toEqual([]);
+
+    // Someone who starts uploads and never finishes them leaves room for everyone else.
+    const gone = new AbortController();
+    const unfinished = () => new ReadableStream<Uint8Array>({ start: (stream) => stream.enqueue(new Uint8Array(900)) });
+    const stuck = [1, 2, 3].map(() => importer.receive(unfinished(), { gzip: false, maxBytes: 1_000, owner: "eve", signal: gone.signal }).catch((error: unknown) => error));
+    expect(await Promise.race(stuck)).toMatchObject({ status: 429 });
+    const theirs = await importer.receive(new Blob(["a\n1\n"]).stream(), { gzip: false, maxBytes: 1_000, owner: "ada", signal });
+    await theirs.release();
+    gone.abort();
+    await Promise.all(stuck);
   } finally {
     await engine.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+it("gives each person one job before anyone's next, whenever they joined, and carries on after one that fails", async () => {
+  const turns = createTurns();
+  const order: string[] = [];
+  const held = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
+  const started = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
+  const job = (owner: string, name: string) => {
+    held.set(name, Promise.withResolvers());
+    started.set(name, Promise.withResolvers());
+    return turns.run(owner, async () => {
+      order.push(name);
+      started.get(name)!.resolve();
+      await held.get(name)!.promise;
+    });
+  };
+  const failed = job("ada", "ada 1").catch((error: unknown) => error);
+  const rest = [job("ada", "ada 2"), job("bob", "bob 1")];
+  held.get("ada 1")!.reject(new Error("unreadable"));
+  expect(await failed).toMatchObject({ message: "unreadable" });
+  await started.get("bob 1")!.promise;
+  // Eve joins while Bob's job runs: Ada has waited longer.
+  rest.push(job("eve", "eve 1"), job("bob", "bob 2"));
+  for (const name of ["bob 1", "ada 2", "eve 1", "bob 2"]) held.get(name)!.resolve();
+  await Promise.all(rest);
+  expect(order).toEqual(["ada 1", "bob 1", "ada 2", "eve 1", "bob 2"]);
 });

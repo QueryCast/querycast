@@ -2,6 +2,9 @@ import type { FieldType } from "../../document/types";
 import { DialectError, duckdbDialect, type SqlDialect } from "../dialect";
 import { FormulaError, type FormulaExpression } from "./parser";
 
+/** Calculated fields are written out where they are used, so a few that use each other twice could grow without end. */
+export const MAX_SQL_LENGTH = 50_000;
+
 type ExpressionType = FieldType | "null";
 export type CompiledExpression = {
   sql: string;
@@ -289,6 +292,10 @@ function bigqueryExtremum(name: "GREATEST" | "LEAST"): CompileCall {
       return value.sql;
     });
     if (args.length === 1) return { sql: `(${args[0]})`, type };
+    // Checked before building it: the written-out SQL grows with the square of the arguments.
+    if (args.reduce((length, arg) => length + arg.length + 2, 0) * args.length > MAX_SQL_LENGTH) {
+      throw new FormulaError("This formula is too long once it is written out for BigQuery", node.position);
+    }
     const fallbacks = args.map((arg, i) => `COALESCE(${[arg, ...args.filter((_, j) => j !== i)].join(", ")})`);
     return { sql: `${name}(${fallbacks.join(", ")})`, type };
   };
