@@ -32,6 +32,7 @@ export type PeriodAnnotationInput = {
 
 const LABEL_FONT_SIZE = 10;
 const LABEL_HEADER_BAND = 20;
+const MIN_PLOT_AFTER_LABELS = 80;
 const HORIZONTAL_LABEL_GAP = 8;
 const VERTICAL_LABEL_HEIGHT = 16;
 const VERTICAL_LABEL_GAP = 4;
@@ -220,6 +221,12 @@ function renderAnnotationTooltip(hits: readonly ResolvedPeriodAnnotation[], them
     })
     .join("");
   return `<div style="margin-top:6px;padding-top:5px;border-top:1px solid ${escapeHtml(theme.border)};display:flex;flex-direction:column;gap:2px;">${rows}</div>`;
+}
+
+function hideLabels(areaEntries: unknown[], lineEntries: unknown[]) {
+  for (const entry of [...areaEntries.map((pair) => (pair as Record<string, unknown>[])[0]), ...lineEntries]) {
+    (entry as Record<string, unknown>).label = { show: false };
+  }
 }
 
 type SeriesObj = Record<string, unknown> & {
@@ -452,15 +459,20 @@ export function addPeriodAnnotations(input: PeriodAnnotationInput): void {
     },
   ];
 
+  // The label strip comes out of the plot. When the plot left over would be too small to read, drop the canvas labels;
+  // bands, markers and tooltip rows stay.
   if (anyTopLabelShown) {
-    o.grid = { ...grid, top: (grid.top ?? 16) + topHeaderBand };
+    const top = (grid.top ?? 16) + topHeaderBand;
+    const plotH = height - top - (grid.bottom ?? 12) - 24;
+    if (plotH >= MIN_PLOT_AFTER_LABELS) o.grid = { ...grid, top };
+    else hideLabels(areaEntries, lineEntries);
   } else if (maxRightLabelW > 0) {
     const hasRightLegend = o.legend && o.legend.show !== false && o.legend.right !== undefined;
     const rightStrip = rightLabelDistance + maxRightLabelW + 10;
-    o.grid = {
-      ...grid,
-      right: hasRightLegend ? (grid.right ?? 24) + rightStrip : Math.max(grid.right ?? 24, rightStrip),
-    };
+    const right = hasRightLegend ? (grid.right ?? 24) + rightStrip : Math.max(grid.right ?? 24, rightStrip);
+    const plotW = width - (grid.left ?? 12) - 44 - right;
+    if (plotW >= MIN_PLOT_AFTER_LABELS) o.grid = { ...grid, right };
+    else hideLabels(areaEntries, lineEntries);
   }
 
   const periodsByCategory = new Map<number, ResolvedPeriodAnnotation[]>();

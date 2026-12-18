@@ -345,6 +345,18 @@ describe("time-series chart annotations integration", () => {
     expect(option.yAxis[1]).toMatchObject({ type: "value", show: false, inverse: true, min: 0, max: 5 });
   });
 
+  it("drops canvas labels but keeps bands and markers when the label strip would leave too little plot", () => {
+    const style: WidgetStyle = { horizontal: true, showLabels: true, showLegend: true, legendPosition: "right" };
+    const metrics = [{ ...revenueField, name: "Total gross sales revenue" }];
+    const build = (s: WidgetStyle) => opt(buildBarModel(makeProps("bar", { rows: marchWeeks, granularity: "week", metrics, style: s, width: 320, height: 160 })).option);
+    const off = build(style);
+    const on = build({ ...style, periodAnnotations: "all" });
+    expect(on.grid.right).toBe(off.grid.right);
+    const helper = annotationSeries(on)!;
+    expect(helper.markArea.data[0][0].label).toEqual({ show: false });
+    expect(helper.markLine.data[0].label).toEqual({ show: false });
+  });
+
   it("coexists with horizontal reference lines without merging into the data series markLine", () => {
     const option = opt(
       buildBarModel(
