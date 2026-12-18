@@ -19,7 +19,8 @@ import {
 } from "./blobStore";
 import { EMPTY_SHA256, presignUrl, signHeaders, type SigningCredentials } from "./sigv4";
 
-const DELETE_TIMEOUT_MS = 10_000;
+// Registration checks and gc deletes run under a database transaction, which on SQLite every request waits behind.
+const LOCKED_CALL_TIMEOUT_MS = 10_000;
 
 export type S3BlobStoreOptions = {
   endpoint: string;
@@ -109,7 +110,7 @@ export function createS3BlobStore(options: S3BlobStoreOptions): BlobStore {
 
   async function head(key: BlobKey): Promise<BlobInfo | null> {
     assertKey(key);
-    const res = await call("HEAD", objectUrl(key));
+    const res = await call("HEAD", objectUrl(key), { signal: AbortSignal.timeout(LOCKED_CALL_TIMEOUT_MS) });
     if (res.status === 404) return null;
     if (!res.ok) throw await failure(res, `checking ${key.workspaceId}/${key.sha256}`);
     const usedAt = Date.parse(res.headers.get(USED_AT_HEADER) ?? "");
@@ -247,8 +248,7 @@ export function createS3BlobStore(options: S3BlobStoreOptions): BlobStore {
 
     async delete(key) {
       assertKey(key);
-      // Gc deletes under a database transaction, which on SQLite every request waits behind.
-      const res = await call("DELETE", objectUrl(key), { signal: AbortSignal.timeout(DELETE_TIMEOUT_MS) });
+      const res = await call("DELETE", objectUrl(key), { signal: AbortSignal.timeout(LOCKED_CALL_TIMEOUT_MS) });
       if (!res.ok && res.status !== 404) throw await failure(res, `deleting ${key.workspaceId}/${key.sha256}`);
       await res.body?.cancel();
     },
