@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { isComposing } from "../../ui/shortcuts";
+import { takeFocusAfterDialog } from "../ui/Popover";
 
 const TABBABLE = "a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])";
 
@@ -29,7 +30,10 @@ export function ModalShell({ onClose, children, label, className = "max-w-5xl", 
     if (dialog && !dialog.contains(document.activeElement)) dialog.focus({ preventScroll: true });
     return () => {
       // StrictMode re-runs this effect without removing the dialog; moving focus then would undo an autoFocus inside it.
-      if (opener?.isConnected && !dialog?.isConnected) opener.focus({ preventScroll: true });
+      if (dialog?.isConnected) return;
+      const trigger = takeFocusAfterDialog();
+      const to = opener?.isConnected ? opener : trigger;
+      if (to?.isConnected) to.focus({ preventScroll: true });
     };
   }, [opener]);
 

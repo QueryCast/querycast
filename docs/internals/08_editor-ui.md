@@ -49,9 +49,10 @@ keep its keys to itself:
   menus call rather than keeping its own copies, so a command's undo step and disabled reason match its menu item.
 - **Enter in a list footer.** An input in a `ListPopover` footer that closes the popover on Enter must call
   `preventDefault()`. Otherwise focus returns to the trigger button and the same Enter reopens the menu.
-- **Focus back to the trigger.** A popover gives focus back to its trigger on close with `returnFocus` from
-  [`Popover.tsx`](../../src/components/ui/Popover.tsx), never a bare `focus()`: a popover also closes when a dialog
-  such as the command palette opens over it, and must not pull focus back out of that dialog.
+- **Focus back to the trigger.** A popover that moves focus to its trigger on close does it with `returnFocus` from
+  [`Popover.tsx`](../../src/components/ui/Popover.tsx), never a bare `focus()`. A popover also closes when a dialog
+  such as the command palette opens over it: `returnFocus` then leaves focus in the dialog, and `ModalShell` focuses
+  the trigger when the dialog closes.
 
 ## Editor chrome and report theme
 

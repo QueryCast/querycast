@@ -22,6 +22,7 @@ test("the command palette adds a widget with the keyboard alone, in one undo ste
   await expect(palette.getByRole("option").first()).toHaveAccessibleName(/^Add bar chart/);
   await page.keyboard.press("Escape");
   await expect(palette).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Add", exact: true }).first()).toBeFocused();
 
   await page.keyboard.press("ControlOrMeta+k");
   await page.keyboard.type("bar chart");
