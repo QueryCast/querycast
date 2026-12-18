@@ -198,6 +198,24 @@ export type LivePollResponse<R extends LiveQueryRequest> = R extends LiveWidgetQ
   ? LiveWidgetPollResponse
   : LiveSinglePollResponse;
 
+export const MAX_LIVE_BATCH_ITEMS = 32;
+
+export type LiveBatchItemRequest = {
+  id: string;
+  request: LiveQueryRequest;
+};
+
+export type LiveBatchRequest = {
+  requests: LiveBatchItemRequest[];
+};
+
+export type LiveBatchItemResponse = {
+  id: string;
+  status: number;
+  body: LiveAnyStartResponse | LiveErrorResponse;
+  retryAfterSeconds?: number;
+};
+
 export function canonicalJson(value: unknown): string {
   if (value === null || typeof value !== "object") {
     return JSON.stringify(value);

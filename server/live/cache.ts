@@ -44,6 +44,50 @@ export async function getCachedLiveResult(
   }
 }
 
+export type CachedLiveEntry = {
+  result: QueryResult;
+  createdAtMs: number;
+  expiresAtMs: number;
+};
+
+/** Reads multiple cached SQL hashes for one binding in a single round trip, keeping each row's true DB timestamps. */
+export async function getCachedLiveResults(
+  db: Db,
+  tables: LiveCacheTables,
+  key: { reportId: string; dataSourceId: string; bindingRevision: number; sqlHashes: readonly string[]; freshnessSeconds: number },
+  now: Date,
+): Promise<Map<string, CachedLiveEntry>> {
+  const out = new Map<string, CachedLiveEntry>();
+  if (key.sqlHashes.length === 0 || key.freshnessSeconds <= 0) return out;
+  const uniqueHashes = [...new Set(key.sqlHashes)];
+  const freshFrom = new Date(now.getTime() - key.freshnessSeconds * 1000).toISOString();
+  const rows = await db
+    .selectFrom(cacheOf(tables))
+    .select(["sql_hash", "result_json", "created_at", "expires_at"])
+    .where("report_id", "=", key.reportId)
+    .where("data_source_id", "=", key.dataSourceId)
+    .where("binding_revision", "=", key.bindingRevision)
+    .where("sql_hash", "in", uniqueHashes)
+    .where("expires_at", ">", now.toISOString())
+    .where("created_at", ">", freshFrom)
+    .execute();
+  for (const row of rows) {
+    try {
+      const createdAtMs = Date.parse(row.created_at);
+      const expiresAtMs = Date.parse(row.expires_at);
+      if (!Number.isFinite(createdAtMs) || !Number.isFinite(expiresAtMs)) continue;
+      out.set(row.sql_hash, {
+        result: JSON.parse(row.result_json) as QueryResult,
+        createdAtMs,
+        expiresAtMs,
+      });
+    } catch {
+      // Corrupt entry behaves like a miss.
+    }
+  }
+  return out;
+}
+
 /** Expired rows are also pruned as each binding writes; this catches bindings nobody queries any more. */
 export async function pruneExpiredLiveCaches(db: Db, now: Date): Promise<void> {
   const at = now.toISOString();

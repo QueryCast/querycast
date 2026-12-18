@@ -2,7 +2,7 @@
 import { postgresDialect, postgresTablePath } from "../../src/query/dialect";
 import type { Db } from "../db/schema";
 import type { Cipher } from "../google/credentials";
-import { getCachedLiveResult, putCachedLiveResult } from "../live/cache";
+import { getCachedLiveResult, getCachedLiveResults, putCachedLiveResult } from "../live/cache";
 import { startWithin } from "../live/start";
 import { SOURCE_UNAVAILABLE, type FailResponse, type LiveBackend, type LiveServiceResponse } from "../live/service";
 import type { Logger } from "../log";
@@ -65,6 +65,7 @@ export function postgresBackend(deps: { db: Db; cipher: Cipher; pools: PostgresP
   const { db, cipher, pools } = deps;
   return {
     dialect: postgresDialect,
+    coalesce: true,
     ownerCannotEditMessage: POSTGRES_OWNER_CANNOT_EDIT_MESSAGE,
     serves: (source) => source.kind === "postgres",
 
@@ -83,6 +84,7 @@ export function postgresBackend(deps: { db: Db; cipher: Cipher; pools: PostgresP
     },
 
     getCached: (key, now) => getCachedLiveResult(db, POSTGRES_CACHE, key, now),
+    getCachedMany: (key, now) => getCachedLiveResults(db, POSTGRES_CACHE, key, now),
     putCached: (entry, now) => putCachedLiveResult(db, POSTGRES_CACHE, entry, now),
     brokenReason: (error) => (error instanceof PostgresError && (error.kind === "no_access" || error.kind === "not_found") ? error.kind : null),
     recordError: (reportId, dataSourceId, reason, now) => recordPostgresBindingError(db, reportId, dataSourceId, reason, now),

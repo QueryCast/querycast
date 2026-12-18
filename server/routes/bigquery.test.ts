@@ -1640,6 +1640,61 @@ describe("BigQuery live queries: viewer scope, sharing, job races, cache upkeep"
     expect(listed.bindings.ds_bq!.failure).toBeUndefined();
   });
 
+  it("streams /live/batch NDJSON, coalesces sibling scorecards into one warehouse query, populates per-statement cache, and falls back on bytes_limit", async () => {
+    const ctx = await setupServer();
+    await bind(ctx, { freshnessSeconds: 900 });
+    const sc1: DataWidget = { ...ctx.scorecardWidget, id: "sc1", query: { dimensions: [], metrics: [{ fieldId: "revenue", agg: "sum" }], filters: [], sort: [] } };
+    const sc2: DataWidget = { ...ctx.scorecardWidget, id: "sc2", query: { dimensions: [], metrics: [{ fieldId: "revenue", agg: "avg" }], filters: [], sort: [] } };
+    const req1 = { kind: "widget" as const, dataSourceId: "ds_bq", sourceRevision: "", widget: sc1, interaction: { filters: {}, drill: {} }, today: "2026-03-01" };
+    const req2 = { kind: "widget" as const, dataSourceId: "ds_bq", sourceRevision: "", widget: sc2, interaction: { filters: {}, drill: {} }, today: "2026-03-01" };
+
+    const res = await ctx.server.request(`/api/reports/${ctx.reportId}/live/batch`, {
+      method: "POST",
+      headers: ctx.authHeaders(),
+      body: JSON.stringify({ requests: [{ id: "a", request: req1 }, { id: "b", request: req2 }] }),
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("application/x-ndjson");
+    const lines = (await res.text()).trim().split("\n").map((l) => JSON.parse(l) as { id: string; status: number; body: { status: string; cached?: boolean; results?: { main?: { rows: unknown[][] } } } });
+    expect(lines).toHaveLength(2);
+    // Two sibling scorecards coalesced into a single BigQuery startQuery call.
+    expect(ctx.bq.queries).toHaveLength(1);
+    const byId = new Map(lines.map((l) => [l.id, l]));
+    expect(byId.get("a")!.body.results?.main?.rows).toEqual([[650]]);
+    expect(byId.get("b")!.body.results?.main?.rows).toEqual([[162.5]]);
+
+    // Each split statement is cached individually so a single /live/query hits cache with zero BigQuery calls.
+    const cachedSingle = await query(ctx, req2);
+    expect(cachedSingle.status).toBe(200);
+    expect((await cachedSingle.json()) as { cached: boolean; results: { main: { rows: unknown[][] } } }).toMatchObject({
+      cached: true,
+      results: { main: { rows: [[162.5]] } },
+    });
+    expect(ctx.bq.queries).toHaveLength(1);
+
+    // If a merged scan hits bytes_limit, it transparently falls back to running each original statement on its own.
+    const sc3: DataWidget = { ...ctx.scorecardWidget, id: "sc3", query: { dimensions: [], metrics: [{ fieldId: "revenue", agg: "min" }], filters: [], sort: [] } };
+    const sc4: DataWidget = { ...ctx.scorecardWidget, id: "sc4", query: { dimensions: [], metrics: [{ fieldId: "revenue", agg: "max" }], filters: [], sort: [] } };
+    ctx.bq.failNextQuery(new BigQueryError("bytes_limit", "Query exceeded limit.", 400, "bytesBilledLimitExceeded"));
+    const fbRes = await ctx.server.request(`/api/reports/${ctx.reportId}/live/batch`, {
+      method: "POST",
+      headers: ctx.authHeaders(),
+      body: JSON.stringify({
+        requests: [
+          { id: "c", request: { ...req1, widget: sc3 } },
+          { id: "d", request: { ...req1, widget: sc4 } },
+        ],
+      }),
+    });
+    expect(fbRes.status).toBe(200);
+    const fbLines = (await fbRes.text()).trim().split("\n").map((l) => JSON.parse(l) as { id: string; status: number; body: { results?: { main?: { rows: unknown[][] } } } });
+    const fbById = new Map(fbLines.map((l) => [l.id, l]));
+    expect(fbById.get("c")!.status).toBe(200);
+    expect(fbById.get("d")!.status).toBe(200);
+    expect(fbById.get("c")!.body.results?.main?.rows).toEqual([[50]]);
+    expect(fbById.get("d")!.body.results?.main?.rows).toEqual([[300]]);
+  });
+
   it("gives every caller who can't edit their own rate-limit bucket", () => {
     expect(callerOf({ kind: "share-link", linkId: "l1", workspaceId: "w", reportId: "r1", role: "view" }, false, "r1")).toEqual({
       callerKey: "share:l1",

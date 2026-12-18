@@ -1,4 +1,4 @@
-import { use, useEffect, useEffectEvent, useRef, useState } from "react";
+import { use, useEffect, useEffectEvent, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useLiveQuery } from "../../data/liveQuery";
 import { useDataStatus } from "../../data/status";
@@ -40,9 +40,8 @@ import { ElementContextMenu, type ElementMenuItem } from "./ElementContextMenu";
 import { Skeleton } from "../../widgets/charts/Skeleton";
 import { EmptyState, ErrorState, UnavailableState } from "./WidgetStates";
 
-// Clicks and control changes only coalesce updates made in the same task: a frame-long wait left the worker idle.
+// Inspector edits wait briefly so typing or dragging doesn't fire a query per keystroke; mount and filter clicks run immediately.
 const CONFIG_DEBOUNCE_MS = 150;
-const INTERACTION_DEBOUNCE_MS = 0;
 /** Longer than this, the newest question is asked without waiting for the answer to an older one. */
 const MAX_BEHIND_MS = 1000;
 const EMPTY: never[] = [];
@@ -122,16 +121,20 @@ function useQueryDebounce<T>(
   optionalMetrics: DataWidget["optionalMetrics"],
   ds: DataSource | undefined,
 ): T {
-  const [debounced, setDebounced] = useState(value);
-  const prev = useRef({ query, optionalMetrics, ds });
+  const [state, setState] = useState({ value, query, optionalMetrics, ds });
+  const configChanged =
+    state.value !== null &&
+    (state.query !== query || state.optionalMetrics !== optionalMetrics || state.ds !== ds);
+  const immediate = !Object.is(value, state.value) && !configChanged;
+  if (immediate) {
+    setState({ value, query, optionalMetrics, ds });
+  }
   useEffect(() => {
-    const configChanged = prev.current.query !== query || prev.current.optionalMetrics !== optionalMetrics || prev.current.ds !== ds;
-    prev.current = { query, optionalMetrics, ds };
-    if (Object.is(value, debounced)) return;
-    const t = setTimeout(() => setDebounced(value), configChanged ? CONFIG_DEBOUNCE_MS : INTERACTION_DEBOUNCE_MS);
+    if (immediate || Object.is(value, state.value)) return;
+    const t = setTimeout(() => setState({ value, query, optionalMetrics, ds }), CONFIG_DEBOUNCE_MS);
     return () => clearTimeout(t);
-  }, [value, debounced, query, optionalMetrics, ds]);
-  return debounced;
+  }, [value, state.value, immediate, query, optionalMetrics, ds]);
+  return immediate ? value : state.value;
 }
 
 type Props = { widget: DataWidget; ds: DataSource | undefined; theme: Theme };

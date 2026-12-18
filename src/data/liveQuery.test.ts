@@ -594,6 +594,55 @@ describe("liveQuery runner, cache, polling, cancellation, and HTTP transport", (
     );
     expect(new LiveQueryError("x", "invalid_spec", 400)).toBeInstanceOf(Error);
   });
+
+  it("microtask-batches concurrent requests through startBatch, streams out-of-order results, and isolates single-item aborts", async () => {
+    const startCalls: string[] = [];
+    const batches: { ids: string[]; aborted: boolean }[] = [];
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const transport: LiveQueryTransport = {
+      async start(_rid, req) {
+        startCalls.push(req.kind);
+        return { status: "ready", result: { columns: ["v"], rows: [[1]] } };
+      },
+      async startBatch(_rid, items, onItem, signal) {
+        const record = { ids: items.map((i) => i.id), aborted: false };
+        batches.push(record);
+        signal?.addEventListener("abort", () => {
+          record.aborted = true;
+        });
+        // Stream second item before first item.
+        onItem({ id: items[1]!.id, status: 200, body: { status: "ready", result: { columns: ["v"], rows: [["second"]] } } });
+        await gate;
+        onItem({ id: items[0]!.id, status: 200, body: { status: "ready", result: { columns: ["v"], rows: [["first"]] } } });
+      },
+      async poll() {
+        return { status: "pending" };
+      },
+    };
+    setLiveQueryTransport(transport);
+
+    const ac1 = new AbortController();
+    const p1 = runLiveQuery({ ...optionsSearchReq, search: "alpha" }, { signal: ac1.signal });
+    const p2 = runLiveQuery({ ...optionsSearchReq, search: "beta" });
+
+    // Single-item abort after batch starts must not abort its sibling in the same batch.
+    const r2 = await p2;
+    expect(r2.result.rows).toEqual([["second"]]);
+    ac1.abort();
+    releaseFirst();
+    await expect(p1).rejects.toThrow("aborted");
+    expect(batches).toHaveLength(1);
+    expect(batches[0]!.ids).toHaveLength(2);
+    expect(startCalls).toHaveLength(0);
+
+    // A solitary request falls back directly to `start` without batch overhead.
+    const solo = await runLiveQuery({ ...optionsSearchReq, search: "solo" });
+    expect(solo.result.rows).toEqual([[1]]);
+    expect(startCalls).toEqual(["optionsSearch"]);
+  });
 });
 
 describe("live-source scan guards", () => {

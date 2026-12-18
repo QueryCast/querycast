@@ -1,5 +1,11 @@
 import { Hono, type MiddlewareHandler } from "hono";
-import type { LiveQueryRequest } from "../../src/query/liveProtocol";
+import {
+  MAX_LIVE_BATCH_ITEMS,
+  type LiveBatchItemRequest,
+  type LiveBatchItemResponse,
+  type LiveBatchRequest,
+  type LiveQueryRequest,
+} from "../../src/query/liveProtocol";
 import { allows, type Principal } from "../access";
 import type { AppBindings, AppDeps } from "../app";
 import { admitsEmail, sessionCookieName } from "../auth";
@@ -157,7 +163,10 @@ export function liveRoutes(
     }
     return next();
   });
-  if (bodySizeLimit) app.use("/api/reports/:reportId/live/query", bodySizeLimit);
+  if (bodySizeLimit) {
+    app.use("/api/reports/:reportId/live/query", bodySizeLimit);
+    app.use("/api/reports/:reportId/live/batch", bodySizeLimit);
+  }
 
   app.post("/api/reports/:reportId/live/query", async (c) => {
     c.header("cache-control", "no-store");
@@ -172,6 +181,82 @@ export function liveRoutes(
     const result = await service.executeQuery(reportId, body, caller, c.req.raw.signal);
     if (result.retryAfterSeconds !== undefined) c.header("retry-after", String(result.retryAfterSeconds));
     return c.json(result.body, result.status);
+  });
+
+  app.post("/api/reports/:reportId/live/batch", async (c) => {
+    c.header("cache-control", "no-store");
+    const reportId = c.req.param("reportId");
+    const scope = await guard.report(c, reportId);
+    if (!scope) return c.json(NOT_FOUND, 404);
+    const raw = await c.req.json<LiveBatchRequest>().catch(() => null);
+    if (!raw || typeof raw !== "object" || !Array.isArray(raw.requests) || raw.requests.length === 0 || raw.requests.length > MAX_LIVE_BATCH_ITEMS) {
+      return c.json({ status: "error", error: "Expected a non-empty batch of query specs.", code: "invalid_spec" }, 400);
+    }
+    const items: LiveBatchItemRequest[] = [];
+    const seenIds = new Set<string>();
+    for (const entry of raw.requests) {
+      if (!entry || typeof entry !== "object" || typeof entry.id !== "string" || !entry.id || seenIds.has(entry.id)) {
+        return c.json({ status: "error", error: "Each batch item requires a unique id.", code: "invalid_spec" }, 400);
+      }
+      seenIds.add(entry.id);
+      items.push({ id: entry.id, request: entry.request });
+    }
+
+    const caller = callerOf(c.get("principal")!, allows(scope.access, "edit"), reportId);
+    const encoder = new TextEncoder();
+    const ac = new AbortController();
+    const onReqAbort = () => ac.abort();
+    if (c.req.raw.signal.aborted) ac.abort();
+    else c.req.raw.signal.addEventListener("abort", onReqAbort, { once: true });
+
+    let closed = false;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const push = (id: string, res: Awaited<ReturnType<typeof service.executeQuery>>) => {
+          if (closed) return;
+          const line: LiveBatchItemResponse = {
+            id,
+            status: res.status,
+            body: res.body as LiveBatchItemResponse["body"],
+            ...(res.retryAfterSeconds !== undefined && { retryAfterSeconds: res.retryAfterSeconds }),
+          };
+          try {
+            controller.enqueue(encoder.encode(`${JSON.stringify(line)}\n`));
+          } catch {
+            closed = true;
+          }
+        };
+        void service
+          .executeBatch(reportId, items, caller, push, ac.signal)
+          .catch((err) => {
+            log.error(`Live batch unexpected error: ${err instanceof Error ? err.message : String(err)}`);
+          })
+          .finally(() => {
+            c.req.raw.signal.removeEventListener("abort", onReqAbort);
+            if (!closed) {
+              closed = true;
+              try {
+                controller.close();
+              } catch {
+              }
+            }
+          });
+      },
+      cancel() {
+        closed = true;
+        ac.abort();
+      },
+    });
+
+    return new Response(stream, {
+      status: 200,
+      headers: {
+        "content-type": "application/x-ndjson; charset=utf-8",
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+        "x-accel-buffering": "no",
+      },
+    });
   });
 
   app.get("/api/reports/:reportId/live/jobs/:jobId", async (c) => {

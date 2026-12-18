@@ -9,8 +9,11 @@ import { SHARE_TOKEN_HEADER, type FetchLike } from "../persistence/httpRepositor
 import {
   isLiveErrorCode,
   liveQueryCacheKey,
+  MAX_LIVE_BATCH_ITEMS,
   type LiveAnyPollResponse,
   type LiveAnyStartResponse,
+  type LiveBatchItemRequest,
+  type LiveBatchItemResponse,
   type LiveErrorCode,
   type LiveQueryRequest,
   type LiveReadyResponse,
@@ -51,6 +54,13 @@ export type LiveQueryTransport = {
     request: LiveQueryRequest,
     signal?: AbortSignal,
   ): Promise<LiveAnyStartResponse>;
+  /** Optional streaming batch start: coalesces sibling requests from the same render tick into one HTTP round trip. */
+  startBatch?(
+    reportId: string,
+    items: readonly LiveBatchItemRequest[],
+    onItem: (item: LiveBatchItemResponse) => void,
+    signal?: AbortSignal,
+  ): Promise<void>;
   poll(
     reportId: string,
     jobId: string,
@@ -139,6 +149,55 @@ export function createHttpLiveQueryTransport(options: HttpLiveQueryTransportOpti
         throw new LiveQueryError(body.error, isLiveErrorCode(body.code) ? body.code : undefined, res.status);
       }
       return body;
+    },
+
+    async startBatch(
+      reportId: string,
+      items: readonly LiveBatchItemRequest[],
+      onItem: (item: LiveBatchItemResponse) => void,
+      signal?: AbortSignal,
+    ): Promise<void> {
+      const shareToken = await resolveShareToken(options);
+      const headers = buildHeaders(true, shareToken);
+      const res = await doFetch(`${baseUrl}/api/reports/${enc(reportId)}/live/batch`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ requests: items }),
+        signal,
+      });
+      if (!res.ok) {
+        throw await readError(res, "Live query batch failed", options, shareToken);
+      }
+      const emitLine = (line: string) => {
+        const trimmed = line.trim();
+        if (!trimmed) return;
+        const parsed = JSON.parse(trimmed) as LiveBatchItemResponse;
+        if (parsed && typeof parsed === "object" && typeof parsed.id === "string") onItem(parsed);
+      };
+      if (!res.body) {
+        const text = await res.text();
+        for (const line of text.split("\n")) emitLine(line);
+        return;
+      }
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      try {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          for (let nl = buffer.indexOf("\n"); nl >= 0; nl = buffer.indexOf("\n")) {
+            const line = buffer.slice(0, nl);
+            buffer = buffer.slice(nl + 1);
+            emitLine(line);
+          }
+        }
+        buffer += decoder.decode();
+        if (buffer.trim()) emitLine(buffer);
+      } finally {
+        reader.releaseLock();
+      }
     },
 
     async poll(
@@ -231,6 +290,154 @@ class RestartRateLimitedQuery extends Error {
   }
 }
 
+type BatchWaiter = {
+  id: string;
+  request: LiveQueryRequest;
+  signal: AbortSignal;
+  settled: boolean;
+  resolve: (value: LiveAnyStartResponse) => void;
+  reject: (err: unknown) => void;
+};
+
+type BatchBucket = {
+  transport: LiveQueryTransport;
+  reportId: string;
+  waiters: BatchWaiter[];
+  flushed: boolean;
+};
+
+const pendingBatches = new Map<string, BatchBucket>();
+let batchSeq = 0;
+
+function errorFromBatchItem(item: LiveBatchItemResponse): LiveQueryError {
+  const body = item.body as { error?: unknown; code?: unknown };
+  const message = typeof body?.error === "string" && body.error.trim() ? body.error : `Live query failed (${item.status})`;
+  let code = isLiveErrorCode(body?.code) ? body.code : undefined;
+  if (item.status === 401 && !code) code = "auth_required";
+  if (item.status === 403 && !code) code = "no_access";
+  if (item.status === 429 && !code) code = "rate_limited";
+  return new LiveQueryError(message, code, item.status, item.status === 429 ? item.retryAfterSeconds : undefined);
+}
+
+function flushBatch(key: string, bucket: BatchBucket): void {
+  if (bucket.flushed) return;
+  bucket.flushed = true;
+  if (pendingBatches.get(key) === bucket) pendingBatches.delete(key);
+
+  const active = bucket.waiters.filter((w) => !w.settled && !w.signal.aborted);
+  if (active.length === 0) return;
+  if (active.length === 1) {
+    const only = active[0]!;
+    void bucket.transport.start(bucket.reportId, only.request, only.signal).then(
+      (res) => {
+        if (!only.settled) {
+          only.settled = true;
+          only.resolve(res);
+        }
+      },
+      (err) => {
+        if (!only.settled) {
+          only.settled = true;
+          only.reject(err);
+        }
+      },
+    );
+    return;
+  }
+
+  const byId = new Map<string, BatchWaiter>();
+  const batchAc = new AbortController();
+  let remainingActive = active.length;
+  const cleanups: (() => void)[] = [];
+
+  for (const w of active) {
+    byId.set(w.id, w);
+    const onAbort = () => {
+      if (w.settled) return;
+      w.settled = true;
+      remainingActive -= 1;
+      w.reject(createAbortError());
+      if (remainingActive <= 0) batchAc.abort();
+    };
+    w.signal.addEventListener("abort", onAbort, { once: true });
+    cleanups.push(() => w.signal.removeEventListener("abort", onAbort));
+  }
+
+  const payload: LiveBatchItemRequest[] = active.map((w) => ({ id: w.id, request: w.request }));
+  void bucket.transport
+    .startBatch!(
+      bucket.reportId,
+      payload,
+      (item) => {
+        const w = byId.get(item.id);
+        if (!w || w.settled) return;
+        w.settled = true;
+        remainingActive -= 1;
+        if ((item.status === 200 || item.status === 202) && item.body && typeof item.body === "object" && item.body.status !== "error") {
+          w.resolve(item.body as LiveAnyStartResponse);
+        } else {
+          w.reject(errorFromBatchItem(item));
+        }
+      },
+      batchAc.signal,
+    )
+    .then(
+      () => {
+        for (const w of active) {
+          if (!w.settled) {
+            w.settled = true;
+            w.reject(new LiveQueryError("Live query batch ended before answering this request.", "invalid_spec"));
+          }
+        }
+      },
+      (err) => {
+        for (const w of active) {
+          if (!w.settled) {
+            w.settled = true;
+            w.reject(w.signal.aborted ? createAbortError() : err);
+          }
+        }
+      },
+    )
+    .finally(() => {
+      for (const cleanup of cleanups) cleanup();
+    });
+}
+
+function startViaBatch(
+  transport: LiveQueryTransport,
+  reportId: string,
+  request: LiveQueryRequest,
+  signal: AbortSignal,
+): Promise<LiveAnyStartResponse> {
+  if (signal.aborted) return Promise.reject(createAbortError());
+  return new Promise<LiveAnyStartResponse>((resolve, reject) => {
+    const id = `b${++batchSeq}`;
+    const key = reportId;
+    let bucket = pendingBatches.get(key);
+    if (!bucket || bucket.flushed || bucket.transport !== transport || bucket.waiters.length >= MAX_LIVE_BATCH_ITEMS) {
+      if (bucket && !bucket.flushed) flushBatch(key, bucket);
+      bucket = { transport, reportId, waiters: [], flushed: false };
+      pendingBatches.set(key, bucket);
+      const scheduled = bucket;
+      queueMicrotask(() => flushBatch(key, scheduled));
+    }
+    const waiter: BatchWaiter = { id, request, signal, settled: false, resolve, reject };
+    const onPreFlushAbort = () => {
+      if (waiter.settled || bucket!.flushed) return;
+      waiter.settled = true;
+      const idx = bucket!.waiters.indexOf(waiter);
+      if (idx >= 0) bucket!.waiters.splice(idx, 1);
+      reject(createAbortError());
+    };
+    signal.addEventListener("abort", onPreFlushAbort, { once: true });
+    bucket.waiters.push(waiter);
+    if (bucket.waiters.length >= MAX_LIVE_BATCH_ITEMS) {
+      flushBatch(key, bucket);
+    }
+  });
+}
+
 async function executeOverTransport<R extends LiveQueryRequest>(
   transport: LiveQueryTransport,
   reportId: string,
@@ -239,8 +446,12 @@ async function executeOverTransport<R extends LiveQueryRequest>(
   opts: { pollIntervalMs?: number; maxPollAttempts?: number; rateLimitRetryDelayMs?: (retryAfterSeconds?: number) => number },
   /** Called once the server answers 202: the job now runs (and holds its slot) on the server. */
   onPending?: () => void,
+  useBatch = false,
 ): Promise<LiveReadyResponse<R>> {
-  const started = await transport.start(reportId, request, signal);
+  const started =
+    useBatch && transport.startBatch
+      ? await startViaBatch(transport, reportId, request, signal)
+      : await transport.start(reportId, request, signal);
   if (started.status === "ready") return started as LiveReadyResponse<R>;
   onPending?.();
 
@@ -361,15 +572,27 @@ async function executeWithLimits<R extends LiveQueryRequest>(
   signal: AbortSignal,
   opts: { pollIntervalMs?: number; maxPollAttempts?: number; rateLimitRetryDelayMs?: (retryAfterSeconds?: number) => number },
 ): Promise<LiveReadyResponse<R>> {
+  const useBatch = typeof transport.startBatch === "function";
   for (let attempt = 0; ; attempt++) {
-    const slot = acquireSourceSlot(request.dataSourceId, signal);
-    const release = typeof slot === "function" ? slot : await slot;
+    let release = () => {};
+    if (!useBatch) {
+      const slot = acquireSourceSlot(request.dataSourceId, signal);
+      release = typeof slot === "function" ? slot : await slot;
+    }
     let pending = false;
     try {
-      return await executeOverTransport(transport, reportId, request, signal, opts, () => {
-        pending = true;
-        release();
-      });
+      return await executeOverTransport(
+        transport,
+        reportId,
+        request,
+        signal,
+        opts,
+        () => {
+          pending = true;
+          release();
+        },
+        useBatch,
+      );
     } catch (err) {
       if (err instanceof RestartRateLimitedQuery) {
         if (attempt >= MAX_RATE_LIMIT_RETRIES || signal.aborted) throw err.error;
