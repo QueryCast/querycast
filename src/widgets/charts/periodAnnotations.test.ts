@@ -10,7 +10,8 @@ import type {
   WidgetStyle,
 } from "../../document/types";
 import { buildBarModel, buildLineModel, type CartesianChartType, type CartesianModelProps } from "./options";
-import { formatPeriodDates, resolvePeriodAnnotations } from "./periodAnnotations";
+import * as echarts from "echarts";
+import { fitPeriodLabels, formatPeriodDates, resolvePeriodAnnotations } from "./periodAnnotations";
 
 const dateField: Field = { id: "dt", sourceName: "dt", name: "Date", type: "date", role: "dimension" };
 const categoryField: Field = { id: "cat", sourceName: "cat", name: "Category", type: "text", role: "dimension" };
@@ -345,16 +346,32 @@ describe("time-series chart annotations integration", () => {
     expect(option.yAxis[1]).toMatchObject({ type: "value", show: false, inverse: true, min: 0, max: 5 });
   });
 
-  it("drops canvas labels but keeps bands and markers when the label strip would leave too little plot", () => {
-    const style: WidgetStyle = { horizontal: true, showLabels: true, showLegend: true, legendPosition: "right" };
-    const metrics = [{ ...revenueField, name: "Total gross sales revenue" }];
-    const build = (s: WidgetStyle) => opt(buildBarModel(makeProps("bar", { rows: marchWeeks, granularity: "week", metrics, style: s, width: 320, height: 160 })).option);
-    const off = build(style);
-    const on = build({ ...style, periodAnnotations: "all" });
-    expect(on.grid.right).toBe(off.grid.right);
-    const helper = annotationSeries(on)!;
-    expect(helper.markArea.data[0][0].label).toEqual({ show: false });
-    expect(helper.markLine.data[0].label).toEqual({ show: false });
+  it("hides canvas labels and gives their strip back when ECharts' layout leaves less than 80px of plot", () => {
+    const plotHeight = (style: WidgetStyle, height: number, fit: boolean) => {
+      const option = buildBarModel(makeProps("bar", { rows: marchWeeks, granularity: "week", style, width: 320, height })).option;
+      const chart = echarts.init(null, null, { renderer: "svg", ssr: true, width: 320, height });
+      chart.setOption(option);
+      const fitted = fit && fitPeriodLabels(chart, option);
+      // The same hidden 0..1 axis fitPeriodLabels reads.
+      const size = chart.convertToPixel({ yAxisIndex: 1 }, 0) - chart.convertToPixel({ yAxisIndex: 1 }, 1);
+      const helper = (chart.getOption() as AnyOption).series.find((s: AnyOption) => s.id === "period-annotations");
+      chart.dispose();
+      return { fitted, size, helper };
+    };
+    const style: WidgetStyle = { showLegend: true, periodAnnotations: "all" };
+
+    const squeezed = plotHeight(style, 180, false);
+    const small = plotHeight(style, 180, true);
+    expect(squeezed.size).toBeLessThan(80);
+    expect(small.fitted).toBe(true);
+    expect(small.size).toBeGreaterThan(squeezed.size);
+    expect(small.helper.markArea.data[0][0].label.show).toBe(false);
+    expect(small.helper.markLine.data[0].label.show).toBe(false);
+
+    const large = plotHeight(style, 260, true);
+    expect(large.fitted).toBe(false);
+    expect(large.size).toBeGreaterThanOrEqual(80);
+    expect(large.helper.markArea.data[0][0].label.show).toBe(true);
   });
 
   it("coexists with horizontal reference lines without merging into the data series markLine", () => {

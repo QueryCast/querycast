@@ -24,6 +24,7 @@ import type {
 import type { WidgetType } from "../../document/types";
 import { PrintTheme } from "../../ui/print";
 import { Skeleton } from "./Skeleton";
+import { fitPeriodLabels } from "./periodAnnotations";
 import {
   createEventDeduper,
   extractClientPoint,
@@ -196,6 +197,8 @@ export function EChart({
     if (name !== null) tapRef.current = { seriesIndex, dataIndex, name, at: performance.now() };
   };
 
+  const labelsFittedRef = useRef(false);
+  const currentOption = useEffectEvent(() => option);
   const getInitConfig = useEffectEvent(() => ({ option, notMerge, width, height, renderer }));
 
   const onChartClick = useEffectEvent((params: ECElementEvent, deduper: ReturnType<typeof createEventDeduper>) => {
@@ -332,6 +335,7 @@ export function EChart({
 
       containerRef.current.dataset.echarts = "rendering";
       instance.setOption(init.option, { notMerge: init.notMerge });
+      labelsFittedRef.current = fitPeriodLabels(instance, init.option);
       setReady(true);
     });
 
@@ -359,6 +363,7 @@ export function EChart({
     if (!chart) return;
     if (containerRef.current) containerRef.current.dataset.echarts = "rendering";
     chart.setOption(option, { notMerge });
+    labelsFittedRef.current = fitPeriodLabels(chart, option);
     const tap = tapRef.current;
     if (tap && performance.now() - tap.at < TAP_REDRAW_MS && elementName(chart, tap.seriesIndex, tap.dataIndex) === tap.name) {
       chart.dispatchAction({ type: "showTip", seriesIndex: tap.seriesIndex, dataIndex: tap.dataIndex });
@@ -368,7 +373,9 @@ export function EChart({
   useEffect(() => {
     const chart = instanceRef.current;
     if (!chart || width <= 0 || height <= 0) return;
+    if (labelsFittedRef.current) chart.setOption(currentOption());
     chart.resize({ width, height });
+    labelsFittedRef.current = fitPeriodLabels(chart, currentOption());
   }, [width, height]);
 
   const safeW = Math.max(0, Math.floor(width));

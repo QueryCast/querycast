@@ -1,6 +1,7 @@
 import type { CalendarSettings, Granularity, NamedPeriod, PeriodAnnotations, ScalarValue, Theme } from "../../document/types";
 import { addDays, bucketStart, isIsoDate, toIsoDate } from "../../query/calendar";
 import { isDarkColor, withAlpha } from "./color";
+import type { ECharts } from "echarts/core";
 import type { ChartOption } from "./EChart";
 import { measureTextWidth } from "./measure";
 import { nextBucket } from "./missingData";
@@ -223,10 +224,21 @@ function renderAnnotationTooltip(hits: readonly ResolvedPeriodAnnotation[], them
   return `<div style="margin-top:6px;padding-top:5px;border-top:1px solid ${escapeHtml(theme.border)};display:flex;flex-direction:column;gap:2px;">${rows}</div>`;
 }
 
-function hideLabels(areaEntries: unknown[], lineEntries: unknown[]) {
-  for (const entry of [...areaEntries.map((pair) => (pair as Record<string, unknown>[])[0]), ...lineEntries]) {
-    (entry as Record<string, unknown>).label = { show: false };
-  }
+type LabelFallback = { crossAxis: "xAxis" | "yAxis"; crossAxisIndex: number; patch: Record<string, unknown> };
+const labelFallbacks = new WeakMap<object, LabelFallback>();
+
+/**
+ * Hides the canvas period labels and gives their strip back to the plot when, as ECharts laid it out, the plot left over
+ * is too small to read. Call after every setOption and resize; returns whether the labels were hidden.
+ */
+export function fitPeriodLabels(chart: Pick<ECharts, "convertToPixel" | "setOption">, option: object): boolean {
+  const fallback = labelFallbacks.get(option);
+  if (!fallback) return false;
+  const finder = { [`${fallback.crossAxis}Index`]: fallback.crossAxisIndex };
+  const plotSize = Math.abs(chart.convertToPixel(finder, 1) - chart.convertToPixel(finder, 0));
+  if (!(plotSize < MIN_PLOT_AFTER_LABELS)) return false;
+  chart.setOption(fallback.patch);
+  return true;
 }
 
 type SeriesObj = Record<string, unknown> & {
@@ -287,8 +299,8 @@ export function addPeriodAnnotations(input: PeriodAnnotationInput): void {
   const labelFont = `600 ${LABEL_FONT_SIZE}px ${theme.fontFamily}`;
   const measure = (text: string) => measureTextWidth(text, labelFont, LABEL_FONT_SIZE) * 1.05;
 
-  const areaEntries: unknown[] = [];
-  const lineEntries: unknown[] = [];
+  const areaEntries: [Record<string, unknown>, Record<string, unknown>][] = [];
+  const lineEntries: Record<string, unknown>[] = [];
   const placedLabels: [number, number][] = [];
   let anyTopLabelShown = false;
   let maxRightLabelW = 0;
@@ -414,11 +426,16 @@ export function addPeriodAnnotations(input: PeriodAnnotationInput): void {
     max: boundaryGap ? n : Math.max(1, n - 1),
   });
   o[categoryAxis] = existingAxes;
+  // A second hidden axis across the first, from 0 to 1, lets fitPeriodLabels read the plot's real size from ECharts.
+  const crossAxis = horizontal ? "xAxis" : "yAxis";
+  const crossAxes = (Array.isArray(o[crossAxis]) ? [...(o[crossAxis] as AxisObj[])] : o[crossAxis] ? [o[crossAxis] as AxisObj] : []);
+  const crossAxisIndex = crossAxes.length;
+  crossAxes.push({ type: "value", show: false, axisPointer: { show: false }, min: 0, max: 1 });
+  o[crossAxis] = crossAxes;
   // ECharts pairs every x axis with every y axis; paired with the helper, the real value x axis of a horizontal bar would
   // become a tooltip trigger and add the bar nearest by value. Its own pointer is never used otherwise.
   if (horizontal) {
-    const xAxes = (Array.isArray(o.xAxis) ? o.xAxis : o.xAxis ? [o.xAxis] : []) as AxisObj[];
-    o.xAxis = xAxes.map((axis) => ({ ...axis, axisPointer: { show: false } }));
+    o.xAxis = crossAxes.map((axis, i) => (i === crossAxisIndex ? axis : { ...axis, axisPointer: { show: false } }));
   }
 
   if (o.legend && o.legend.show !== false && o.legend.data === undefined) {
@@ -426,13 +443,12 @@ export function addPeriodAnnotations(input: PeriodAnnotationInput): void {
     o.legend = { ...o.legend, data: [...new Set(names)] };
   }
 
-  const activeValueYAxis = typeof series[0]?.yAxisIndex === "number" ? series[0].yAxisIndex : 0;
   o.series = [
     ...series,
     {
       id: "period-annotations",
       type: "line",
-      ...(horizontal ? { yAxisIndex: helperAxisIndex } : { xAxisIndex: helperAxisIndex, ...(activeValueYAxis > 0 && { yAxisIndex: activeValueYAxis }) }),
+      ...(horizontal ? { yAxisIndex: helperAxisIndex, xAxisIndex: crossAxisIndex } : { xAxisIndex: helperAxisIndex, yAxisIndex: crossAxisIndex }),
       silent: true,
       animation: false,
       legendHoverLink: false,
@@ -459,20 +475,28 @@ export function addPeriodAnnotations(input: PeriodAnnotationInput): void {
     },
   ];
 
-  // The label strip comes out of the plot. When the plot left over would be too small to read, drop the canvas labels;
-  // bands, markers and tooltip rows stay.
-  if (anyTopLabelShown) {
-    const top = (grid.top ?? 16) + topHeaderBand;
-    const plotH = height - top - (grid.bottom ?? 12) - 24;
-    if (plotH >= MIN_PLOT_AFTER_LABELS) o.grid = { ...grid, top };
-    else hideLabels(areaEntries, lineEntries);
-  } else if (maxRightLabelW > 0) {
+  // The label strip comes out of the plot. Whether what is left is big enough depends on ECharts' own layout of the
+  // axes, so fitPeriodLabels checks it after rendering and falls back to this grid with the canvas labels hidden.
+  if (anyTopLabelShown || maxRightLabelW > 0) {
     const hasRightLegend = o.legend && o.legend.show !== false && o.legend.right !== undefined;
     const rightStrip = rightLabelDistance + maxRightLabelW + 10;
-    const right = hasRightLegend ? (grid.right ?? 24) + rightStrip : Math.max(grid.right ?? 24, rightStrip);
-    const plotW = width - (grid.left ?? 12) - 44 - right;
-    if (plotW >= MIN_PLOT_AFTER_LABELS) o.grid = { ...grid, right };
-    else hideLabels(areaEntries, lineEntries);
+    o.grid = anyTopLabelShown
+      ? { ...grid, top: (grid.top ?? 16) + topHeaderBand }
+      : { ...grid, right: hasRightLegend ? (grid.right ?? 24) + rightStrip : Math.max(grid.right ?? 24, rightStrip) };
+    labelFallbacks.set(option, {
+      crossAxis,
+      crossAxisIndex,
+      patch: {
+        grid: { top: grid.top ?? 16, right: grid.right ?? 24 },
+        series: [
+          {
+            id: "period-annotations",
+            ...(areaEntries.length > 0 && { markArea: { data: areaEntries.map(([start, end]) => [{ ...start, label: { show: false } }, end]) } }),
+            ...(lineEntries.length > 0 && { markLine: { data: lineEntries.map((entry) => ({ ...entry, label: { show: false } })) } }),
+          },
+        ],
+      },
+    });
   }
 
   const periodsByCategory = new Map<number, ResolvedPeriodAnnotation[]>();
