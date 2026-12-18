@@ -26,6 +26,7 @@ import { drillLevels } from "../../src/query/effectiveSpec";
 import { isIsoDate, resolveCalendar, todayIso, toIsoDate } from "../../src/query/calendar";
 import type { ComparisonStatus } from "../../src/query/comparisonSpec";
 import { DialectError, type SqlDialect } from "../../src/query/dialect";
+import { rawValueSlot } from "../../src/query/histogramQuery";
 import { isControlType } from "../../src/query/interaction";
 import { dateRangeField } from "../../src/query/widgetDateRange";
 import {
@@ -352,7 +353,8 @@ type MayFilter = (clause: FilterClause) => boolean;
 /**
  * Only the filters the viewer UI can send: values at a date level a chart, control or drill level uses, text from an
  * input, and ranges from a range control. Anything finer would let a view link split up what the report only shows
- * aggregated (one day of a yearly total, each salary behind a SUM).
+ * aggregated (one day of a yearly total, each salary behind a SUM). A histogram's or box plot's value field is raw
+ * values, so it only counts when another widget shows it.
  */
 function viewerFilters(report: Report, dataSourceId: string, fields: readonly Field[]): MayFilter {
   const types = new Map(fields.map((f) => [f.id, f.type]));
@@ -364,7 +366,11 @@ function viewerFilters(report: Report, dataSourceId: string, fields: readonly Fi
       const [first] = widget.query.dimensions;
       if (first && RANGE_CONTROL_TYPES.has(widget.type)) allowed.range.add(first.fieldId);
       else if (first && widget.type === "input") allowed.contains.add(first.fieldId);
-      else for (const dim of [...widget.query.dimensions, ...(drillLevels(widget) ?? [])]) allowed.in.add(level(dim));
+      else {
+        const rawSlot = rawValueSlot(widget.type);
+        const dims = widget.query.dimensions.filter((_, i) => i !== rawSlot);
+        for (const dim of [...dims, ...(drillLevels(widget) ?? [])]) allowed.in.add(level(dim));
+      }
     }
   }
   return ({ kind, dimension }) => types.has(dimension.fieldId) && allowed[kind].has(kind === "in" ? level(dimension) : dimension.fieldId);
@@ -463,6 +469,7 @@ function sanitizeFilterClauses(clauses: readonly FilterClause[] | undefined, may
         dimension,
         ...(clause.from !== undefined && { from: clause.from as string | number }),
         ...(clause.to !== undefined && { to: clause.to as string | number }),
+        ...(clause.toExclusive === true && { toExclusive: true }),
       });
     } else if (clause.kind === "contains" && typeof clause.text === "string") {
       out.push({ kind: "contains", dimension, text: clause.text });

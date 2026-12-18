@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useDocumentStore } from "../../document/store";
-import type { Aggregation, ChartType, DataSource, DimensionRef, MetricRef, NumberFormatSettings, SortSpec, DataWidget } from "../../document/types";
+import type { Aggregation, ChartType, DataSource, DimensionRef, Field, MetricRef, NumberFormatSettings, SortSpec, DataWidget } from "../../document/types";
 import { defaultSpecFor, dimensionFor, metricFor, RECORD_COUNT } from "../../widgets/defaults";
 import { customLabel, dimensionLabel, metricLabel, isPercentCalculation, metricUsesFieldFormat } from "../../widgets/format";
 import { AGGREGATION_LABELS, AGGREGATION_SHORT, allowedAggregations, CHART_META, chartMeta, defaultAggregation, isChartType, supportsBreakdown, supportsMetricCalculations, type ChartMeta } from "../../widgets/meta";
@@ -47,7 +47,9 @@ export function DataTab({ widget }: { widget: DataWidget }) {
       },
       key,
     );
-  const dimSort = useSortable(Math.min(widget.query.dimensions.length, breakdown ? 1 : (meta?.maxDimensions ?? 0)), (from, to) =>
+  // A numeric-only slot can't swap with a category slot, so those charts don't offer reordering.
+  const dimSortable = !isChartType(widget.type) || chartMeta(widget.type).numericDimension === undefined;
+  const dimSort = useSortable(dimSortable ? Math.min(widget.query.dimensions.length, breakdown ? 1 : (meta?.maxDimensions ?? 0)) : 0, (from, to) =>
     update((w) => moveSlot(w.query, "d", from, to, { breakdown })),
   );
   const metricSort = useSortable(widget.query.metrics.length, (from, to) =>
@@ -81,12 +83,14 @@ export function DataTab({ widget }: { widget: DataWidget }) {
   }
 
   const fields = ds?.fields ?? [];
+  const numericFields = fields.filter((f) => f.type === "number" && !isAggregatedField(f, fields));
   const q = widget.query;
   const mainCount = breakdown ? 1 : meta.maxDimensions;
   const metaFacts = chartMeta(widget.type as ChartType);
   const slotLabels = breakdown ? undefined : metaFacts.dimensionSlotLabels;
   const metricSlotLabels = metaFacts.metricSlotLabels;
   const breakdownLabel = metaFacts.dimensionSlotLabels?.[1] ?? "Breakdown dimension";
+  const isNumericSlot = (index: number) => metaFacts.numericDimension === index;
 
   const changeDataSource = (id: string) => {
     const next = sources.find((d) => d.id === id);
@@ -127,6 +131,8 @@ export function DataTab({ widget }: { widget: DataWidget }) {
                 dim={d}
                 index={i}
                 ds={ds}
+                fields={isNumericSlot(i) ? numericFields : fields}
+                accepts={isNumericSlot(i) ? (f) => f.type === "number" : undefined}
                 label={slotLabels?.[i]}
                 handle={dimSort.handle(i, `Reorder dimension ${i + 1}`)}
                 onChange={(next) => update((w) => void (w.query.dimensions[i] = next))}
@@ -136,14 +142,26 @@ export function DataTab({ widget }: { widget: DataWidget }) {
           ))}
           {q.dimensions.length < mainCount && (
             <AddSlotButton
-              label={slotLabels?.[q.dimensions.length] ? `Choose ${slotLabels[q.dimensions.length]!.toLowerCase()}` : q.dimensions.length ? "Add dimension" : "Choose a dimension"}
-              fields={fields}
+              label={
+                slotLabels?.[q.dimensions.length]
+                  ? `Choose ${slotLabels[q.dimensions.length]!.toLowerCase()}`
+                  : isNumericSlot(q.dimensions.length)
+                    ? "Choose a numeric field"
+                    : q.dimensions.length
+                      ? "Add dimension"
+                      : "Choose a dimension"
+              }
+              fields={isNumericSlot(q.dimensions.length) ? numericFields : fields}
+              accepts={isNumericSlot(q.dimensions.length) ? (f) => f.type === "number" : undefined}
               dataSourceId={ds?.id}
               onPick={(id) => {
                 const f = fields.find((x) => x.id === id);
                 if (f) update((w) => void w.query.dimensions.push(dimensionFor(f)));
               }}
             />
+          )}
+          {metaFacts.numericDimension !== undefined && numericFields.length === 0 && (
+            <p className="text-xs leading-snug text-zinc-500">This data source has no numeric fields.</p>
           )}
         </Section>
       )}
@@ -169,7 +187,12 @@ export function DataTab({ widget }: { widget: DataWidget }) {
               dataSourceId={ds?.id}
               onPick={(id) => {
                 const f = fields.find((x) => x.id === id);
-                if (f) update((w) => addBreakdown(w.query, dimensionFor(f)));
+                if (f) {
+                  update((w) => {
+                    addBreakdown(w.query, dimensionFor(f));
+                    if (isChartType(w.type) && CHART_META[w.type].autoLegend) w.style.showLegend = true;
+                  });
+                }
               }}
             />
           )}
@@ -204,6 +227,7 @@ export function DataTab({ widget }: { widget: DataWidget }) {
 
       {meta.maxDimensions > 0 && metaFacts.drill !== false && <DrillSection widget={widget} ds={ds} update={update} />}
 
+      {meta.maxMetrics > 0 && (
       <Section title={meta.metricLabel}>
         {q.metrics.map((m, i) => (
           <div key={i} {...metricSort.item(i)}>
@@ -253,6 +277,7 @@ export function DataTab({ widget }: { widget: DataWidget }) {
           />
         )}
       </Section>
+      )}
 
       {metaFacts.optionalMetrics && (
         <Section title="Optional metrics">
@@ -326,7 +351,8 @@ export function DataTab({ widget }: { widget: DataWidget }) {
           {/* A cell filters by both of its values as one entry, so there is no multi-select to offer. */}
           <p className="text-xs leading-snug text-zinc-500">
             Clicking {meta.crossFilterTarget} filters the other widgets on this data source.
-            {metaFacts.cellFilter ? " Clicking it again or Esc clears." : " Ctrl/⌘/Shift-click selects several; Esc clears."}
+            {metaFacts.cellFilter || metaFacts.rangeFilter ? " Clicking it again or Esc clears." : " Ctrl/⌘/Shift-click selects several; Esc clears."}
+            {metaFacts.rangeFilter && " People opening a view link can't filter by bin, so they can't narrow in on single values."}
           </p>
         </Section>
       )}
@@ -424,21 +450,36 @@ function withLabel<T extends { label?: string }>(ref: T, label: string): T {
   return (label.trim() ? { ...rest, label } : rest) as T;
 }
 
-function DimensionRow({ dim, onChange, label, ...slot }: SlotProps & { dim: DimensionRef; onChange: (d: DimensionRef) => void; label?: string }) {
+function DimensionRow({
+  dim,
+  onChange,
+  label,
+  fields: allowedFields,
+  accepts,
+  ...slot
+}: SlotProps & {
+  dim: DimensionRef;
+  onChange: (d: DimensionRef) => void;
+  label?: string;
+  fields?: Field[];
+  accepts?: (field: Field) => boolean;
+}) {
   const savedCalendar = useDocumentStore((s) => s.report.calendar);
-  const field = slot.ds?.fields.find((f) => f.id === dim.fieldId) ?? null;
-  const fields = slot.ds?.fields ?? [];
+  const allFields = slot.ds?.fields ?? [];
+  const field = allFields.find((f) => f.id === dim.fieldId) ?? null;
+  const fields = allowedFields ?? allFields;
   return (
     <div className="flex items-center gap-1.5">
       {slot.handle && <DragHandle {...slot.handle} />}
       <FieldPicker
         fields={fields}
+        accepts={accepts}
         dataSourceId={slot.ds?.id}
-        value={field ? field.id : null}
+        value={field && fields.some((f) => f.id === field.id) ? field.id : null}
         ariaLabel={label ?? `Dimension ${slot.index + 1}`}
         className="min-w-0 flex-1"
         onChange={(id) => {
-          const f = fields.find((x) => x.id === id);
+          const f = allFields.find((x) => x.id === id);
           if (f) onChange(f.type === "date" ? { fieldId: f.id, granularity: dim.granularity ?? "month" } : { fieldId: f.id });
         }}
       />
@@ -555,8 +596,13 @@ function SortSection({ widget, ds, limit, maxSorts, onUpdate }: {
   const columnOptions: ListOption<string>[] = [
     ...q.dimensions
       .map((d, i) => ({ d, i }))
-      // A breakdown, or a pivot's column dimensions, can't order the chart's rows, so they aren't offered.
-      .filter(({ i }) => !(supportsBreakdown(widget.type) && i > 0) && !(widget.type === "pivot" && i >= q.dimensions.length - pivotColumnCount(q)))
+      // A breakdown, a pivot's column dimensions, or a chart's numeric value dimension can't order the chart's rows.
+      .filter(({ i }) => {
+        if (supportsBreakdown(widget.type) && i > 0) return false;
+        if (widget.type === "pivot" && i >= q.dimensions.length - pivotColumnCount(q)) return false;
+        if (isChartType(widget.type) && chartMeta(widget.type).numericDimension === i) return false;
+        return true;
+      })
       .map(({ d, i }) => ({
       value: `d${i}`,
       label: customLabel(d) ?? fields.find((f) => f.id === d.fieldId)?.name ?? "(missing field)",

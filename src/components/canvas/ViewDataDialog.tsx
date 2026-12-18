@@ -74,7 +74,10 @@ export function ViewDataDialog({
   const hasRows = Boolean(data && data.rows.length > 0);
   const rows = data?.rows ?? [];
   const dimCount = data?.columns.filter((c) => !c.numeric).length ?? 0;
-  const actions = rowMenu !== undefined && rows.some((r) => r.element);
+  // A row whose menu would be empty (a view link can't filter by a histogram bin) gets no button.
+  const menuOf = (row: ChartDataRow) => (row.element && rowMenu ? rowMenu(row.element) : []);
+  const actionable = rows.map((row) => menuOf(row).length > 0);
+  const actions = actionable.some(Boolean);
 
   const openMenu = (row: number, element: RowElement, anchor: HTMLElement) => {
     const items = rowMenu!(element).map((item) =>
@@ -171,7 +174,7 @@ export function ViewDataDialog({
                       )}
                       {actions && (
                         <td className="px-2 py-0.5 text-right">
-                          {row.element && (
+                          {actionable[r] && (
                             <IconButton
                               size="sm"
                               label={`Actions for ${row.cells.slice(0, dimCount).join(", ")}`}

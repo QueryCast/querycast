@@ -278,6 +278,44 @@ describe("server-side query planner import in Bun", () => {
     expect(liveQueryCacheKey("rep_1", reqA)).toBe(liveQueryCacheKey("rep_1", reqB));
     expect(projectWidgetForQuery({ ...scorecard, style: { title: "KPI", showSparkline: true } }).style).toEqual({ showSparkline: true });
 
+    const histWidget: DataWidget = {
+      id: "w_hist",
+      type: "histogram",
+      dataSourceId: "ds_bq",
+      layout: { x: 0, y: 0, w: 24, h: 14 },
+      query: { dimensions: [{ fieldId: "revenue" }], metrics: [], filters: [], sort: [] },
+      style: { histogramBinCount: 10, histogramDisplay: "overlaid", title: "Dist" },
+    };
+    expect(projectWidgetForQuery(histWidget).style).toEqual({ histogramBinCount: 10 });
+    const histPlan = planWidget({
+      widget: histWidget,
+      source: bqSource,
+      calendar: DEFAULT_CALENDAR,
+      interaction: { filters: {}, drill: {} },
+      today: "2026-03-15",
+    });
+    expect(histPlan.kind).toBe("ready");
+    expect(histPlan.kind === "ready" ? histPlan.queries.main : "").toContain("FROM `my-project.sales.orders`");
+
+    const boxWidget: DataWidget = {
+      id: "w_box",
+      type: "boxplot",
+      dataSourceId: "ds_bq",
+      layout: { x: 0, y: 0, w: 24, h: 14 },
+      query: { dimensions: [{ fieldId: "region" }, { fieldId: "revenue" }], metrics: [], filters: [], sort: [] },
+      style: { boxplotOutliers: false, horizontal: true },
+    };
+    expect(projectWidgetForQuery(boxWidget).style).toEqual({ boxplotOutliers: false });
+    const boxPlan = planWidget({
+      widget: boxWidget,
+      source: bqSource,
+      calendar: DEFAULT_CALENDAR,
+      interaction: { filters: {}, drill: {} },
+      today: "2026-03-15",
+    });
+    expect(boxPlan.kind).toBe("ready");
+    expect(boxPlan.kind === "ready" ? boxPlan.queries.main : "").toContain("PERCENTILE_CONT");
+
     const baseKey = liveWidgetBaseKey(baseReq);
     expect(
       selectSparklineOnlyKeys({

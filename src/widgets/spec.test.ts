@@ -74,4 +74,20 @@ describe("specIssue", () => {
     expect(specIssue("table", q({ dimensions: [{ fieldId: "gone" }] }), [field("a")])).toMatch(/no longer/);
     expect(specIssue("table", q({ dimensions: [{ fieldId: "a" }] }), [field("a")])).toBeNull();
   });
+
+  it("histogram needs a numeric field and box plot needs a category and a numeric field", () => {
+    const num: Field = { id: "rev", sourceName: "rev", name: "Revenue", type: "number", role: "metric" };
+    const agg: Field = { ...num, id: "avg_rev", formula: "avg([rev])" };
+    const fields = [field("region"), num, agg];
+    expect(specIssue("histogram", q({}), fields)).toBe("Choose a numeric field");
+    expect(specIssue("histogram", q({ dimensions: [{ fieldId: "region" }] }), fields)).toBe("Choose a numeric field");
+    expect(specIssue("histogram", q({ dimensions: [{ fieldId: "avg_rev" }] }), fields)).toBe("Choose a numeric field");
+    expect(specIssue("histogram", q({ dimensions: [{ fieldId: "rev" }] }), fields)).toBeNull();
+    expect(specIssue("histogram", q({ dimensions: [{ fieldId: "rev" }, { fieldId: "region" }] }), fields)).toBeNull();
+
+    expect(specIssue("boxplot", q({}), fields)).toBe("Choose a dimension");
+    expect(specIssue("boxplot", q({ dimensions: [{ fieldId: "region" }] }), fields)).toBe("Choose a numeric value field");
+    expect(specIssue("boxplot", q({ dimensions: [{ fieldId: "region" }, { fieldId: "region" }] }), fields)).toBe("Choose a numeric field");
+    expect(specIssue("boxplot", q({ dimensions: [{ fieldId: "region" }, { fieldId: "rev" }] }), fields)).toBeNull();
+  });
 });

@@ -157,6 +157,35 @@ describe("a view link on a local source", () => {
     expect(day.status, JSON.stringify(day.body)).toBe(200);
   });
 
+  it("draws a histogram and box plot, but never filters by their raw values", async () => {
+    const { ask } = await shared((hash) => {
+      const report = payroll(hash);
+      report.pages[0]!.widgets.push(
+        widget("pay_spread", "histogram", { dimensions: [{ fieldId: "salary" }, { fieldId: "region" }] }),
+        widget("pay_box", "boxplot", { dimensions: [{ fieldId: "region" }, { fieldId: "salary" }] }),
+      );
+      return report;
+    });
+    const filter = (clause: object) => ({ x: { dataSourceId: "ds", sourceWidgetId: "pay_spread", clause } });
+    const spread = await ask({ kind: "widget", widgetId: "pay_spread" });
+    expect(spread.status, JSON.stringify(spread.body)).toBe(200);
+    expect(spread.body.results.main.rows.length).toBeGreaterThan(0);
+    expect((await ask({ kind: "widget", widgetId: "pay_box" })).status).toBe(200);
+    for (const clause of [
+      { kind: "range", dimension: { fieldId: "salary" }, from: 100, to: 101, toExclusive: true },
+      { kind: "in", dimension: { fieldId: "salary" }, values: [200] },
+    ]) {
+      const probe = await ask({ kind: "widget", widgetId: "by_region", interaction: { filters: filter(clause), drill: {} } });
+      expect(probe.status, JSON.stringify(clause)).toBe(400);
+    }
+    const byBreakdown = await ask({
+      kind: "widget",
+      widgetId: "by_region",
+      interaction: { filters: filter({ kind: "in", dimension: { fieldId: "region" }, values: ["APAC"] }), drill: {} },
+    });
+    expect(byBreakdown.body.results.main.rows).toEqual([["APAC", 50]]);
+  });
+
   it("keeps answering after a sheet loses a column", async () => {
     const { ask } = await shared((hash) => {
       const report = payroll(hash);

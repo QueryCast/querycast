@@ -89,6 +89,8 @@ its file. Importing a report file drops the snapshots this server doesn't store,
 
 A view link's holder may see what the report shows and nothing else. The server resolves their request from the saved
 report: which widget, which fields, which filters a control or chart on it can make, at the date level the report shows.
+A histogram's or box plot's value field is raw values that no aggregate hides, so it counts only where another widget
+shows it: a viewer's bin click would be a range on it, and the browser doesn't offer one.
 Share links can't reach data snapshots, previews or uploads (`server/access.ts`, `server/routes/sources.ts`), and a
 report they open leaves out which Google Sheet a source reads and replaces each data snapshot's hash with one that only
 shows when the data changed (`viewerHash()`).

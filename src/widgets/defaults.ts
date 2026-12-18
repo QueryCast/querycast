@@ -27,6 +27,12 @@ function metricCandidates(fields: Field[]): Field[] {
   return fields.filter((f) => f.role === "metric" && f.type === "number");
 }
 
+function numericValueCandidates(fields: Field[]): Field[] {
+  const nonAgg = fields.filter((f) => f.type === "number" && !isAggregatedField(f, fields));
+  const metrics = nonAgg.filter((f) => f.role === "metric");
+  return metrics.length > 0 ? metrics : nonAgg;
+}
+
 function pickMetric(fields: Field[], variant: number): MetricRef {
   const f = rotate(metricCandidates(fields), variant);
   return f ? metricFor(f, fields) : RECORD_COUNT;
@@ -233,6 +239,31 @@ export function defaultSpecFor(type: ChartType, fields: Field[], variant = 0, ca
           metrics: [pickMetric(fields, variant)],
           sort: [{ column: "m0", dir: "desc" }],
           limit: CHART_META[type].rowLimit.defaultValue,
+        },
+        style,
+      };
+    }
+
+    case "histogram": {
+      const num = rotate(numericValueCandidates(fields), variant);
+      return {
+        query: { ...empty, dimensions: num ? [{ fieldId: num.id }] : [] },
+        style,
+      };
+    }
+
+    case "boxplot": {
+      const cat = pickBarDimension(fields, card, variant);
+      const num = rotate(numericValueCandidates(fields), variant);
+      const dimensions = [cat ? dimensionFor(cat) : undefined, num ? { fieldId: num.id } : undefined].filter(
+        (d): d is DimensionRef => d !== undefined,
+      );
+      return {
+        query: {
+          ...empty,
+          dimensions,
+          sort: cat?.type === "date" ? [{ column: "d0", dir: "asc" }] : [],
+          ...(cat?.type === "date" ? {} : { limit: CHART_META.boxplot.rowLimit.defaultValue }),
         },
         style,
       };

@@ -26,7 +26,7 @@ export type ChartMeta = {
   dimensionLabel: string;
   metricLabel: string;
   /** Which query slots must be filled before the widget can run (otherwise it shows a setup hint). */
-  requiredSlots: "metric" | "dimension-and-metric" | "dimension-or-metric";
+  requiredSlots: "metric" | "dimension" | "dimension-and-metric" | "dimension-or-metric";
   /** Click target described in the Data tab, or null when the chart cannot cross-filter. */
   crossFilterTarget: string | null;
   comparison: boolean;
@@ -49,6 +49,10 @@ export type ChartMeta = {
   metricSlotLabels?: readonly string[];
   /** A click on an element filters by both dimensions at once (one cross-filter entry with two clauses). */
   cellFilter?: boolean;
+  /** A click on an element filters by a numeric range on dimensions[0] (histogram bins). */
+  rangeFilter?: boolean;
+  /** Index of a dimension slot that must be a non-aggregated numeric field (e.g. histogram value, box plot value). */
+  numericDimension?: number;
   /**
    * Its dimension places values on a map, so it must be a geo field of one of these kinds: a filled map draws areas
    * (country or region), a bubble map points (any of the four).
@@ -469,6 +473,60 @@ export const CHART_META = {
     autoLegend: false,
     usesCardinality: false,
     geoDimension: ["country", "region", "city", "latlong"],
+    drill: false,
+    legend: false,
+    dataLabels: false,
+  },
+  histogram: {
+    label: "Histogram",
+    icon: "histogram",
+    hint: "Distribution of a number",
+    size: { w: 24, h: 14 },
+    min: { w: 8, h: 6 },
+    maxDimensions: 2,
+    maxMetrics: 0,
+    dimensionLabel: "Value",
+    dimensionSlotLabels: ["Value", "Breakdown dimension"],
+    metricLabel: "Metric",
+    breakdown: true,
+    requiredSlots: "dimension",
+    numericDimension: 0,
+    crossFilterTarget: "a bin",
+    rangeFilter: true,
+    comparison: false,
+    echarts: true,
+    chartOptions: true,
+    responsive: { kind: "block", medium: [12, 27], narrow: [13, 21] },
+    rowLimit: null,
+    defaultStyle: { showTitle: true, showLegend: false },
+    autoLegend: true,
+    usesCardinality: false,
+    drill: false,
+  },
+  boxplot: {
+    label: "Box plot",
+    icon: "boxplot",
+    hint: "Quartiles and outliers by group",
+    size: { w: 24, h: 14 },
+    min: { w: 8, h: 6 },
+    maxDimensions: 2,
+    minDimensions: 2,
+    maxMetrics: 0,
+    dimensionLabel: "Dimensions",
+    dimensionSlotLabels: ["Category", "Value"],
+    metricLabel: "Metric",
+    breakdown: false,
+    requiredSlots: "dimension",
+    numericDimension: 1,
+    crossFilterTarget: "a box",
+    comparison: false,
+    echarts: true,
+    responsive: { kind: "block", medium: [12, 27], narrow: [13, 21] },
+    rowLimit: { label: "Category limit", appliedBy: "query", defaultValue: 12 },
+    maxSorts: 1,
+    defaultStyle: { showTitle: true, showLegend: false },
+    autoLegend: false,
+    usesCardinality: true,
     drill: false,
     legend: false,
     dataLabels: false,
