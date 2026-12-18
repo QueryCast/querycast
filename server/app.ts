@@ -127,7 +127,7 @@ export function createApp(options: AppOptions): Hono<AppBindings> {
   const jsonLimit = bodyLimit({ maxSize: 10 * 1024 * 1024, onError: tooLarge });
   // Query routes apply `jsonLimit` after admission so over-limit requests never buffer bodies either.
   app.use("/api/*", (c, next) =>
-    /^\/api\/reports\/[^/]+\/(?:sources\/[^/]+\/upload|live\/query)$/.test(c.req.path) ? next() : jsonLimit(c, next),
+    /^\/api\/reports\/[^/]+\/(?:sources\/[^/]+\/upload|live\/(?:query|batch))$/.test(c.req.path) ? next() : jsonLimit(c, next),
   );
   app.route("/", authRoutes(deps));
   app.use("*", async (c, next) => {

@@ -15,6 +15,8 @@ import {
 
 export const DEFAULT_BIGQUERY_BASE_URL = "https://bigquery.googleapis.com/bigquery/v2";
 export const DEFAULT_QUERY_TIMEOUT_MS = 10_000;
+/** Short long-poll wait so slow >10 s jobs return as soon as BigQuery finishes instead of waiting out client poll ticks. */
+export const DEFAULT_POLL_TIMEOUT_MS = 2_000;
 export const DEFAULT_QUERY_MAX_RESULTS = 10_000;
 export const MAX_QUERY_MAX_RESULTS = 50_000;
 export const MAX_PREVIEW_ROWS = 20;
@@ -362,7 +364,7 @@ export function createBigQueryApi(options: { baseUrl?: string; fetch?: FetchLike
 
     async pollQueryJob(accessToken, billingProjectId, jobId, location, maxResults) {
       const limit = clampMaxResults(maxResults);
-      const params = new URLSearchParams({ timeoutMs: "0", maxResults: String(limit) });
+      const params = new URLSearchParams({ timeoutMs: String(DEFAULT_POLL_TIMEOUT_MS), maxResults: String(limit) });
       if (location) params.set("location", location);
       const body = await call<BigQueryQueryResponse>(
         `${baseUrl}/projects/${enc(billingProjectId)}/queries/${enc(jobId)}?${params.toString()}`,

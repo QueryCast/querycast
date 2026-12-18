@@ -46,12 +46,16 @@ Live queries wait on the warehouse, so speed and cost both depend on caching, sh
 
 - **Cosmetic edits never re-query.** `projectWidgetForQuery` ([`liveProtocol.ts`](../../src/query/liveProtocol.ts))
   strips layout and visual style from requests, so they never reach the warehouse or invalidate a cache.
-- **Slow jobs don't block fast queries.** The browser caps live requests per data source
-  ([`liveQuery.ts`](../../src/data/liveQuery.ts)) and frees a slot when the server answers 202. Aborts wait one
+- **Batched streaming and server-side coalescing.** Sibling widget queries that mount or filter together batch in one
+  microtask over `/live/batch` (`liveQuery.ts`), streaming NDJSON results as each widget finishes so cache hits paint at
+  once and slow jobs never hold up fast charts. On live sources, the server folds compatible simple aggregate statements
+  and non-date-aligned comparison tables into fewer warehouse scans (`server/live/coalesce.ts`), caching every original
+  statement individually (and falling back to separate statements if a combined scan hits a byte cap). Aborts wait one
   microtask, so a StrictMode remount reuses the running query instead of starting another.
-- **A freshness change applies at once.** The server cache ([`cache.ts`](../../server/live/cache.ts)) checks each
-  entry's age against the current freshness on read. Binding edits bump the revision in SQL, so an older in-flight query
-  can't write into a newer revision's cache.
+- **A freshness change applies at once.** The server keeps a small in-memory LRU cache ahead of the database cache
+  ([`cache.ts`](../../server/live/cache.ts), [`service.ts`](../../server/live/service.ts)), and both check each entry's
+  age against the current freshness on read. Binding edits bump the revision in SQL, so an older in-flight query can't
+  write into a newer revision's cache.
 - **Identical misses share one job.** Concurrent misses for the same statement, revision, billing project and byte cap
   join one warehouse job ([`service.ts`](../../server/live/service.ts)).
 - **Two layers of rate limits.** Query and job-poll routes apply an in-memory per-caller request and concurrency limit

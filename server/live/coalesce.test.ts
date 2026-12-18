@@ -1,0 +1,218 @@
+import { describe, expect, it } from "bun:test";
+import type { DataWidget, Field } from "../../src/document/types";
+import { bigqueryDialect, postgresDialect } from "../../src/query/dialect";
+import { buildChartQueryBundle } from "../../src/query/widgetQueryBundle";
+import { coalesceLiveSql, parseSimpleAggregate, rewriteComparisonTable } from "./coalesce";
+
+const fields: Field[] = [
+  { id: "event_ts", sourceName: "event_ts", name: "Event TS", type: "date", role: "dimension", nativeType: "TIMESTAMP" },
+  { id: "region", sourceName: "region", name: "Region", type: "text", role: "dimension" },
+  { id: "campaign", sourceName: "campaign", name: "Campaign", type: "text", role: "dimension" },
+  { id: "customer_id", sourceName: "customer_id", name: "Customer", type: "text", role: "dimension" },
+  { id: "revenue", sourceName: "revenue", name: "Revenue", type: "number", role: "metric" },
+  { id: "units", sourceName: "units", name: "Units", type: "number", role: "metric" },
+  { id: "cost", sourceName: "cost", name: "Cost", type: "number", role: "metric" },
+];
+
+const bqSource = { table: "proj.ds.events", fields, dialect: bigqueryDialect };
+const pgSource = { table: '"public"."events"', fields, dialect: postgresDialect };
+const dateRange = { kind: "fixed" as const, from: "2026-11-16", to: "2026-12-15" };
+const emptyInteraction = { filters: {}, drill: {} };
+
+const makeWidget = (id: string, type: DataWidget["type"], query: DataWidget["query"], extra: Partial<DataWidget> = {}): DataWidget => ({
+  id,
+  type,
+  dataSourceId: "ds1",
+  layout: { x: 0, y: 0, w: 4, h: 3 },
+  style: {},
+  query,
+  ...extra,
+});
+
+describe("coalesceLiveSql", () => {
+  it("folds scorecards, sparklines, time series, and comparison table totals from 19 statements down to 3", () => {
+    const widgets: DataWidget[] = [
+      makeWidget("sc_rev", "scorecard", { dimensions: [], metrics: [{ fieldId: "revenue", agg: "sum" }], filters: [], sort: [] }, {
+        dateRangeDimension: "event_ts", dateRange, comparison: "previousPeriod", style: { showSparkline: true },
+      }),
+      makeWidget("sc_units", "scorecard", { dimensions: [], metrics: [{ fieldId: "units", agg: "sum" }], filters: [], sort: [] }, {
+        dateRangeDimension: "event_ts", dateRange, comparison: "previousPeriod", style: { showSparkline: true },
+      }),
+      makeWidget("sc_cost", "scorecard", { dimensions: [], metrics: [{ fieldId: "cost", agg: "sum" }], filters: [], sort: [] }, {
+        dateRangeDimension: "event_ts", dateRange, comparison: "previousPeriod", style: { showSparkline: true },
+      }),
+      makeWidget("sc_cust", "scorecard", { dimensions: [], metrics: [{ fieldId: "customer_id", agg: "count_distinct" }], filters: [], sort: [] }, {
+        dateRangeDimension: "event_ts", dateRange, comparison: "previousPeriod", style: { showSparkline: true },
+      }),
+      makeWidget("ch_ts", "line", {
+        dimensions: [{ fieldId: "event_ts", granularity: "day" }],
+        metrics: [{ fieldId: "revenue", agg: "sum" }, { fieldId: "cost", agg: "sum" }],
+        filters: [],
+        sort: [{ column: "d0", dir: "asc" }],
+      }, { dateRangeDimension: "event_ts", dateRange, comparison: "previousPeriod" }),
+      makeWidget("ch_tbl", "table", {
+        dimensions: [{ fieldId: "campaign" }],
+        metrics: [{ fieldId: "revenue", agg: "sum" }, { fieldId: "units", agg: "sum" }],
+        filters: [],
+        sort: [{ column: "m0", dir: "desc" }],
+      }, { dateRangeDimension: "event_ts", dateRange, comparison: "previousPeriod", style: { showTotals: true, pageSize: 25 } }),
+    ];
+
+    const allSql: string[] = [];
+    for (const w of widgets) {
+      const bundle = buildChartQueryBundle(w, bqSource, emptyInteraction, { today: "2026-12-16" });
+      for (const [k, sql] of Object.entries(bundle.queries ?? {})) {
+        if (k !== "rowCount" && typeof sql === "string") allSql.push(sql);
+      }
+    }
+    // 4*4 scorecards + 2 line + 2 table (main + totals) = 20 statements
+    expect(allSql.length).toBe(20);
+
+    const plans = coalesceLiveSql(allSql);
+    // 1 table.main (rewritten single-scan) + 1 cur daily + 1 prev daily + 1 merged cur+prev scalar (with table.totals)
+    // + 2 parallel COUNT(DISTINCT) scalar plans (kept separate across periods for parallel distinct reducers) = 6 plans!
+    expect(plans.length).toBe(6);
+    expect(plans.flatMap((p) => p.originals).length).toBe(20);
+
+    const scalarPlan = plans.find((p) => p.originals.length === 7);
+    expect(scalarPlan).toBeDefined();
+    expect(scalarPlan!.sql).toContain("CASE WHEN");
+    expect(scalarPlan!.sql).not.toContain("COUNT(DISTINCT");
+
+    // Verify exact split reconstruction including comparison totals math
+    const splitScalar = scalarPlan!.split({
+      columns: ["__c0", "__c1", "__c2", "__c3", "__c4", "__c5"],
+      rows: [[1000, 50, 400, 800, 40, 300]],
+    });
+    expect(splitScalar.size).toBe(7);
+
+    const tblBundle = buildChartQueryBundle(widgets[5]!, bqSource, emptyInteraction, { today: "2026-12-16" });
+    const totalsResult = splitScalar.get(tblBundle.queries!.totals!);
+    expect(totalsResult).toEqual({
+      columns: ["m0", "m0_prev", "m0_delta", "m0_pct", "m1", "m1_prev", "m1_delta", "m1_pct"],
+      rows: [[1000, 800, 200, 0.25, 50, 40, 10, 0.25]],
+    });
+
+    // Verify grouped daily split deduplicates shared revenue/cost between sparklines and line chart
+    const dailyCurPlan = plans.find((p) => p.originals.length === 5 && p.sql.includes("2026-11-16"));
+    expect(dailyCurPlan).toBeDefined();
+    const splitDaily = dailyCurPlan!.split({
+      columns: ["d0", "__c0", "__c1", "__c2", "__c3"],
+      rows: [["2026-11-16", 100, 5, 40, 2]],
+    });
+    const tsBundle = buildChartQueryBundle(widgets[4]!, bqSource, emptyInteraction, { today: "2026-12-16" });
+    expect(splitDaily.get(tsBundle.queries!.main!)).toEqual({
+      columns: ["d0", "m0", "m1"],
+      rows: [["2026-11-16", 100, 40]],
+    });
+  });
+
+  it("factors common WHERE conjuncts outside the OR so clustering and partition filters remain sargable", () => {
+    const q1 = "SELECT SUM(`revenue`) AS m0 FROM `proj.ds.events` WHERE `region` IN ('APAC') AND `event_ts` >= TIMESTAMP '2026-11-16' AND `event_ts` < TIMESTAMP '2026-12-16'";
+    const q2 = "SELECT SUM(`revenue`) AS m0 FROM `proj.ds.events` WHERE `region` IN ('APAC') AND `event_ts` >= TIMESTAMP '2026-10-17' AND `event_ts` < TIMESTAMP '2026-11-16'";
+    const plans = coalesceLiveSql([q1, q2]);
+    expect(plans.length).toBe(1);
+    expect(plans[0]!.sql).toContain("WHERE `region` IN ('APAC') AND ((");
+    expect(plans[0]!.sql).not.toContain("CASE WHEN (`region`");
+  });
+
+  it("never mixes unfiltered scalar queries with filtered scalar queries", () => {
+    const q1 = "SELECT SUM(`revenue`) AS m0 FROM `proj.ds.events`";
+    const q2 = "SELECT SUM(`units`) AS m0 FROM `proj.ds.events` WHERE `region` IN ('APAC')";
+    const plans = coalesceLiveSql([q1, q2]);
+    expect(plans.length).toBe(2);
+  });
+
+  it("works identically for PostgreSQL quoted identifiers", () => {
+    const w1 = makeWidget("s1", "scorecard", { dimensions: [], metrics: [{ fieldId: "revenue", agg: "sum" }], filters: [], sort: [] });
+    const w2 = makeWidget("s2", "scorecard", { dimensions: [], metrics: [{ fieldId: "units", agg: "avg" }], filters: [], sort: [] });
+    const q1 = buildChartQueryBundle(w1, pgSource, emptyInteraction).queries!.main;
+    const q2 = buildChartQueryBundle(w2, pgSource, emptyInteraction).queries!.main;
+    const plans = coalesceLiveSql([q1, q2]);
+    expect(plans.length).toBe(1);
+    const out = plans[0]!.split({ columns: ["__c0", "__c1"], rows: [[123, 4.5]] });
+    expect(out.get(q1)).toEqual({ columns: ["m0"], rows: [[123]] });
+    expect(out.get(q2)).toEqual({ columns: ["m0"], rows: [[4.5]] });
+  });
+
+  it("leaves complex queries (LIMIT, HAVING, OVER, CTEs, subqueries, metric ORDER BY) untouched", () => {
+    expect(parseSimpleAggregate("SELECT `region` AS d0, SUM(`revenue`) AS m0 FROM `p.d.t` GROUP BY `region` ORDER BY m0 DESC LIMIT 10")).toBeNull();
+    expect(parseSimpleAggregate("SELECT `region` AS d0, SUM(`revenue`) AS m0, COUNT(*) OVER () AS __rows FROM `p.d.t` GROUP BY `region`")).toBeNull();
+    expect(parseSimpleAggregate("WITH x AS (SELECT 1) SELECT SUM(a) AS m0 FROM x")).toBeNull();
+    expect(parseSimpleAggregate("SELECT `region` AS d0, SUM(`revenue`) AS m0 FROM `p.d.t` GROUP BY `region` ORDER BY m0 DESC")).toBeNull();
+  });
+
+  it("rewrites non-date-aligned comparison tables into a single-scan conditional aggregation", () => {
+    const tbl = makeWidget("ch_tbl", "table", {
+      dimensions: [{ fieldId: "campaign" }, { fieldId: "region" }],
+      metrics: [
+        { fieldId: "revenue", agg: "sum" },
+        { fieldId: "customer_id", agg: "count_distinct" },
+      ],
+      filters: [],
+      sort: [{ column: "m0", dir: "desc" }],
+      limit: 500,
+    }, { dateRangeDimension: "event_ts", dateRange, comparison: "previousPeriod", style: { showTotals: true, pageSize: 25 } });
+
+    const sql = buildChartQueryBundle(tbl, bqSource, emptyInteraction, { today: "2026-12-16" }).queries!.main;
+    const rewritten = rewriteComparisonTable(sql);
+    expect(rewritten).not.toBeNull();
+    expect(rewritten!).toContain("WITH __agg AS (SELECT `campaign` AS d0, `region` AS d1");
+    expect(rewritten!).toContain("HAVING COUNT(CASE WHEN (");
+    // COUNT(DISTINCT ...) prev guards empty previous period to NULL to match LEFT JOIN semantics.
+    expect(rewritten!).toContain("CASE WHEN COUNT(CASE WHEN (");
+    expect(rewritten!).toContain("ELSE NULL END AS m1_prev");
+    expect(rewritten!).toContain("LEAST(COUNT(*) OVER (), 500) AS __rows");
+    expect(rewritten!).not.toContain("LEFT JOIN");
+    expect(rewritten!).not.toContain("IS NOT DISTINCT FROM");
+    expect(rewritten!).toContain("LIMIT 25 OFFSET 0");
+  });
+
+  it("leaves date-aligned and window-calculated comparison tables untouched", () => {
+    const dateTbl = makeWidget("ch_dtbl", "table", {
+      dimensions: [{ fieldId: "event_ts", granularity: "day" }],
+      metrics: [{ fieldId: "revenue", agg: "sum" }],
+      filters: [],
+      sort: [{ column: "d0", dir: "asc" }],
+    }, { dateRangeDimension: "event_ts", dateRange, comparison: "previousPeriod", style: { pageSize: 25 } });
+    const dateSql = buildChartQueryBundle(dateTbl, bqSource, emptyInteraction, { today: "2026-12-16" }).queries!.main;
+    expect(rewriteComparisonTable(dateSql)).toBeNull();
+
+    const calcTbl = makeWidget("ch_ctbl", "table", {
+      dimensions: [{ fieldId: "campaign" }],
+      metrics: [{ fieldId: "revenue", agg: "sum", showAs: "percentOfTotal" }],
+      filters: [],
+      sort: [{ column: "m0", dir: "desc" }],
+    }, { dateRangeDimension: "event_ts", dateRange, comparison: "previousPeriod", style: { pageSize: 25 } });
+    const calcSql = buildChartQueryBundle(calcTbl, bqSource, emptyInteraction, { today: "2026-12-16" }).queries!.main;
+    expect(rewriteComparisonTable(calcSql)).toBeNull();
+  });
+
+  it("handles PostgreSQL standard_conforming_strings (ESCAPE '\\') without splitting inside single-quoted literals", () => {
+    const q1 = `SELECT SUM("revenue") AS m0 FROM "public"."events" WHERE "name" ILIKE '%a%' ESCAPE '\\' AND "dept" = 'R AND D'`;
+    const q2 = `SELECT COUNT("revenue") AS m0 FROM "public"."events" WHERE "name" ILIKE '%a%' ESCAPE '\\' AND "dept" = 'S AND T'`;
+    const plans = coalesceLiveSql([q1, q2], { backslashEscapes: false });
+    expect(plans).toHaveLength(1);
+    const merged = plans[0]!.sql;
+    // The common ILIKE ... ESCAPE '\' predicate is factored cleanly, and neither 'R AND D' nor 'S AND T' is split.
+    expect(merged).toContain(`"name" ILIKE '%a%' ESCAPE '\\'`);
+    expect(merged).toContain(`"dept" = 'R AND D'`);
+    expect(merged).toContain(`"dept" = 'S AND T'`);
+  });
+
+  it("refuses to rewrite compound aggregate expressions or unexpected comparison totals columns", () => {
+    const compound1 = "SELECT SUM(`revenue`) + (1) AS m0 FROM `p.d.t` WHERE `region` = 'North'";
+    const compound2 = "SELECT SUM(`revenue`) + (1) AS m0 FROM `p.d.t` WHERE `region` = 'South'";
+    const plans = coalesceLiveSql([compound1, compound2], { backslashEscapes: true });
+    expect(plans).toHaveLength(2);
+    expect(plans.map((p) => p.sql)).toEqual([compound1, compound2]);
+
+    const bogusTotals =
+      "SELECT _cur_0 AS m0, _prv_0 AS m0_prev, _cur_0 - _prv_0 AS m0_delta, 999 AS m0_pct " +
+      "FROM (SELECT SUM(`revenue`) AS _cur_0 FROM `p.d.t` WHERE `d` >= '2026-01-01') __c " +
+      "CROSS JOIN (SELECT SUM(`revenue`) AS _prv_0 FROM `p.d.t` WHERE `d` < '2026-01-01') __p";
+    const totalsPlans = coalesceLiveSql([bogusTotals], { backslashEscapes: true });
+    expect(totalsPlans).toHaveLength(1);
+    expect(totalsPlans[0]!.sql).toBe(bogusTotals);
+  });
+});
