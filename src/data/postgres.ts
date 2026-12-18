@@ -60,7 +60,8 @@ const URL_SSL_MODES: Readonly<Record<string, PostgresSslMode>> = {
 };
 
 /** A `postgres://user:password@host:port/database?sslmode=…` URL, as most providers show it. */
-export function parsePostgresUrl(raw: string): PostgresConnectionValidation {
+/** `sslmode`: used when the URL names none, as when an edit keeps the saved one. */
+export function parsePostgresUrl(raw: string, sslmode: PostgresSslMode = DEFAULT_POSTGRES_SSL_MODE): PostgresConnectionValidation {
   const value = raw.trim();
   if (!/^postgres(?:ql)?:\/\//i.test(value)) return { ok: false, error: "A connection URL starts with postgres:// or postgresql://." };
   let url: URL;
@@ -85,7 +86,7 @@ export function parsePostgresUrl(raw: string): PostgresConnectionValidation {
     database: decode(url.pathname.replace(/^\//, "")),
     user: decode(url.username),
     password: decode(url.password),
-    sslmode: sslParam === null ? DEFAULT_POSTGRES_SSL_MODE : URL_SSL_MODES[sslParam],
+    sslmode: sslParam === null ? sslmode : URL_SSL_MODES[sslParam],
   });
 }
 

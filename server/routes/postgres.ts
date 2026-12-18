@@ -74,7 +74,7 @@ function bindingViewOf(
 }
 
 function readConnection(body: Record<string, unknown>, stored?: PostgresConnectionInput): PostgresConnectionValidation {
-  if (typeof body.url === "string" && body.url.trim()) return parsePostgresUrl(body.url);
+  if (typeof body.url === "string" && body.url.trim()) return parsePostgresUrl(body.url, stored?.sslmode);
   const password = typeof body.password === "string" && body.password !== "" ? body.password : (stored?.password ?? "");
   return validatePostgresConnection({ ...(stored && { sslmode: stored.sslmode }), ...body, password } as Record<string, unknown>);
 }
