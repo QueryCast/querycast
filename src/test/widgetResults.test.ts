@@ -429,6 +429,7 @@ it("recovers from empty values and zero denominators in a calculated metric", as
   const formula = `if(isNull(nullIf([region], "South")) OR isEmpty(""),
     coalesce(safeDivide([revenue], 0), round(abs(-1.26), 1)), 0)`;
   expect(await queryFormula(formula, "number")).toEqual([[1.3, 125]]);
+  expect(await queryFormula("power(0, -1)", "number")).toEqual([[null, 125]]);
 });
 
 it("normalizes and extracts text from an ENUM field in a calculated dimension", async () => {

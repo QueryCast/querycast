@@ -8,7 +8,7 @@ import { connect, isIP } from "node:net";
 import pg from "pg";
 import type { Field, FieldType } from "../../src/document/types";
 import type { PostgresConnectionInput } from "../../src/data/postgres";
-import type { QueryResult } from "../../src/query/result";
+import { finiteOrNull, type QueryResult } from "../../src/query/result";
 import { BlockedHost, resolveAllowedAddress, type PrivateNetworks, type Resolve } from "./network";
 
 export const STATEMENT_TIMEOUT_MS = 60_000;
@@ -121,7 +121,7 @@ function isoDateTime(text: string): string {
 export function decodePgValue(text: unknown, typeId: number): unknown {
   if (text === null || text === undefined) return null;
   if (typeof text !== "string") return text;
-  if (NUMERIC_TYPES.has(typeId)) return Number(text);
+  if (NUMERIC_TYPES.has(typeId)) return finiteOrNull(Number(text));
   if (typeId === 16) return text === "t";
   // timestamp, timestamptz (the session is in UTC, so its offset is +00).
   if (typeId === 1114 || typeId === 1184) return isoDateTime(text);
