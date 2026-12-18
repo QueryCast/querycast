@@ -14,6 +14,7 @@ import { createApp, refresherFor, type AppDeps, type AppEnv } from "../app";
 import type { PostgresDeps } from "../routes/postgres";
 import { createAccessTokenCache } from "../google/tokenCache";
 import type { ServerExtensions } from "../extensions";
+import type { QueryRequestLimits } from "../live/requestLimit";
 import type { Refresher } from "../bindings/refresh";
 import { createLocalBlobStore, type LocalBlobStore } from "../blobs/localBlobStore";
 import { createSnapshotEngine } from "../duckdb/engine";
@@ -99,6 +100,7 @@ export type TestServerOptions = {
   sheetFetch?: SheetFetch;
   logLines?: string[];
   refreshLimits?: { concurrency?: number; maxQueued?: number };
+  queryRequestLimits?: Partial<QueryRequestLimits>;
 };
 
 export const ORIGIN = "http://querycast.test";
@@ -220,6 +222,7 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
       log,
       googleConnect,
       ...(options.refreshLimits && { refreshLimits: options.refreshLimits }),
+      ...(options.queryRequestLimits && { queryRequestLimits: options.queryRequestLimits }),
       now,
       assets: options.assets ?? null,
       authorise: (() => { throw new Error("unreachable"); }) as unknown as Authorise,
@@ -237,6 +240,7 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
       importer,
       refresher,
       ...(options.refreshLimits && { refreshLimits: options.refreshLimits }),
+      ...(options.queryRequestLimits && { queryRequestLimits: options.queryRequestLimits }),
       now,
       assets: options.assets ?? null,
       authorise: options.authorise,

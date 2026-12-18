@@ -34,7 +34,9 @@ Breaking any of these shows up in `perf:1m`, most of them only with `--delay`:
 - **No result cache on the server.** Looking one up would cost about as much as the query.
 - **Superseded queries are cancelled.** A drag sends many, and the ones nobody waits for must not hold up the last.
 - **Workspaces and reports take turns.** The workspace with the fewest statements running goes next, then its data
-  snapshot with the fewest, so one busy workspace, report or view link can't hold up the rest. Rate limits are far above a warehouse's, since a query costs only this server's time.
+  snapshot with the fewest, and each workspace is capped to a share of running statements and the waiting line so one
+  busy workspace, report or view link can't hold up or fill the line for the rest. Per-source statement limits are far
+  above a warehouse's, since a query costs only this server's time.
 - **Files are compressed before they are sent**, in parts side by side. On a slow connection sending is most of an
   upload's time.
 
@@ -52,8 +54,10 @@ Live queries wait on the warehouse, so speed and cost both depend on caching, sh
   can't write into a newer revision's cache.
 - **Identical misses share one job.** Concurrent misses for the same statement, revision, billing project and byte cap
   join one warehouse job ([`service.ts`](../../server/live/service.ts)).
-- **Limits count statements, not requests.** Rate limits apply only to cache misses
-  ([`rateLimit.ts`](../../server/bigquery/rateLimit.ts)) and are set through `QUERYCAST_BIGQUERY_*`
-  ([`settings.ts`](../../server/settings.ts)), which apply to every live source. Each PostgreSQL connection also runs at
-  most a few statements at once per server instance; the rest queue. A caller refused only by the in-flight cap waits briefly before a 429, so a
-  page of widgets doesn't fail at once. BigQuery enforces each source's `maximumBytesBilled` itself.
+- **Two layers of rate limits.** Query and job-poll routes apply an in-memory per-caller request and concurrency limit
+  (per signed-in person and per view link) before report lookup and compilation, so invalid and refused requests count
+  too and a tight retry loop skips auth database lookups during a short cool-down. Warehouse rate limits count
+  statements on cache misses alone (`rateLimit.ts`, set through `QUERYCAST_BIGQUERY_*` in `settings.ts`) and apply to
+  every live source. Each PostgreSQL connection also runs at most a few statements at once per server instance; the rest
+  queue. A caller refused only by the in-flight cap waits briefly before a 429, so a page of widgets doesn't fail at
+  once. BigQuery enforces each source's `maximumBytesBilled` itself.

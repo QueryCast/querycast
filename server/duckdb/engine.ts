@@ -18,6 +18,7 @@ import { plainValue } from "./values";
 /** Statements at once, over all reports. DuckDB already spreads each one over its threads. */
 const CONNECTIONS = 8;
 const MAX_WAITING = 1_000;
+const MAX_WAITING_PER_WORKSPACE = 100;
 const STATEMENT_TIMEOUT_MS = 30_000;
 /** Others wait behind a build: storage can stall, and a tiny Parquet file can hold billions of repeated rows. */
 const BUILD_TIMEOUT_MS = 120_000;
@@ -69,7 +70,15 @@ export type SnapshotEngine = {
   close(): Promise<void>;
 };
 
-export type SnapshotEngineOptions = { dir: string; memoryMb: number; diskMb: number; log: Logger; buildTimeoutMs?: number };
+export type SnapshotEngineOptions = {
+  dir: string;
+  memoryMb: number;
+  diskMb: number;
+  log: Logger;
+  buildTimeoutMs?: number;
+  maxRunningPerWorkspace?: number;
+  maxWaitingPerWorkspace?: number;
+};
 
 type Api = typeof import("@duckdb/node-api") & { bindings: typeof import("@duckdb/node-bindings") };
 /** `alias`: the name a typed table's file is attached under; a data snapshot's own file has none. */
@@ -114,6 +123,10 @@ async function execute({ bindings }: Api, connection: DuckDBConnection, sql: str
 
 export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEngine {
   const dir = resolve(options.dir);
+  /** Leave at least half the connections and cores open for other workspaces (1 on a 1–2 core host, up to half of `CONNECTIONS`). */
+  const maxRunningPerWorkspace =
+    options.maxRunningPerWorkspace ?? Math.min(CONNECTIONS / 2, Math.max(1, Math.floor(availableParallelism() / 2)));
+  const maxWaitingPerWorkspace = options.maxWaitingPerWorkspace ?? MAX_WAITING_PER_WORKSPACE;
   const limits = {
     memory_limit: `${Math.floor(options.memoryMb)}MB`,
     max_temp_directory_size: `${Math.floor(options.diskMb)}MB`,
@@ -127,6 +140,8 @@ export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEn
   const cache = new Map<string, Cached>();
   /** Statements running per data snapshot, and per workspace. */
   const running = new Map<string, number>();
+  /** Statements waiting per workspace, so one workspace gets "busy" before filling the shared line. */
+  const waitingByWorkspace = new Map<string, number>();
   const waiting: Waiting[] = [];
   let sequence = 0;
   const builds = createTurns();
@@ -275,41 +290,52 @@ export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEn
   const withSnapshot = <T>(current: Engine, snapshot: Snapshot, ticket: Ticket | null, use: (path: string) => Promise<T>): Promise<T> =>
     withCached(snapshot.key, ticket, () => fetchSnapshot(current, snapshot), (entry) => use(entry.path));
 
-  const count = (key: string, by: number) => {
-    const left = (running.get(key) ?? 0) + by;
-    if (left > 0) running.set(key, left);
-    else running.delete(key);
+  const bump = (counts: Map<string, number>, key: string, by: number) => {
+    const left = (counts.get(key) ?? 0) + by;
+    if (left > 0) counts.set(key, left);
+    else counts.delete(key);
   };
 
   /** The workspace with the fewest statements running goes first, then its snapshot with the fewest, so nothing busy holds up the rest. */
   function next(current: Engine): void {
     while (waiting.length > 0 && current.idle.length > 0) {
-      let pick = 0;
+      let pick = -1;
       const load = ({ snapshot }: Waiting) => [running.get(snapshot.workspaceId) ?? 0, running.get(snapshot.key) ?? 0] as const;
-      waiting.forEach((item, i) => {
-        const [workspace, own] = load(item);
+      for (let i = 0; i < waiting.length; i++) {
+        const [workspace, own] = load(waiting[i]!);
+        if (workspace >= maxRunningPerWorkspace) continue;
+        if (pick === -1) {
+          pick = i;
+          continue;
+        }
         const [bestWorkspace, bestOwn] = load(waiting[pick]!);
         if (workspace < bestWorkspace || (workspace === bestWorkspace && own < bestOwn)) pick = i;
-      });
+      }
+      if (pick === -1) return;
       const [item] = waiting.splice(pick, 1);
-      count(item!.snapshot.workspaceId, 1);
-      count(item!.snapshot.key, 1);
+      bump(waitingByWorkspace, item!.snapshot.workspaceId, -1);
+      bump(running, item!.snapshot.workspaceId, 1);
+      bump(running, item!.snapshot.key, 1);
       item!.start(current.idle.pop()!);
     }
   }
 
   async function withConnection<T>(current: Engine, snapshot: Snapshot, ticket: Ticket, use: (connection: DuckDBConnection) => Promise<T>): Promise<T> {
     if (ticket.stopped) throw new SnapshotQueryError(ticket.stopped);
-    if (waiting.length >= MAX_WAITING) throw new SnapshotQueryError("busy");
+    if (waiting.length >= MAX_WAITING || (waitingByWorkspace.get(snapshot.workspaceId) ?? 0) >= maxWaitingPerWorkspace) {
+      throw new SnapshotQueryError("busy");
+    }
     const connection = await new Promise<DuckDBConnection>((start, reject) => {
       const item = { snapshot, start };
       ticket.leave = () => {
         const at = waiting.indexOf(item);
         if (at === -1) return;
         waiting.splice(at, 1);
+        bump(waitingByWorkspace, snapshot.workspaceId, -1);
         reject(new SnapshotQueryError(ticket.stopped!));
       };
       waiting.push(item);
+      bump(waitingByWorkspace, snapshot.workspaceId, 1);
       next(current);
     });
     ticket.leave = null;
@@ -317,8 +343,8 @@ export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEn
       return await use(connection);
     } finally {
       current.idle.push(connection);
-      count(snapshot.workspaceId, -1);
-      count(snapshot.key, -1);
+      bump(running, snapshot.workspaceId, -1);
+      bump(running, snapshot.key, -1);
       next(current);
     }
   }

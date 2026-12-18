@@ -16,7 +16,7 @@ import { linkRoutes } from "./routes/links";
 import { googleRoutes, googleConnectEnabled, type GoogleConnectDeps } from "./routes/google";
 import { bindingRoutes } from "./routes/bindings";
 import { bigqueryRoutes } from "./routes/bigquery";
-import { liveRoutes } from "./routes/live";
+import { liveRoutes, queryCooldownMiddleware } from "./routes/live";
 import { postgresRoutes, type PostgresDeps } from "./routes/postgres";
 import { createRefresher, type Refresher } from "./bindings/refresh";
 import { createCredentials } from "./google/credentials";
@@ -25,6 +25,7 @@ import type { SnapshotEngine } from "./duckdb/engine";
 import { createImporter, type Importer } from "./duckdb/importer";
 import { createPublicSheetReader, type SheetFetch } from "./google/publicSheet";
 import type { ServerExtensions } from "./extensions";
+import { createQueryRequestLimiter, type QueryRequestLimits } from "./live/requestLimit";
 import { meRoutes } from "./routes/me";
 import { reportRoutes } from "./routes/reports";
 import { sourceRoutes } from "./routes/sources";
@@ -93,6 +94,8 @@ export type AppDeps = {
   /** One per app, so its row-lock bookkeeping and concurrency limit are the instance's. */
   refresher?: Refresher | null;
   refreshLimits?: { concurrency?: number; maxQueued?: number };
+  /** Tests override the per-caller query request limits. */
+  queryRequestLimits?: Partial<QueryRequestLimits>;
   /** Absent on a self-hosted server. */
   extensions?: ServerExtensions;
 };
@@ -120,6 +123,8 @@ export function createApp(options: AppOptions): Hono<AppBindings> {
   app.use(`${AUTH_BASE_PATH}/*`, bodyLimit({ maxSize: 64 * 1024, onError: tooLarge }));
   const jsonLimit = bodyLimit({ maxSize: 10 * 1024 * 1024, onError: tooLarge });
   app.use("/api/*", (c, next) => (/^\/api\/reports\/[^/]+\/sources\/[^/]+\/upload$/.test(c.req.path) ? next() : jsonLimit(c, next)));
+  const queryRequestLimiter = createQueryRequestLimiter(deps.queryRequestLimits, () => now().getTime());
+  app.use("/api/reports/:reportId/live/*", queryCooldownMiddleware(queryRequestLimiter));
   app.route("/", authRoutes(deps));
   app.use("*", async (c, next) => {
     const principal = c.get("principal");
@@ -133,7 +138,7 @@ export function createApp(options: AppOptions): Hono<AppBindings> {
   app.route("/", bindingRoutes(deps, deps.refresher ?? null));
   app.route("/", bigqueryRoutes(deps));
   app.route("/", postgresRoutes(deps));
-  app.route("/", liveRoutes(deps));
+  app.route("/", liveRoutes(deps, queryRequestLimiter));
   app.route("/", sourceRoutes(deps));
   app.route("/", reportRoutes(deps));
   app.route("/", linkRoutes(deps));

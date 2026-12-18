@@ -553,11 +553,11 @@ function errorResponse(
   if (error instanceof DialectError) {
     return fail(400, "invalid_spec", error.message, "This visualization isn't supported for this data source.");
   }
-  const own = backend.errorResponse(error, fail, log, context);
-  if (own) return own;
   if (context === "compile" && error instanceof Error) {
     return fail(400, "invalid_spec", error.message, "This visualization couldn't be loaded.");
   }
+  const own = backend.errorResponse(error, fail, log, context);
+  if (own) return own;
   log.error(`Live ${context} unexpected error: ${error instanceof Error ? error.message : String(error)}`);
   return fail(500, "invalid_spec", "The query failed unexpectedly.", "This visualization couldn't be loaded.");
 }
