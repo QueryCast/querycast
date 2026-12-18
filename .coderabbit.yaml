@@ -47,9 +47,9 @@ reviews:
         server, database, blob store and job changes to docs/internals/04_server.md.
     - path: "{src/document,src/query,src/persistence,src/data}/**/*.ts"
       instructions: >-
-        If .oxlintrc.json's no-restricted-imports override lists this file (the files the server
-        imports), flag direct or transitive imports of react, react-dom, src/components, src/hooks
-        or src/ui. Browser APIs such as indexedDB are allowed there.
+        Where .oxlintrc.json's no-restricted-imports rule is active for this file (the files the
+        server imports), flag direct or transitive imports of react, react-dom, src/components,
+        src/hooks or src/ui. Browser APIs such as indexedDB are allowed there.
     - path: "src/document/**/*.ts"
       instructions: "Hold changes to the Report shape, store and migrations to docs/internals/02_document-model.md."
     - path: "{src/query,src/data,server/live,server/duckdb,server/bigquery,server/postgres,server/bindings}/**/*.ts"
