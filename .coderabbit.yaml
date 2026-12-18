@@ -1,0 +1,168 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: en-GB
+tone_instructions: >-
+  Be terse. Report only defects, security problems and breaches of AGENTS.md or docs/internals.
+  No praise, no style nits, no restating the diff. Don't repeat what oxlint or tsc catch.
+
+reviews:
+  profile: quiet
+  high_level_summary: false
+  review_status: true
+  review_details: false
+  collapse_walkthrough: true
+  changed_files_summary: false
+  sequence_diagrams: false
+  estimate_code_review_effort: false
+  assess_linked_issues: true
+  related_issues: false
+  related_prs: false
+  suggested_labels: false
+  suggested_reviewers: false
+  in_progress_fortune: false
+  poem: false
+  enable_prompt_for_ai_agents: true
+
+  auto_review:
+    enabled: true
+    drafts: false
+    auto_incremental_review: true
+    auto_pause_after_reviewed_commits: 3
+
+  path_filters:
+    - "!bun.lock"
+    - "!public/assets/maps/**"
+    - "!src/geo/countries.generated.ts"
+    - "!src/data/sampleOrders.csv"
+    - "!docs/third-party-licenses.txt"
+    - "!docs/bun-notices.txt"
+    - "!docs/user/images/**"
+    - "!server/embedded-data.ts"
+
+  path_instructions:
+    - path: "{src,server}/**/*.{ts,tsx}"
+      instructions: >-
+        Hold changed code to AGENTS.md, especially "Ways to hurt yourself". oxlint (with the
+        rules in lint/) and tsc run in CI, so flag only what they can't see.
+    - path: "server/**/*.ts"
+      instructions: >-
+        Never trust report JSON for anything that reaches a data source or credential (sheet ids,
+        table names, snapshots, bindings, which widget a viewer may query); resolve them from
+        server-side rows. Every query and migration runs on SQLite and Postgres. Otherwise hold
+        server, database, blob store and job changes to docs/internals/04_server.md.
+    - path: "{src/document,src/query,src/persistence}/**/*.ts"
+      instructions: >-
+        The server imports these. Flag direct or transitive React, DOM or browser-global use.
+    - path: "src/document/**/*.ts"
+      instructions: "Hold changes to the Report shape, store and migrations to docs/internals/02_document-model.md."
+    - path: "{src/query,src/data,server/live,server/duckdb,server/bigquery,server/postgres,server/bindings}/**/*.ts"
+      instructions: "Hold data source, planner and snapshot changes to docs/internals/03_data-sources.md."
+    - path: "server/{access.ts,auth.ts,accounts.ts,users.ts,abuse.ts,links/**,routes/**}"
+      instructions: "Hold auth, workspace, share link and access-check changes to docs/internals/05_auth-and-sharing.md."
+    - path: "{server/google/**,src/data/sheets*.ts,src/data/googleDrive.ts}"
+      instructions: "Hold Google sign-in, stored credential and refresh changes to docs/internals/06_google-credentials.md."
+    - path: "**/*.test.{ts,tsx}"
+      instructions: "Hold changed tests to docs/internals/07_testing.md. Request new tests only as its keep bar allows."
+    - path: "e2e/**/*.ts"
+      instructions: "Hold Playwright specs to docs/internals/07_testing.md."
+    - path: "src/{components,hooks,ui,app}/**/*.{ts,tsx}"
+      instructions: "Hold editor UI, focus and styling changes to docs/internals/08_editor-ui.md."
+    - path: "{src/query,src/widgets,server/live,server/duckdb}/**/*.{ts,tsx}"
+      instructions: "Hold changes to performance budgets, caches and rate limits in docs/internals/09_performance.md."
+    - path: "src/widgets/**/*.{ts,tsx}"
+      instructions: "Hold chart type and responsive layout changes to docs/internals/10_widgets-and-layout.md."
+    - path: "docs/**/*.md"
+      instructions: >-
+        Hold doc edits to the "Issues, plans and docs" rules in AGENTS.md and the terms in
+        docs/internals/00_glossary.md. Flag text this PR makes inaccurate; skip prose style.
+
+  tools:
+    oxc:
+      enabled: false
+    eslint:
+      enabled: false
+    biome:
+      enabled: false
+    reactDoctor:
+      enabled: false
+    markdownlint:
+      enabled: false
+    languagetool:
+      enabled: false
+    yamllint:
+      enabled: false
+    github-checks:
+      enabled: false
+    gitleaks:
+      enabled: true
+    actionlint:
+      enabled: true
+    zizmor:
+      enabled: true
+    shellcheck:
+      enabled: true
+    hadolint:
+      enabled: true
+    osvScanner:
+      enabled: true
+
+  finishing_touches:
+    unit_tests:
+      enabled: false
+    fix_ci:
+      enabled: false
+    resolve_merge_conflict:
+      enabled: false
+
+  pre_merge_checks:
+    docstrings:
+      mode: "off"
+    title:
+      mode: "off"
+    description:
+      mode: "off"
+
+chat:
+  art: false
+  auto_reply: true
+
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - files: "AGENTS.md"
+        applyTo: "**/*"
+      - files: "docs/internals/01_architecture.md"
+        applyTo: "{src,server}/**/*.{ts,tsx}"
+      - files: "docs/internals/02_document-model.md"
+        applyTo: "src/document/**/*.ts"
+      - files: "docs/internals/03_data-sources.md"
+        applyTo: "{src/query,src/data,server/live,server/duckdb,server/bigquery,server/postgres,server/bindings}/**/*.ts"
+      - files: "docs/internals/04_server.md"
+        applyTo: "server/**/*.ts"
+      - files: "docs/internals/05_auth-and-sharing.md"
+        applyTo: "server/{access.ts,auth.ts,accounts.ts,users.ts,abuse.ts,links/**,routes/**}"
+      - files: "docs/internals/06_google-credentials.md"
+        applyTo: "{server/google/**,src/data/sheets*.ts,src/data/googleDrive.ts}"
+      - files: "docs/internals/07_testing.md"
+        applyTo: "{**/*.test.{ts,tsx},e2e/**/*.ts}"
+      - files: "docs/internals/08_editor-ui.md"
+        applyTo: "src/{components,hooks,ui,app}/**/*.{ts,tsx}"
+      - files: "docs/internals/09_performance.md"
+        applyTo: "{src/query,src/widgets,server/live,server/duckdb}/**/*.{ts,tsx}"
+      - files: "docs/internals/10_widgets-and-layout.md"
+        applyTo: "src/widgets/**/*.{ts,tsx}"
+      - files: "docs/internals/00_glossary.md"
+        applyTo: "{src,server,docs}/**/*"
+  learnings:
+    scope: local
+  issues:
+    scope: local
+  pull_requests:
+    scope: local
+
+issue_enrichment:
+  auto_enrich:
+    enabled: false
+  planning:
+    auto_planning:
+      enabled: false
