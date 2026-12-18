@@ -23,7 +23,7 @@ Rules that keep it one server:
 - No state on the host: the database and the blob store hold everything, so several instances can run behind a load
   balancer. The query cache in the data directory can be deleted at any time the server is stopped. Set `QUERYCAST_AUTH_SECRET` when running several: without it, each instance generates its own session
   secret in its data directory.
-- Scheduled work is a subcommand that runs and exits (`querycast job gc`), so any scheduler can run it.
+- Servers share a daily garbage collection schedule through the database. `querycast job gc` runs independently.
 - Long work never leaves an HTTP request silent: a slow query becomes a job the browser checks on, and an upload's
   answer streams progress lines while the file is read, so proxies don't time it out.
 - The server migrates its database on startup, so an upgrade needs no separate step. On Postgres the migrations run

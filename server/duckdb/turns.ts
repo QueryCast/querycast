@@ -3,7 +3,7 @@ export type Turns = ReturnType<typeof createTurns>;
 
 export function createTurns() {
   const queues = new Map<string, (() => void)[]>();
-  let active: Promise<void> | null = null;
+  let active = false;
 
   function next(): void {
     if (active) return;
@@ -17,11 +17,10 @@ export function createTurns() {
 
   return {
     async run<T>(owner: string, job: () => Promise<T>): Promise<T> {
-      const done = Promise.withResolvers<void>();
       await new Promise<void>((resolve) => {
         const list = queues.get(owner);
         const start = () => {
-          active = done.promise;
+          active = true;
           resolve();
         };
         if (list) list.push(start);
@@ -31,20 +30,14 @@ export function createTurns() {
       try {
         return await job();
       } finally {
-        active = null;
+        active = false;
         const more = queues.get(owner);
         if (more) {
           queues.delete(owner);
           queues.set(owner, more);
         }
         next();
-        done.resolve();
       }
-    },
-
-    /** Resolves once no job is running or waiting. */
-    async idle(): Promise<void> {
-      while (active) await active;
     },
   };
 }

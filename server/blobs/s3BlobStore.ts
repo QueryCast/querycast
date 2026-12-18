@@ -178,6 +178,15 @@ export function createS3BlobStore(options: S3BlobStoreOptions): BlobStore {
 
     head,
 
+    async check() {
+      const url = new URL(`${endpoint}/${bucket}`);
+      url.searchParams.set("list-type", "2");
+      url.searchParams.set("max-keys", "1");
+      const res = await call("GET", url);
+      if (!res.ok) throw await failure(res, "listing the blobs");
+      await res.body?.cancel();
+    },
+
     async list() {
       const out: BlobInfo[] = [];
       let token: string | undefined;

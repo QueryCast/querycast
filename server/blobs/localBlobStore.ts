@@ -5,7 +5,7 @@
 
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { copyFile, mkdir, open, readdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, open, opendir, readdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { Hono } from "hono";
@@ -174,6 +174,11 @@ export function createLocalBlobStore(options: LocalBlobStoreOptions): LocalBlobS
     signUpload: async (key, opts) => sign("PUT", key, opts.size, opts.expiresInSeconds),
     signDownload: async (key, opts) => sign("GET", key, 0, opts?.expiresInSeconds),
     head,
+
+    async check() {
+      try { await (await opendir(dir)).close(); }
+      catch (err) { if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err; }
+    },
 
     async list() {
       const out: BlobInfo[] = [];

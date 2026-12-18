@@ -60,14 +60,8 @@ import { hashLiveSql } from "./cache";
 const JOB_TTL_MS = 15 * 60_000;
 /** Well above the client's 500 ms poll, even when a background tab throttles its timers to once a minute. */
 const JOB_ABANDONED_MS = 3 * 60_000;
-/**
- * A viewer's date bounds are remembered so its sparkline anchor lookup doesn't rerun the same MIN/MAX job on an
- * uncached Live source. A minute-old bound only picks the sparkline's bucket size.
- */
-const RECENT_BOUNDS_MS = 60_000;
 /** For all of one request's statements, which one chart's formulas can fill many times over. */
 const MAX_FORMULA_SQL = 5_000_000;
-const RECENT_BOUNDS_MAX = 1_000;
 const JOB_SWEEP_INTERVAL_MS = 30_000;
 const DEFAULT_POLL_AFTER_MS = 500;
 const JOB_NOT_FOUND: LiveServiceResponse = {
@@ -208,7 +202,6 @@ type PendingJob = {
   isEditor: boolean;
   viewLinkKey?: string;
   kind: "widget" | "single";
-  boundsKey?: string;
   comparisonStatus?: ComparisonStatus;
   sparklineMeta?: SparklineMeta;
   rowCountSql?: string;
@@ -690,7 +683,7 @@ function compileRequest(
     }
 
     // Must be byte-for-byte identical to the viewer's `kind: "range"` query for this scorecard, so it reuses the
-    // browser's range lookup from the cache or the remembered bounds.
+    // browser's range lookup from the cache.
     const anchorSql = !isEditor && bundle.anchorFieldId
       ? buildRangeQuery({ fieldId: bundle.anchorFieldId }, source, [...savedFilterPreds, ...widget.query.filters])
       : undefined;
@@ -842,35 +835,6 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
   const executions = new Map<string, Execution>();
   /** Statements whose `jobs.query` call is under way, so a second identical miss waits for it instead. */
   const starting = new Map<string, { outcome: Promise<StartOutcome>; signal: AbortSignal | undefined }>();
-  const recentBounds = new Map<string, { result: QueryResult; atMs: number }>();
-
-  function boundsKeyOf({ binding, runKey }: LiveTarget, sql: string): string {
-    return [binding.reportId, binding.dataSourceId, binding.revision, runKey, hashLiveSql(sql)].join("\u0000");
-  }
-
-  function rememberBounds(key: string, result: QueryResult): void {
-    recentBounds.delete(key);
-    recentBounds.set(key, { result, atMs: nowFn().getTime() });
-    while (recentBounds.size > RECENT_BOUNDS_MAX) recentBounds.delete(recentBounds.keys().next().value!);
-  }
-
-  function recalledBounds(key: string): QueryResult | null {
-    const hit = recentBounds.get(key);
-    if (!hit) return null;
-    if (nowFn().getTime() - hit.atMs > RECENT_BOUNDS_MS) {
-      recentBounds.delete(key);
-      return null;
-    }
-    return hit.result;
-  }
-
-  function readySingle(job: Parameters<typeof buildReadyResponse>[0] & { boundsKey?: string }): LiveServiceResponse {
-    if (job.boundsKey) {
-      const slot = job.slots.get("single");
-      if (slot?.status === "ready") rememberBounds(job.boundsKey, slot.result);
-    }
-    return buildReadyResponse(job);
-  }
 
   /** A caller that starts slow queries and walks away must not hold the binding's in-flight slots. */
   function sweepExpiredJobs(): void {
@@ -1184,7 +1148,7 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
       return { status: 200, body: { status: "pending", pollAfterMs: DEFAULT_POLL_AFTER_MS } };
     }
     jobs.delete(jobId);
-    return readySingle(job);
+    return buildReadyResponse(job);
   }
 
   return {
@@ -1278,12 +1242,8 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
         plan.anchorSql
       ) {
         let anchorResult: Awaited<ReturnType<typeof startOneSql>>;
-        const anchorKey = boundsKeyOf(target, plan.anchorSql);
-        const recalled = recalledBounds(anchorKey);
         try {
-          anchorResult = recalled
-            ? { ok: true, slot: { status: "ready", result: recalled, cached: true } }
-            : await startOneSql(plan.anchorSql, execCtx);
+          anchorResult = await startOneSql(plan.anchorSql, execCtx);
         } catch (err) {
           await maybeRecordBindingError(backend, binding, err);
           return errorResponse(err, backend, caller.isEditor, log, "query");
@@ -1291,7 +1251,6 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
         if (!anchorResult.ok) return rateLimitedResponse(anchorResult.rateLimited.retryAfterSeconds);
         if (anchorResult.slot.status === "ready") {
           anchorReachedSource = !anchorResult.slot.cached;
-          if (!recalled) rememberBounds(anchorKey, anchorResult.slot.result);
           const row = anchorResult.slot.result.rows[0];
           const resolvedAnchors = {
             earliestDate: toIsoDate(row?.[0]),
@@ -1323,10 +1282,6 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
         };
       }
 
-      const boundsKey =
-        !caller.isEditor && request.kind === "range" && plan.kind === "single" && plan.sql
-          ? boundsKeyOf(target, plan.sql)
-          : undefined;
       const entries: [string, string][] =
         plan.kind === "single"
           ? [["single", plan.sql!]]
@@ -1376,13 +1331,12 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
 
       const hasPending = [...slots.values()].some((slot) => slot.status === "pending");
       if (!hasPending) {
-        return readySingle({
+        return buildReadyResponse({
           kind: plan.kind,
           comparisonStatus: plan.kind === "widget" ? plan.comparisonStatus : undefined,
           sparklineMeta: plan.kind === "widget" ? plan.sparklineMeta : undefined,
           hasRowCountColumn: plan.kind === "widget" ? plan.hasRowCountColumn : false,
           slots,
-          ...(boundsKey && { boundsKey }),
         });
       }
 
@@ -1400,7 +1354,6 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
         comparisonStatus: plan.kind === "widget" ? plan.comparisonStatus : undefined,
         sparklineMeta: plan.kind === "widget" ? plan.sparklineMeta : undefined,
         rowCountSql: plan.kind === "widget" ? plan.rowCountSql : undefined,
-        ...(boundsKey && { boundsKey }),
         workspaceId: reportRow.workspace_id,
         hasRowCountColumn: plan.kind === "widget" ? plan.hasRowCountColumn : false,
         expiresAtMs: nowFn().getTime() + JOB_TTL_MS,

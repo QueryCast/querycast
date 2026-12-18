@@ -6,11 +6,10 @@ import { createBlobStore } from "./blobs/selectBlobStore";
 import { openDatabase, selectDatabase } from "./db";
 import type { Db } from "./db/schema";
 import type { ExtensionsFactory } from "./extensions";
-import { pruneExpiredLiveCaches } from "./live/cache";
 import { join } from "node:path";
 import { UNPACKED_PER_SNAPSHOT } from "../src/data/sourceProfile";
 import { createSnapshotEngine } from "./duckdb/engine";
-import { collectGarbage } from "./jobs/gc";
+import { collectIfDue } from "./jobs/gc";
 import type { Logger } from "./log";
 import type { AssetSource } from "./routes/assets";
 import { createAesGcmCipher, loadCredentialsKey } from "./google/credentials";
@@ -47,7 +46,6 @@ export function postgresFrom(settings: Settings, log: Logger): PostgresDeps | un
   return { cipher: createAesGcmCipher(key), pools: createPostgresPools({ privateNetworks: settings.postgresPrivateNetworks }) };
 }
 
-const BIGQUERY_CACHE_PRUNE_MS = 60 * 60_000;
 /**
  * Bun's default of 10 s counts a handler still working. A BigQuery cache miss can wait 8 s for a slot and then 10 s in
  * `jobs.query`, so 10 s would reset it mid-request while its job keeps running.
@@ -65,7 +63,7 @@ export async function startServer(settings: Settings, log: Logger, assets: Asset
 
   log.info(blobStoreDescription);
   // Also the first call to the store: a bucket that is unreachable or refuses the key stops startup here.
-  try { await collectGarbage(database.db, blobs); }
+  try { await blobs.check(); }
   catch (err) { await database.close(); throw err; }
   let auth;
   try {
@@ -95,12 +93,10 @@ export async function startServer(settings: Settings, log: Logger, assets: Asset
     await database.close();
     throw err;
   }
-  // Expired BigQuery results are also pruned as each binding writes; this catches bindings nobody queries any more.
-  const cachePruner = setInterval(() => {
-    void pruneExpiredLiveCaches(database.db, new Date()).catch((err: unknown) =>
-      log.warn(`BigQuery cache prune failed: ${err instanceof Error ? err.message : String(err)}`),
-    );
-  }, BIGQUERY_CACHE_PRUNE_MS);
+  const gcController = new AbortController();
+  const runGc = () => collectIfDue(database.db, blobs, Date.now(), gcController.signal).catch((err: unknown) => log.warn(`Garbage collection failed: ${String(err)}`));
+  let gc = runGc();
+  const timer = setInterval(() => { gc = gc.then(runGc); }, 60 * 60_000);
   const host = settings.host.includes(":") ? `[${settings.host}]` : settings.host;
   const url = `http://${host}:${server.port}`;
   log.info(`QueryCast listening on ${url}`);
@@ -109,10 +105,12 @@ export async function startServer(settings: Settings, log: Logger, assets: Asset
     port: server.port ?? settings.port,
     db: database.db,
     async stop() {
-      clearInterval(cachePruner);
+      clearInterval(timer);
+      gcController.abort();
       await server.stop(true);
       await postgres?.pools.close();
       await snapshots.close();
+      await gc;
       await database.close();
     },
   };

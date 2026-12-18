@@ -4,7 +4,7 @@ import { createEmptyReport } from "../../src/document/factory";
 import type { Report } from "../../src/document/types";
 import { DEFAULT_WORKSPACE_ID } from "../db/schema";
 import { startTestServer, type TestServer } from "../test/harness";
-import { collectGarbage } from "./gc";
+import { collectGarbage, collectIfDue } from "./gc";
 
 const open: TestServer[] = [];
 afterEach(async () => {
@@ -29,6 +29,15 @@ const withImage = (report: Report, fileId: string): Report => {
 const held = async (server: TestServer) => (await server.blobs.list()).map((b) => b.sha256);
 
 describe("gc", () => {
+  it("claims one automatic run per day across competing servers", async () => {
+    const { database, blobs } = await start();
+    const now = Date.now();
+    const run = (at: number) => collectIfDue(database.db, blobs, at);
+    expect((await Promise.all([run(now), run(now)])).filter((n) => n !== undefined)).toEqual([0]);
+    expect(await run(now + DAY - 1)).toBeUndefined();
+    expect(await run(now + DAY)).toBe(0);
+  });
+
   it("keeps an image only a report version names, after the report replaced it", async () => {
     const server = await start();
     const created = await server.reports.create(createEmptyReport("Gallery"));
