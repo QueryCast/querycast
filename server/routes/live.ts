@@ -2,7 +2,7 @@ import { Hono, type MiddlewareHandler } from "hono";
 import type { LiveQueryRequest } from "../../src/query/liveProtocol";
 import { allows, type Principal } from "../access";
 import type { AppBindings, AppDeps } from "../app";
-import { admitsEmail } from "../auth";
+import { admitsEmail, sessionCookieName } from "../auth";
 import { createBigQueryApi } from "../bigquery/client";
 import { createBigQueryRateLimiter } from "../bigquery/rateLimit";
 import { bigqueryBackend } from "../bigquery/service";
@@ -24,7 +24,6 @@ const QUERY_RATE_LIMITED = {
   error: "Too many queries right now. Please wait a moment and try again.",
   code: "rate_limited",
 } as const;
-const SESSION_COOKIE_NAMES = new Set(["__Host-querycast.session_token", "querycast.session_token"]);
 
 /** Hono dispatches HEAD to GET handlers, so HEAD must share the poll rate limit while DELETE cancels stay open. */
 const isLimitedMethod = (method: string) => method === "POST" || method === "GET" || method === "HEAD";
@@ -38,37 +37,33 @@ function decodeCookieValue(raw: string): string {
   }
 }
 
-function sessionCookieValue(header: string): string | undefined {
-  let fallback: string | undefined;
+function sessionCookieValue(header: string, cookieName: string): string | undefined {
   for (const part of header.split(";")) {
     const eq = part.indexOf("=");
     if (eq < 0) continue;
-    const name = part.slice(0, eq).trim();
-    if (!SESSION_COOKIE_NAMES.has(name)) continue;
+    if (part.slice(0, eq).trim() !== cookieName) continue;
     const raw = part.slice(eq + 1).trim();
     if (!raw) continue;
-    const value = decodeCookieValue(raw);
-    if (name === "__Host-querycast.session_token") return value;
-    fallback ??= value;
+    return decodeCookieValue(raw);
   }
-  return fallback;
+  return undefined;
 }
 
-export function queryCredentialOf(header: (name: string) => string | undefined): string | undefined {
+export function queryCredentialOf(header: (name: string) => string | undefined, cookieName: string): string | undefined {
   const shareToken = header(SHARE_TOKEN_HEADER);
   if (shareToken !== undefined) {
     const trimmed = shareToken.trim();
     return trimmed ? `share:${trimmed}` : undefined;
   }
   const cookie = header("cookie");
-  const session = cookie ? sessionCookieValue(cookie) : undefined;
+  const session = cookie ? sessionCookieValue(cookie, cookieName) : undefined;
   return session ? `session:${session}` : undefined;
 }
 
-export function queryCooldownMiddleware(limiter: QueryRequestLimiter) {
+export function queryCooldownMiddleware(limiter: QueryRequestLimiter, cookieName: string) {
   return async (c: import("hono").Context<AppBindings>, next: import("hono").Next) => {
     if (!limiter.hasBlocked() || !isLimitedMethod(c.req.method)) return next();
-    const credential = queryCredentialOf((name) => c.req.header(name));
+    const credential = queryCredentialOf((name) => c.req.header(name), cookieName);
     const retryAfter = credential ? limiter.checkBlocked(credential) : null;
     if (retryAfter !== null) {
       c.header("cache-control", "no-store");
@@ -138,6 +133,7 @@ export function liveRoutes(
     );
   const admits = admitsEmail(settings);
   const editAccess: EditAccessDeps = { auth: settings.auth, ...(admits && { admits }), now: nowFn };
+  const cookieName = sessionCookieName(settings.baseUrl);
   const service = createLiveService({ db, backends, rateLimiter, log, now: nowFn, editAccess });
   const guard = createGuard(deps);
 
@@ -146,7 +142,7 @@ export function liveRoutes(
     if (!principal) return c.json({ error: "Unauthorized" }, 401);
     if (c.req.method !== "GET" && c.req.method !== "HEAD" && crossSite(c, settings.baseUrl)) return c.json(CROSS_SITE, 403);
     if (principal.kind !== "implicit" && isLimitedMethod(c.req.method)) {
-      const credential = queryCredentialOf((name) => c.req.header(name));
+      const credential = queryCredentialOf((name) => c.req.header(name), cookieName);
       const acquired = requestLimiter.acquire(callerKeyOf(principal), credential);
       if (!acquired.ok) {
         c.header("cache-control", "no-store");

@@ -332,7 +332,7 @@ describe("an editor on a local source", () => {
     try {
       const withExtraCookie = await server.request(`/api/reports/${reportId}/live/query`, {
         method: "POST",
-        headers: { "content-type": "application/json", ...headers({ cookie: `probe=1; ${cookie}; other=2` }) },
+        headers: { "content-type": "application/json", ...headers({ cookie: `__Host-querycast.session_token=dummy; probe=1; ${cookie}; other=2` }) },
         body: unreadStream(),
       });
       expect(withExtraCookie.status).toBe(429);

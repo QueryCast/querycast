@@ -48,6 +48,10 @@ export type AuthSettings = Pick<
 
 const snake = (...fields: string[]) => Object.fromEntries(fields.map((field) => [field, field.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)]));
 
+export function sessionCookieName(baseUrl: string | null | undefined): string {
+  return baseUrl?.startsWith("https:") ? "__Host-querycast.session_token" : "querycast.session_token";
+}
+
 /**
  * Every default that depends on `NODE_ENV` is set here, because `bun build --compile` bakes in `development`. Sign-ins
  * through a provider keep no provider tokens: Google data access has its own encrypted store (`google/credentials.ts`).
@@ -155,7 +159,7 @@ export function createAuth(db: Db, settings: AuthSettings, secret: string) {
       // `__Host-` rather than Better Auth's `__Secure-`, so a sibling subdomain can't plant its own session cookie.
       useSecureCookies: false,
       defaultCookieAttributes: { secure },
-      ...(secure && { cookies: { session_token: { name: "__Host-querycast.session_token" } } }),
+      ...(secure && { cookies: { session_token: { name: sessionCookieName(baseUrl) } } }),
       disableOriginCheck: false,
       disableCSRFCheck: false,
       cookiePrefix: "querycast",

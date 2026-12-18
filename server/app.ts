@@ -1,7 +1,7 @@
 /** Self-host and hosted run this same app; configuration in `AppDeps` decides the difference. */
 
 import { createAuthorise, workspaceOf, type Authorise, type Principal } from "./access";
-import { admitsEmail, AUTH_BASE_PATH, authRoutes, type Auth } from "./auth";
+import { admitsEmail, AUTH_BASE_PATH, authRoutes, sessionCookieName, type Auth } from "./auth";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { BlobStore } from "./blobs/blobStore";
@@ -123,7 +123,7 @@ export function createApp(options: AppOptions): Hono<AppBindings> {
   app.use(`${AUTH_BASE_PATH}/*`, bodyLimit({ maxSize: 64 * 1024, onError: tooLarge }));
   const queryRequestLimiter = createQueryRequestLimiter(deps.queryRequestLimits, () => now().getTime());
   // Cooldown runs before body buffering and auth so blocked retries never consume chunked bodies or hit the database.
-  app.use("/api/reports/:reportId/live/*", queryCooldownMiddleware(queryRequestLimiter));
+  app.use("/api/reports/:reportId/live/*", queryCooldownMiddleware(queryRequestLimiter, sessionCookieName(deps.settings.baseUrl)));
   const jsonLimit = bodyLimit({ maxSize: 10 * 1024 * 1024, onError: tooLarge });
   // Query routes apply `jsonLimit` after admission so over-limit requests never buffer bodies either.
   app.use("/api/*", (c, next) =>

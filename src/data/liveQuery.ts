@@ -225,6 +225,12 @@ function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+class RestartRateLimitedQuery extends Error {
+  constructor(readonly error: LiveQueryError) {
+    super(error.message);
+  }
+}
+
 async function executeOverTransport<R extends LiveQueryRequest>(
   transport: LiveQueryTransport,
   reportId: string,
@@ -260,17 +266,21 @@ async function executeOverTransport<R extends LiveQueryRequest>(
     const retryDelay = opts.rateLimitRetryDelayMs ?? rateLimitRetryDelayMs;
     let nextWaitMs = clampPollMs(started.pollAfterMs, fallbackMs);
     let pollRateLimitRetries = 0;
+    let lastPollRateLimit: LiveQueryError | null = null;
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       await sleepWithAbort(nextWaitMs, signal);
       let polled: LiveAnyPollResponse;
       try {
         polled = await transport.poll(reportId, jobId, signal);
-        pollRateLimitRetries = 0;
       } catch (err) {
+        if (lastPollRateLimit && err instanceof LiveQueryError && err.code === "job_not_found") {
+          throw new RestartRateLimitedQuery(lastPollRateLimit);
+        }
         const limited = err instanceof LiveQueryError && err.code === "rate_limited";
         if (limited && pollRateLimitRetries < MAX_RATE_LIMIT_RETRIES && !signal.aborted) {
           pollRateLimitRetries += 1;
+          lastPollRateLimit = err;
           nextWaitMs = retryDelay(err.retryAfterSeconds);
           continue;
         }
@@ -279,8 +289,12 @@ async function executeOverTransport<R extends LiveQueryRequest>(
       }
       if (polled.status === "ready") return polled as LiveReadyResponse<R>;
       if (polled.status === "error") {
-        throw new LiveQueryError(polled.error, isLiveErrorCode(polled.code) ? polled.code : undefined);
+        const code = isLiveErrorCode(polled.code) ? polled.code : undefined;
+        if (lastPollRateLimit && code === "job_not_found") throw new RestartRateLimitedQuery(lastPollRateLimit);
+        throw new LiveQueryError(polled.error, code);
       }
+      pollRateLimitRetries = 0;
+      lastPollRateLimit = null;
       nextWaitMs = clampPollMs(polled.pollAfterMs, fallbackMs);
     }
     cancelServerJob();
@@ -357,6 +371,11 @@ async function executeWithLimits<R extends LiveQueryRequest>(
         release();
       });
     } catch (err) {
+      if (err instanceof RestartRateLimitedQuery) {
+        if (attempt >= MAX_RATE_LIMIT_RETRIES || signal.aborted) throw err.error;
+        release();
+        continue;
+      }
       const limited = err instanceof LiveQueryError && err.code === "rate_limited";
       if (!limited || pending || attempt >= MAX_RATE_LIMIT_RETRIES || signal.aborted) throw err;
       release();
