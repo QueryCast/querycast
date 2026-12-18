@@ -251,7 +251,7 @@ describe("buildQuery", () => {
       limit: 20,
     };
     expect(buildQuery(spec, source)).toBe(
-      `SELECT "region" AS d0, SUM("revenue") AS m0 FROM "sales_2025" WHERE "category" IN ('Books', 'Games') GROUP BY "region" ORDER BY m0 DESC NULLS LAST LIMIT 20`,
+      `SELECT "region" AS d0, SUM("revenue") AS m0 FROM "sales_2025" WHERE "category" IN ('Books', 'Games') GROUP BY "region" ORDER BY m0 DESC NULLS LAST, d0 ASC NULLS LAST LIMIT 20`,
     );
   });
 
@@ -286,7 +286,7 @@ describe("buildQuery", () => {
       sort: [],
     };
     expect(buildQuery(spec, source)).toBe(
-      `SELECT "region" AS d0, "category" AS d1 FROM "sales_2025" GROUP BY "region", "category" ORDER BY d0 ASC NULLS LAST`,
+      `SELECT "region" AS d0, "category" AS d1 FROM "sales_2025" GROUP BY "region", "category" ORDER BY d0 ASC NULLS LAST, d1 ASC NULLS LAST`,
     );
   });
 
@@ -314,7 +314,7 @@ describe("buildQuery", () => {
       ],
     };
     expect(buildQuery(allInvalid, source)).toBe(
-      `SELECT "region" AS d0, SUM("revenue") AS m0 FROM "sales_2025" GROUP BY "region" ORDER BY m0 DESC NULLS LAST`,
+      `SELECT "region" AS d0, SUM("revenue") AS m0 FROM "sales_2025" GROUP BY "region" ORDER BY m0 DESC NULLS LAST, d0 ASC NULLS LAST`,
     );
   });
 
@@ -329,7 +329,7 @@ describe("buildQuery", () => {
       { kind: "in", dimension: { fieldId: "is_vip" }, values: [true] },
     ];
     expect(buildQuery(spec, source, extra)).toBe(
-      `SELECT "region" AS d0, SUM("revenue") AS m0 FROM "sales_2025" WHERE "is_vip" IN (TRUE) GROUP BY "region" ORDER BY m0 DESC NULLS LAST`,
+      `SELECT "region" AS d0, SUM("revenue") AS m0 FROM "sales_2025" WHERE "is_vip" IN (TRUE) GROUP BY "region" ORDER BY m0 DESC NULLS LAST, d0 ASC NULLS LAST`,
     );
   });
 
@@ -374,7 +374,7 @@ describe("buildQuery", () => {
 
     const sql = buildQuery(spec, hostileSource);
     expect(sql).toBe(
-      `SELECT "col""name; DELETE FROM x" AS d0, COUNT(*) AS m0 FROM "sales""; DROP TABLE users; --" WHERE "col""name; DELETE FROM x" IN ('a'') OR 1=1; DROP TABLE sales; --') AND "dt" >= TIMESTAMP '2025-01-01''; DROP TABLE x; --' GROUP BY "col""name; DELETE FROM x" ORDER BY m0 DESC NULLS LAST`,
+      `SELECT "col""name; DELETE FROM x" AS d0, COUNT(*) AS m0 FROM "sales""; DROP TABLE users; --" WHERE "col""name; DELETE FROM x" IN ('a'') OR 1=1; DROP TABLE sales; --') AND "dt" >= TIMESTAMP '2025-01-01''; DROP TABLE x; --' GROUP BY "col""name; DELETE FROM x" ORDER BY m0 DESC NULLS LAST, d0 ASC NULLS LAST`,
     );
   });
 

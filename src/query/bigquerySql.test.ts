@@ -159,7 +159,7 @@ describe("chart and control queries", () => {
       filters: { ctl_channel: { dataSourceId: "ds_bq", sourceWidgetId: "ctl_channel", clause: { kind: "in", dimension: { fieldId: "channel" }, values: [null, "app", "Retail", "web"] } } },
       drill: {},
     }).queries?.main;
-    expect(forward).toMatchInlineSnapshot(`"SELECT \`region\` AS d0, SUM(\`revenue\`) AS m0 FROM \`my-project.sales.orders\` WHERE (\`channel\` IN ('Retail', 'app', 'web') OR \`channel\` IS NULL) GROUP BY \`region\` ORDER BY m0 DESC NULLS LAST LIMIT 10"`);
+    expect(forward).toMatchInlineSnapshot(`"SELECT \`region\` AS d0, SUM(\`revenue\`) AS m0 FROM \`my-project.sales.orders\` WHERE (\`channel\` IN ('Retail', 'app', 'web') OR \`channel\` IS NULL) GROUP BY \`region\` ORDER BY m0 DESC NULLS LAST, d0 ASC NULLS LAST LIMIT 10"`);
     expect(reversed).toBe(forward);
   });
 
@@ -192,7 +192,7 @@ describe("chart and control queries", () => {
     const { queries } = buildChartQueryBundle(table, source, { ...NO_INTERACTION, tablePage: 2 });
     expect(queries?.main).toMatchInlineSnapshot(`"SELECT \`region\` AS d0, \`channel\` AS d1, SUM(\`revenue\`) AS m0, COUNT(DISTINCT \`units\`) AS m1, COUNT(*) OVER () AS __rows FROM \`my-project.sales.orders\` GROUP BY \`region\`, \`channel\` ORDER BY m0 DESC NULLS LAST, d0 ASC NULLS LAST, d1 ASC NULLS LAST LIMIT 25 OFFSET 50"`);
     expect(queries?.totals).toMatchInlineSnapshot(`"SELECT SUM(\`revenue\`) AS m0, COUNT(DISTINCT \`units\`) AS m1 FROM \`my-project.sales.orders\`"`);
-    expect(queries?.rowCount).toMatchInlineSnapshot(`"SELECT COUNT(*) AS n FROM (SELECT \`region\` AS d0, \`channel\` AS d1 FROM \`my-project.sales.orders\` GROUP BY \`region\`, \`channel\` ORDER BY d0 ASC NULLS LAST)"`);
+    expect(queries?.rowCount).toMatchInlineSnapshot(`"SELECT COUNT(*) AS n FROM (SELECT \`region\` AS d0, \`channel\` AS d1 FROM \`my-project.sales.orders\` GROUP BY \`region\`, \`channel\` ORDER BY d0 ASC NULLS LAST, d1 ASC NULLS LAST)"`);
   });
 
   it("table compared with the previous period: a LEFT JOIN aligned on DATE_ADD", () => {
@@ -205,7 +205,7 @@ describe("chart and control queries", () => {
   it("pie: top slices and one Other row", () => {
     const pie = widget("pie", { dimensions: [{ fieldId: "region" }], metrics: [{ fieldId: "revenue", agg: "sum" }], limit: 6 });
     expect(buildChartQueryBundle(pie, source, NO_INTERACTION).queries?.main).toMatchInlineSnapshot(
-      `"WITH pie_g AS (SELECT \`region\` AS d0, SUM(\`revenue\`) AS m0 FROM \`my-project.sales.orders\` GROUP BY \`region\` ORDER BY m0 DESC NULLS LAST), pie_r AS (SELECT d0 AS __d0, m0 AS __m0, ROW_NUMBER() OVER (ORDER BY m0 DESC, d0 ASC NULLS LAST) AS __rk FROM pie_g WHERE m0 > 0) SELECT CASE WHEN __rk <= 6 THEN __d0 END AS d0, SUM(__m0) AS m0, __rk > 6 AS other FROM pie_r GROUP BY 1, 3 ORDER BY other ASC, m0 DESC NULLS LAST"`,
+      `"WITH pie_g AS (SELECT \`region\` AS d0, SUM(\`revenue\`) AS m0 FROM \`my-project.sales.orders\` GROUP BY \`region\` ORDER BY m0 DESC NULLS LAST, d0 ASC NULLS LAST), pie_r AS (SELECT d0 AS __d0, m0 AS __m0, ROW_NUMBER() OVER (ORDER BY m0 DESC, d0 ASC NULLS LAST) AS __rk FROM pie_g WHERE m0 > 0) SELECT CASE WHEN __rk <= 6 THEN __d0 END AS d0, SUM(__m0) AS m0, __rk > 6 AS other FROM pie_r GROUP BY 1, 3 ORDER BY other ASC, m0 DESC NULLS LAST, d0 ASC NULLS LAST"`,
     );
   });
 
