@@ -167,11 +167,19 @@ export function createRefresher(deps: RefresherDeps) {
       );
     try {
       if (options.noCapacity) throw new NoCapacity();
+      // Only delete a pre-existing uploaded copy if it is still the same row when we publish, never a newer tab upload.
+      const fileBefore = await db
+        .selectFrom("report_files")
+        .select(["sha256", "created_at"])
+        .where("workspace_id", "=", binding.workspaceId)
+        .where("report_id", "=", binding.reportId)
+        .where("file_id", "=", binding.dataSourceId)
+        .executeTakeFirst();
       if (isPublicSheet(binding)) {
-        result = await fetchAndPublishPublic(binding);
+        result = await fetchAndPublishPublic(binding, fileBefore);
       } else {
         startRevision = (await google?.credentials.get(binding.credentialUserId))?.revision ?? null;
-        result = await fetchAndPublish(binding);
+        result = await fetchAndPublish(binding, fileBefore);
       }
       if (result.outcome === "rejected" && result.reason === "not_editor") {
         await recordAs("error");
@@ -191,7 +199,9 @@ export function createRefresher(deps: RefresherDeps) {
   /** A sheet under the byte limit can still hold too much to convert. */
   const tooLarge = (error: unknown) => (error instanceof ImportError && error.status === 413 ? new PublicSheetError("sheet_too_large") : error);
 
-  async function fetchAndPublishPublic(binding: Binding): Promise<RefreshResult> {
+  type PriorFile = { sha256: string; created_at: string } | undefined;
+
+  async function fetchAndPublishPublic(binding: Binding, fileBefore: PriorFile): Promise<RefreshResult> {
     if (!publicSheets) throw new Error("Public sheets need the query engine");
     const { read, importer } = publicSheets;
     const maxBytes = deps.maxRefreshBytes;
@@ -204,7 +214,7 @@ export function createRefresher(deps: RefresherDeps) {
       if (file.size === 0) throw new EmptySheet();
       const parquet = await importer.convert(file, { name: "sheet.csv", type: "text/csv" }, maxBytes, () => {}, new AbortController().signal);
       const { rowCount } = await importer.detect(binding.workspaceId, parquet);
-      return await store(binding, { hash: parquet.sha256, size: parquet.size, rowCount, put: (key) => blobs.putFile(key, parquet.path) });
+      return await store(binding, { hash: parquet.sha256, size: parquet.size, rowCount, fileBefore, put: (key) => blobs.putFile(key, parquet.path) });
     } catch (error) {
       throw tooLarge(error);
     } finally {
@@ -214,7 +224,7 @@ export function createRefresher(deps: RefresherDeps) {
 
   async function store(
     binding: Binding,
-    read: { hash: string; size: number; rowCount: number; put: (key: { workspaceId: string; sha256: string }) => Promise<unknown>; credentialRevision?: number },
+    read: { hash: string; size: number; rowCount: number; fileBefore: PriorFile; put: (key: { workspaceId: string; sha256: string }) => Promise<unknown>; credentialRevision?: number },
   ): Promise<RefreshResult> {
     const { put, ...next } = read;
     const changed = next.hash !== binding.snapshotHash;
@@ -230,7 +240,7 @@ export function createRefresher(deps: RefresherDeps) {
     let rejected: PublishRejection | null;
     try {
       if (changed) await put({ workspaceId: binding.workspaceId, sha256: next.hash });
-      rejected = await publish(binding, { ...next, checkedAt, changed });
+      rejected = await publish(binding, { ...next, checkedAt, changed }, staged);
     } catch (error) {
       await unstageBlobs(db, blobs, binding.workspaceId, staged).catch(() => undefined);
       throw error;
@@ -242,7 +252,7 @@ export function createRefresher(deps: RefresherDeps) {
     return { outcome: changed ? "updated" : "unchanged", hash: next.hash, rowCount: next.rowCount, checkedAt };
   }
 
-  async function fetchAndPublish(binding: Binding): Promise<RefreshResult> {
+  async function fetchAndPublish(binding: Binding, fileBefore: PriorFile): Promise<RefreshResult> {
     if (!google || !minter) throw new Error("Google connection is not set up");
     if (!(await credentialStillEditsReport(db, binding))) return { outcome: "rejected", reason: "not_editor" };
     const { values, credentialRevision } = await minter.withAccessToken(
@@ -257,7 +267,7 @@ export function createRefresher(deps: RefresherDeps) {
     if (table.columns.length === 0) throw new EmptySheet();
     const bytes = textTableToParquet(table, { compress: (page) => gzipSync(page) });
     const hash = createHash("sha256").update(bytes).digest("hex");
-    return store(binding, { hash, size: bytes.byteLength, rowCount: table.rows.length, put: (key) => blobs.put(key, bytes), credentialRevision });
+    return store(binding, { hash, size: bytes.byteLength, rowCount: table.rows.length, fileBefore, put: (key) => blobs.put(key, bytes), credentialRevision });
   }
 
   function credentialStillEditsReport(trx: Db, binding: Binding): Promise<boolean> {
@@ -270,7 +280,8 @@ export function createRefresher(deps: RefresherDeps) {
 
   async function publish(
     binding: Binding,
-    next: { hash: string; rowCount: number; size: number; checkedAt: string; changed: boolean; credentialRevision?: number },
+    next: { hash: string; rowCount: number; size: number; fileBefore: PriorFile; checkedAt: string; changed: boolean; credentialRevision?: number },
+    staged: readonly StagedBlob[],
   ): Promise<PublishRejection | null> {
     const guard = next.changed ? await deps.limits.guardFor(binding.workspaceId) : undefined;
     const write = async (trx: Db): Promise<PublishRejection | null> => {
@@ -320,17 +331,21 @@ export function createRefresher(deps: RefresherDeps) {
         .where("id", "=", binding.reportId)
         .executeTakeFirst();
       const usedByImage = report ? referencesOf(report.json).imageFileIds.includes(binding.dataSourceId) : false;
-      if (!usedByImage) {
+      if (!usedByImage && next.fileBefore) {
         await trx
           .deleteFrom("report_files")
           .where("workspace_id", "=", binding.workspaceId)
           .where("report_id", "=", binding.reportId)
           .where("file_id", "=", binding.dataSourceId)
+          .where("sha256", "=", next.fileBefore.sha256)
+          .where("created_at", "=", next.fileBefore.created_at)
           .execute();
       }
       if (next.changed) {
         if (report) await writeRefs(trx, binding.workspaceId, binding.reportId, { kind: "report", id: binding.reportId }, report.json);
-        await trx.deleteFrom("pending_uploads").where("workspace_id", "=", binding.workspaceId).where("sha256", "=", next.hash).execute();
+        if (staged.length > 0) {
+          await trx.deleteFrom("pending_uploads").where("id", "in", staged.map((s) => s.id)).execute();
+        }
       }
       return null;
     };

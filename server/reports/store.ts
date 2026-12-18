@@ -9,7 +9,7 @@ import { bindingsOfReport, dropRemovedSourceBindings, withBindingSnapshots } fro
 import { DEFAULT_WORKSPACE_ID, type BlobKind, type Db, type ReportsTable } from "../db/schema";
 import { holdWorkspace } from "../db/workspaceLock";
 import { uuidv7 } from "../ids";
-import { stageBlobs, unstageBlobs, type WriteGuard } from "../limits";
+import { stageBlobs, unstageBlobs, uploadPendingId, type WriteGuard } from "../limits";
 
 /** The workspace was deleted, with its account, while a write to it was waiting. */
 export class WorkspaceGone extends Error {}
@@ -136,23 +136,20 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
       return { ok: false, reason: "conflict", currentRev: Number(current.rev) };
     },
 
-    /** Last write wins, but still through a compare-and-set so the stored name and document never disagree. */
+    /** Serialised with other workspace writes under `holdWorkspace`, so rename never overwrites a concurrent snapshot preservation. */
     async rename(id: string, name: string): Promise<ReportSummary | null> {
-      for (;;) {
-        const current = await row(id);
+      return guarded(async (trx) => {
+        const current = await inWorkspace(trx.selectFrom("reports").selectAll()).where("id", "=", id).executeTakeFirst();
         if (!current) return null;
-        const updated = await guarded(async (trx) => {
-          const renamed = await inWorkspace(trx.updateTable("reports"))
-            .set({ name, rev: (eb) => eb("rev", "+", 1), updated_at: now().toISOString(), json: serializeReport({ ...readReport(current), name }) })
-            .where("id", "=", id)
-            .where("rev", "=", current.rev)
-            .returningAll()
-            .executeTakeFirst();
-          if (renamed) await writeRefs(trx, workspaceId, id, { kind: "report", id }, renamed.json);
-          return renamed;
-        });
-        if (updated) return summaryOf(updated);
-      }
+        const renamed = await inWorkspace(trx.updateTable("reports"))
+          .set({ name, rev: (eb) => eb("rev", "+", 1), updated_at: now().toISOString(), json: serializeReport({ ...readReport(current), name }) })
+          .where("id", "=", id)
+          .where("rev", "=", current.rev)
+          .returningAll()
+          .executeTakeFirst();
+        if (renamed) await writeRefs(trx, workspaceId, id, { kind: "report", id }, renamed.json);
+        return renamed ? summaryOf(renamed) : null;
+      });
     },
 
     async duplicate(id: string): Promise<ReportSummary | null> {
@@ -268,12 +265,9 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
               .onConflict((oc) => oc.columns(["workspace_id", "sha256"]).doNothing())
               .execute();
           }
-          if (held.size > 0) {
-            await trx
-              .deleteFrom("pending_uploads")
-              .where("workspace_id", "=", workspaceId)
-              .where("sha256", "in", [...held.keys()])
-              .execute();
+          const copiedStageIds = staged.filter((s) => held.has(s.sha256)).map((s) => s.id);
+          if (copiedStageIds.length > 0) {
+            await trx.deleteFrom("pending_uploads").where("id", "in", copiedStageIds).execute();
           }
           await holdBlobs(trx, workspaceId, copyId, [...held.keys()]);
           for (const file of files) {
@@ -307,7 +301,13 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
      * The report row is not touched, so this never conflicts with a save. `grantee`: the caller can open only this
      * report, so knowing the hash of data another one uses doesn't attach it here.
      */
-    async putFile(reportId: string, fileId: string, file: Omit<StoredFile, "size">, by: string | null = null, opts: { grantee?: boolean } = {}): Promise<PutFileResult> {
+    async putFile(
+      reportId: string,
+      fileId: string,
+      file: Omit<StoredFile, "size">,
+      by: string | null = null,
+      opts: { grantee?: boolean; stagedIds?: readonly string[] } = {},
+    ): Promise<PutFileResult> {
       const stored = await options.blobs.head({ workspaceId, sha256: file.sha256 });
       if (!stored) return "no-blob";
       // Registering is a use: an old blob someone is re-registering must not be collected out from under them.
@@ -315,10 +315,11 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
       return guarded(async (trx): Promise<PutFileResult> => {
         const owner = await trx.selectFrom("reports").select("id").where("workspace_id", "=", workspaceId).where("id", "=", reportId).executeTakeFirst();
         if (!owner) return "no-report";
-        if (opts.grantee) {
-          const known = await trx.selectFrom("blobs").select("kind").where("workspace_id", "=", workspaceId).where("sha256", "=", file.sha256).executeTakeFirst();
-          if (known && known.kind !== "image" && (await heldBlobs(trx, workspaceId, reportId, [file.sha256])).length === 0) return "no-blob";
-        }
+        const known = await trx.selectFrom("blobs").select("kind").where("workspace_id", "=", workspaceId).where("sha256", "=", file.sha256).executeTakeFirst();
+        if (opts.grantee && known && known.kind !== "image" && (await heldBlobs(trx, workspaceId, reportId, [file.sha256])).length === 0) return "no-blob";
+        // Re-check existence under the workspace lock if no `blobs` row holds it yet, so a concurrent `unstageBlobs`
+        // cannot delete the object between the initial head check and this registration.
+        if (!known && !(await options.blobs.head({ workspaceId, sha256: file.sha256 }))) return "no-blob";
         const timestamp = now().toISOString();
         await trx
           .insertInto("blobs")
@@ -326,7 +327,8 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
           .onConflict((oc) => oc.columns(["workspace_id", "sha256"]).doNothing())
           .execute();
         await holdBlobs(trx, workspaceId, reportId, [file.sha256]);
-        await trx.deleteFrom("pending_uploads").where("workspace_id", "=", workspaceId).where("sha256", "=", file.sha256).execute();
+        const retireIds = opts.stagedIds?.length ? [...opts.stagedIds] : [uploadPendingId(workspaceId, file.sha256)];
+        await trx.deleteFrom("pending_uploads").where("id", "in", retireIds).execute();
         const values = {
           workspace_id: workspaceId,
           report_id: reportId,

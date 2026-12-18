@@ -521,14 +521,12 @@ export async function preserveBindingSnapshots(trx: Db, bindings: readonly Bindi
 
 export async function deleteBindingsForCredential(trx: Db, credentialUserId: string, opts: { workspaceId?: string } = {}): Promise<number> {
   let deleted = 0;
-  let select = trx.selectFrom("sheet_bindings").selectAll().where("credential_user_id", "=", credentialUserId);
-  if (opts.workspaceId !== undefined) select = select.where("workspace_id", "=", opts.workspaceId);
-  const rows = await select.execute();
-  if (rows.length > 0) {
-    let del = trx.deleteFrom("sheet_bindings").where("credential_user_id", "=", credentialUserId);
-    if (opts.workspaceId !== undefined) del = del.where("workspace_id", "=", opts.workspaceId);
-    deleted += Number((await del.executeTakeFirst()).numDeletedRows);
-    await preserveBindingSnapshots(trx, rows.map(bindingOf));
+  let del = trx.deleteFrom("sheet_bindings").where("credential_user_id", "=", credentialUserId);
+  if (opts.workspaceId !== undefined) del = del.where("workspace_id", "=", opts.workspaceId);
+  const removed = await del.returningAll().execute();
+  if (removed.length > 0) {
+    deleted += removed.length;
+    await preserveBindingSnapshots(trx, removed.map(bindingOf));
   }
   let delBq = trx.deleteFrom("bigquery_bindings").where("credential_owner", "=", credentialUserId);
   if (opts.workspaceId !== undefined) {
@@ -540,20 +538,15 @@ export async function deleteBindingsForCredential(trx: Db, credentialUserId: str
 
 export async function deleteBindingsForReportUser(trx: Db, reportId: string, credentialUserId: string): Promise<number> {
   let deleted = 0;
-  const rows = await trx
-    .selectFrom("sheet_bindings")
-    .selectAll()
+  const removed = await trx
+    .deleteFrom("sheet_bindings")
     .where("report_id", "=", reportId)
     .where("credential_user_id", "=", credentialUserId)
+    .returningAll()
     .execute();
-  if (rows.length > 0) {
-    const result = await trx
-      .deleteFrom("sheet_bindings")
-      .where("report_id", "=", reportId)
-      .where("credential_user_id", "=", credentialUserId)
-      .executeTakeFirst();
-    deleted += Number(result.numDeletedRows);
-    await preserveBindingSnapshots(trx, rows.map(bindingOf));
+  if (removed.length > 0) {
+    deleted += removed.length;
+    await preserveBindingSnapshots(trx, removed.map(bindingOf));
   }
   for (const table of ["bigquery_bindings", "postgres_bindings"] as const) {
     const result = await trx.deleteFrom(table).where("report_id", "=", reportId).where("credential_owner", "=", credentialUserId).executeTakeFirst();

@@ -71,6 +71,8 @@ const UPLOAD_PREFIX = "upload:";
 const STAGE_PREFIX = "stage:";
 const UPLOAD_PATTERN = `${UPLOAD_PREFIX}%`;
 
+export const uploadPendingId = (workspaceId: string, sha256: string) => `${UPLOAD_PREFIX}${workspaceId}:${sha256}`;
+
 /**
  * Records bytes the server is about to put into the blob store, so `unstageBlobs` won't delete a blob another
  * concurrent write is staging and gc cleans it up if the process crashes. Unlike client `upload:` reservations,
@@ -236,7 +238,7 @@ export function createLimits(db: Db, settings: Pick<Settings, "maxSnapshotMb">, 
       const { storageBytes } = await limits(workspaceId);
       if (storageBytes === null) return null;
       const at = now().toISOString();
-      const id = `${UPLOAD_PREFIX}${workspaceId}:${sha256}`;
+      const id = uploadPendingId(workspaceId, sha256);
       try {
         await db.transaction().execute(async (trx) => {
           if (!(await holdWorkspace(trx, workspaceId))) return;

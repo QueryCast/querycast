@@ -9,8 +9,8 @@ import { pruneVersions } from "../reports/versions";
 import type { Settings } from "../settings";
 
 export const GC_GRACE_MS = 7 * 86400_000;
-/** Well past signed upload URL expiry (5 min) and refresh lock expiry (5 min): bytes that never arrived cannot arrive later. */
-export const PENDING_UPLOAD_EXPIRY_MS = 15 * 60_000;
+/** Well past signed upload URL expiry (5 min) and any in-flight upload stream: bytes that never arrived cannot arrive later. */
+export const PENDING_UPLOAD_EXPIRY_MS = 24 * 3600_000;
 
 /**
  * References never come from report JSON. A blob's age and references are checked again just before it goes, and its

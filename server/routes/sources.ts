@@ -130,7 +130,9 @@ export function sourceRoutes(deps: AppDeps): Hono<AppBindings> {
       try {
         await blobs.putFile({ workspaceId, sha256: parquet.sha256 }, parquet.path);
         const store = createReportStore(db, { blobs, workspaceId, now, guard: await limits.guardFor(workspaceId) });
-        const stored = await store.putFile(reportId!, dataSourceId!, { name: `${dataSourceId}.parquet`, type: PARQUET_TYPE, sha256: parquet.sha256 }, by);
+        const stored = await store.putFile(reportId!, dataSourceId!, { name: `${dataSourceId}.parquet`, type: PARQUET_TYPE, sha256: parquet.sha256 }, by, {
+          stagedIds: staged.map((s) => s.id),
+        });
         if (stored !== "ok") {
           await unstageBlobs(db, blobs, workspaceId, staged).catch(() => undefined);
           return { error: NOT_FOUND.error };
