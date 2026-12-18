@@ -470,7 +470,7 @@ export function WidgetContent({ widget, ds, theme, title }: Props) {
       status={status}
       truncated={shownData?.result.truncated === true}
       suppression={widget.comparison !== undefined && shownData?.comparisonStatus?.state === "suppressed" ? shownData.comparisonStatus : null}
-      rowMenu={canMenu && shownData?.widget.query === effSpec ? (element) => elementMenuItems(element.value, element.second) : undefined}
+      rowMenu={canMenu && shownData?.widget.query === effSpec && asking.drill[widget.id] === drill[widget.id] ? (element) => elementMenuItems(element.value, element.second) : undefined}
       onClose={() => useUiStore.getState().setViewDataWidget(null)}
     />
   );

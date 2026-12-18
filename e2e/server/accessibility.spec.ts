@@ -5,6 +5,7 @@ const WCAG_AA = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
 
 async function openSampleInViewMode(page: Page) {
   await page.goto("/");
+  await page.getByRole("button", { name: "New report" }).first().click();
   await page.getByRole("button", { name: "Try a sample report" }).click();
   await page.getByRole("button", { name: "View", exact: true }).click();
   await expect(page.locator('[data-echarts="ready"]')).toHaveCount(4, { timeout: 30_000 });

@@ -82,7 +82,8 @@ function comparisonValues(input: ChartDataInput, slice: readonly (readonly unkno
     position.set(key, categories.length);
     categories.push(row[d0] as ScalarValue);
   }
-  const aligned = alignComparison({ categories, comparison, metricCount, breakdown, date: comparisonDateAlignment(input) });
+  const runningTotals = widget.query.metrics.map((m) => m.showAs === "runningTotal");
+  const aligned = alignComparison({ categories, comparison, metricCount, breakdown, date: comparisonDateAlignment(input), runningTotals });
   return slice.map((row) => {
     const series = aligned.series.get(breakdown ? seriesKey(row[d1] as ScalarValue, otherCol >= 0 && row[otherCol] === true) : seriesKey(null, false));
     const at = position.get(scalarKey(row[d0]))!;

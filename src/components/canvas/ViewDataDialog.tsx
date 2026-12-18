@@ -153,11 +153,11 @@ export function ViewDataDialog({
                     <tr key={r} className="border-b border-border-subtle last:border-0">
                       {row.cells.map((cell, i) =>
                         i === 0 && dimCount > 0 ? (
-                          <th key={i} scope="row" className="px-3 py-1.5 text-left font-normal">
+                          <th key={i} scope="row" className="whitespace-nowrap px-3 py-1.5 text-left font-normal">
                             {cell}
                           </th>
                         ) : (
-                          <td key={i} className={cn("px-3 py-1.5", data.columns[i]?.numeric ? "whitespace-nowrap text-right" : "text-left")}>
+                          <td key={i} className={cn("whitespace-nowrap px-3 py-1.5", data.columns[i]?.numeric ? "text-right" : "text-left")}>
                             {cell === "" ? (
                               <>
                                 <span aria-hidden="true">—</span>

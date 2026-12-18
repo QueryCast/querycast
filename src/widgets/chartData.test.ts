@@ -39,6 +39,35 @@ describe("chartData", () => {
     ]);
   });
 
+  it("labels and formats Show as metrics as the chart does, carrying a running total's comparison through missing periods", () => {
+    const share = { ...sumRevenue, showAs: "percentOfTotal" as const };
+    const running = { ...sumRevenue, showAs: "runningTotal" as const };
+    const data = chartData(
+      input(
+        { type: "line", comparison: "previousPeriod", query: { dimensions: [{ fieldId: "date", granularity: "month" }], metrics: [share, running], filters: [], sort: [] } },
+        {
+          result: { columns: ["d0", "m0", "m1"], rows: [["2024-03-01", 0.25, 1000], ["2024-04-01", 0.75, 4000]] },
+          comparison: { columns: ["d0", "m0", "m1"], rows: [["2024-02-01", 1, 900]] },
+          comparisonStatus: { state: "on", offset: { months: -1 }, dateFieldId: "date" },
+          dimensionFields: [date],
+          metricFields: [revenue, revenue],
+          metricLabels: ["", ""],
+        },
+      ),
+    );
+    expect(data.columns.map((c) => c.label)).toEqual([
+      "Order Date",
+      "Revenue (% of total)",
+      "Revenue (running total)",
+      "Revenue (% of total) (previous period)",
+      "Revenue (running total) (previous period)",
+    ]);
+    expect(data.rows.map((r) => r.cells)).toEqual([
+      ["Mar 2024", "25%", "$1,000.00", "100%", "$900.00"],
+      ["Apr 2024", "75%", "$4,000.00", "", "$900.00"],
+    ]);
+  });
+
   it("matches a breakdown's comparison by category and series, and filters an Others row by its category only", () => {
     const data = chartData(
       input(
