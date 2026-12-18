@@ -1339,7 +1339,7 @@ describe("BigQuery live queries: viewer scope, sharing, job races, cache upkeep"
       viewer,
     );
     expect(((await liveSpark.json()) as { sparklineMeta?: { granularity: string } }).sparklineMeta).toMatchObject({ granularity: "week" });
-    expect(ctx.bq.queries).toHaveLength(3);
+    expect(ctx.bq.queries).toHaveLength(2);
 
     const editorSpark = await query(ctx, {
       kind: "widget",
@@ -1358,7 +1358,7 @@ describe("BigQuery live queries: viewer scope, sharing, job races, cache upkeep"
     });
   });
 
-  it("a viewer's sparkline date lookup runs again with caching off, and a rate-limited one answers 429", async () => {
+  it("a viewer's sparkline date lookup is remembered when the server runs it, and a rate-limited one answers 429", async () => {
     const ctx = await setupServer({ accounts: true });
     await bind(ctx, { freshnessSeconds: 0 });
     const viewer = await viewLink(ctx);
@@ -1375,7 +1375,7 @@ describe("BigQuery live queries: viewer scope, sharing, job races, cache upkeep"
     expect(ctx.bq.queries).toHaveLength(2);
     ctx.bq.resetLogs();
     expect((await sparkline(ctx, viewer)).status).toBe(200);
-    expect(ctx.bq.queries).toHaveLength(2);
+    expect(ctx.bq.queries).toHaveLength(1);
 
     const tight = await setupServer({ accounts: true, settings: { bigqueryBindingPerMin: 1 } });
     await bind(tight, { freshnessSeconds: 0 });
