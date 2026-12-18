@@ -24,8 +24,7 @@ const SHORTCUTS = {
   print: { keys: "mod+p", label: "Print or save as PDF", group: "General", view: true },
   escape: { keys: "escape", label: "Clear the selection or cross-filters", group: "General", view: true },
   undo: { keys: "mod+z", label: "Undo", group: "Editing" },
-  // On a Mac, ⌃Y pastes what ⌃K cut in a text field.
-  redo: { keys: APPLE ? "mod+shift+z" : "mod+shift+z ctrl+y", label: "Redo", group: "Editing" },
+  redo: { keys: "mod+shift+z ctrl+y", label: "Redo", group: "Editing" },
   dataPanel: { keys: "mod+\\", label: "Show or hide data sources", group: "Editing" },
   inspector: { keys: "mod+.", label: "Show or hide the properties panel", group: "Editing" },
   copy: { keys: "mod+c", label: "Copy", group: "Selection" },
