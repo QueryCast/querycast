@@ -213,7 +213,8 @@ Click a bar, bin, box, slice, row or point and every other widget on the same da
 Ctrl-, ⌘- or Shift-click picks several on categorical charts. Click it again, press Esc, or use the filter bar to clear
 it. Turn off **Cross-filtering** under **Interactions** for a chart that shouldn't filter others. Scorecards and gauges
 never cross-filter.
-People opening a view link can't filter by a histogram bin, so a narrow range can't reveal single values.
+People opening a view link can't filter by a histogram bin. They still see what the chart draws, including the smallest
+and largest values and a box plot's outliers, which are real values from the data.
 
 The filter bar above the page lists every filter that controls and clicks have applied; **Clear all** removes them.
 None of them are saved into the report.

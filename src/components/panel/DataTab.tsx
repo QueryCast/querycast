@@ -352,7 +352,7 @@ export function DataTab({ widget }: { widget: DataWidget }) {
           <p className="text-xs leading-snug text-zinc-500">
             Clicking {meta.crossFilterTarget} filters the other widgets on this data source.
             {metaFacts.cellFilter || metaFacts.rangeFilter ? " Clicking it again or Esc clears." : " Ctrl/⌘/Shift-click selects several; Esc clears."}
-            {metaFacts.rangeFilter && " People opening a view link can't filter by bin, so they can't narrow in on single values."}
+            {metaFacts.rangeFilter && " People opening a view link can't filter by bin."}
           </p>
         </Section>
       )}

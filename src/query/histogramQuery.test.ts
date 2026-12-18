@@ -38,12 +38,13 @@ describe("buildHistogramQuery", () => {
 
   it("computes automatic 1-2-5 nice bins in SQL with null counts and bin cap", () => {
     const q = buildHistogramQuery(spec(), duckdbSource)!;
-    expect(q).toContain("hist_stats AS (SELECT MIN(CAST(\"revenue\" AS DOUBLE)) AS __min, MAX(CAST(\"revenue\" AS DOUBLE)) AS __max, COUNT(\"revenue\") AS __n, COUNT(*) - COUNT(\"revenue\") AS __nulls");
+    expect(q).toContain("COUNT(*) - COUNT(__x) AS __nulls");
+    expect(q).toContain('SELECT CASE WHEN CAST("revenue" AS DOUBLE) - CAST("revenue" AS DOUBLE) = 0 THEN CAST("revenue" AS DOUBLE) END AS __x');
     expect(q).toContain("hist_raw AS");
     expect(q).toContain("hist_step AS");
     expect(q).toContain("hist_params AS");
     expect(q).toContain(`WHERE hist_g.__bin IS NULL OR hist_g.__bin < ${MAX_HISTOGRAM_BINS}`);
-    expect(q).toContain("MAX(ABS(CAST(\"revenue\" AS DOUBLE) - ROUND(CAST(\"revenue\" AS DOUBLE)))) = 0");
+    expect(q).toContain("MAX(ABS(__x - ROUND(__x))) = 0");
     expect(q).toMatch(/ORDER BY hist_g\.__bin ASC$/);
   });
 
@@ -75,7 +76,7 @@ describe("buildHistogramQuery", () => {
       [savedFilterPredicate(saved), { kind: "range", dimension: { fieldId: "revenue" }, from: 10, to: 100, toExclusive: true }],
     )!;
     expect(q).toContain(`WHERE "region" IN ('West') AND COALESCE(("revenue" >= 0), FALSE) AND "revenue" >= 10 AND "revenue" < 100`);
-    expect(q).toContain(`AND "revenue" IS NOT NULL AND hist_params.__n > 0`);
+    expect(q).toContain(`AND CAST("revenue" AS DOUBLE) - CAST("revenue" AS DOUBLE) = 0 AND hist_params.__n > 0`);
   });
 
   it("supports breakdown dimension with Top N and Others", () => {
@@ -87,7 +88,7 @@ describe("buildHistogramQuery", () => {
     expect(q).toContain("hist_top AS MATERIALIZED");
     expect(q).toContain("QUALIFY __brk <= 5");
     expect(q).toContain("hist_top.__brk IS NULL AS __other");
-    expect(q).toContain("GROUP BY hist_g.__bin, hist_top.__brk");
+    expect(q).toContain("GROUP BY hist_g.__bin, hist_g.__bins, hist_top.__brk");
     expect(q).toContain("LEFT JOIN hist_top ON hist_g.__d1 IS NOT DISTINCT FROM hist_top.__d1");
   });
 
@@ -99,7 +100,7 @@ describe("buildHistogramQuery", () => {
     expect(bq).toContain("FROM `my-proj.analytics.sales`");
     expect(bq).toContain("CAST(`revenue` AS FLOAT64)");
     expect(bq).toContain("CAST(SUM(__m0) AS INT64)");
-    expect(bq).toContain("GROUP BY hist_g.__bin, hist_top.__brk)");
+    expect(bq).toContain("GROUP BY hist_g.__bin, hist_g.__bins, hist_top.__brk)");
     expect(bq).not.toMatch(/GROUP BY[^)]*hist_params\.__origin/);
     expect(bq).toContain("WHERE TRUE QUALIFY __brk <= 4");
     expect(bq).not.toContain("MATERIALIZED");
