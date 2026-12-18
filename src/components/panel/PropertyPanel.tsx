@@ -1,10 +1,11 @@
-import { findDataWidget, findWidget, isDecoration, resolvePage } from "../../document/selectors";
+import { findDataWidget, findWidget, isDecoration } from "../../document/selectors";
 import { useDocumentStore } from "../../document/store";
-import type { Page, Widget } from "../../document/types";
+import type { Page } from "../../document/types";
+import { shortcutText } from "../../ui/shortcuts";
 import { useUiStore, type RightPanelTab } from "../../ui/store";
 import { deleteWidget, duplicateWidget } from "../../widgets/actions";
 import { widgetIcon, widgetTypeLabel } from "../../widgets/meta";
-import { widgetsOnPage } from "../../widgets/reportControls";
+import { visibleSelection } from "../../widgets/reportControls";
 import { DATA_Z_ORDER_REASON } from "../canvas/widgetMenu";
 import { IconButton } from "../ui/Button";
 import { Icon } from "../ui/Icon";
@@ -15,7 +16,6 @@ import { MultiSelectPanel } from "./MultiSelectPanel";
 import { ReportPanel } from "./ReportPanel";
 import { StyleTab } from "./StyleTab";
 
-const isMac = typeof navigator !== "undefined" && /mac/i.test(navigator.platform);
 const EMPTY_PAGES: Page[] = [];
 
 const DATA_Z_ORDER_BUTTONS = [
@@ -24,12 +24,6 @@ const DATA_Z_ORDER_BUTTONS = [
   { label: "Send backward", icon: "sendBackward" as const },
   { label: "Send to back", icon: "sendToBack" as const },
 ];
-
-function visibleSelection(pages: Page[], activePageId: string | null, selectedIds: readonly string[]): Widget[] {
-  const page = resolvePage(pages, activePageId);
-  const visible = new Map(widgetsOnPage({ pages }, page).map((w) => [w.id, w]));
-  return selectedIds.map((id) => visible.get(id)).filter((w): w is Widget => w !== undefined);
-}
 
 export function PropertyPanel() {
   const overlay = useUiStore((s) => s.windowNarrow);
@@ -88,12 +82,12 @@ function WidgetPanel({ id }: { id: string }) {
         >
           <Icon name={locked ? "lock" : "unlock"} size={14} />
         </IconButton>
-        <IconButton label={`Duplicate (${isMac ? "⌘D" : "Ctrl+D"})`} size="sm" onClick={() => duplicateWidget(widget.id)}>
+        <IconButton label={`Duplicate (${shortcutText("duplicate")})`} size="sm" onClick={() => duplicateWidget(widget.id)}>
           <Icon name="copy" size={14} />
         </IconButton>
         <IconButton
-          label="Delete (Del)"
-          title={locked ? "Unlock to delete" : "Delete (Del)"}
+          label={`Delete (${shortcutText("delete")})`}
+          title={locked ? "Unlock to delete" : `Delete (${shortcutText("delete")})`}
           disabled={locked}
           size="sm"
           tone="destructive"

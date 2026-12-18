@@ -1,11 +1,11 @@
 import { useDocumentStore } from "../../document/store";
+import { shortcutText } from "../../ui/shortcuts";
 import { useUiStore } from "../../ui/store";
 import { useViewportStore, type Device } from "../../ui/viewport";
 import { Segmented } from "../panel/controls";
 import { DataMenu } from "../DataMenu";
+import { Kbd } from "../ui/Kbd";
 import { AddChartMenu } from "./AddChartMenu";
-
-const isMac = typeof navigator !== "undefined" && /mac/i.test(navigator.platform);
 
 export function CanvasToolbar() {
   const hasSource = useDocumentStore((s) => s.report.dataSources.length > 0);
@@ -49,13 +49,17 @@ export function CanvasToolbar() {
         <div className="hidden shrink-0 items-center gap-3 text-xs text-zinc-500 lg:flex">
           {selected ? (
             <>
-              <Hint k="Del" label="delete" />
-              <Hint k={isMac ? "⌘D" : "Ctrl+D"} label="duplicate" />
-              <Hint k="↑↓←→" label="nudge" />
+              <Hint k={shortcutText("delete")} label="delete" />
+              <Hint k={shortcutText("duplicate")} label="duplicate" />
+              <Hint k={shortcutText("nudge")} label="nudge" />
               <Hint k="⇧ click" label="select several" />
             </>
           ) : (
-            <span>Click a widget to edit it</span>
+            <>
+              <span>Click a widget to edit it</span>
+              <Hint k={shortcutText("palette")} label="commands" />
+              <Hint k={shortcutText("shortcuts")} label="shortcuts" />
+            </>
           )}
         </div>
       )}
@@ -66,7 +70,7 @@ export function CanvasToolbar() {
 function Hint({ k, label }: { k: string; label: string }) {
   return (
     <span className="flex items-center gap-1.5">
-      <kbd className="rounded border border-zinc-200 bg-zinc-50 px-1 font-sans text-[11px] text-zinc-500">{k}</kbd>
+      <Kbd>{k}</Kbd>
       {label}
     </span>
   );

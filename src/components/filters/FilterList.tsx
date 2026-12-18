@@ -8,6 +8,7 @@ import { Icon } from "../ui/Icon";
 import { ListPopover, type ListOption } from "../ui/ListPopover";
 import { FilterEditorDialog } from "./FilterEditorDialog";
 import { filterHasBrokenField } from "./filterForm";
+import { returnFocus } from "../ui/Popover";
 
 /** Action row at the end of the Add a filter popover; filter ids start with `flt_`, so this cannot collide. */
 const CREATE_FILTER_VALUE = "+create-filter";
@@ -53,7 +54,7 @@ export function FilterList({
 
   const closePopover = () => {
     setOpen(false);
-    anchor?.focus({ preventScroll: true });
+    returnFocus(anchor);
   };
 
   const byId = new Map(allFilters.map((f) => [f.id, f]));

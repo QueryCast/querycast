@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { isComposing } from "../../ui/shortcuts";
+import { takeFocusAfterDialog } from "../ui/Popover";
 
 const TABBABLE = "a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])";
 
@@ -16,7 +18,7 @@ export function ModalShell({ onClose, children, label, className = "max-w-5xl", 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // A popup over the dialog marks the Escape that closes it as handled.
-      if (e.key === "Escape" && !e.defaultPrevented) onClose();
+      if (e.key === "Escape" && !e.defaultPrevented && !isComposing(e)) onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -27,7 +29,11 @@ export function ModalShell({ onClose, children, label, className = "max-w-5xl", 
     const dialog = dialogRef.current;
     if (dialog && !dialog.contains(document.activeElement)) dialog.focus({ preventScroll: true });
     return () => {
-      if (opener?.isConnected) opener.focus({ preventScroll: true });
+      // StrictMode re-runs this effect without removing the dialog; moving focus then would undo an autoFocus inside it.
+      if (dialog?.isConnected) return;
+      const trigger = takeFocusAfterDialog();
+      const to = opener?.isConnected ? opener : trigger;
+      if (to?.isConnected) to.focus({ preventScroll: true });
     };
   }, [opener]);
 
@@ -63,7 +69,7 @@ export function ModalShell({ onClose, children, label, className = "max-w-5xl", 
         data-live-edits={liveEdits || undefined}
         tabIndex={-1}
         onKeyDown={trapTab}
-        className={`flex max-h-full w-full flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-2xl outline-none ${className}`}
+        className={`flex max-h-full w-full flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white font-sans text-foreground shadow-2xl outline-none ${className}`}
       >
         {children}
       </div>

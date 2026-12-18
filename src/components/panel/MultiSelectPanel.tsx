@@ -1,6 +1,7 @@
 import { isDataWidget, resolvePage } from "../../document/selectors";
 import { useDocumentStore } from "../../document/store";
 import type { Widget } from "../../document/types";
+import { shortcutText } from "../../ui/shortcuts";
 import { useUiStore } from "../../ui/store";
 import { deleteWidgets, groupSelection, pasteStyleToWidgets } from "../../widgets/actions";
 import {
@@ -63,8 +64,8 @@ export function MultiSelectPanel({ widgets }: { widgets: readonly Widget[] }) {
           {widgets.length} widgets selected
         </span>
         <IconButton
-          label="Delete (Del)"
-          title={allLocked ? "Unlock to delete" : "Delete (Del)"}
+          label={`Delete (${shortcutText("delete")})`}
+          title={allLocked ? "Unlock to delete" : `Delete (${shortcutText("delete")})`}
           disabled={allLocked}
           tone="destructive"
           onClick={() => deleteWidgets(ids)}
@@ -187,7 +188,7 @@ export function MultiSelectPanel({ widgets }: { widgets: readonly Widget[] }) {
             variant="secondary-danger"
             className="w-full"
             disabled={allLocked}
-            title={allLocked ? "Unlock to delete" : "Delete selected widgets (Del)"}
+            title={allLocked ? "Unlock to delete" : `Delete selected widgets (${shortcutText("delete")})`}
             onClick={() => deleteWidgets(ids)}
           >
             <Icon name="trash" size={14} />

@@ -20,7 +20,7 @@ import { MiniButton, Segmented, TextInput } from "../panel/controls";
 import { Button, IconButton } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { Notice } from "../ui/Notice";
-import { Popover } from "../ui/Popover";
+import { Popover, returnFocus } from "../ui/Popover";
 import { Select } from "../ui/Select";
 import {
   changeConditionField,
@@ -605,7 +605,7 @@ function FilterValuePicker({
   const close = () => {
     setOpen(false);
     onBlur();
-    anchor?.focus({ preventScroll: true });
+    returnFocus(anchor);
   };
 
   const summary = selectedSummary(selected, field);

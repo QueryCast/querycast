@@ -9,7 +9,7 @@ import { Icon } from "../ui/Icon";
 const NO_PATH: ScalarValue[] = [];
 
 // The row is always present on drillable widgets so the chart does not jump in size on the first drill.
-export function DrillCrumbs({ widget, ds, titled }: { widget: DataWidget; ds: DataSource | undefined; titled: boolean }) {
+export function DrillCrumbs({ widget, ds, titled, name }: { widget: DataWidget; ds: DataSource | undefined; titled: boolean; name: string }) {
   const path = useUiStore((s) => s.drill[widget.id]) ?? NO_PATH;
   const drillMode = useUiStore((s) => s.drillMode.has(widget.id));
   const fiscalStart = useDocumentStore((s) => s.report.calendar?.fiscalYearStartMonth);
@@ -29,10 +29,9 @@ export function DrillCrumbs({ widget, ds, titled }: { widget: DataWidget; ds: Da
 
   return (
     <div
-      className={`flex h-5 shrink-0 items-center gap-1 px-3.5 text-[11px] leading-none text-[var(--qc-muted)] ${titled ? "mt-0.5" : "mt-2.5"}`}
-      aria-label="Drill path"
+      className={`flex h-6 shrink-0 items-center gap-1 px-3.5 text-[11px] leading-none text-[var(--qc-muted)] ${titled ? "mt-1" : "mt-2.5"}`}
     >
-      <nav className="flex min-w-0 flex-1 items-center gap-1" aria-label="Breadcrumb">
+      <nav className="flex min-w-0 flex-1 items-center gap-1" aria-label={`${name} breadcrumb`}>
         {depth === 0 ? (
           <span className="font-semibold text-[var(--qc-text)]">All</span>
         ) : (
@@ -59,7 +58,7 @@ export function DrillCrumbs({ widget, ds, titled }: { widget: DataWidget; ds: Da
           title="Up one level"
           aria-label="Drill up"
           onClick={() => drillUp(widget.id)}
-          className="qc-nodrag -mr-1 flex size-5 shrink-0 items-center justify-center rounded text-[var(--qc-muted)] hover:bg-black/5 hover:text-[var(--qc-text)]"
+          className="qc-nodrag -mr-1 flex size-6 shrink-0 items-center justify-center rounded text-[var(--qc-muted)] hover:bg-black/5 hover:text-[var(--qc-text)]"
         >
           <Icon name="arrowUp" size={13} />
         </button>
@@ -70,7 +69,7 @@ export function DrillCrumbs({ widget, ds, titled }: { widget: DataWidget; ds: Da
         aria-pressed={canDescend && drillMode}
         disabled={!canDescend}
         onClick={() => toggleDrillMode(widget.id)}
-        className="qc-nodrag flex h-5 shrink-0 cursor-pointer items-center gap-1 rounded border border-[var(--qc-border)] px-1.5 font-medium hover:bg-black/5 aria-pressed:border-indigo-200 aria-pressed:bg-indigo-100 aria-pressed:text-indigo-800 disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent"
+        className="qc-nodrag flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded border border-[var(--qc-border)] px-1.5 font-medium hover:bg-black/5 aria-pressed:border-indigo-200 aria-pressed:bg-indigo-100 aria-pressed:text-indigo-800 disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent"
       >
         <Icon name="drill" size={12} />
         Drill
@@ -81,7 +80,7 @@ export function DrillCrumbs({ widget, ds, titled }: { widget: DataWidget; ds: Da
 
 function Crumb({ label, onClick }: { label: string; onClick: () => void }) {
   return (
-    <button type="button" onClick={onClick} className="qc-nodrag max-w-[10em] shrink-0 truncate rounded px-0.5 hover:bg-black/5 hover:text-[var(--qc-text)]">
+    <button type="button" onClick={onClick} className="qc-nodrag inline-flex h-6 max-w-[10em] shrink-0 items-center truncate rounded px-0.5 hover:bg-black/5 hover:text-[var(--qc-text)]">
       {label}
     </button>
   );

@@ -9,6 +9,7 @@ import { CalculatedFieldDialog } from "../datasource/CalculatedFieldDialog";
 import { Icon } from "../ui/Icon";
 import { ListPopover, type ListOption } from "../ui/ListPopover";
 import { Select } from "../ui/Select";
+import { returnFocus } from "../ui/Popover";
 
 export const RECORD_COUNT_VALUE = "*";
 /** Action row at the end of a field list; field ids are slugs, so this cannot collide with one. */
@@ -141,7 +142,7 @@ export function AddSlotButton({
   const options = fieldOptions(fields, { recordCount, metricsFirst, newField: create.enabled });
   const close = () => {
     setOpen(false);
-    anchor?.focus({ preventScroll: true });
+    returnFocus(anchor);
   };
   return (
     <>

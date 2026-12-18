@@ -6,7 +6,7 @@ import { Button } from "./ui/Button";
 import { GoogleConnectionDialog } from "./GoogleConnectionDialog";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { Icon } from "./ui/Icon";
-import { Popover } from "./ui/Popover";
+import { Popover, returnFocus } from "./ui/Popover";
 import { Spinner } from "./ui/Spinner";
 
 const ITEM_CLASS =
@@ -40,7 +40,7 @@ export function AccountMenu({ showDeleteAccount = false, compact = false, report
 
   const close = () => {
     setOpen(false);
-    anchor?.querySelector("button")?.focus({ preventScroll: true });
+    returnFocus(anchor?.querySelector("button"));
   };
 
   const onMenuKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {

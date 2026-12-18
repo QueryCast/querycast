@@ -223,7 +223,7 @@ test("date range control: presets, calendar Apply/Cancel, and relative defaults 
   await page.getByRole("option", { name: /Last 7 days/ }).click();
   await expect(page.getByRole("listbox", { name: "Presets" })).toHaveCount(0);
   await expect(trigger).toContainText("Last 7 days");
-  await expect(trigger).toHaveAccessibleName(/range: Last 7 days \(.+\)/);
+  await expect(trigger).toHaveAccessibleName(/range: Last 7 days .+/);
 
   await trigger.click();
   const days = page.getByRole("grid").last().getByRole("button", { name: /\d{4}$/ });

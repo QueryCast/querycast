@@ -5,7 +5,7 @@ import { Icon } from "../ui/Icon";
 import { ListPopover } from "../ui/ListPopover";
 import { formatTag, NUMBER_FORMAT_OPTIONS } from "../ui/NumberFormatSelect";
 import { Select } from "../ui/Select";
-import { Popover } from "../ui/Popover";
+import { Popover, returnFocus } from "../ui/Popover";
 import { TextInput } from "./controls";
 
 type NameProps = {
@@ -35,7 +35,7 @@ export function MetricOptionsMenu({
   const close = () => {
     draft.commit();
     setOpen(false);
-    anchor?.focus({ preventScroll: true });
+    returnFocus(anchor);
   };
   const value = settings.numberFormat ?? "inherit";
   const tag = formatTag(settings);
@@ -123,7 +123,7 @@ export function DimensionOptionsMenu({ forLabel, ...name }: NameProps & { forLab
   const close = () => {
     draft.commit();
     setOpen(false);
-    anchor?.focus({ preventScroll: true });
+    returnFocus(anchor);
   };
   return (
     <>

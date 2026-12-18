@@ -21,7 +21,7 @@ import type { PlotClickAxis } from "./interaction";
 import { COMPARISON_SERIES_SUFFIX } from "../../query/comparisonSpec";
 import { hasBreakdown, PIE_OTHER_COLUMN } from "../../query/sql";
 import { isBarStacked, pivotBreakdown, seriesKey, type BreakdownPivot } from "./breakdown";
-import { alignComparison } from "./comparison";
+import { alignComparison, comparisonDateAlignment } from "./comparison";
 import { measureTextWidth } from "./measure";
 import { fillDateGaps, missingDataPolicy, valuesOnFilled } from "./missingData";
 import { addTrendLines, applyAxisRange, applyLogScale, canUseLogScale, legendColumnWidth, placeLegend } from "./chartOptions";
@@ -258,7 +258,10 @@ function zeroMissing(values: (number | null)[], policy: MissingDataPolicy): (num
   return policy === "zero" ? values.map((v) => v ?? 0) : values;
 }
 
-export function cartesianData(type: CartesianChartType, { widget: { query, style }, result, calendar, dimensionFields }: CartesianModelProps) {
+export function cartesianData(
+  type: CartesianChartType,
+  { widget: { query, style }, result, calendar, dimensionFields }: Pick<CartesianModelProps, "widget" | "result" | "calendar" | "dimensionFields">,
+) {
   const pivot = hasBreakdown(type, query) ? pivotBreakdown(result, query.metrics.length) : null;
   const d0Col = resolveColumnIndex(result.columns, "d0", 0);
   const hasDimension = query.dimensions.length > 0;
@@ -266,7 +269,14 @@ export function cartesianData(type: CartesianChartType, { widget: { query, style
   const policy = missingDataPolicy(type, style.missingData);
   const granularity = query.dimensions[0]?.granularity;
   if (!hasDimension) {
-    return { pivot, policy, rawCategories: ownCategories, remap: (values: (number | null)[]) => values, blanks: (values: (number | null)[]) => values.map((v) => v === null) };
+    return {
+      pivot,
+      policy,
+      rawCategories: ownCategories,
+      sourceIndex: ownCategories.map((_, i): number | null => i),
+      remap: (values: (number | null)[]) => values,
+      blanks: (values: (number | null)[]) => values.map((v) => v === null),
+    };
   }
   // Only a date field is filled: a granularity left on a field changed to text must not invent categories.
   const filled = granularity && dimensionFields[0]?.type === "date"
@@ -277,6 +287,7 @@ export function cartesianData(type: CartesianChartType, { widget: { query, style
     pivot,
     policy,
     rawCategories: filled.categories,
+    sourceIndex: filled.sourceIndex,
     remap: (values: (number | null)[], mIdx: number) => fillMissing(onFilled(values, mIdx), query.metrics[mIdx], policy),
     blanks: (values: (number | null)[], mIdx: number) => onFilled(values, mIdx).map((v) => v === null),
   };
@@ -342,7 +353,7 @@ const COMPARISON_LINE_OPACITY = 0.65;
 
 // A calculation the data leaves undefined stays blank: a zero would read as a real result. Running totals are already
 // carried through categories without rows.
-function fillMissing(values: (number | null)[], metric: MetricRef | undefined, policy: MissingDataPolicy): (number | null)[] {
+export function fillMissing(values: (number | null)[], metric: MetricRef | undefined, policy: MissingDataPolicy): (number | null)[] {
   return metric?.showAs ? values : zeroMissing(values, policy);
 }
 
@@ -364,11 +375,7 @@ function comparisonSeriesDefs(
   if (!comparison || comparisonStatus?.state !== "on" || !widget.comparison || widget.query.dimensions.length === 0) return [];
   const d0Field = dimensionFields[0] ?? null;
   const granularity = widget.query.dimensions[0]?.granularity;
-  // Dates on the period's own date field move by the period's offset; anything else is matched by value.
-  const date =
-    d0Field?.type === "date" && comparisonStatus.offset !== undefined && comparisonStatus.dateFieldId === d0Field.id
-      ? { offset: comparisonStatus.offset, granularity, calendar }
-      : undefined;
+  const date = comparisonDateAlignment(props);
   const runningTotals = widget.query.metrics.map((m) => m.showAs === "runningTotal");
   const aligned = alignComparison({ categories, comparison, metricCount: widget.query.metrics.length, breakdown, date, runningTotals });
   const periodLabels = aligned.sources.map((source) => (source === undefined || !date ? "" : formatDimensionValue(source, d0Field, granularity, fiscalStart)));
@@ -1378,7 +1385,7 @@ export type PieSlice = {
   isOther: boolean;
 };
 
-export function preparePieSlices(props: ChartRendererProps): PieSlice[] {
+export function preparePieSlices(props: Pick<ChartRendererProps, "widget" | "result" | "dimensionFields" | "calendar">): PieSlice[] {
   const { widget, result, dimensionFields } = props;
   const dimCount = widget.query.dimensions.length;
   const d0Field = dimensionFields[0] ?? null;

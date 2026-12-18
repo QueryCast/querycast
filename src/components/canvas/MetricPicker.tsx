@@ -14,7 +14,7 @@ import { useUiStore } from "../../ui/store";
 import { metricDisplayName } from "../../widgets/title";
 import { IconButton } from "../ui/Button";
 import { Icon } from "../ui/Icon";
-import { Popover } from "../ui/Popover";
+import { Popover, returnFocus } from "../ui/Popover";
 
 type Props = {
   widget: DataWidget;
@@ -30,7 +30,7 @@ export function MetricPicker({ widget, ds, floating = false, className = "" }: P
 
   const close = () => {
     setOpen(false);
-    anchor?.querySelector("button")?.focus({ preventScroll: true });
+    returnFocus(anchor?.querySelector("button"));
   };
 
   if (!hasOptionalMetrics(widget)) return null;

@@ -31,13 +31,15 @@ import { PrintTheme } from "../../ui/print";
 import { sendsDraftQueries, useUiStore } from "../../ui/store";
 import { formatDimensionValue, isCount, metricLabel } from "../../widgets/format";
 import { canShowSparkline } from "../../widgets/charts/sparkline";
+import { chartData, type ChartDataInput } from "../../widgets/chartData";
 import { chartSummary } from "../../widgets/chartSummary";
-import { CHART_META, isChartType } from "../../widgets/meta";
+import { isDrawnChart } from "../../widgets/meta";
 import { RENDERERS } from "../../widgets/registry";
 import { specIssue } from "../../widgets/spec";
 import { createLatLongField, offersLatLongSetup } from "../panel/GeoLocationHelper";
 import { ElementContextMenu, type ElementMenuItem } from "./ElementContextMenu";
 import { Skeleton } from "../../widgets/charts/Skeleton";
+import { VIEW_DATA_MAX_ROWS, ViewDataDialog } from "./ViewDataDialog";
 import { EmptyState, ErrorState, UnavailableState } from "./WidgetStates";
 
 // Inspector edits wait briefly so typing or dragging doesn't fire a query per keystroke; mount and filter clicks run immediately.
@@ -137,9 +139,9 @@ function useQueryDebounce<T>(
   return immediate ? value : state.value;
 }
 
-type Props = { widget: DataWidget; ds: DataSource | undefined; theme: Theme };
+type Props = { widget: DataWidget; ds: DataSource | undefined; theme: Theme; title: string };
 
-export function WidgetContent({ widget, ds, theme }: Props) {
+export function WidgetContent({ widget, ds, theme, title }: Props) {
   const [sizeRef, size] = useElementSize<HTMLDivElement>();
   // A sparkline that is switched on but doesn't fit is hidden silently on the card; tell the Style tab instead.
   const sparklineTooSmall =
@@ -354,7 +356,7 @@ export function WidgetContent({ widget, ds, theme }: Props) {
   const dimensionField = dimension ? (ds?.fields.find((f) => f.id === dimension.fieldId) ?? null) : null;
   const breakdownDimension = effSpec.dimensions[1];
   const breakdownField = described.dimensionFields[1] ?? null;
-  const onElementContextMenu = (value: ScalarValue, x: number, y: number, breakdown?: ScalarValue) => {
+  const elementMenuItems = (value: ScalarValue, breakdown?: ScalarValue): ElementMenuItem[] => {
     const text = value === null ? "(blank)" : formatDimensionValue(value, dimensionField, dimension?.granularity, calendar.fiscalYearStartMonth);
     const current = useUiStore.getState().filters[crossFilterKey(widgetId)]?.clause;
     const sole = current?.kind === "in" && nextSelection(current.values, value, false).length === 0;
@@ -370,8 +372,13 @@ export function WidgetContent({ widget, ds, theme }: Props) {
       }
     }
     if (menuActions.drill) items.push({ id: "drill", label: `Drill into ${text}`, icon: "drill", onSelect: () => drillIntoElement(widgetId, value) });
+    return items;
+  };
+  const onElementContextMenu = (value: ScalarValue, x: number, y: number, breakdown?: ScalarValue) => {
+    const items = elementMenuItems(value, breakdown);
     if (items.length) setMenu({ x, y, items });
   };
+  const viewingData = useUiStore((s) => s.viewDataWidgetId === widgetId) && !printing;
   // A menu belongs to the data it was opened on: drop it when the widget changes underneath it.
   const [menuDeps, setMenuDeps] = useState({ query: widget.query, current });
   if (
@@ -384,19 +391,40 @@ export function WidgetContent({ widget, ds, theme }: Props) {
 
   let body: React.ReactNode;
   let busy = false;
+  // What View data shows: the drawn result, or why there is none.
+  let shownData: ChartDataInput | null = null;
+  let status = "Loading the data…";
   if (issue) {
     const createLatLong = latLongSetup && ds ? () => void createLatLongField(ds.id, widget.id) : undefined;
     body = <EmptyState type={widget.type} issue={issue} onCreateLatLong={createLatLong} />;
-  }
-  else if (unavailable) body = <UnavailableState />;
-  else if (anchorError !== undefined) body = <ErrorState message={anchorError} onRetry={liveAnchor.retry} />;
-  else if (built?.kind === "error") body = <ErrorState message={built.message} />;
-  else if (settled && outcome?.status === "error") {
+    status = "This chart isn't set up yet.";
+  } else if (unavailable) {
+    body = <UnavailableState />;
+    status = "This chart's data isn't available.";
+  } else if (anchorError !== undefined) {
+    body = <ErrorState message={anchorError} onRetry={liveAnchor.retry} />;
+    status = anchorError;
+  } else if (built?.kind === "error") {
+    body = <ErrorState message={built.message} />;
+    status = built.message;
+  } else if (settled && outcome?.status === "error") {
     body = <ErrorState message={outcome.error} onRetry={liveResult.retry} />;
+    status = outcome.error;
   } else if (snapshot && Renderer) {
     const { main, ...extras } = snapshot.results;
     // Keep the previous spec's shape paired with the previous result; style edits apply immediately.
     const shown = snapshot.widget.style === widget.style ? snapshot.widget : { ...snapshot.widget, style: widget.style };
+    const data: ChartDataInput = {
+      widget: shown,
+      result: main,
+      comparison: extras.comparison,
+      comparisonStatus: snapshot.comparisonStatus,
+      dimensionFields: snapshot.dimensionFields,
+      metricFields: snapshot.metricFields,
+      metricLabels: snapshot.metricLabels,
+      calendar,
+    };
+    shownData = data;
     // Built apart from its wrapper so the chart keeps its element (and skips re-rendering) while `refreshing` flips.
     const chart = (
       <Renderer
@@ -422,21 +450,30 @@ export function WidgetContent({ widget, ds, theme }: Props) {
       />
     );
     // A canvas has no text, so screen readers get the drawn chart's data as text.
-    const drawn = isChartType(widget.type) && CHART_META[widget.type].echarts;
+    const drawn = isDrawnChart(widget.type);
     body =
       size.width > 0 && size.height > 0 ? (
         <div className={`transition-opacity duration-150 ${refreshing ? "delay-200 opacity-50" : ""}`} style={{ width: size.width, height: size.height }}>
-          {drawn && (
-            <p className="sr-only">
-              {chartSummary({ widget: shown, result: main, dimensionFields: snapshot.dimensionFields, metricFields: snapshot.metricFields, metricLabels: snapshot.metricLabels, calendar })}
-            </p>
-          )}
+          {drawn && <p className="sr-only">{chartSummary(data)}</p>}
           {chart}
         </div>
       ) : null;
     // Unlike `refreshing`, a sparkline still on its way counts: print waits for the whole card.
     busy = (active && !(settled && outcome?.status === "ready")) || (initial?.kind === "anchor" && !anchorReady) || body === null;
   } else body = <Skeleton type={widget.type} />;
+
+  const viewData = viewingData && (
+    <ViewDataDialog
+      widget={widget}
+      title={title}
+      data={shownData && chartData(shownData, VIEW_DATA_MAX_ROWS)}
+      status={status}
+      truncated={shownData?.result.truncated === true}
+      suppression={widget.comparison !== undefined && shownData?.comparisonStatus?.state === "suppressed" ? shownData.comparisonStatus : null}
+      rowMenu={canMenu && shownData?.widget.query === effSpec && asking.drill[widget.id] === drill[widget.id] ? (element) => elementMenuItems(element.value, element.second) : undefined}
+      onClose={() => useUiStore.getState().setViewDataWidget(null)}
+    />
+  );
 
   return (
     <div
@@ -447,6 +484,7 @@ export function WidgetContent({ widget, ds, theme }: Props) {
     >
       {body}
       {menu && <ElementContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={closeMenu} />}
+      {viewData}
     </div>
   );
 }

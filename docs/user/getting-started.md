@@ -35,6 +35,8 @@ In edit mode (shortcuts use ⌘ instead of Ctrl on a Mac):
 - The **panel** on the right edits whatever is selected. With nothing selected, it holds the report's settings. Ctrl+.
   hides and shows it.
 - Page tabs run along the bottom.
+- **Ctrl+K** opens the command palette: type to add a widget, jump to a page, select a widget by its title, or run
+  other common commands. **?** lists every keyboard shortcut. In view mode both work too, with fewer commands.
 
 There is no Save button: every change is saved as you make it. The status next to the report name says
 **Saved**, **Saving…** or **Offline: changes kept on this device**. **Undo** and **Redo** in the top bar (Ctrl+Z and
@@ -62,4 +64,6 @@ The server keeps the version you replaced, so you can restore it again if needed
 
 In view mode, choose **Print** to print all visible pages or save a PDF through your browser.
 For the results of one chart or table, use **Download data as CSV** on that widget. If the download
-reaches a source's row limit, narrow the results with a filter and download again.
+reaches a source's row limit, narrow the results with a filter and download again. On drawn charts, **View data** opens
+the same results as an accessible table where keyboard and screen-reader users can also cross-filter, drill down and
+download the CSV.

@@ -8,6 +8,7 @@ import { isChartType } from "../../widgets/meta";
 import { autoTitle } from "../../widgets/title";
 import { ControlContent } from "../controls/ControlContent";
 import { DownloadDataButton } from "./DownloadDataButton";
+import { ViewDataButton } from "./ViewDataDialog";
 import { DrillCrumbs } from "./DrillCrumbs";
 import { MetricPicker } from "./MetricPicker";
 import { WidgetContent } from "./WidgetContent";
@@ -52,6 +53,7 @@ export function WidgetFrame({ id }: { id: string }) {
             {title}
           </div>
           <span className="-my-1 flex">
+            <ViewDataButton widget={widget} ds={ds} />
             <DownloadDataButton widget={widget} ds={ds} />
             <MetricPicker widget={widget} ds={ds} />
           </span>
@@ -64,6 +66,7 @@ export function WidgetFrame({ id }: { id: string }) {
             </div>
           )}
           <div className="pointer-events-none absolute right-1.5 top-1.5 z-10 flex">
+            <ViewDataButton widget={widget} ds={ds} floating />
             <DownloadDataButton widget={widget} ds={ds} floating />
             {showMetricPicker && (
               <span className="pointer-events-auto flex">
@@ -73,9 +76,9 @@ export function WidgetFrame({ id }: { id: string }) {
           </div>
         </>
       )}
-      <DrillCrumbs widget={widget} ds={ds} titled={showTitle} />
+      <DrillCrumbs widget={widget} ds={ds} titled={showTitle} name={name} />
       <div className={`min-h-0 flex-1 px-3.5 ${showTitle || widget.drill ? "pb-3 pt-1" : "py-3"}`}>
-        <WidgetContent widget={widget} ds={ds} theme={theme} />
+        <WidgetContent widget={widget} ds={ds} theme={theme} title={name} />
       </div>
     </div>
   );

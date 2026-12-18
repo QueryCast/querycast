@@ -17,6 +17,7 @@ import { optionLabel, OptionsList, OptionsPopover } from "./OptionsPopover";
 import { ParameterControl } from "./ParameterControl";
 import { shouldLoadControl, useLatchedOpenIntent } from "./useOpenIntent";
 import { useControlPlanError, useDateBounds, useNumberBounds, useOptions } from "./useOptions";
+import { returnFocus } from "../ui/Popover";
 
 const TriggerChevron = () => <Icon name="chevronDown" size={14} className="shrink-0 text-[var(--qc-muted)]" />;
 
@@ -143,7 +144,7 @@ function DropdownListControl({
   };
   const close = () => {
     setOpen(false);
-    anchor?.focus({ preventScroll: true });
+    returnFocus(anchor);
   };
 
   const text =
@@ -191,7 +192,7 @@ function ClearButton({ label, onClick, edge }: { label: string; onClick: () => v
       title={label}
       onClick={onClick}
       data-no-shortcuts
-      className={`qc-nodrag absolute ${edge ? "right-1" : "right-[26px]"} top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded text-[var(--qc-muted)] hover:bg-black/5 hover:text-[var(--qc-text)]`}
+      className={`qc-nodrag absolute ${edge ? "right-0.5" : "right-6"} top-1/2 flex size-6 -translate-y-1/2 items-center justify-center rounded text-[var(--qc-muted)] hover:bg-black/5 hover:text-[var(--qc-text)]`}
     >
       <Icon name="x" size={12} />
     </button>
@@ -250,7 +251,7 @@ function InputControl({ widget, field }: { widget: DataWidget; field: Field | nu
           }
         }}
         data-no-shortcuts
-        className={`qc-control-trigger qc-control-input qc-nodrag ${text !== "" ? "pr-6" : ""}`}
+        className={`qc-control-trigger qc-control-input qc-nodrag ${text !== "" ? "pr-7" : ""}`}
       />
       {text !== "" && (
         <ClearButton
@@ -391,7 +392,7 @@ function DateRangeControl({ widget, ds }: { widget: DataWidget; ds: DataSource |
   const { bounds, error } = useDateBounds(ds, widget, shouldLoadControl("daterange", ds, { open, intent, activated }));
   const close = () => {
     setOpen(false);
-    anchor?.focus({ preventScroll: true });
+    returnFocus(anchor);
   };
 
   const range = clauseRange(clause);
@@ -412,7 +413,7 @@ function DateRangeControl({ widget, ds }: { widget: DataWidget; ds: DataSource |
       <button
         ref={setAnchor}
         type="button"
-        aria-label={`${field?.name ?? "Date"} range: ${text}`}
+        aria-label={`${field?.name ?? "Date"} range: ${[described.label, described.dates].filter(Boolean).join(" ")}`}
         title={text}
         aria-haspopup="dialog"
         aria-expanded={open}
@@ -424,9 +425,9 @@ function DateRangeControl({ widget, ds }: { widget: DataWidget; ds: DataSource |
       >
         <Icon name="date" size={14} className="shrink-0 text-[var(--qc-muted)]" />
         <span className={`flex min-w-0 flex-1 items-baseline gap-2 ${active ? "pr-5" : "text-[var(--qc-muted)]"}`}>
-          <span className="min-w-0 shrink-0 truncate max-w-full">{described.label}</span>
+          <span className="min-w-0 shrink-0 truncate max-w-full">{described.label}</span>{" "}
           {described.dates && (
-            <span className="min-w-0 flex-1 truncate text-xs tabular-nums text-[var(--qc-muted)]">{described.dates}</span>
+            <span className="min-w-0 flex-1 truncate text-xs tabular-nums text-[color-mix(in_srgb,var(--qc-muted)_75%,var(--qc-text))]">{described.dates}</span>
           )}
         </span>
         <Icon name="chevronDown" size={14} className="shrink-0 text-[var(--qc-muted)]" />

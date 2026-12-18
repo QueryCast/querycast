@@ -3,6 +3,7 @@ import { useDocumentStore } from "../document/store";
 import { findWidget } from "../document/selectors";
 import { useUiStore } from "../ui/store";
 import { useViewportStore } from "../ui/viewport";
+import { isShortcut } from "../ui/shortcuts";
 import { crossFilterKey, isCrossFilterKey } from "../query/effectiveSpec";
 import {
   copyWidgets,
@@ -33,7 +34,7 @@ export function useWidgetShortcuts() {
       if (e.defaultPrevented || isTypingTarget(e.target)) return;
       const ui = useUiStore.getState();
       if (ui.activeDataSourceId) return;
-      if (e.key === "Escape") {
+      if (isShortcut(e, "escape")) {
         const selected = ui.selectedWidgetId;
         if (selected && crossFilterKey(selected) in ui.filters) ui.clearFilter(crossFilterKey(selected));
         else if (ui.selectedWidgetIds.length > 0) ui.selectWidget(null);
@@ -43,17 +44,14 @@ export function useWidgetShortcuts() {
       if (ui.mode !== "edit") return;
       const report = useDocumentStore.getState().report;
       const ids = ui.selectedWidgetIds.filter((id) => findWidget(report, id));
-      const mod = e.ctrlKey || e.metaKey;
-      // Layout-independent key (Alt+C types "ç" on a Mac keyboard).
-      const code = e.code;
 
-      if (mod && e.altKey && !e.shiftKey && code === "KeyC") {
+      if (isShortcut(e, "copyStyle")) {
         if (!ui.selectedWidgetId) return;
         e.preventDefault();
         copyWidgetStyle(ui.selectedWidgetId);
         return;
       }
-      if (mod && e.altKey && !e.shiftKey && code === "KeyV") {
+      if (isShortcut(e, "pasteStyle")) {
         if (ids.length === 0 || !ui.copiedStyle) return;
         e.preventDefault();
         pasteStyleToWidgets(ids);
@@ -61,30 +59,32 @@ export function useWidgetShortcuts() {
       }
       // Let the native `paste` event run first (so an image on the OS clipboard wins in `useImagePaste`),
       // with a short fallback when the browser omits `paste` (e.g. empty OS clipboard).
-      if (mod && !e.shiftKey && !e.altKey && code === "KeyV" && ui.clipboardWidgets.length > 0) {
+      if (isShortcut(e, "paste") && ui.clipboardWidgets.length > 0) {
         scheduleWidgetPasteFallback();
         return;
       }
       if (ids.length === 0) return;
 
-      if ((e.key === "Delete" || e.key === "Backspace") && !mod) {
+      if (isShortcut(e, "delete")) {
         e.preventDefault();
         deleteWidgets(ids);
-      } else if (mod && !e.shiftKey && !e.altKey && code === "KeyD") {
+      } else if (isShortcut(e, "duplicate")) {
         e.preventDefault(); // browsers bookmark on Ctrl+D
         duplicateWidgets(ids);
-      } else if (mod && !e.shiftKey && !e.altKey && code === "KeyC") {
+      } else if (isShortcut(e, "copy")) {
         if (hasTextSelection()) return; // copying selected text (a table cell, a title) stays the browser's
         copyWidgets(ids);
-      } else if (mod && !e.altKey && code === "KeyG") {
+      } else if (isShortcut(e, "group")) {
         e.preventDefault();
-        if (e.shiftKey) ungroupSelection(ids);
-        else groupSelection(ids);
-      } else if (!mod && !e.altKey && e.key.startsWith("Arrow")) {
+        groupSelection(ids);
+      } else if (isShortcut(e, "ungroup")) {
+        e.preventDefault();
+        ungroupSelection(ids);
+      } else if (isShortcut(e, "nudge") || isShortcut(e, "nudgeFar")) {
         // Below the wide breakpoint the canvas shows a derived layout; nudging would move the hidden saved one.
         if (useViewportStore.getState().breakpoint !== "wide") return;
         e.preventDefault();
-        const step = e.shiftKey ? 4 : 1;
+        const step = isShortcut(e, "nudgeFar") ? 4 : 1;
         nudgeWidgets(ids, e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0, e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0);
       }
     };

@@ -9,45 +9,57 @@ import { Icon } from "../ui/Icon";
 import { Popover } from "../ui/Popover";
 import { Spinner } from "../ui/Spinner";
 
-const count = (n: number) => `${n.toLocaleString()} ${n === 1 ? "row" : "rows"}`;
+export const formatRowCount = (n: number) => `${n.toLocaleString()} ${n === 1 ? "row" : "rows"}`;
 
-export function DownloadDataButton({ widget, ds, floating = false }: { widget: DataWidget; ds: DataSource | undefined; floating?: boolean }) {
-  const [anchor, setAnchor] = useState<HTMLSpanElement | null>(null);
+/** Revealed on widget hover or focus (always shown without hover), backed when floating over the chart. */
+export const chartOverlayButtonClass = (shown: boolean, floating: boolean) =>
+  cn(
+    "qc-nodrag transition-[opacity,background-color,color]",
+    shown
+      ? "pointer-events-auto"
+      : "pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100",
+    floating && "bg-[var(--qc-surface)]/90",
+  );
+
+/** Downloads what the chart shows as CSV; a download a live source cut short reports how much it got. */
+export function useWidgetDownload(widgetId: string) {
   const [truncated, setTruncated] = useState(false);
   const action = useAsyncAction();
-  if (specIssue(widget.type, widget.query, ds?.fields)) return null;
-
   const download = async () => {
     setTruncated(false);
-    const result = await action.run(() => downloadWidgetData(widget.id), {
-      successMessage: (r) => (r.truncated ? null : `Downloaded ${count(r.rows)}.`),
+    const result = await action.run(() => downloadWidgetData(widgetId), {
+      successMessage: (r) => (r.truncated ? null : `Downloaded ${formatRowCount(r.rows)}.`),
     });
     if (result?.truncated) {
       setTruncated(true);
-      action.setOutcome({ kind: "error", message: `Downloaded the first ${count(result.rows)}, the most this data source returns. Add a filter to download the rest.` });
+      action.setOutcome({ kind: "error", message: `Downloaded the first ${formatRowCount(result.rows)}, the most this data source returns. Add a filter to download the rest.` });
     }
   };
-  const outcome = action.outcome;
-  const shown = action.running || outcome !== null;
+  return { running: action.running, outcome: action.outcome, truncated, clearOutcome: action.clearOutcome, download };
+}
+
+export function DownloadDataButton({ widget, ds, floating = false }: { widget: DataWidget; ds: DataSource | undefined; floating?: boolean }) {
+  const [anchor, setAnchor] = useState<HTMLSpanElement | null>(null);
+  const { running, outcome, truncated, clearOutcome, download } = useWidgetDownload(widget.id);
+  if (specIssue(widget.type, widget.query, ds?.fields)) return null;
 
   return (
     <span ref={setAnchor} className="inline-flex shrink-0">
       <IconButton
         tone="report"
         size="sm"
-        label={action.running ? "Downloading CSV…" : "Download data as CSV"}
-        disabled={action.running}
+        label={running ? "Downloading CSV…" : "Download data as CSV"}
+        disabled={running}
         onMouseDown={(e) => e.stopPropagation()}
         onClick={(e) => {
           e.stopPropagation();
           void download();
         }}
-        // oxlint-disable-next-line shadcn/no-restyle -- a chart overlay: revealed on widget hover (always shown without hover), backed when floating
-        className={cn("qc-nodrag transition-[opacity,background-color,color]", shown ? "pointer-events-auto" : "pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100", floating && "bg-[var(--qc-surface)]/90")}
+        className={chartOverlayButtonClass(running || outcome !== null, floating)}
       >
-        {action.running ? <Spinner size={13} /> : <Icon name="download" size={14} />}
+        {running ? <Spinner size={13} /> : <Icon name="download" size={14} />}
       </IconButton>
-      <Popover label="Download" anchor={anchor} open={outcome !== null} onClose={action.clearOutcome} align="end" width={260} className="pointer-events-auto">
+      <Popover label="Download" anchor={anchor} open={outcome !== null} onClose={clearOutcome} align="end" width={260} className="pointer-events-auto">
         {outcome && (
           <div
             role={outcome.kind === "success" ? "status" : "alert"}

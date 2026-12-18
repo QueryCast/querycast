@@ -131,7 +131,7 @@ test("images: file store, undo add/replace/delete, large paste, reflow, export/i
   await expect.poll(async () => (await images(page))[0]!.image?.fileId).toBe(replacedFileId);
   await expect.poll(() => logoImg.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(4);
 
-  await page.getByRole("button", { name: "Delete (Del)" }).click();
+  await page.getByRole("button", { name: /^Delete \(/ }).click();
   await expect.poll(async () => (await images(page)).length).toBe(0);
   await page.getByRole("button", { name: /^Undo/ }).click();
   await expect.poll(async () => (await images(page)).length).toBe(1);

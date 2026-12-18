@@ -99,6 +99,7 @@ export function startInteractionSync(): () => void {
           clipboardWidgets: [],
           copiedStyle: null,
           canvasNotice: null,
+          viewDataWidgetId: null,
         };
       }
       // An undo can remove the source whose editor is open; a stale id would keep canvas shortcuts off.
