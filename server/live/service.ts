@@ -229,6 +229,8 @@ type PendingJob = {
   dataSourceId: string;
   backend: LiveBackend;
   target: LiveTarget;
+  savedReport: SavedReport;
+  draft: SourceDraft | null;
   callerKey: string;
   isEditor: boolean;
   bypassCache?: boolean;
@@ -1531,6 +1533,41 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
     if (reason) await backend.recordError(binding.reportId, binding.dataSourceId, reason, nowFn()).catch(() => undefined);
   }
 
+  /** Re-reads the live binding before submitting any fresh statement on poll so account replacement, cap updates, or unbinds take effect. */
+  async function refreshPollTarget(jobId: string, job: PendingJob): Promise<{ ok: true; target: LiveTarget } | { ok: false; response: LiveServiceResponse }> {
+    const fresh = await job.backend.find(job.reportId, job.dataSourceId, job.savedReport, job.draft);
+    if (!fresh) {
+      if (jobs.get(jobId) === job) jobs.delete(jobId);
+      await cancelSlotsBestEffort(job.slots.values());
+      return {
+        ok: false,
+        response: {
+          status: 404,
+          body: {
+            status: "error",
+            error: job.isEditor
+              ? "This data source isn't connected on the server. Reconnect it to run queries."
+              : "This data source is currently unavailable.",
+            code: "no_access",
+          },
+        },
+      };
+    }
+    if (fresh.table !== job.target.table || fresh.binding.revision !== job.target.binding.revision) {
+      if (jobs.get(jobId) === job) jobs.delete(jobId);
+      await cancelSlotsBestEffort(job.slots.values());
+      return { ok: false, response: JOB_NOT_FOUND };
+    }
+    const refused = job.backend.refuse?.(fresh.binding, job.isEditor);
+    if (refused) {
+      if (jobs.get(jobId) === job) jobs.delete(jobId);
+      await cancelSlotsBestEffort(job.slots.values());
+      return { ok: false, response: refused };
+    }
+    job.target = fresh;
+    return { ok: true, target: fresh };
+  }
+
   /**
    * A cancel, sweep or error can drop the job during any await, so after each one it checks the job is still live and,
    * if not, drops whatever it started instead of leaking its slot.
@@ -1563,13 +1600,16 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
       }
 
       if (fallbacks.length > 0) {
+        const refreshed = await refreshPollTarget(jobId, job);
+        if (!refreshed.ok) return refreshed.response;
+        if (!live()) return JOB_NOT_FOUND;
         let ownerCheck: Promise<boolean> | null = null;
         const fbCtx: ExecCtx = {
           backend: job.backend,
-          target: job.target,
+          target: refreshed.target,
           bypassCache: job.bypassCache === true,
           ...(job.viewLinkKey && { viewLinkKey: job.viewLinkKey }),
-          ownerStillEdits: () => (ownerCheck ??= ownerStillEdits(job.target.binding, job.workspaceId)),
+          ownerStillEdits: () => (ownerCheck ??= ownerStillEdits(refreshed.target.binding, job.workspaceId)),
         };
         const started = await Promise.all(
           fallbacks.map(async ({ key, sql }) => {
@@ -1602,12 +1642,15 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
       if (job.kind === "widget" && job.rowCountSql && !job.slots.has("rowCount")) {
         const mainSlot = job.slots.get("main");
         if (mainSlot?.status === "ready" && !splitRowCount(mainSlot.result).rowCount) {
+          const refreshed = await refreshPollTarget(jobId, job);
+          if (!refreshed.ok) return refreshed.response;
+          if (!live()) return JOB_NOT_FOUND;
           const rc = await startOneSql(job.rowCountSql, {
             backend: job.backend,
-            target: job.target,
+            target: refreshed.target,
             bypassCache: false,
             ...(job.viewLinkKey && { viewLinkKey: job.viewLinkKey }),
-            ownerStillEdits: () => ownerStillEdits(job.target.binding, job.workspaceId),
+            ownerStillEdits: () => ownerStillEdits(refreshed.target.binding, job.workspaceId),
           });
           if (!live()) {
             if (rc.ok) await cancelSlotsBestEffort([rc.slot]);
@@ -1724,6 +1767,7 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
         id: string;
         request: LiveQueryRequest;
         report: Report;
+        draft: SourceDraft | null;
         backend: LiveBackend;
         target: LiveTarget;
         plan: CompiledPlan;
@@ -1736,6 +1780,17 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
 
       const prepared: PreparedItem[] = [];
       const anchorExecs = new Map<string, Promise<{ ok: true; slot: JobSlot } | { ok: false; rateLimited: { retryAfterSeconds: number } }>>();
+      const unexpectedPrepareError = (err: unknown): LiveServiceResponse => {
+        log.error(`Live prepare unexpected error: ${err instanceof Error ? err.message : String(err)}`);
+        return {
+          status: 500,
+          body: {
+            status: "error",
+            error: caller.isEditor ? "The query failed unexpectedly." : "This visualization couldn't be loaded.",
+            code: "invalid_spec",
+          },
+        };
+      };
 
       for (const item of items) {
         const request = item.request;
@@ -1744,7 +1799,13 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
           continue;
         }
         const versionId = caller.isEditor && typeof request.versionId === "string" ? request.versionId : undefined;
-        const resolved = await resolveReport(versionId);
+        let resolved: ReportResolution;
+        try {
+          resolved = await resolveReport(versionId);
+        } catch (err) {
+          onItem(item.id, unexpectedPrepareError(err));
+          continue;
+        }
         if (!resolved.ok) {
           onItem(item.id, resolved.response);
           continue;
@@ -1763,7 +1824,13 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
           draftKey = `${versionId ?? ""}\u0000${draft.snapshot ?? ""}\u0000${draft.fields ? hashLiveSql(JSON.stringify(draft.fields)) : ""}`;
         }
 
-        const found = await resolveTarget(report, request.dataSourceId, draft, draftKey);
+        let found: { backend: LiveBackend; target: LiveTarget } | null;
+        try {
+          found = await resolveTarget(report, request.dataSourceId, draft, draftKey);
+        } catch (err) {
+          onItem(item.id, unexpectedPrepareError(err));
+          continue;
+        }
         if (!found) {
           onItem(item.id, {
             status: 404,
@@ -1886,6 +1953,7 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
           id: item.id,
           request,
           report,
+          draft,
           backend,
           target,
           plan,
@@ -2012,6 +2080,8 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
               dataSourceId: binding.dataSourceId,
               backend,
               target,
+              savedReport: { report: item.report, workspaceId: reportRow.workspace_id },
+              draft: item.draft,
               callerKey: caller.callerKey,
               isEditor: caller.isEditor,
               bypassCache: item.bypassCache,

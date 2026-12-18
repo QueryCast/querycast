@@ -235,8 +235,16 @@ export function liveRoutes(
     let closed = false;
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
+        const reclaimUndelivered = (res: Awaited<ReturnType<typeof service.executeQuery>>) => {
+          if (res.status === 202 && res.body.status === "pending" && "jobId" in res.body) {
+            void service.cancelJob(reportId, res.body.jobId, caller);
+          }
+        };
         const push = (id: string, res: Awaited<ReturnType<typeof service.executeQuery>>) => {
-          if (closed) return;
+          if (closed) {
+            reclaimUndelivered(res);
+            return;
+          }
           const line: LiveBatchItemResponse = {
             id,
             status: res.status,
@@ -247,6 +255,7 @@ export function liveRoutes(
             controller.enqueue(encoder.encode(`${JSON.stringify(line)}\n`));
           } catch {
             closed = true;
+            reclaimUndelivered(res);
           }
         };
         void service

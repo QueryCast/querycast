@@ -1878,6 +1878,48 @@ describe("BigQuery live queries: viewer scope, sharing, job races, cache upkeep"
     expect(ctx.bq.queries).toHaveLength(3);
   });
 
+  it("refuses pending merged fallback with 409 without running statements if the Google account was replaced mid-poll", async () => {
+    const ctx = await setupServer({
+      wrapApi: (api) => ({
+        ...api,
+        pollQueryJob: async () => {
+          throw new BigQueryError("bytes_limit", "Query exceeded limit.", 400, "bytesBilledLimitExceeded");
+        },
+      }),
+    });
+    await bind(ctx, { freshnessSeconds: 0 });
+    const sc1: DataWidget = { ...ctx.scorecardWidget, id: "sc_r1", style: {}, query: { dimensions: [], metrics: [{ fieldId: "revenue", agg: "sum" }], filters: [], sort: [] } };
+    const sc2: DataWidget = { ...ctx.scorecardWidget, id: "sc_r2", style: {}, query: { dimensions: [], metrics: [{ fieldId: "revenue", agg: "avg" }], filters: [], sort: [] } };
+    const req1 = { kind: "widget" as const, dataSourceId: "ds_bq", sourceRevision: "", widget: sc1, interaction: { filters: {}, drill: {} }, today: "2026-03-01" };
+    const req2 = { kind: "widget" as const, dataSourceId: "ds_bq", sourceRevision: "", widget: sc2, interaction: { filters: {}, drill: {} }, today: "2026-03-01" };
+
+    ctx.bq.makeNextQueryPending();
+    const res = await ctx.server.request(`/api/reports/${ctx.reportId}/live/batch`, {
+      method: "POST",
+      headers: ctx.authHeaders(),
+      body: JSON.stringify({ requests: [{ id: "a", request: req1 }, { id: "b", request: req2 }] }),
+    });
+    expect(res.status).toBe(200);
+    const lines = (await res.text()).trim().split("\n").map((l) => JSON.parse(l) as { id: string; status: number; body: { jobId?: string } });
+    const jobA = lines.find((l) => l.id === "a")!.body.jobId!;
+    expect(ctx.bq.queries).toHaveLength(1);
+
+    // Replace the Google account while the merged query is still pending.
+    const otherCode = ctx.google.issueCode({
+      sub: "g-other",
+      email: "other@example.com",
+      scope: [...CONNECT_SCOPES, ...BIGQUERY_CONNECT_SCOPES].join(" "),
+    });
+    expect((await ctx.server.request("/api/google/connect", { method: "POST", headers: ctx.authHeaders(), body: JSON.stringify({ code: otherCode, flow: "popup", purpose: "bigquery" }) })).status).toBe(409);
+    expect((await ctx.server.request("/api/google/connect/replace", { method: "POST", headers: ctx.authHeaders(), body: JSON.stringify({}) })).status).toBe(200);
+
+    // Poll encounters bytes_limit on the merged job -> refuses with 409 auth_required and submits zero fallback queries.
+    const refused = await poll(ctx, jobA);
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ status: "error", code: "auth_required" });
+    expect(ctx.bq.queries).toHaveLength(1);
+  });
+
   it("gives every caller who can't edit their own rate-limit bucket", () => {
     expect(callerOf({ kind: "share-link", linkId: "l1", workspaceId: "w", reportId: "r1", role: "view" }, false, "r1")).toEqual({
       callerKey: "share:l1",
