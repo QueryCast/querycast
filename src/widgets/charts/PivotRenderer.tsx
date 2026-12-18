@@ -180,10 +180,20 @@ function usePivotModel(
   const subtotals = style.pivotSubtotals !== false;
   const isGroup = (i: number) => (table.rowLevels[i] ?? r) < r;
   const leafRows = table.rowHeaders.flatMap((_, i) => (isGroup(i) ? [] : [i]));
+  const levels = new Set(table.rowLevels);
+  const hasGroups = leafRows.length < table.rowHeaders.length;
+  const hasAllGroupLevels = r > 1 && Array.from({ length: r - 1 }, (_, k) => k + 1).every((l) => levels.has(l));
+  const minLevel = levels.size > 0 ? Math.min(...levels) : r;
   const noteParts: string[] = [];
   if (table.truncatedRows) noteParts.push(`Showing the first ${leafRows.length} rows`);
   if (table.truncatedColumns) noteParts.push(`top ${table.columnHeaders.length} columns`);
-  const note = noteParts.length > 0 ? (noteParts.length === 1 && table.truncatedColumns ? `Showing the ${noteParts[0]}` : noteParts.join(" · ")) : null;
+  const note = result.truncated
+    ? "Result hit the data source row limit; some cells or totals may be missing"
+    : noteParts.length > 0
+      ? noteParts.length === 1 && table.truncatedColumns
+        ? `Showing the ${noteParts[0]}`
+        : noteParts.join(" · ")
+      : null;
 
   const value = (v: PivotValues | null | undefined, m: number) => formatMetricValue(v?.[m] ?? null, metricFields[m] ?? null, formats[m]!);
 
@@ -226,7 +236,7 @@ function usePivotModel(
   // Merged header cells, for the layout that shows no subtotal rows.
   const leafTuples = leafRows.map((i) => table.rowHeaders[i]!);
   const levelSpans = Array.from({ length: r }, (_, k) => new Map(spans(leafTuples, k, (n) => leafRows[n]!).map((s) => [s.start, s])));
-  return { table, c, r, metricCount, metricLabels, formats, dimLabel, dimName, showRowTotals, showColumnTotals, showGrand, showMetricRow, note, value, formatting, valueCells, levelSpans, subtotals, isGroup, leafRows };
+  return { table, c, r, metricCount, metricLabels, formats, dimLabel, dimName, showRowTotals, showColumnTotals, showGrand, showMetricRow, note, value, formatting, valueCells, levelSpans, subtotals, isGroup, leafRows, hasGroups, hasAllGroupLevels, minLevel };
 }
 
 type PivotModel = ReturnType<typeof usePivotModel>;
@@ -259,7 +269,7 @@ export function PivotRenderer(props: ChartRendererProps) {
   const [scrolled, setScrolled] = useState(false);
 
   const model = usePivotModel(widget.query, widget.style, result, dimensionFields, metricFields, propMetricLabels, theme, calendar);
-  const { table, c, r, metricCount, metricLabels, dimLabel, dimName, showRowTotals, showColumnTotals, showGrand, showMetricRow, note, value, formatting, valueCells, levelSpans, subtotals, isGroup } =
+  const { table, c, r, metricCount, metricLabels, dimLabel, dimName, showRowTotals, showColumnTotals, showGrand, showMetricRow, note, value, formatting, valueCells, levelSpans, subtotals, isGroup, hasGroups, hasAllGroupLevels, minLevel } =
     model;
 
   const headerRowCount = c + (showMetricRow ? 1 : 0);
@@ -271,8 +281,8 @@ export function PivotRenderer(props: ChartRendererProps) {
   const layout = usePivotLayout(model, metricFields, theme.fontFamily, available);
   const { compact } = layout;
   const rowHeaderCols = layout.rowHeaderWidths.length;
-  // Subtotal rows show when they carry values, and in the compact layout, where they are the only place a group is named.
-  const showGroups = subtotals || compact;
+  // Outline rows need a group row per parent level; repeated adjacent dimensions omit those, so fall back to merged headers.
+  const showGroups = compact ? hasGroups : subtotals && hasAllGroupLevels;
   const shownRows = table.rowHeaders.flatMap((_, i) => (showGroups || !isGroup(i) ? [i] : []));
 
   const dark = isDarkColor(theme.surface);
@@ -331,7 +341,7 @@ export function PivotRenderer(props: ChartRendererProps) {
       const nullColor = isNull && !headerPaint?.color ? theme.mutedText : undefined;
       const label = dim === null ? "" : dimLabel(raw, dim);
       const boxShadow = [selected && k === 0 ? `inset 3px 0 0 ${theme.accent}` : "", last && scrolled ? stickyShadow : ""].filter(Boolean).join(", ");
-      const indent = compact ? (level - 1) * INDENT : 0;
+      const indent = compact ? (level - minLevel) * INDENT : 0;
       const textStyle = { color: nullColor ?? "inherit", fontStyle: isNull ? "italic" : undefined, paddingLeft: PAD_X + indent };
       headers.push(
         <th
@@ -355,7 +365,7 @@ export function PivotRenderer(props: ChartRendererProps) {
               type="button"
               className="qc-pv-btn qc-nodrag"
               // One tab stop per first-dimension group; inner levels repeat the same filter for the pointer.
-              tabIndex={dim === 0 ? 0 : -1}
+              tabIndex={dim === (compact ? minLevel - 1 : 0) ? 0 : -1}
               // Every level filters by the row's first value, so the tooltip names that value.
               title={`Filter by ${dimLabel(first, 0)}`}
               aria-pressed={selected}
@@ -542,8 +552,12 @@ ${s} tfoot .qc-pv-rh{padding:0}
         </table>
       </div>
       {note && (
-        <div data-pivot-note="true" style={{ height: NOTE_H, flex: "none", display: "flex", alignItems: "center", padding: `0 ${PAD_X}px`, fontSize: 11, color: theme.mutedText, borderTop: `1px solid ${line}` }}>
-          {note}
+        <div
+          data-pivot-note="true"
+          title={note}
+          style={{ height: NOTE_H, flex: "none", display: "flex", alignItems: "center", padding: `0 ${PAD_X}px`, fontSize: 11, color: theme.mutedText, borderTop: `1px solid ${line}` }}
+        >
+          <span className="qc-pv-txt">{note}</span>
         </div>
       )}
     </div>
