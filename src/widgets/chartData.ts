@@ -101,11 +101,17 @@ function cartesianPoints(input: ChartDataInput): { points: Point[]; policy: Miss
   // A breakdown series has no value in a category its breakdown value doesn't occur in, even where "Treat as zero" draws one.
   const present = series.map((s) => (pivot ? s.raw.map((values, m) => blanks(values, m).map((blank) => !blank)) : null));
   const twoDimensions = offersSecond(input);
+  // Which category and series pairs have a row of their own, whatever their values: an average of no values is null.
+  const d0 = result.columns.indexOf("d0");
+  const d1 = result.columns.indexOf("d1");
+  const otherCol = result.columns.indexOf(PIE_OTHER_COLUMN);
+  const pair = (category: unknown, key: string) => `${scalarKey(category)}|${key}`;
+  const rowPairs = pivot ? new Set(result.rows.map((row) => pair(row[d0], seriesKey(row[d1] as ScalarValue, otherCol >= 0 && row[otherCol] === true)))) : null;
   const points: Point[] = [];
   rawCategories.forEach((category, c) => {
     const source = sourceIndex[c] ?? null;
     series.forEach((s, i) => {
-      const real = source !== null && (!pivot || s.raw.some((values) => values[source] !== null));
+      const real = source !== null && (!rowPairs || rowPairs.has(pair(category, s.key)));
       if (!real && !(present[i] ? present[i].some((m) => m[c]) : drawn[i]!.some((values) => values[c] !== null))) return;
       const point: Point = { dims: dimensions.length === 0 ? [] : [category, ...s.dims], other: s.other, key: s.key, values: drawn[i]!.map((values) => values[c]) };
       if (!real || dimensions.length === 0) points.push(point);

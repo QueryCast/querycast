@@ -110,6 +110,32 @@ describe("chartData", () => {
     ]);
   });
 
+  it("keeps a real breakdown row whose metrics are null, with the zero the chart draws or a blank calculation", () => {
+    const avgRevenue = { fieldId: "revenue", agg: "avg" as const };
+    const rows = (showAs?: "percentChange") =>
+      chartData(
+        input(
+          { type: "bar", query: { dimensions: [{ fieldId: "date", granularity: "month" }, { fieldId: "region" }], metrics: [{ ...avgRevenue, showAs }], filters: [], sort: [] } },
+          {
+            result: { columns: ["d0", "d1", "m0"], rows: [["2024-03-01", "A", null], ["2024-03-01", "B", 4], ["2024-04-01", "A", 5]] },
+            dimensionFields: [date, region],
+            metricFields: [revenue],
+            metricLabels: [""],
+          },
+        ),
+      ).rows;
+    expect(rows()).toEqual([
+      { cells: ["Mar 2024", "A", "$0.00"], element: { value: "2024-03-01", second: "A" } },
+      { cells: ["Mar 2024", "B", "$4.00"], element: { value: "2024-03-01", second: "B" } },
+      { cells: ["Apr 2024", "A", "$5.00"], element: { value: "2024-04-01", second: "A" } },
+    ]);
+    expect(rows("percentChange").map((r) => r.cells)).toEqual([
+      ["Mar 2024", "A", ""],
+      ["Mar 2024", "B", "400%"],
+      ["Apr 2024", "A", "500%"],
+    ]);
+  });
+
   it("matches a breakdown's comparison by category and series, and filters an Others row by its category only", () => {
     const data = chartData(
       input(
