@@ -51,6 +51,9 @@ const entry = (id: ShortcutId): Shortcut => SHORTCUTS[id];
 /** A key pressed while an input method composes text belongs to it; Safari marks the key that ends it with 229. */
 export const isComposing = (event: KeyboardEvent) => event.isComposing || event.keyCode === 229;
 
+/** A modal dialog owns the keyboard, so shortcuts that act behind it wait until it closes. */
+export const modalOpen = () => document.querySelector('[aria-modal="true"]') !== null;
+
 export function isShortcut(event: KeyboardEvent, id: ShortcutId) {
   if (isComposing(event)) return false;
   const { keys } = entry(id);

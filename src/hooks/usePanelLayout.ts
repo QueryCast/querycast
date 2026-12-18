@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { useDocumentStore } from "../document/store";
 import { useUiStore } from "../ui/store";
 import { NARROW_WINDOW_BELOW } from "../ui/panelPrefs";
-import { isShortcut } from "../ui/shortcuts";
+import { isShortcut, modalOpen } from "../ui/shortcuts";
 
 export function usePanelLayout() {
   useEffect(() => {
@@ -18,6 +18,7 @@ export function usePanelLayout() {
           !(e.target instanceof HTMLElement && e.target.closest("[role=dialog],[role=listbox]"))) {
         ui.closeInspectorOverlay();
       }
+      if (modalOpen()) return;
       if (isShortcut(e, "dataPanel")) {
         e.preventDefault();
         // The Data menu lives in the canvas toolbar, which only exists once the report has data.

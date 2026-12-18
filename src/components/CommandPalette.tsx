@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useState } from "react";
 import { flushSync } from "react-dom";
 import { isTypingTarget } from "../hooks/useWidgetShortcuts";
-import { APPLE, isShortcut, shortcutsFor } from "../ui/shortcuts";
+import { APPLE, isShortcut, modalOpen, shortcutsFor } from "../ui/shortcuts";
 import { useUiStore } from "../ui/store";
 import { ModalShell } from "./datasource/ModalShell";
 import { usePaletteCommands, type PaletteActions } from "./paletteCommands";
@@ -11,8 +11,6 @@ import { Icon } from "./ui/Icon";
 import { Kbd } from "./ui/Kbd";
 
 type OpenDialog = "palette" | "shortcuts" | null;
-
-const anotherDialogOpen = () => document.querySelector('[aria-modal="true"]') !== null;
 
 /** Ctrl/⌘+K opens the command palette and ? the keyboard shortcuts, in edit and view mode. */
 export function CommandPalette({ actions }: { actions: PaletteActions }) {
@@ -26,11 +24,11 @@ export function CommandPalette({ actions }: { actions: PaletteActions }) {
     // On a Mac, ⌃K in a text field deletes to the end of the line, so only ⌘K opens the palette from there.
     const macTextKey = APPLE && e.ctrlKey && isTypingTarget(e.target);
     if (isShortcut(e, "palette") && !macTextKey) {
-      if (!open && anotherDialogOpen()) return;
+      if (!open && modalOpen()) return;
       e.preventDefault();
       close();
       if (open !== "palette") setOpen("palette");
-    } else if (isShortcut(e, "shortcuts") && !open && !isTypingTarget(e.target) && !anotherDialogOpen()) {
+    } else if (isShortcut(e, "shortcuts") && !open && !isTypingTarget(e.target) && !modalOpen()) {
       e.preventDefault();
       setOpen("shortcuts");
     }
