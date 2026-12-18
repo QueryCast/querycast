@@ -6,6 +6,7 @@ import { useUiStore } from "../../ui/store";
 import { widgetTypeLabel } from "../../widgets/meta";
 import { Icon } from "../ui/Icon";
 import { ListPopover, type ListOption } from "../ui/ListPopover";
+import { returnFocus } from "../ui/Popover";
 
 const TEXT_COMMIT_DELAY_MS = 250;
 
@@ -92,7 +93,7 @@ function ParameterListControl({
   const [open, setOpen] = useState(false);
   const close = () => {
     setOpen(false);
-    anchor?.focus({ preventScroll: true });
+    returnFocus(anchor);
   };
 
   const options: ListOption<string>[] = values.map((v, i) => ({ value: String(i), label: formatParameterValue(v, param.type) }));

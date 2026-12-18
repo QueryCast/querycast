@@ -35,6 +35,8 @@ In edit mode (shortcuts use ⌘ instead of Ctrl on a Mac):
 - The **panel** on the right edits whatever is selected. With nothing selected, it holds the report's settings. Ctrl+.
   hides and shows it.
 - Page tabs run along the bottom.
+- **Ctrl+K** opens the command palette: type to add a widget, jump to a page, select a widget by its title, or run
+  other common commands. **?** lists every keyboard shortcut. In view mode both work too, with fewer commands.
 
 There is no Save button: every change is saved as you make it. The status next to the report name says
 **Saved**, **Saving…** or **Offline: changes kept on this device**. **Undo** and **Redo** in the top bar (Ctrl+Z and

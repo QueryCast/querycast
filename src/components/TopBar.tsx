@@ -10,8 +10,10 @@ import { useAsyncAction } from "../hooks/useAsyncAction";
 import { readBundle, isBundleFile } from "../persistence/bundle";
 import { downloadReport, readReportFile } from "../persistence/fileIO";
 import { buildUrlWithPresets } from "../query/urlPresets";
+import { isShortcut } from "../ui/shortcuts";
 import { useUiStore } from "../ui/store";
 import { AccountMenu } from "./AccountMenu";
+import { CommandPalette } from "./CommandPalette";
 import { ReportName } from "./ReportName";
 import { ShareDialog } from "./ShareDialog";
 import { VersionHistoryDialog } from "./VersionHistoryDialog";
@@ -25,7 +27,7 @@ import { Icon } from "./ui/Icon";
 import { Popover } from "./ui/Popover";
 import { Spinner } from "./ui/Spinner";
 
-type TopBarJob = "new" | "export" | "export-data" | "import" | "copy-link" | "copy-link-filters" | "save-copy" | "print";
+export type TopBarJob = "new" | "export" | "export-data" | "import" | "copy-link" | "copy-link-filters" | "save-copy" | "print";
 
 const SHARE_AUTH_NONE_MESSAGE = "Turn on sign-in to share.";
 
@@ -63,6 +65,8 @@ export function TopBar() {
   const copyingFilteredLink = job.isRunning("copy-link-filters");
   const savingCopy = job.isRunning("save-copy");
   const offerSaveCopy = !canManage && canSaveCopies();
+  // The file input renders only where an Import button does.
+  const offerImport = mode === "edit" || (!versionPreview && !shareViewOnly);
   const printing = job.isRunning("print");
 
   const print = () =>
@@ -73,7 +77,7 @@ export function TopBar() {
 
   // The browser's own print would capture the editor, so Ctrl/Cmd+P prints the report instead.
   const onPrintShortcut = useEffectEvent((event: KeyboardEvent) => {
-    if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey || event.key.toLowerCase() !== "p") return;
+    if (!isShortcut(event, "print")) return;
     event.preventDefault();
     print();
   });
@@ -187,6 +191,20 @@ export function TopBar() {
 
   return (
     <>
+      <CommandPalette
+        actions={{
+          running: job.runningKey,
+          print,
+          exportReport: exportCurrent,
+          exportWithData: canManage ? exportWithData : undefined,
+          importReport: offerImport ? () => importInput.current?.click() : undefined,
+          share: canManage ? () => setShareOpen(true) : undefined,
+          saveCopy: offerSaveCopy ? saveCopy : undefined,
+          shareUnavailable: sharingDisabledOnNone ? SHARE_AUTH_NONE_MESSAGE : undefined,
+          versionHistory: () => setHistoryOpen(true),
+          copyLink: copyViewLink,
+        }}
+      />
       {mode === "edit" ? (
         <header className="flex h-11 shrink-0 items-center justify-between gap-1.5 border-b border-zinc-200 bg-white px-2 sm:gap-3 sm:px-3">
           <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">

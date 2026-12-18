@@ -34,6 +34,30 @@ export function pressedAnchor(anchor: HTMLElement | null, event: Event | undefin
   return !!anchor && target instanceof Node && anchor.contains(target);
 }
 
+/** Gives focus back to a closing popup's anchor, unless a dialog has taken it since: it keeps focus until it closes. */
+let afterDialog: HTMLElement | null = null;
+
+export function returnFocus(to: HTMLElement | null | undefined) {
+  if (!to) return;
+  const dialog = document.activeElement?.closest('[aria-modal="true"]');
+  if (!dialog || dialog.contains(to)) to.focus({ preventScroll: true });
+  // A dialog opened over the popover keeps focus; it hands focus to this trigger when it closes, since its opener is gone.
+  else afterDialog = to;
+}
+
+/** For a menu that closes because focus moved into a dialog: the dialog focuses `to` when it closes. */
+export function focusAfterDialog(to: HTMLElement | null, focused: EventTarget | null) {
+  const dialog = focused instanceof Element ? focused.closest('[aria-modal="true"]') : null;
+  if (to && dialog && !dialog.contains(to)) afterDialog = to;
+}
+
+/** The trigger of a popover that closed under a dialog, for the dialog to focus when its own opener is gone. */
+export function takeFocusAfterDialog(): HTMLElement | null {
+  const to = afterDialog;
+  afterDialog = null;
+  return to;
+}
+
 // Renders in the browser's top layer, so scrolling side panels never clip it. `data-popover` marks it as a layer
 // that DataMenu owns when it opens inside the data panel.
 export function Popover({ anchor, open, onClose, children, label, align = "start", width, minWidth, maxHeight, className }: PopoverProps) {

@@ -8,6 +8,7 @@ import { ReportColumn } from "../ReportColumn";
 import { IconButton } from "../ui/Button";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { Icon, type IconName } from "../ui/Icon";
+import { focusAfterDialog } from "../ui/Popover";
 
 export type PageTabsPlacement = "bottom" | "top" | "left";
 
@@ -307,6 +308,8 @@ const MENU_MARGIN = 8;
 
 function PageTabMenu({ x, y, items, onClose }: { x: number; y: number; items: PageMenuItem[]; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
+  // Captured before the menu takes focus: a dialog opened from the menu gives focus back here, as the menu item is gone.
+  const [opener] = useState(() => (document.activeElement instanceof HTMLElement ? document.activeElement : null));
   const [pos, setPos] = useState({ left: x, top: y });
 
   useLayoutEffect(() => {
@@ -322,8 +325,11 @@ function PageTabMenu({ x, y, items, onClose }: { x: number; y: number; items: Pa
   }, [x, y, items.length]);
 
   useEffect(() => {
-    const onDown = (e: MouseEvent) => {
-      if (!ref.current?.contains(e.target as Node)) onClose();
+    // Focus moving elsewhere, as into the command palette, closes the menu like a press elsewhere does.
+    const onOutside = (e: Event) => {
+      if (ref.current?.contains(e.target as Node)) return;
+      if (e.type === "focusin") focusAfterDialog(opener, e.target);
+      onClose();
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -332,24 +338,23 @@ function PageTabMenu({ x, y, items, onClose }: { x: number; y: number; items: Pa
         onClose();
       }
     };
-    const onContext = (e: MouseEvent) => {
-      if (!ref.current?.contains(e.target as Node)) onClose();
-    };
-    document.addEventListener("mousedown", onDown, true);
-    document.addEventListener("contextmenu", onContext, true);
+    document.addEventListener("mousedown", onOutside, true);
+    document.addEventListener("contextmenu", onOutside, true);
+    document.addEventListener("focusin", onOutside);
     window.addEventListener("keydown", onKey, true);
     window.addEventListener("resize", onClose);
     window.addEventListener("blur", onClose);
     window.addEventListener("scroll", onClose, true);
     return () => {
-      document.removeEventListener("mousedown", onDown, true);
-      document.removeEventListener("contextmenu", onContext, true);
+      document.removeEventListener("mousedown", onOutside, true);
+      document.removeEventListener("contextmenu", onOutside, true);
+      document.removeEventListener("focusin", onOutside);
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("resize", onClose);
       window.removeEventListener("blur", onClose);
       window.removeEventListener("scroll", onClose, true);
     };
-  }, [onClose]);
+  }, [onClose, opener]);
 
   const move = (e: React.KeyboardEvent, step: number) => {
     e.preventDefault();

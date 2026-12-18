@@ -1,5 +1,5 @@
 // `CHART_META[type]` is the one place that answers "can this chart type do X": read it instead of switching on the type.
-import type { Aggregation, ChartType, ControlType, Field, GeoSemantic, WidgetType } from "../document/types";
+import type { Aggregation, ChartType, ControlType, DecorationWidget, Field, GeoSemantic, WidgetType } from "../document/types";
 import type { IconName } from "../components/ui/Icon";
 
 // A step is about 24 px across on the fixed-width page and exactly 24 px down; a widget `h` rows tall is `24h - 12` px.
@@ -518,6 +518,9 @@ export function widgetTypeLabel(type: WidgetType): string {
 export function widgetIcon(type: WidgetType): IconName {
   return isChartType(type) ? CHART_META[type].icon : CONTROL_META[type].icon;
 }
+
+export const DECORATION_LABEL: Record<DecorationWidget["kind"], string> = { text: "Text", image: "Image", shape: "Shape", line: "Line" };
+export const DECORATION_ICON: Record<DecorationWidget["kind"], IconName> = { text: "text", image: "image", shape: "rectangle", line: "lineTool" };
 
 export function minSizeFor(type: WidgetType): { w: number; h: number } {
   return isChartType(type) ? CHART_META[type].min : CONTROL_META[type].min;

@@ -1,6 +1,6 @@
 // A report control is stored on one page but drawn on every page it isn't hidden on. A page's own widgets always keep
 // their places: where they take the control's usual spot, the control moves instead.
-import { canvasWidgets, isDataWidget, reportControls } from "../document/selectors";
+import { canvasWidgets, isDataWidget, reportControls, resolvePage } from "../document/selectors";
 import type { DataWidget, Page, Report, Widget, WidgetLayout } from "../document/types";
 import { findFreeSpot, overlaps } from "./placement";
 
@@ -44,6 +44,12 @@ export function widgetsOnPage(report: Pick<Report, "pages">, page: Page): Widget
   const placed = placeReportControls(report, page);
   if (placed.length === 0) return own;
   return [...own, ...placed.map(({ control, layout }) => (control.layout === layout ? control : { ...control, layout }))];
+}
+
+/** The selected widgets on the active page, in selection order. */
+export function visibleSelection(pages: Page[], activePageId: string | null, selectedIds: readonly string[]): Widget[] {
+  const visible = new Map(widgetsOnPage({ pages }, resolvePage(pages, activePageId)).map((w) => [w.id, w]));
+  return selectedIds.map((id) => visible.get(id)).filter((w): w is Widget => w !== undefined);
 }
 
 // A report control only shows where it can filter something: a page with a chart or control on its data source.

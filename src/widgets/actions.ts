@@ -35,7 +35,7 @@ function pickDataSourceId(): string | undefined {
 const withTimeout = <T,>(p: Promise<T>, ms: number, fallback: T): Promise<T> =>
   Promise.race([p, new Promise<T>((resolve) => setTimeout(() => resolve(fallback), ms))]);
 
-function reveal(widgetId: string) {
+export function revealWidget(widgetId: string) {
   requestAnimationFrame(() =>
     requestAnimationFrame(() => {
       document.querySelector(`[data-widget-id="${widgetId}"]`)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
@@ -47,7 +47,7 @@ function commitNewWidget(pageId: string, widget: Widget) {
   doc().addWidget(pageId, widget);
   ui().selectWidget(widget.id);
   ui().setRightPanelTab("setup");
-  reveal(widget.id);
+  revealWidget(widget.id);
 }
 
 export type InsertOptions = {
@@ -317,7 +317,7 @@ export function setShowOnEveryPage(widgetId: string, on: boolean): void {
     );
   doc().setReportControl(widgetId, { pageId: page.id, layout });
   ui().selectWidget(widgetId);
-  reveal(widgetId);
+  revealWidget(widgetId);
 }
 
 export function hideReportControlHere(widgetId: string): void {
@@ -397,7 +397,7 @@ export function pasteClipboardWidgets(): string[] {
   const created = doc().pasteWidgets(page.id, clipboard);
   if (created.length > 0) {
     ui().selectWidgets(created);
-    reveal(created[0]!);
+    revealWidget(created[0]!);
   }
   return created;
 }

@@ -6,19 +6,16 @@ import { findWidget, isDecoration, pageOfWidget } from "../../document/selectors
 import { useDocumentStore } from "../../document/store";
 import type { ColorRef, DecorationWidget, HeadingLevel, ImageContent, ImageFit, LineContent, ShapeContent, TextAlign } from "../../document/types";
 import { useAsyncAction } from "../../hooks/useAsyncAction";
+import { shortcutText } from "../../ui/shortcuts";
 import { deleteWidget, duplicateWidget } from "../../widgets/actions";
 import { reorderDecoration } from "../../widgets/canvasTools";
 import { addImageFile, IMAGE_ACCEPT } from "../../widgets/imageFile";
+import { DECORATION_ICON, DECORATION_LABEL } from "../../widgets/meta";
 import { Button, IconButton } from "../ui/Button";
-import { Icon, type IconName } from "../ui/Icon";
+import { Icon } from "../ui/Icon";
 import { Spinner } from "../ui/Spinner";
 import { ColorField } from "./ColorField";
 import { MiniButton, Row, Section, Segmented, TextInput } from "./controls";
-
-const isMac = typeof navigator !== "undefined" && /mac/i.test(navigator.platform);
-
-const KIND_LABEL: Record<DecorationWidget["kind"], string> = { text: "Text", image: "Image", shape: "Shape", line: "Line" };
-const KIND_ICON: Record<DecorationWidget["kind"], IconName> = { text: "text", image: "image", shape: "rectangle", line: "lineTool" };
 
 export function DecorationPanel({ id }: { id: string }) {
   const widget = useDocumentStore((s) => {
@@ -37,8 +34,8 @@ export function DecorationPanel({ id }: { id: string }) {
   return (
     <>
       <div className="flex h-10 shrink-0 items-center gap-0.5 border-b border-zinc-100 pl-3 pr-1.5">
-        <Icon name={KIND_ICON[widget.kind]} size={16} className="mr-1.5 shrink-0 text-zinc-500" />
-        <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-zinc-900">{KIND_LABEL[widget.kind]}</span>
+        <Icon name={DECORATION_ICON[widget.kind]} size={16} className="mr-1.5 shrink-0 text-zinc-500" />
+        <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-zinc-900">{DECORATION_LABEL[widget.kind]}</span>
         <MiniButton label="Bring to front" disabled={!canFront} onClick={() => setDecorationOrder(widget.id, "front")}>
           <Icon name="bringToFront" size={14} />
         </MiniButton>
@@ -60,12 +57,12 @@ export function DecorationPanel({ id }: { id: string }) {
         >
           <Icon name={locked ? "lock" : "unlock"} size={15} />
         </IconButton>
-        <IconButton label={`Duplicate (${isMac ? "⌘D" : "Ctrl+D"})`} onClick={() => duplicateWidget(widget.id)}>
+        <IconButton label={`Duplicate (${shortcutText("duplicate")})`} onClick={() => duplicateWidget(widget.id)}>
           <Icon name="copy" size={15} />
         </IconButton>
         <IconButton
-          label="Delete (Del)"
-          title={locked ? "Unlock to delete" : "Delete (Del)"}
+          label={`Delete (${shortcutText("delete")})`}
+          title={locked ? "Unlock to delete" : `Delete (${shortcutText("delete")})`}
           disabled={locked}
           tone="destructive"
           onClick={() => deleteWidget(widget.id)}
