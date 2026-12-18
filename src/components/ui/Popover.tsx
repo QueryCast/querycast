@@ -45,6 +45,12 @@ export function returnFocus(to: HTMLElement | null | undefined) {
   else afterDialog = to;
 }
 
+/** For a menu that closes because focus moved into a dialog: the dialog focuses `to` when it closes. */
+export function focusAfterDialog(to: HTMLElement | null, focused: EventTarget | null) {
+  const dialog = focused instanceof Element ? focused.closest('[aria-modal="true"]') : null;
+  if (to && dialog && !dialog.contains(to)) afterDialog = to;
+}
+
 /** The trigger of a popover that closed under a dialog, for the dialog to focus when its own opener is gone. */
 export function takeFocusAfterDialog(): HTMLElement | null {
   const to = afterDialog;
