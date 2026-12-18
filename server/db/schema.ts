@@ -270,6 +270,11 @@ export interface PostgresBindingsTable {
 
 export type PostgresQueryCacheTable = BigQueryQueryCacheTable;
 
+export interface GcScheduleTable {
+  id: number;
+  next_run: string;
+}
+
 export interface Schema {
   workspaces: WorkspacesTable;
   reports: ReportsTable;
@@ -291,6 +296,7 @@ export interface Schema {
   postgres_connections: PostgresConnectionsTable;
   postgres_bindings: PostgresBindingsTable;
   postgres_query_cache: PostgresQueryCacheTable;
+  gc_schedule: GcScheduleTable;
   suspensions: SuspensionsTable;
 }
 

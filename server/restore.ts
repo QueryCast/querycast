@@ -42,7 +42,7 @@ async function existingData(db: Kysely<any>): Promise<string[]> {
   const present = new Set((await db.introspection.getTables()).map((table) => table.name));
   const found: string[] = [];
   for (const table of TABLE_NAMES) {
-    if (!present.has(table)) continue;
+    if (table === "gc_schedule" || !present.has(table)) continue;
     let query = db.selectFrom(table).select((eb) => eb.fn.countAll().as("n"));
     if (table === "workspaces") query = query.where("id", "!=", DEFAULT_WORKSPACE_ID);
     const n = Number((await query.executeTakeFirstOrThrow()).n);

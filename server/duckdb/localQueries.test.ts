@@ -1,7 +1,7 @@
 /** Local sources: an editor's drafts are answered from data recorded for the source, a view link only as the saved report shows. */
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
-import { readdir, stat, writeFile } from "node:fs/promises";
+import { readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -395,6 +395,40 @@ describe("the snapshot engine", () => {
     } finally {
       await engine.close();
       rmSync(secret, { force: true });
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("closes when idle, and answers again from the files it kept", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "querycast-engine-"));
+    const engine = createSnapshotEngine({ dir, memoryMb: 256, diskMb: 100, log: { ...silentLogger, debug: (message) => message.startsWith("closed") && closed.resolve() }, idleMs: 1 });
+    let closed = Promise.withResolvers<void>();
+    let downloads = 0;
+    const download = async (path: string) => {
+      downloads += 1;
+      await writeFile(path, parquet());
+      return true;
+    };
+    const table = { key: "typed", rawTable: "raw_snapshot", columns: [], createSql: typedTableSql({ id: "snapshot", fields: FIELDS }), snapshot: { key: "raw", workspaceId: "w", download } };
+    const countThenIdle = async () => {
+      closed = Promise.withResolvers();
+      const { rows } = await engine.query(table, 'SELECT count(*) FROM "ds_snapshot"').result;
+      await closed.promise;
+      return rows;
+    };
+    const tableFile = async () => join(dir, "tables", (await readdir(join(dir, "tables"))).find((name) => name.endsWith(".duckdb"))!);
+    try {
+      expect(await countThenIdle()).toEqual([[3]]);
+      const first = await tableFile();
+      expect(await countThenIdle()).toEqual([[3]]);
+      expect(await tableFile()).toBe(first);
+      // An instance still open would go on reading the deleted file.
+      await rm(first);
+      expect(await countThenIdle()).toEqual([[3]]);
+      expect(await tableFile()).not.toBe(first);
+      expect(downloads).toBe(1);
+    } finally {
+      await engine.close();
       rmSync(dir, { recursive: true, force: true });
     }
   });

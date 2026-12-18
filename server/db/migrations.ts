@@ -524,6 +524,15 @@ const migrations: Record<string, Migration> = {
       }
     },
   },
+  "019_gc_schedule": {
+    async up(db: Kysely<any>) {
+      await db.schema
+        .createTable("gc_schedule")
+        .addColumn("id", "integer", (col) => col.primaryKey())
+        .addColumn("next_run", "text", (col) => col.notNull())
+        .execute();
+    },
+  },
 };
 
 const provider: MigrationProvider = {

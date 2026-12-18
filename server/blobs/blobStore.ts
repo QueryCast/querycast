@@ -30,6 +30,7 @@ export interface BlobStore {
   /** Signing does not check the blob exists: the GET answers 404 if not. */
   signDownload(key: BlobKey, options?: SignOptions): Promise<SignedRequest>;
   head(key: BlobKey): Promise<BlobInfo | null>;
+  check(): Promise<void>;
   list(): Promise<BlobInfo[]>;
   /** Throws, storing nothing, when the bytes don't hash to `key.sha256`. Readers never see half the bytes. */
   put(key: BlobKey, bytes: Uint8Array): Promise<void>;

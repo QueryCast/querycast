@@ -16,15 +16,19 @@ export const PENDING_UPLOAD_EXPIRY_MS = 24 * 3600_000;
  * References never come from report JSON. A blob's age and references are checked again just before it goes, and its
  * `blobs` row is removed first: a registration that slipped in between fails that delete's foreign key, and it stays.
  */
-export async function collectGarbage(db: Db, blobs: BlobStore, now = Date.now()): Promise<number> {
+export async function collectGarbage(db: Db, blobs: BlobStore, now = Date.now(), signal?: AbortSignal): Promise<number> {
   const cutoff = now - GC_GRACE_MS;
   await pruneExpiredLiveCaches(db, new Date(now));
+  if (signal?.aborted) return 0;
   await pruneVersions(db, now);
+  if (signal?.aborted) return 0;
   // A binding whose source no saved revision holds (bound, then undone before saving) stops keeping its snapshot.
   await dropOrphanBindings(db, new Date(cutoff));
+  if (signal?.aborted) return 0;
   let deleted = 0;
   const kept = new Set<string>();
   for (const listed of await blobs.list()) {
+    if (signal?.aborted) return deleted;
     const key = { workspaceId: listed.workspaceId, sha256: listed.sha256 };
     const name = `${key.workspaceId}/${key.sha256}`;
     kept.add(name);
@@ -50,6 +54,7 @@ export async function collectGarbage(db: Db, blobs: BlobStore, now = Date.now())
     .select(["id", "workspace_id", "sha256", "created_at"])
     .where("created_at", "<", expiredIso)
     .execute()) {
+    if (signal?.aborted) return deleted;
     const key = { workspaceId: row.workspace_id, sha256: row.sha256 };
     const stored = kept.has(`${key.workspaceId}/${key.sha256}`) || Boolean(await blobs.head(key));
     if (stored && (row.created_at >= cutoffIso || !(await isReferenced(db, key.workspaceId, key.sha256)))) continue;
@@ -64,4 +69,13 @@ export async function runGc(settings: Settings, now = Date.now()): Promise<numbe
   try {
     return await collectGarbage(database.db, store, now);
   } finally { await database.close(); }
+}
+
+export async function collectIfDue(db: Db, blobs: BlobStore, now = Date.now(), signal?: AbortSignal) {
+  if (signal?.aborted) return;
+  const next_run = new Date(now + 86_400_000).toISOString();
+  const claim = await db.insertInto("gc_schedule").values({ id: 1, next_run })
+    .onConflict((oc) => oc.column("id").doUpdateSet({ next_run }).where("gc_schedule.next_run", "<=", new Date(now).toISOString()))
+    .returning("id").executeTakeFirst();
+  if (claim && !signal?.aborted) return collectGarbage(db, blobs, now, signal);
 }

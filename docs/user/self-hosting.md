@@ -239,7 +239,7 @@ Browsers move images and exported data **straight to and from the bucket** throu
 - **Give QueryCast a bucket of its own.** Files are stored as `<workspace id>/<sha256>`, and gc deletes unused files in the bucket.
 - **The key needs to read, write, list and delete objects** in the bucket (on AWS: `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject` and `s3:ListBucket`). Without list permission, a missing file answers 403 instead of 404.
 
-The server checks the bucket when it starts (gc runs first) and stops with the bucket's own reason if it cannot reach it or the key is refused. Missing or contradictory settings (for example `QUERYCAST_S3_BUCKET` without `QUERYCAST_BLOB_STORE=s3`, or the secret both directly and as a file) stop startup with a message naming them. `querycast job gc`, `querycast backup` and `querycast restore` use the bucket too, so give them the same settings.
+The server checks the bucket when it starts and stops with the bucket's own reason if it cannot reach it or the key is refused. Missing or contradictory settings (for example `QUERYCAST_S3_BUCKET` without `QUERYCAST_BLOB_STORE=s3`, or the secret both directly and as a file) stop startup with a message naming them. `querycast job gc`, `querycast backup` and `querycast restore` use the bucket too, so give them the same settings.
 
 **CORS rules.** Replace the origin with the address people open QueryCast at. For AWS S3 (`aws s3api put-bucket-cors --bucket querycast-blobs --cors-configuration file://cors.json`):
 
@@ -271,17 +271,13 @@ How uploads are checked: each signed upload link is for exactly one file size an
 
 ### Cleaning up stored files (gc)
 
-Data snapshots and images are stored once per distinct file. When a report is deleted, or a snapshot or image is replaced, the old file stays stored (on disk or in the bucket) until nothing uses it: no report, no saved version of a report, no current image. Garbage collection deletes such files once they are also more than 7 days old. It also thins each report's version history: every version from the last 30 days stays, and older ones keep only the last version of each day. It runs every time the server starts, and you can run it on its own:
+Data snapshots and images are stored once per distinct file. When a report is deleted, or a snapshot or image is replaced, the old file stays stored (on disk or in the bucket) until nothing uses it: no report, no saved version of a report, no current image. Garbage collection deletes such files once they are also more than 7 days old. It also thins each report's version history: every version from the last 30 days stays, and older ones keep only the last version of each day. One server per database runs garbage collection in the background about once a day. You can also run it immediately with this command.
 
 ```bash
 querycast job gc
 ```
 
-Use the same `--data-dir` / `--database-url` (or environment variables) as the server. It is safe to run while the server is up. To run it nightly:
-
-```cron
-17 3 * * *  cd /srv/querycast && ./querycast job gc --data-dir /srv/querycast/data
-```
+Use the same `--data-dir` / `--database-url` (or environment variables) as the server. It is safe to run while the server is up.
 
 ### Backups and restoring
 

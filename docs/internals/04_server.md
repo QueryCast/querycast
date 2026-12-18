@@ -63,7 +63,8 @@ it goes through the server, which has to read it.
 ## DuckDB
 
 Files and sheets are read and queried by DuckDB inside the server (`server/duckdb/engine.ts`). It starts on the first such
-request. One instance answers every report within `--query-memory-mb`. Building a typed table takes a second, short-lived
+request and closes after a minute without queries or builds. One instance answers every report within `--query-memory-mb`,
+with one thread per 256 MB up to the number of cores. Building a typed table takes a second, short-lived
 one under the same limit, and reading an uploaded file a third under half of it, one of each at a time, so DuckDB can
 briefly use two and a half times the setting.
 
@@ -72,8 +73,9 @@ briefly use two and a half times the setting.
 - Workspaces take turns for builds and statements, and people for reading uploads, so one with a lot to do delays others
   by one job. Each workspace is capped to a share of statement connections and the waiting line, so one gets "busy"
   before filling the line for the rest. One person's unfinished uploads can take half the room for uploads, and one that stalls is dropped.
-- `<data dir>/query-cache` holds each data snapshot in use and one DuckDB file per snapshot and set of field types. It is only a cache: emptied when
-  the engine starts, rebuilt from the blob store on demand, and trimmed to `--query-cache-mb`, least recently used first.
+- `<data dir>/query-cache` holds each data snapshot in use and one DuckDB file per snapshot and set of field types.
+  It is only a cache: emptied when the server first uses it, kept while an idle instance is closed, rebuilt from the
+  blob store on demand, and trimmed to `--query-cache-mb`, least recently used first.
   A build's own files and spilled queries come on top, each within the same limit again. A typed table that takes two
   minutes to build is refused until the server restarts. Two servers can't share a data directory.
 - Statements run on DuckDB's own threads, and the server only polls for the result. The client library's `run` waits on a
@@ -88,9 +90,11 @@ briefly use two and a half times the setting.
 ## Garbage collection
 
 `querycast job gc` (`server/jobs/gc.ts`) thins versions older than 30 days to the newest of each day, deletes blobs
-nothing references once they are more than 7 days old, drops
-orphaned bindings and expired or collected pending uploads, and prunes expired live query cache rows. Startup runs it once before listening, so an unreachable
-bucket stops startup with the bucket's own error. It is safe to run while the server is up.
+nothing references once they are more than 7 days old, drops orphaned bindings and expired or collected pending
+uploads, and prunes expired live query cache rows. It is safe to run while the server is up. Startup only checks that
+the bucket answers, so one that is unreachable stops startup with its own error. Once listening, and every hour after,
+each server tries to claim the day's run in the database and one wins. A run that fails is not tried again until the
+next day. The CLI ignores the schedule.
 
 ## Backup and restore
 

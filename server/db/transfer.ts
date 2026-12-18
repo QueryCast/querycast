@@ -7,6 +7,7 @@ import { PostgresAdapter, type Kysely } from "kysely";
 
 /** Parents before children, so foreign keys hold while rows go in. Each table's key orders its rows for paging. */
 const TABLES: ReadonlyArray<readonly [string, readonly string[]]> = [
+  ["gc_schedule", ["id"]],
   ["workspaces", ["id"]],
   ["users", ["id"]],
   ["suspensions", ["user_id"]],

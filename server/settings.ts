@@ -744,7 +744,7 @@ export function helpText(): string {
     "      row and file arrived, and exit. Refuses a database that already holds data unless --overwrite is given.",
     "  job gc",
     "      Thin report versions older than 30 days to one a day, delete stored files (data snapshots, images) that no",
-    "      report or report version uses and that are over 7 days old, then exit. The server also does this once at startup.",
+    "      report or report version uses and that are over 7 days old, then exit. The server also runs this daily in the background.",
     "  user add <email> [--name <name>]",
     "      With --auth accounts: add an account that signs in with a password, and print a link where its owner sets it.",
     "  user reset-password <email>",
