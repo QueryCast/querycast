@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { QuerySpec } from "../../document/types";
-import { openPivotRows, pivotGroupKey, pivotTable, stickyRowTotalsLayout } from "./pivot";
+import { openPivotRows, pivotGroupKey, pivotTable, stickyRowTotalsLayout, type PivotTable } from "./pivot";
+import { pivotLayout } from "./PivotRenderer";
 
 const TAIL = ["__kind", "__rn", "__cn", "__total_rows", "__total_cols"];
 const m = (n: number) => Array.from({ length: n }, (_, i) => ({ fieldId: "v", agg: "sum" as const, ...(i > 0 && { agg: "avg" as const }) }));
@@ -228,5 +229,93 @@ describe("stickyRowTotalsLayout", () => {
     // Phone-width pivot where compact row headers + totals would hide values: unpins so values stay readable.
     expect(stickyRowTotalsLayout(306, 138, [100, 100, 100], [105])).toEqual({ sticky: false, rights: [0] });
     expect(stickyRowTotalsLayout(306, 138, [100, 100, 100], [95, 70])).toEqual({ sticky: false, rights: [70, 0] });
+  });
+});
+
+describe("pivotLayout", () => {
+  const layoutFor = (
+    table: PivotTable,
+    overrides: Partial<Parameters<typeof pivotLayout>[0]> = {},
+  ) =>
+    pivotLayout({
+      table,
+      fontFamily: "sans-serif",
+      r: table.rowHeaders[0]?.length ?? 1,
+      c: table.columnHeaders[0]?.length ?? 1,
+      metricLabels: ["Revenue"],
+      metricFields: [null],
+      formats: [{}],
+      showMetricRow: false,
+      showRowTotals: table.rowTotals !== null,
+      showColumnTotals: table.columnTotals !== null,
+      showGrand: table.grandTotal !== null,
+      sortable: true,
+      multiSort: false,
+      available: 800,
+      leafRows: table.rowHeaders.flatMap((_, i) => ((table.rowLevels[i] ?? 1) === (table.rowHeaders[0]?.length ?? 1) ? [i] : [])),
+      dimName: (i) => `Dim ${i}`,
+      dimLabel: (v) => (v === null ? "" : String(v)),
+      ...overrides,
+    });
+
+  it("widens a narrow inner column to fit its outer column-dimension header, capped on narrow viewports", () => {
+    const table: PivotTable = {
+      rowHeaders: [["North"]],
+      rowLevels: [1],
+      columnHeaders: [["Direct Enterprise Field Sales", "Q1"], ["OEM", "Q1"], ["OEM", "Q2"]],
+      cells: [[[10], [20], [30]]],
+      rowTotals: [[60]],
+      columnTotals: [[10], [20], [30]],
+      grandTotal: [60],
+      totalRowCount: 1,
+      totalColumnCount: 3,
+      truncatedRows: false,
+      truncatedColumns: false,
+    };
+    // Overflowing desktop width: Direct Enterprise Field Sales widens its single Q1 column well past OEM's Q1.
+    const overflowing = layoutFor(table, { available: 400 });
+    expect(overflowing.data[0]!).toBeGreaterThan(overflowing.data[1]! + 80);
+    // Narrow phone width: header-driven width stays inside the visible value viewport so right-aligned numbers stay visible.
+    const phone = layoutFor(table, { available: 240 });
+    expect(phone.data[0]!).toBeLessThanOrEqual(240 - phone.rowHeaderWidths[0]!);
+  });
+
+  it("spends wide-widget surplus on clamped row headers first, caps corner growth on narrow widgets, and fits multi-sort badges", () => {
+    const table: PivotTable = {
+      rowHeaders: [["North America - Enterprise Strategic Accounts (Tier 1)"]],
+      rowLevels: [1],
+      columnHeaders: [["Q1"], ["Q2"]],
+      cells: [[[10], [20]]],
+      rowTotals: [[30]],
+      columnTotals: [[10], [20]],
+      grandTotal: [30],
+      totalRowCount: 1,
+      totalColumnCount: 2,
+      truncatedRows: false,
+      truncatedColumns: false,
+    };
+    const wide = layoutFor(table, { available: 800 });
+    // Surplus un-clips the row header past the 200px cap (within 50% of available) and fills available exactly.
+    expect(wide.rowHeaderWidths[0]!).toBeGreaterThan(200);
+    expect(wide.rowHeaderWidths[0]!).toBeLessThanOrEqual(400);
+    expect(wide.total).toBe(800);
+
+    // Narrow widget with short row values and a long corner column-dimension name keeps row header within 45% of available.
+    const narrowCorner = layoutFor(
+      { ...table, rowHeaders: [["Q1"]], columnHeaders: [["A", "1"], ["B", "1"], ["C", "1"], ["D", "1"]], cells: [[[1], [2], [3], [4]]], columnTotals: [[1], [2], [3], [4]] },
+      { available: 300, c: 2, dimName: (i) => (i === 0 ? "Qtr" : "Very Long Sales Channel Distribution Method") },
+    );
+    expect(narrowCorner.rowHeaderWidths[0]!).toBeLessThanOrEqual(Math.floor(300 * 0.45));
+
+    // Multi-sort reserves extra width on sortable Total headers so the priority badge does not clip "Total".
+    const single = layoutFor(
+      { ...table, columnHeaders: [["Col 1"], ["Col 2"], ["Col 3"], ["Col 4"], ["Col 5"], ["Col 6"]], cells: [[[1], [2], [3], [4], [5], [6]]], columnTotals: [[1], [2], [3], [4], [5], [6]] },
+      { available: 400, multiSort: false },
+    );
+    const multi = layoutFor(
+      { ...table, columnHeaders: [["Col 1"], ["Col 2"], ["Col 3"], ["Col 4"], ["Col 5"], ["Col 6"]], cells: [[[1], [2], [3], [4], [5], [6]]], columnTotals: [[1], [2], [3], [4], [5], [6]] },
+      { available: 400, multiSort: true },
+    );
+    expect(multi.data[multi.data.length - 1]!).toBeGreaterThan(single.data[single.data.length - 1]!);
   });
 });

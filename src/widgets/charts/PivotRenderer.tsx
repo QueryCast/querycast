@@ -23,6 +23,7 @@ const INDENT = 14;
 // The expand/collapse button sits in the padding and one indent, so a group's children line up under its label.
 const TOGGLE_W = INDENT + 4;
 const SORT_ICON_W = 14;
+const SORT_PRIORITY_W = 10;
 // Past this share of the width, the row headers fold into one indented column so values stay in view.
 const COMPACT_AT = 0.5;
 const COMPACT_MAX_SHARE = 0.45;
@@ -51,6 +52,26 @@ function spans(tuples: ScalarValue[][], depth: number, index: (n: number) => num
 }
 
 const clampW = (w: number, max = MAX_COL_W) => Math.ceil(Math.max(MIN_COL_W, Math.min(max, w)));
+
+function growToFit(widths: number[], raw: readonly number[], budget: number): number {
+  const deficits = widths.map((w, k) => Math.max(0, raw[k]! - w));
+  const totalDeficit = deficits.reduce((a, b) => a + b, 0);
+  const give = Math.min(budget, totalDeficit);
+  if (give <= 0) return 0;
+  let spent = 0;
+  for (let k = 0; k < widths.length; k++) {
+    const add = Math.min(deficits[k]!, Math.floor((give * deficits[k]!) / totalDeficit));
+    widths[k] = widths[k]! + add;
+    spent += add;
+  }
+  for (let k = 0; k < widths.length && spent < give; k++) {
+    if (widths[k]! < raw[k]!) {
+      widths[k] = widths[k]! + 1;
+      spent++;
+    }
+  }
+  return spent;
+}
 // Sticky cells need an opaque surface under their tint.
 const tint = (bg: string, surface: string) => ({ backgroundColor: surface, backgroundImage: `linear-gradient(${bg}, ${bg})` });
 const paintStyle = (paint: CellPaint | undefined, surface: string, sticky = false): CSSProperties => {
@@ -78,6 +99,7 @@ type PivotLayoutInput = {
   showColumnTotals: boolean;
   showGrand: boolean;
   sortable: boolean;
+  multiSort: boolean;
   /** Width to stretch the columns to when they need less. */
   available: number;
   /** Indexes of the most detailed rows, the ones that are not a group's subtotal. */
@@ -87,15 +109,15 @@ type PivotLayoutInput = {
 };
 
 /** Column widths that fit each header and value, stretched to fill the available width. */
-function pivotLayout({ table, fontFamily, r, c, metricLabels, metricFields, formats, showMetricRow, showRowTotals, showColumnTotals, showGrand, sortable, available, leafRows, dimName, dimLabel }: PivotLayoutInput) {
+export function pivotLayout({ table, fontFamily, r, c, metricLabels, metricFields, formats, showMetricRow, showRowTotals, showColumnTotals, showGrand, sortable, multiSort, available, leafRows, dimName, dimLabel }: PivotLayoutInput) {
   const metricCount = formats.length;
   const headerFont = `600 11px ${fontFamily}`;
   const cellFont = `400 12px ${fontFamily}`;
   const boldFont = `600 12px ${fontFamily}`;
   // Headers are bold with letter spacing, which canvas measuring leaves out.
   const text = (s: string, font: string) => measureTextWidth(s, font, 12, { tabularNums: true }) * (font === headerFont ? 1.08 : 1) + PAD_X * 2 + 4;
-  const sortPad = sortable ? SORT_ICON_W : 0;
-  let rowHeaderWidths = Array.from({ length: Math.max(1, r) }, (_, k) => {
+  const sortPad = sortable ? SORT_ICON_W + (multiSort ? SORT_PRIORITY_W : 0) : 0;
+  let rawRowHeaderWidths = Array.from({ length: Math.max(1, r) }, (_, k) => {
     if (r === 0) return MIN_COL_W;
     let w = text(dimName(k), headerFont) + sortPad;
     for (const i of leafRows) w = Math.max(w, text(dimLabel(table.rowHeaders[i]![k] ?? null, k), cellFont));
@@ -103,8 +125,9 @@ function pivotLayout({ table, fontFamily, r, c, metricLabels, metricFields, form
       if (table.rowLevels[i] === k + 1 && k + 1 < r) w = Math.max(w, INDENT + text(dimLabel(tuple[k] ?? null, k), boldFont));
     });
     if (k === 0 && showColumnTotals) w = Math.max(w, text("Total", boldFont));
-    return clampW(w, MAX_ROW_HEADER_W);
+    return Math.ceil(Math.max(MIN_COL_W, w));
   });
+  let rowHeaderWidths = rawRowHeaderWidths.map((w) => clampW(w, MAX_ROW_HEADER_W));
   const compact = r > 0 && rowHeaderWidths.reduce((a, b) => a + b, 0) > available * COMPACT_AT;
   if (compact) {
     const levels = new Set(table.rowLevels);
@@ -113,43 +136,87 @@ function pivotLayout({ table, fontFamily, r, c, metricLabels, metricFields, form
       const level = table.rowLevels[i] ?? r;
       w = Math.max(w, (level < r ? level : level - 1) * INDENT + text(compactRowLabel(tuple, level, levels, dimLabel), level < r ? boldFont : cellFont));
     });
+    rawRowHeaderWidths = [Math.ceil(Math.max(MIN_COL_W, w))];
     rowHeaderWidths = [Math.ceil(Math.max(MIN_COL_W, Math.min(w, available * COMPACT_MAX_SHARE)))];
   }
   const rowHeaderCols = rowHeaderWidths.length;
-  // The corner above the row headers names the column dimensions, so it must fit them too.
-  const cornerNeed = Math.min(compact ? rowHeaderWidths[0]! : MAX_ROW_HEADER_W * rowHeaderCols, Math.max(0, ...Array.from({ length: showMetricRow ? c : c - 1 }, (_, l) => text(dimName(r + l), headerFont))));
+  // The corner above the row headers names the column dimensions; cap its growth so narrow widgets keep room for values.
+  const cornerDimCount = Math.max(0, showMetricRow ? c : c - 1);
+  const cornerRawNeed = Math.max(0, ...Array.from({ length: cornerDimCount }, (_, l) => text(dimName(r + l), headerFont)));
   const cornerHave = rowHeaderWidths.reduce((a, b) => a + b, 0);
+  const cornerMax = compact ? rowHeaderWidths[0]! : Math.min(MAX_ROW_HEADER_W * rowHeaderCols, Math.max(cornerHave, Math.floor(available * COMPACT_MAX_SHARE)));
+  const cornerNeed = Math.min(cornerMax, cornerRawNeed);
   if (cornerNeed > cornerHave) rowHeaderWidths[rowHeaderCols - 1] = rowHeaderWidths[rowHeaderCols - 1]! + Math.ceil(cornerNeed - cornerHave);
-  const metricWidth = (values: (PivotValues | null | undefined)[], m: number, bold: (PivotValues | null | undefined)[] = [], withSort = false) => {
-    let w = showMetricRow ? text(metricLabels[m] ?? "", headerFont) + (withSort ? sortPad : 0) : 0;
-    for (const v of values) if (v) w = Math.max(w, text(formatMetricValue(v[m], metricFields[m] ?? null, formats[m]!), cellFont));
-    for (const v of bold) if (v) w = Math.max(w, text(formatMetricValue(v[m], metricFields[m] ?? null, formats[m]!), boldFont));
+  const rawCornerHave = rawRowHeaderWidths.reduce((a, b) => a + b, 0);
+  if (cornerRawNeed > rawCornerHave) rawRowHeaderWidths[rowHeaderCols - 1] = rawRowHeaderWidths[rowHeaderCols - 1]! + Math.ceil(cornerRawNeed - rawCornerHave);
+  // Measure numeric values at bold (600) weight so selected rows never clip.
+  const valueWidth = (values: (PivotValues | null | undefined)[], m: number) => {
+    let w = 0;
+    for (const v of values) if (v) w = Math.max(w, text(formatMetricValue(v[m], metricFields[m] ?? null, formats[m]!), boldFont));
     return w;
   };
+  const metricHeaderWidth = (m: number, withSort: boolean) => (showMetricRow ? text(metricLabels[m] ?? "", headerFont) + (withSort ? sortPad : 0) : 0);
   const dataWidths: number[] = [];
-  table.columnHeaders.forEach((tuple, j) => {
-    const values = leafRows.map((i) => table.cells[i]![j]);
-    const totals = [...table.cells.filter((_, i) => (table.rowLevels[i] ?? r) < r).map((row) => row[j]), ...(showColumnTotals ? [table.columnTotals?.[j]] : [])];
-    const widths = Array.from({ length: metricCount }, (_, m) => metricWidth(values, m, totals, c === 0));
-    // The innermost column header spans this column's metrics, so they share its width.
-    const label = c > 0 ? text(dimLabel(tuple[c - 1] ?? null, r + c - 1), headerFont) : 0;
-    const sum = widths.reduce((a, b) => a + b, 0);
-    dataWidths.push(...widths.map((w) => w + Math.max(0, label - sum) / Math.max(1, metricCount)));
+  const valueOnlyWidths: number[] = [];
+  table.columnHeaders.forEach((_, j) => {
+    const values = [
+      ...table.cells.map((row) => row[j]),
+      ...(showColumnTotals ? [table.columnTotals?.[j]] : []),
+    ];
+    for (let m = 0; m < metricCount; m++) {
+      const vw = valueWidth(values, m);
+      valueOnlyWidths.push(vw);
+      dataWidths.push(Math.max(vw, metricHeaderWidth(m, c === 0)));
+    }
   });
+  // Column headers span their child columns, so widen those columns when a header is wider than their sum.
+  for (let level = c - 1; level >= 0; level--) {
+    for (const span of spans(table.columnHeaders, level)) {
+      const label = text(dimLabel(table.columnHeaders[span.start]![level] ?? null, r + level), headerFont);
+      const from = span.start * metricCount;
+      const count = span.size * metricCount;
+      let sum = 0;
+      for (let k = from; k < from + count; k++) sum += clampW(dataWidths[k]!);
+      if (label > sum) {
+        const add = (label - sum) / count;
+        for (let k = from; k < from + count; k++) dataWidths[k] = Math.max(dataWidths[k]!, clampW(dataWidths[k]!) + add);
+      }
+    }
+  }
+  const totalValueWidths = showRowTotals
+    ? Array.from({ length: metricCount }, (_, m) => valueWidth([...(table.rowTotals ?? []), showGrand ? table.grandTotal : null], m))
+    : [];
   const totalWidths = showRowTotals
-    ? Array.from({ length: metricCount }, (_, m) =>
+    ? totalValueWidths.map((vw, m) =>
         Math.max(
-          metricWidth([], m, [...(table.rowTotals ?? []), showGrand ? table.grandTotal : null], true),
+          vw,
+          metricHeaderWidth(m, true),
           (text("Total", headerFont) + (!showMetricRow ? sortPad : 0)) / metricCount,
         ),
       )
     : [];
-  let data = [...dataWidths, ...totalWidths].map((w) => clampW(w));
-  const fixed = rowHeaderWidths.reduce((a, b) => a + b, 0);
-  const natural = fixed + data.reduce((a, b) => a + b, 0);
-  if (natural < available && data.length > 0) {
-    const extra = (available - natural) / data.length;
-    data = data.map((w) => Math.floor(w + extra));
+  const allData = [...dataWidths, ...totalWidths];
+  const allValueWidths = [...valueOnlyWidths, ...totalValueWidths];
+  const rawDataWidths = allData.map((w) => Math.ceil(Math.max(MIN_COL_W, w)));
+  let fixed = rowHeaderWidths.reduce((a, b) => a + b, 0);
+  // On narrow viewports, cap header-driven column widths to the visible value area so right-aligned numbers stay in view.
+  const colCap = available > 0 ? Math.min(MAX_COL_W, Math.max(MIN_COL_W, available - fixed)) : MAX_COL_W;
+  let data = allData.map((w, k) => clampW(w, Math.max(colCap, Math.min(MAX_COL_W, allValueWidths[k]!))));
+  let surplus = available - (fixed + data.reduce((a, b) => a + b, 0));
+  if (surplus > 0) {
+    const rowSpent = growToFit(rowHeaderWidths, rawRowHeaderWidths, Math.max(0, Math.min(surplus, Math.floor(available * COMPACT_AT) - fixed)));
+    fixed += rowSpent;
+    surplus -= rowSpent;
+    surplus -= growToFit(data, rawDataWidths, surplus);
+    if (surplus > 0 && data.length > 0) {
+      const each = Math.floor(surplus / data.length);
+      let rem = surplus - each * data.length;
+      data = data.map((w) => {
+        const extra = each + (rem > 0 ? 1 : 0);
+        if (rem > 0) rem--;
+        return w + extra;
+      });
+    }
   }
   const lefts = rowHeaderWidths.map((_, k) => rowHeaderWidths.slice(0, k).reduce((a, b) => a + b, 0));
   const valueCols = data.slice(0, dataWidths.length);
@@ -283,7 +350,7 @@ function usePivotModel(
 
 type PivotModel = ReturnType<typeof usePivotModel>;
 
-function usePivotLayout(model: PivotModel, metricFields: P["metricFields"], fontFamily: string, available: number, compactAvailable: number, sortable: boolean) {
+function usePivotLayout(model: PivotModel, metricFields: P["metricFields"], fontFamily: string, available: number, compactAvailable: number, sortable: boolean, multiSort: boolean) {
   "use memo";
   const { table, r, c, metricLabels, formats, showMetricRow, showRowTotals, showColumnTotals, showGrand, dimName, dimLabel, leafRows } = model;
   const input = {
@@ -299,6 +366,7 @@ function usePivotLayout(model: PivotModel, metricFields: P["metricFields"], font
     showColumnTotals,
     showGrand,
     sortable,
+    multiSort,
     available,
     leafRows,
     dimName,
@@ -323,6 +391,20 @@ export function PivotRenderer(props: ChartRendererProps) {
   const { table, c, r, metricCount, metricLabels, dimLabel, dimName, showRowTotals, showColumnTotals, showGrand, showMetricRow, note, value, formatting, valueCells, blankGroupCells, levelSpans, subtotals, levels, hasGroups, hasAllGroupLevels, minLevel } =
     model;
 
+  const activeSort: SortSpec[] = [];
+  if (sort) {
+    const seen = new Set<string>();
+    for (const s of sort) {
+      if (seen.has(s.column)) continue;
+      const d = /^d(\d+)$/.exec(s.column);
+      const m = /^m(\d+)$/.exec(s.column);
+      if ((d && Number(d[1]) < r) || (m && Number(m[1]) < metricCount)) {
+        seen.add(s.column);
+        activeSort.push(s);
+      }
+    }
+  }
+
   const headerRowCount = c + (showMetricRow ? 1 : 0);
   const footerRowCount = showColumnTotals ? 1 : 0;
   const bodyHeight = Math.max(0, height - (note ? NOTE_H : 0));
@@ -335,7 +417,7 @@ export function PivotRenderer(props: ChartRendererProps) {
   const compactAvailable = availableFor(openCount);
 
   const canSort = Boolean(onHeaderSort) && r > 0;
-  const layout = usePivotLayout(model, metricFields, theme.fontFamily, available, compactAvailable, canSort);
+  const layout = usePivotLayout(model, metricFields, theme.fontFamily, available, compactAvailable, canSort, canSort && activeSort.length > 1);
   const { compact, stickyRowTotals } = layout;
   const scrolled = layout.overflowsX && scrollEdge !== "start";
   const scrolledRight = layout.overflowsX && scrollEdge !== "end";
@@ -521,19 +603,6 @@ export function PivotRenderer(props: ChartRendererProps) {
     return <EmptyState width={width} height={height} theme={theme} />;
   }
 
-  const activeSort: SortSpec[] = [];
-  if (sort) {
-    const seen = new Set<string>();
-    for (const s of sort) {
-      if (seen.has(s.column)) continue;
-      const d = /^d(\d+)$/.exec(s.column);
-      const m = /^m(\d+)$/.exec(s.column);
-      if ((d && Number(d[1]) < r) || (m && Number(m[1]) < metricCount)) {
-        seen.add(s.column);
-        activeSort.push(s);
-      }
-    }
-  }
   const sortInfo = (column: string) => {
     const idx = activeSort.findIndex((s) => s.column === column);
     if (idx < 0) return null;
@@ -587,7 +656,7 @@ export function PivotRenderer(props: ChartRendererProps) {
           {canSort ? (
             sortButton(col, label, "left", dimName(compact ? 0 : k))
           ) : (
-            <span className="qc-pv-txt" title={compact ? label : undefined}>
+            <span className="qc-pv-txt" title={label || undefined}>
               {label}
             </span>
           )}
@@ -599,7 +668,7 @@ export function PivotRenderer(props: ChartRendererProps) {
     const cornerCells: ReactNode[] = lastHeaderRow
       ? rowDimCorner()
       : [
-          <th key="corner" colSpan={rowHeaderCols} className="qc-pv-corner" style={{ ...stickyCorner(0, true), textAlign: "right", fontWeight: 500 }}>
+          <th key="corner" colSpan={rowHeaderCols} className="qc-pv-corner" title={dimName(r + level)} style={{ ...stickyCorner(0, true), textAlign: "right", fontWeight: 500 }}>
             <span className="qc-pv-txt">{dimName(r + level)}</span>
           </th>,
         ];
@@ -736,6 +805,7 @@ ${s} .qc-pv-btn:focus-visible{outline:2px solid ${theme.accent};outline-offset:-
 ${s} .qc-pv-txt{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 ${s} .qc-pv-cell{display:flex;align-items:center;min-height:${ROW_H - 1}px}
 ${s} .qc-pv-cell>.qc-pv-txt,${s} .qc-pv-cell>.qc-pv-btn{flex:1;min-width:0}
+${s} .qc-pv-cell>.qc-pv-txt{padding-right:${PAD_X}px}
 ${s} .qc-pv-tog{all:unset;box-sizing:border-box;flex:none;width:${TOGGLE_W}px;height:${ROW_H - 1}px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${theme.mutedText};border-radius:4px}
 ${s} .qc-pv-tog:hover{color:${theme.text}}
 ${s} .qc-pv-tog:focus-visible{outline:2px solid ${theme.accent};outline-offset:-2px}
