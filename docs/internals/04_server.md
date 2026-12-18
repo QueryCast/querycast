@@ -107,6 +107,6 @@ database, never the backup, and fills the target in one transaction, so a failur
 before rows, so a restored row never names a file that isn't there.
 
 Backup runs alongside a live server and its daily gc. It copies blobs first, then the database, then any blob the
-database copy names that the first pass missed, and only then writes `querycast.db`. Gc removes a blob's references
-before its bytes, so a blob deleted before the first pass reached it is one the database copy no longer names. Copying
+database copy names that the first pass missed, and only then writes `querycast.db`. Gc deletes bytes only once
+nothing names them, so a blob deleted before the first pass reached it is one the database copy no longer names. Copying
 the database first instead could save rows naming a blob gc deleted before its bytes were copied, which restore refuses.

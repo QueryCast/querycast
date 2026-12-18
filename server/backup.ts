@@ -1,6 +1,6 @@
 /**
  * Blobs are copied before the database, then any blob the database copy names and the first pass missed (one stored
- * since) is copied too. Gc removes a blob's references before its bytes, so a blob gone before the first pass reached it
+ * since) is copied too. Gc deletes bytes only once nothing names them, so a blob gone before the first pass reached it
  * is one the database copy no longer names. A backup is the same whatever the server runs on: a SQLite
  * database (Postgres is copied into one) and blobs in the local disk layout. `querycast restore` reads it back.
  */
@@ -17,7 +17,7 @@ import type { BlobKey, BlobStore } from "./blobs/blobStore";
 import { isReferenced } from "./blobs/refs";
 import { createBlobStore, localBlobDir, type BlobStoreSettings } from "./blobs/selectBlobStore";
 import { BUSY_TIMEOUT_MS } from "./db/bunSqliteDialect";
-import { openDatabase, selectDatabase, SQLITE_FILE_NAME } from "./db";
+import { openDatabase, selectDatabase, SQLITE_FILE_NAME, type DatabaseTarget } from "./db";
 import { lastMigration, migrateToLatest, migrationStatus } from "./db/migrations";
 import { copyAllRows } from "./db/transfer";
 import type { Logger } from "./log";
@@ -123,14 +123,23 @@ function backupSqliteDatabase(sourcePath: string, tempPath: string): void {
   }
 }
 
-async function backupPostgresDatabase(url: string, tempPath: string): Promise<void> {
-  const source = await openDatabase({ kind: "postgres", url }, { migrate: false });
+/** Before any blob is copied, so a database this version can't read fails fast. */
+async function checkMigrations(target: DatabaseTarget): Promise<void> {
+  const source = await openDatabase(target, { migrate: false });
   try {
     await lastMigration(source.db);
     const { pending } = await migrationStatus(source.db);
     if (pending.length > 0) {
       throw new Error(`The database is missing migrations (${pending.join(", ")}). Back up with the version the server runs, or start the server or run \`querycast migrate\` first.`);
     }
+  } finally {
+    await source.close();
+  }
+}
+
+async function backupPostgresDatabase(url: string, tempPath: string): Promise<void> {
+  const source = await openDatabase({ kind: "postgres", url }, { migrate: false });
+  try {
     const dump = await openDatabase({ kind: "sqlite", path: tempPath }, { migrate: false });
     try {
       await migrateToLatest(dump.db);
@@ -220,6 +229,7 @@ export async function runBackup(
 
   await ensureDirectory(resolvedTargetDir);
 
+  await checkMigrations(target);
   const blobSource = blobs.description.replace(/^Blob store: /, "");
   log.info(`Backing up blobs from ${blobSource} to ${destBlobsDir}`);
   await mkdir(destBlobsDir, { recursive: true });

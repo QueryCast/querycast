@@ -39,20 +39,18 @@ export async function collectGarbage(db: Db, blobs: BlobStore, now = Date.now(),
     const current = await blobs.head(key);
     if (!current || !(Date.parse(current.modifiedAt) < cutoff)) continue;
     let failed: { error: unknown } | undefined;
-    try {
-      await db.transaction().execute(async (trx) => {
-        await holdWorkspace(trx, key.workspaceId);
-        await trx.deleteFrom("blobs").where("workspace_id", "=", key.workspaceId).where("sha256", "=", key.sha256).execute();
-        const reserved = await trx.selectFrom("pending_uploads").select("id").where("workspace_id", "=", key.workspaceId)
-          .where("sha256", "=", key.sha256).where("created_at", ">=", expiredIso).executeTakeFirst();
-        if (reserved || (await isReferenced(trx, key.workspaceId, key.sha256))) throw new Error("in use");
-        // A delete that failed may still have removed the bytes, so the row goes either way.
-        await blobs.delete(key).catch((error: unknown) => { failed = { error }; });
-      });
-    } catch {
-      continue;
-    }
+    const gone = await db.transaction().execute(async (trx) => {
+      await holdWorkspace(trx, key.workspaceId);
+      const reserved = await trx.selectFrom("pending_uploads").select("id").where("workspace_id", "=", key.workspaceId)
+        .where("sha256", "=", key.sha256).where("created_at", ">=", expiredIso).executeTakeFirst();
+      if (reserved || (await isReferenced(trx, key.workspaceId, key.sha256))) return false;
+      await trx.deleteFrom("blobs").where("workspace_id", "=", key.workspaceId).where("sha256", "=", key.sha256).execute();
+      // A delete that failed may still have removed the bytes, so the row goes either way.
+      await blobs.delete(key).catch((error: unknown) => { failed = { error }; });
+      return true;
+    });
     if (failed) throw failed.error;
+    if (!gone) continue;
     kept.delete(name);
     deleted++;
   }

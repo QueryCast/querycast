@@ -3,6 +3,7 @@
 import type { ReportVersion } from "../../src/persistence/repositories";
 import { writeRefs } from "../blobs/refs";
 import { DEFAULT_WORKSPACE_ID, type Db, type ReportVersionsTable } from "../db/schema";
+import { holdWorkspace } from "../db/workspaceLock";
 import { uuidv7 } from "../ids";
 
 export const VERSION_INTERVAL_MS = 10 * 60 * 1000;
@@ -37,15 +38,17 @@ export function createVersionStore(db: Db, options: VersionStoreOptions = {}) {
       .executeTakeFirst();
 
   async function snapshot(reportId: string, kind: ReportVersionsTable["kind"]): Promise<boolean> {
-    const current = await db
-      .selectFrom("reports")
-      .select(["rev", "json", "updated_by"])
-      .where("workspace_id", "=", workspaceId)
-      .where("id", "=", reportId)
-      .executeTakeFirst();
-    if (!current) return false;
-    const id = uuidv7();
-    await db.transaction().execute(async (trx) => {
+    // Under the workspace lock gc deletes under, so the refs never name bytes gc is deleting.
+    return db.transaction().execute(async (trx) => {
+      if (!(await holdWorkspace(trx, workspaceId))) return false;
+      const current = await trx
+        .selectFrom("reports")
+        .select(["rev", "json", "updated_by"])
+        .where("workspace_id", "=", workspaceId)
+        .where("id", "=", reportId)
+        .executeTakeFirst();
+      if (!current) return false;
+      const id = uuidv7();
       await trx
         .insertInto("report_versions")
         .values({
@@ -61,8 +64,8 @@ export function createVersionStore(db: Db, options: VersionStoreOptions = {}) {
         .execute();
       // Now: only `report_files` resolves images, and only for the present.
       await writeRefs(trx, workspaceId, reportId, { kind: "version", id }, current.json);
+      return true;
     });
-    return true;
   }
 
   /** Skipped when the latest revision already has a version, so a double close writes once. */
