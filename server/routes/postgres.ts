@@ -1,6 +1,6 @@
 import { Hono, type Context } from "hono";
 import { BIGQUERY_FRESHNESS_CHOICES, isBigQueryFreshnessChoice } from "../../src/data/bigquery";
-import { isPostgresIdentifier, parsePostgresUrl, validatePostgresConnection, type PostgresConnectionValidation } from "../../src/data/postgres";
+import { isPostgresIdentifier, parsePostgresUrl, validatePostgresConnection, type PostgresConnectionInput, type PostgresConnectionValidation } from "../../src/data/postgres";
 import { isBrokenReason, type BrokenReason } from "../../src/data/refreshRules";
 import { postgresDialect, postgresTablePath } from "../../src/query/dialect";
 import { allows } from "../access";
@@ -73,10 +73,10 @@ function bindingViewOf(
   };
 }
 
-function readConnection(body: Record<string, unknown>, keepPassword?: string): PostgresConnectionValidation {
-  if (typeof body.url === "string" && body.url.trim()) return parsePostgresUrl(body.url);
-  const password = typeof body.password === "string" && body.password !== "" ? body.password : (keepPassword ?? "");
-  return validatePostgresConnection({ ...body, password } as Record<string, unknown>);
+function readConnection(body: Record<string, unknown>, stored?: PostgresConnectionInput): PostgresConnectionValidation {
+  if (typeof body.url === "string" && body.url.trim()) return parsePostgresUrl(body.url, stored?.sslmode);
+  const password = typeof body.password === "string" && body.password !== "" ? body.password : (stored?.password ?? "");
+  return validatePostgresConnection({ ...(stored && { sslmode: stored.sslmode }), ...body, password } as Record<string, unknown>);
 }
 
 export function postgresRoutes(deps: AppDeps): Hono<AppBindings> {
@@ -167,14 +167,14 @@ export function postgresRoutes(deps: AppDeps): Hono<AppBindings> {
     }
   });
 
-  /** A blank password keeps the stored one. */
+  /** A blank password or a missing SSL mode keeps the stored one. */
   app.put("/api/postgres/connections/:id", async (c) => {
     c.header("cache-control", "no-store");
     const own = await ownConnection(c, c.req.param("id"));
     if (own instanceof Response) return own;
     const body = await c.req.json<Record<string, unknown>>().catch(() => null);
     if (!body || typeof body !== "object") return c.json({ error: "Expected JSON body" }, 400);
-    const parsed = readConnection(body, own.stored.connection.password);
+    const parsed = readConnection(body, own.stored.connection);
     if (!parsed.ok) return c.json({ error: parsed.error }, 400);
     const trial: StoredPostgresConnection = { ...own.stored, connection: parsed.connection, poolKey: `trial:${own.owner}:${crypto.randomUUID()}` };
     try {
