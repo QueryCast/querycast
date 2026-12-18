@@ -8,7 +8,7 @@ reviews:
   profile: quiet
   high_level_summary: false
   review_status: true
-  review_details: false
+  review_details: true
   collapse_walkthrough: true
   changed_files_summary: false
   sequence_diagrams: false
@@ -25,14 +25,10 @@ reviews:
   auto_review:
     enabled: true
     drafts: false
-    auto_incremental_review: true
-    auto_pause_after_reviewed_commits: 3
+    auto_incremental_review: false
 
   path_filters:
-    - "!bun.lock"
     - "!public/assets/maps/**"
-    - "!src/geo/countries.generated.ts"
-    - "!src/data/sampleOrders.csv"
     - "!docs/third-party-licenses.txt"
     - "!docs/bun-notices.txt"
     - "!docs/user/images/**"
@@ -49,18 +45,20 @@ reviews:
         table names, snapshots, bindings, which widget a viewer may query); resolve them from
         server-side rows. Every query and migration runs on SQLite and Postgres. Otherwise hold
         server, database, blob store and job changes to docs/internals/04_server.md.
-    - path: "{src/document,src/query,src/persistence}/**/*.ts"
+    - path: "{src/document,src/query,src/persistence,src/data}/**/*.ts"
       instructions: >-
-        The server imports these. Flag direct or transitive React, DOM or browser-global use.
+        If .oxlintrc.json's no-restricted-imports override lists this file (the files the server
+        imports), flag direct or transitive imports of react, react-dom, src/components, src/hooks
+        or src/ui. Browser APIs such as indexedDB are allowed there.
     - path: "src/document/**/*.ts"
       instructions: "Hold changes to the Report shape, store and migrations to docs/internals/02_document-model.md."
     - path: "{src/query,src/data,server/live,server/duckdb,server/bigquery,server/postgres,server/bindings}/**/*.ts"
       instructions: "Hold data source, planner and snapshot changes to docs/internals/03_data-sources.md."
     - path: "server/{access.ts,auth.ts,accounts.ts,users.ts,abuse.ts,links/**,routes/**}"
       instructions: "Hold auth, workspace, share link and access-check changes to docs/internals/05_auth-and-sharing.md."
-    - path: "{server/google/**,src/data/sheets*.ts,src/data/googleDrive.ts}"
+    - path: "{server/google/**,src/data/sheet*.ts,src/data/googleDrive.ts}"
       instructions: "Hold Google sign-in, stored credential and refresh changes to docs/internals/06_google-credentials.md."
-    - path: "**/*.test.{ts,tsx}"
+    - path: "**/*.test.ts"
       instructions: "Hold changed tests to docs/internals/07_testing.md. Request new tests only as its keep bar allows."
     - path: "e2e/**/*.ts"
       instructions: "Hold Playwright specs to docs/internals/07_testing.md."
@@ -68,7 +66,7 @@ reviews:
       instructions: "Hold editor UI, focus and styling changes to docs/internals/08_editor-ui.md."
     - path: "{src/query,src/widgets,server/live,server/duckdb}/**/*.{ts,tsx}"
       instructions: "Hold changes to performance budgets, caches and rate limits in docs/internals/09_performance.md."
-    - path: "src/widgets/**/*.{ts,tsx}"
+    - path: "{src/widgets/**,src/components/canvas/**,src/ui/viewport.ts}"
       instructions: "Hold chart type and responsive layout changes to docs/internals/10_widgets-and-layout.md."
     - path: "docs/**/*.md"
       instructions: >-
@@ -114,8 +112,6 @@ reviews:
       enabled: false
 
   pre_merge_checks:
-    docstrings:
-      mode: "off"
     title:
       mode: "off"
     description:
@@ -129,8 +125,6 @@ knowledge_base:
   code_guidelines:
     enabled: true
     filePatterns:
-      - files: "AGENTS.md"
-        applyTo: "**/*"
       - files: "docs/internals/01_architecture.md"
         applyTo: "{src,server}/**/*.{ts,tsx}"
       - files: "docs/internals/02_document-model.md"
@@ -142,15 +136,15 @@ knowledge_base:
       - files: "docs/internals/05_auth-and-sharing.md"
         applyTo: "server/{access.ts,auth.ts,accounts.ts,users.ts,abuse.ts,links/**,routes/**}"
       - files: "docs/internals/06_google-credentials.md"
-        applyTo: "{server/google/**,src/data/sheets*.ts,src/data/googleDrive.ts}"
+        applyTo: "{server/google/**,src/data/sheet*.ts,src/data/googleDrive.ts}"
       - files: "docs/internals/07_testing.md"
-        applyTo: "{**/*.test.{ts,tsx},e2e/**/*.ts}"
+        applyTo: "**/*.test.ts, e2e/**/*.ts"
       - files: "docs/internals/08_editor-ui.md"
         applyTo: "src/{components,hooks,ui,app}/**/*.{ts,tsx}"
       - files: "docs/internals/09_performance.md"
         applyTo: "{src/query,src/widgets,server/live,server/duckdb}/**/*.{ts,tsx}"
       - files: "docs/internals/10_widgets-and-layout.md"
-        applyTo: "src/widgets/**/*.{ts,tsx}"
+        applyTo: "{src/widgets/**,src/components/canvas/**,src/ui/viewport.ts}"
       - files: "docs/internals/00_glossary.md"
         applyTo: "{src,server,docs}/**/*"
   learnings:
