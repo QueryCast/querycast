@@ -28,6 +28,7 @@ import { DateRangeSection } from "./DateRangeSection";
 import { DrillSection } from "./DrillSection";
 import { GeoLocationHelper } from "./GeoLocationHelper";
 import { DragHandle, granularitiesFor, useSortable, type HandleProps } from "./slots";
+import { returnFocus } from "../ui/Popover";
 
 
 export function DataTab({ widget }: { widget: DataWidget }) {
@@ -710,7 +711,7 @@ function AddSortButton({ options, onPick }: { options: ListOption<string>[]; onP
   const [open, setOpen] = useState(false);
   const close = () => {
     setOpen(false);
-    anchor?.focus({ preventScroll: true });
+    returnFocus(anchor);
   };
   return (
     <>

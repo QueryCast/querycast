@@ -34,6 +34,13 @@ export function pressedAnchor(anchor: HTMLElement | null, event: Event | undefin
   return !!anchor && target instanceof Node && anchor.contains(target);
 }
 
+/** Gives focus back to a closing popup's anchor, unless a dialog has taken it since: it keeps focus until it closes. */
+export function returnFocus(to: HTMLElement | null | undefined) {
+  if (!to) return;
+  const dialog = document.activeElement?.closest('[aria-modal="true"]');
+  if (!dialog || dialog.contains(to)) to.focus({ preventScroll: true });
+}
+
 // Renders in the browser's top layer, so scrolling side panels never clip it. `data-popover` marks it as a layer
 // that DataMenu owns when it opens inside the data panel.
 export function Popover({ anchor, open, onClose, children, label, align = "start", width, minWidth, maxHeight, className }: PopoverProps) {

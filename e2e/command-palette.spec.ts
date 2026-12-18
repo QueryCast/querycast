@@ -14,6 +14,9 @@ test("the command palette adds a widget with the keyboard alone, in one undo ste
   const before = await historyLen(page);
   const palette = page.getByRole("dialog", { name: "Command palette" });
 
+  // The palette keeps the keyboard when it opens over a menu that closes as it loses focus.
+  await page.getByRole("button", { name: "Add", exact: true }).first().click();
+  await expect(page.getByRole("option", { name: /^Scorecard\b/ })).toBeVisible();
   await page.keyboard.press("ControlOrMeta+k");
   await page.keyboard.type("bar chart");
   await expect(palette.getByRole("option").first()).toHaveAccessibleName(/^Add bar chart/);

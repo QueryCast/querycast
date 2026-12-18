@@ -10,7 +10,7 @@ import { AccountMenu } from "./AccountMenu";
 import { GoogleConnectionDialog } from "./GoogleConnectionDialog";
 import { ReplaceGoogleAccountPrompt } from "./ReplaceGoogleAccountPrompt";
 import { Icon, type IconName } from "./ui/Icon";
-import { Popover } from "./ui/Popover";
+import { Popover, returnFocus } from "./ui/Popover";
 import { Spinner } from "./ui/Spinner";
 
 function GoogleConnectionButton() {
@@ -728,7 +728,7 @@ function ReportRowMenu({ reportName, busy, actions }: { reportName: string; busy
 
   const close = () => {
     setOpen(false);
-    anchor?.querySelector("button")?.focus({ preventScroll: true });
+    returnFocus(anchor?.querySelector("button"));
   };
 
   useEffect(() => {

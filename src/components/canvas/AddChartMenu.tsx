@@ -6,7 +6,7 @@ import { CHART_META, CHART_TYPES, CONTROL_META, CONTROL_TYPES_LIST } from "../..
 import type { ChartType, WidgetType } from "../../document/types";
 import { useAnchorGeometry } from "../../hooks/useAnchorGeometry";
 import { Icon, type IconName } from "../ui/Icon";
-import { Popover } from "../ui/Popover";
+import { Popover, returnFocus } from "../ui/Popover";
 
 type AddChoice = WidgetType | DecorationPreset | typeof IMAGE_CHOICE;
 
@@ -121,7 +121,7 @@ export function AddChartMenu({ hasSource }: { hasSource: boolean }) {
   }, []);
   const close = () => {
     setOpen(false);
-    anchor?.focus({ preventScroll: true });
+    returnFocus(anchor);
   };
   const viewportWidth = useAnchorGeometry(open ? anchor : null)?.viewportWidth;
   const compact = viewportWidth !== undefined && viewportWidth < COMPACT_BELOW;

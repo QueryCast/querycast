@@ -17,6 +17,7 @@ import { optionLabel, OptionsList, OptionsPopover } from "./OptionsPopover";
 import { ParameterControl } from "./ParameterControl";
 import { shouldLoadControl, useLatchedOpenIntent } from "./useOpenIntent";
 import { useControlPlanError, useDateBounds, useNumberBounds, useOptions } from "./useOptions";
+import { returnFocus } from "../ui/Popover";
 
 const TriggerChevron = () => <Icon name="chevronDown" size={14} className="shrink-0 text-[var(--qc-muted)]" />;
 
@@ -143,7 +144,7 @@ function DropdownListControl({
   };
   const close = () => {
     setOpen(false);
-    anchor?.focus({ preventScroll: true });
+    returnFocus(anchor);
   };
 
   const text =
@@ -391,7 +392,7 @@ function DateRangeControl({ widget, ds }: { widget: DataWidget; ds: DataSource |
   const { bounds, error } = useDateBounds(ds, widget, shouldLoadControl("daterange", ds, { open, intent, activated }));
   const close = () => {
     setOpen(false);
-    anchor?.focus({ preventScroll: true });
+    returnFocus(anchor);
   };
 
   const range = clauseRange(clause);
