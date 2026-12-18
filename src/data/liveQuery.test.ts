@@ -197,6 +197,60 @@ describe("liveQuery runner, cache, polling, cancellation, and HTTP transport", (
     setLiveQueryTransport({ start: denied, poll: vi.fn() });
     await expect(runLiveQuery(rangeReq, { rateLimitRetryDelayMs: () => 0 })).rejects.toMatchObject({ code: "no_access" });
     expect(denied).toHaveBeenCalledTimes(1);
+
+    // A 429 during polling waits and retries the same job handle instead of starting a second query.
+    clearLiveQueryCache();
+    let pollCalls = 0;
+    const pendingStart = vi.fn<LiveQueryTransport["start"]>(async () => ({ status: "pending", jobId: "job-429", pollAfterMs: 0 }));
+    const retryingPoll = vi.fn<LiveQueryTransport["poll"]>(async () => {
+      pollCalls++;
+      if (pollCalls < 3) throw new LiveQueryError("Too many queries right now.", "rate_limited", 429, 3);
+      return { status: "ready", result: { columns: ["min", "max"], rows: [[10, 20]] }, cached: false };
+    });
+    const cancel = vi.fn<NonNullable<LiveQueryTransport["cancel"]>>(async () => undefined);
+    setLiveQueryTransport({ start: pendingStart, poll: retryingPoll, cancel });
+    const pollWaits: (number | undefined)[] = [];
+    const polled = await runLiveQuery(rangeReq, { pollIntervalMs: 0, rateLimitRetryDelayMs: (s) => (pollWaits.push(s), 0) });
+    expect(polled.result.rows).toEqual([[10, 20]]);
+    expect(pendingStart).toHaveBeenCalledTimes(1);
+    expect(retryingPoll).toHaveBeenCalledTimes(3);
+    expect(pollWaits).toEqual([3, 3]);
+    expect(cancel).not.toHaveBeenCalled();
+
+    // Exhausting poll 429 retries cancels the pending job and surfaces the error without re-starting.
+    clearLiveQueryCache();
+    const stuckStart = vi.fn<LiveQueryTransport["start"]>(async () => ({ status: "pending", jobId: "job-stuck", pollAfterMs: 0 }));
+    const alwaysLimitedPoll = vi.fn<LiveQueryTransport["poll"]>(async () => {
+      throw new LiveQueryError("Too many queries right now.", "rate_limited", 429, 1);
+    });
+    const cancelStuck = vi.fn<NonNullable<LiveQueryTransport["cancel"]>>(async () => undefined);
+    setLiveQueryTransport({ start: stuckStart, poll: alwaysLimitedPoll, cancel: cancelStuck });
+    await expect(runLiveQuery(rangeReq, { pollIntervalMs: 0, rateLimitRetryDelayMs: () => 0 })).rejects.toMatchObject({ code: "rate_limited" });
+    expect(stuckStart).toHaveBeenCalledTimes(1);
+    expect(alwaysLimitedPoll).toHaveBeenCalledTimes(4);
+    expect(cancelStuck).toHaveBeenCalledWith("rep_test", "job-stuck");
+
+    // If a backend 429 deleted the job before the retry poll (404 job_not_found), restart the query cleanly.
+    clearLiveQueryCache();
+    let restartStartCalls = 0;
+    let restartPollCalls = 0;
+    const restartStart = vi.fn<LiveQueryTransport["start"]>(async () => {
+      restartStartCalls++;
+      if (restartStartCalls === 1) return { status: "pending", jobId: "job-gone", pollAfterMs: 0 };
+      return { status: "ready", result: { columns: ["min", "max"], rows: [[30, 40]] }, cached: false };
+    });
+    const restartPoll = vi.fn<LiveQueryTransport["poll"]>(async () => {
+      restartPollCalls++;
+      if (restartPollCalls === 1) throw new LiveQueryError("Too many queries right now.", "rate_limited", 429, 2);
+      throw new LiveQueryError("Job not found", "job_not_found", 404);
+    });
+    const cancelGone = vi.fn<NonNullable<LiveQueryTransport["cancel"]>>(async () => undefined);
+    setLiveQueryTransport({ start: restartStart, poll: restartPoll, cancel: cancelGone });
+    const restarted = await runLiveQuery(rangeReq, { pollIntervalMs: 0, rateLimitRetryDelayMs: () => 0 });
+    expect(restarted.result.rows).toEqual([[30, 40]]);
+    expect(restartStart).toHaveBeenCalledTimes(2);
+    expect(restartPoll).toHaveBeenCalledTimes(2);
+    expect(cancelGone).not.toHaveBeenCalled();
   });
 
   it("marks the binding not_editor when the server refuses a query because its Google account can no longer edit", async () => {

@@ -69,8 +69,11 @@ function payroll(hash: string): Report {
   return report;
 }
 
-async function shared(report?: (hash: string) => Report) {
-  const server = await startTestServer({ settings: { auth: "accounts", allowedEmails: ["ada@example.com"] } });
+async function shared(report?: (hash: string) => Report, options?: Parameters<typeof startTestServer>[0]) {
+  const server = await startTestServer({
+    ...options,
+    settings: { auth: "accounts", allowedEmails: ["ada@example.com"], ...options?.settings },
+  });
   open.push(server);
   const { cookie } = await server.signIn("ada@example.com");
   const bytes = parquet();
@@ -262,6 +265,100 @@ describe("an editor on a local source", () => {
     expect(await post("sample", { column: "salary" })).toEqual({ values: ["100.5", "200", "50"] });
     expect(await post("cardinalities", { fields: FIELDS, fieldIds: ["region"] })).toEqual({ counts: { region: 2 } });
   });
+
+  it("returns 400 invalid_spec without logging an error when a draft chart fails to compile", async () => {
+    const logLines: string[] = [];
+    const { ask, cookie } = await shared(undefined, { logLines });
+    const bad = widget("bad", "bar", { dimensions: [{ fieldId: "region" }], metrics: [{ fieldId: "salary", agg: "nope" as never }] });
+    const res = await ask({ kind: "widget", widget: bad }, { cookie });
+    expect(res.status).toBe(400);
+    expect(res.body).toMatchObject({ status: "error", code: "invalid_spec" });
+    expect(logLines.filter((line) => line.includes("ERROR"))).toEqual([]);
+  });
+
+  it("limits query and poll requests per signed-in person and per view link before expensive work, while leaving cancels and other callers alone", async () => {
+    const { server, cookie, viewer, reportId } = await shared(undefined, {
+      settings: { allowedEmails: ["ada@example.com", "grace@example.com"] },
+      queryRequestLimits: { capacity: 2, refillPerSecond: 1, maxInFlight: 2 },
+    });
+    const { cookie: otherCookie } = await server.signIn("grace@example.com");
+    const headers = (auth: Record<string, string>) => ({ origin: "http://querycast.test", "x-requested-with": "QueryCast", ...auth });
+    const post = (id: string, body: unknown, auth: Record<string, string>) =>
+      server.request(`/api/reports/${id}/live/query`, json("POST", body, headers(auth)));
+
+    // View link spends its budget on 404s for another report and invalid requests, then gets 429 with retry-after.
+    expect((await post("missing-report", { dataSourceId: "ds" }, viewer)).status).toBe(404);
+    expect((await server.request(`/api/reports/${reportId}/live/jobs/missing`, { headers: headers(viewer) })).status).toBe(404);
+    const limited = await post("missing-report", { dataSourceId: "ds" }, viewer);
+    expect(limited.status).toBe(429);
+    expect(Number(limited.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
+    expect(await limited.json()).toMatchObject({ status: "error", code: "rate_limited" });
+
+    // A second blocked retry (including HEAD polls and chunked bodies) is refused without reading the body; cancels and other callers still work.
+    let bodyReads = 0;
+    const unreadStream = () =>
+      new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            bodyReads += 1;
+            controller.enqueue(new TextEncoder().encode("{}"));
+            controller.close();
+          },
+        },
+        { highWaterMark: 0 },
+      );
+    const blockedChunked = await server.request(`/api/reports/${reportId}/live/query`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers(viewer) },
+      body: unreadStream(),
+    });
+    expect(blockedChunked.status).toBe(429);
+    expect(bodyReads).toBe(0);
+    expect((await server.request(`/api/reports/${reportId}/live/jobs/missing`, { method: "HEAD", headers: headers(viewer) })).status).toBe(429);
+    expect((await server.request(`/api/reports/${reportId}/live/jobs/missing`, { method: "DELETE", headers: headers(viewer) })).status).toBe(204);
+    const okWidget = widget("ok", "bar", { dimensions: [{ fieldId: "region" }], metrics: [{ fieldId: "salary", agg: "sum" }] });
+    expect((await post(reportId, { dataSourceId: "ds", kind: "widget", widgetId: "by_region", widget: okWidget }, { cookie })).status).toBe(200);
+    expect((await post(reportId, { dataSourceId: "ds", kind: "widget", widgetId: "by_region", widget: okWidget }, { cookie: otherCookie })).status).toBe(200);
+
+    // Signed-in user hits their own limit; appending changing unrelated cookies still hits the pre-auth cool-down without a session lookup.
+    expect((await post(reportId, { dataSourceId: "ds" }, { cookie })).status).toBe(400);
+    expect((await post(reportId, { dataSourceId: "ds" }, { cookie })).status).toBe(429);
+    let sessionLookups = 0;
+    const origGetSession = server.auth!.api.getSession.bind(server.auth!.api);
+    server.auth!.api.getSession = ((...args: Parameters<typeof origGetSession>) => {
+      sessionLookups += 1;
+      return origGetSession(...args);
+    }) as typeof origGetSession;
+    try {
+      const withExtraCookie = await server.request(`/api/reports/${reportId}/live/query`, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...headers({ cookie: `__Host-querycast.session_token=dummy; probe=1; ${cookie}; other=2` }) },
+        body: unreadStream(),
+      });
+      expect(withExtraCookie.status).toBe(429);
+      const eq = cookie.indexOf("=");
+      const encodedCookie = `${cookie.slice(0, eq + 1)}%${cookie.charCodeAt(eq + 1).toString(16).padStart(2, "0")}${cookie.slice(eq + 2)}`;
+      const withEncodedCookie = await server.request(`/api/reports/${reportId}/live/query`, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...headers({ cookie: encodedCookie }) },
+        body: unreadStream(),
+      });
+      expect(withEncodedCookie.status).toBe(429);
+      expect(sessionLookups).toBe(0);
+      expect(bodyReads).toBe(0);
+    } finally {
+      server.auth!.api.getSession = origGetSession;
+    }
+    expect((await post(reportId, { dataSourceId: "ds", kind: "widget", widgetId: "by_region", widget: okWidget }, { cookie: otherCookie })).status).toBe(200);
+
+    // After the cool-down and refill window, HEAD polls also spend budget and are limited.
+    server.advanceSeconds(1);
+    expect((await server.request(`/api/reports/${reportId}/live/jobs/missing`, { method: "HEAD", headers: headers(viewer) })).status).toBe(404);
+    expect((await server.request(`/api/reports/${reportId}/live/jobs/missing`, { method: "HEAD", headers: headers(viewer) })).status).toBe(429);
+
+    server.advanceSeconds(2);
+    expect((await post(reportId, { dataSourceId: "ds", kind: "widget", widgetId: "by_region" }, viewer)).status).toBe(200);
+  });
 });
 
 describe("the snapshot engine", () => {
@@ -302,19 +399,27 @@ describe("the snapshot engine", () => {
     }
   });
 
-  it("lets nobody hold up the rest: slow statements leave room for quick ones and for file access, a cancelled statement leaves the queue, and a build that takes too long is refused for good, and a stalled download gives way", async () => {
+  it("lets nobody hold up the rest: one workspace's slow statements and full waiting share leave room for other workspaces and file access, a cancelled statement leaves the queue, and a build that takes too long is refused for good, and a stalled download gives way", async () => {
     const dir = mkdtempSync(join(tmpdir(), "querycast-engine-"));
-    const engine = createSnapshotEngine({ dir, memoryMb: 256, diskMb: 100, log: silentLogger, buildTimeoutMs: 1_500 });
+    const engine = createSnapshotEngine({
+      dir,
+      memoryMb: 256,
+      diskMb: 100,
+      log: silentLogger,
+      buildTimeoutMs: 1_500,
+      maxRunningPerWorkspace: 2,
+      maxWaitingPerWorkspace: 2,
+    });
     const ENDLESS = "SELECT count(*) FROM range(1000000000000) a(x) WHERE x % 7 = 3";
     let downloads = 0;
-    const table = (key: string, createSql = typedTableSql({ id: "snapshot", fields: FIELDS })) => ({
+    const table = (key: string, createSql = typedTableSql({ id: "snapshot", fields: FIELDS }), workspaceId = "w") => ({
       key,
       rawTable: "raw_snapshot",
       columns: [],
       createSql,
       snapshot: {
         key: `raw ${key}`,
-        workspaceId: "w",
+        workspaceId,
         download: async (path: string) => {
           downloads += 1;
           await writeFile(path, parquet());
@@ -323,17 +428,21 @@ describe("the snapshot engine", () => {
       },
     });
     try {
-      await engine.query(table("a"), "SELECT 1").result;
-      const busy = Array.from({ length: 7 }, () => engine.query(table("a"), ENDLESS));
-      expect((await engine.query(table("a"), 'SELECT count(*) FROM "ds_snapshot"').result).rows).toEqual([[3]]);
-      busy.push(engine.query(table("a"), ENDLESS));
+      await Promise.all(["w", "w2", "w3", "w4"].map((ws) => engine.query(table(`t-${ws}`, undefined, ws), "SELECT 1").result));
+      // One workspace fills both its running slots (2) and its waiting slots (2); a 5th gets busy while another workspace still runs.
+      const own = Array.from({ length: 4 }, () => engine.query(table("t-w", undefined, "w"), ENDLESS));
+      await expect(engine.query(table("t-w", undefined, "w"), "SELECT 1").result).rejects.toMatchObject({ kind: "busy" });
+      expect((await engine.query(table("t-w2", undefined, "w2"), 'SELECT count(*) FROM "ds_snapshot"').result).rows).toEqual([[3]]);
+      // Fill all 8 connections across workspaces: file access still responds and a cancelled waiting query leaves the queue.
+      const rest = ["w2", "w3", "w4"].flatMap((ws) => Array.from({ length: 2 }, () => engine.query(table(`t-${ws}`, undefined, ws), ENDLESS)));
       await Promise.all(Array.from({ length: 20 }, () => stat(dir).then(() => readdir(dir))));
-      const settled = Promise.allSettled(busy.map((query) => query.result));
-      const waiting = engine.query(table("a"), "SELECT 1");
+      const allBusy = [...own, ...rest];
+      const settled = Promise.allSettled(allBusy.map((query) => query.result));
+      const waiting = engine.query(table("t-w2", undefined, "w2"), "SELECT 1");
       setTimeout(() => waiting.cancel(), 50);
       await expect(waiting.result).rejects.toMatchObject({ kind: "cancelled" });
-      for (const query of busy) query.cancel();
-      expect((await settled).map((result) => result.status)).toEqual(Array(8).fill("rejected"));
+      for (const query of allBusy) query.cancel();
+      expect((await settled).map((result) => result.status)).toEqual(Array(allBusy.length).fill("rejected"));
 
       downloads = 0;
       const huge = table("huge", `CREATE TABLE "ds_snapshot" AS ${ENDLESS}`);

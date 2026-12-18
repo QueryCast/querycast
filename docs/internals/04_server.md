@@ -70,7 +70,8 @@ briefly use two and a half times the setting.
 - A finished result sits outside DuckDB's memory limit until it is read. So each statement fills a temporary table, which
   is inside it, and a result over 32 MB is refused before it reaches JavaScript.
 - Workspaces take turns for builds and statements, and people for reading uploads, so one with a lot to do delays others
-  by one job. One person's unfinished uploads can take half the room for uploads, and one that stalls is dropped.
+  by one job. Each workspace is capped to a share of statement connections and the waiting line, so one gets "busy"
+  before filling the line for the rest. One person's unfinished uploads can take half the room for uploads, and one that stalls is dropped.
 - `<data dir>/query-cache` holds each data snapshot in use and one DuckDB file per snapshot and set of field types. It is only a cache: emptied when
   the engine starts, rebuilt from the blob store on demand, and trimmed to `--query-cache-mb`, least recently used first.
   A build's own files and spilled queries come on top, each within the same limit again. A typed table that takes two

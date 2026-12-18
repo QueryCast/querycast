@@ -1543,6 +1543,28 @@ describe("BigQuery live queries: viewer scope, sharing, job races, cache upkeep"
     expect(ctx.bq.cancelledJobs.map((c) => c.jobId)).toContain("fake-bq-job-2");
   });
 
+  it("keeps a pending paged-table job alive when its row-count fallback is rate-limited so the next poll recovers", async () => {
+    const ctx = await setupServer({ accounts: true, settings: { bigqueryBindingPerMin: 1 } });
+    await bind(ctx, { freshnessSeconds: 0 });
+    const tableWidget: DataWidget = { ...ctx.barWidget, id: "w_paged_rl", type: "table", style: { pageSize: 10 } };
+    ctx.bq.makeNextQueryPending();
+    const started = await query(ctx, { kind: "widget", widget: tableWidget, interaction: { filters: {}, drill: {}, tablePage: 5 }, today: "2026-03-01" });
+    expect(started.status).toBe(202);
+    const { jobId } = (await started.json()) as { jobId: string };
+    ctx.bq.completeJob("fake-bq-job-1");
+
+    // The binding's 1/min budget is spent, so the fallback row-count query returns 429 without deleting the job.
+    const refused = await poll(ctx, jobId);
+    expect(refused.status).toBe(429);
+    expect(await refused.json()).toMatchObject({ status: "error", code: "rate_limited" });
+
+    // Once the minute window resets, polling the same jobId runs the row-count fallback and finishes cleanly.
+    ctx.server.advanceSeconds(61);
+    const recovered = await poll(ctx, jobId);
+    expect(recovered.status).toBe(200);
+    expect(await recovered.json()).toMatchObject({ status: "ready" });
+  });
+
   it("identical concurrent cache misses share one BigQuery job; it is cancelled only when its last caller lets go", async () => {
     const limiter = createBigQueryRateLimiter();
     const ctx = await setupServer({ accounts: true, rateLimiter: limiter });

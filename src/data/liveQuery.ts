@@ -225,12 +225,18 @@ function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+class RestartRateLimitedQuery extends Error {
+  constructor(readonly error: LiveQueryError) {
+    super(error.message);
+  }
+}
+
 async function executeOverTransport<R extends LiveQueryRequest>(
   transport: LiveQueryTransport,
   reportId: string,
   request: R,
   signal: AbortSignal,
-  opts: { pollIntervalMs?: number; maxPollAttempts?: number },
+  opts: { pollIntervalMs?: number; maxPollAttempts?: number; rateLimitRetryDelayMs?: (retryAfterSeconds?: number) => number },
   /** Called once the server answers 202: the job now runs (and holds its slot) on the server. */
   onPending?: () => void,
 ): Promise<LiveReadyResponse<R>> {
@@ -257,15 +263,38 @@ async function executeOverTransport<R extends LiveQueryRequest>(
   try {
     const fallbackMs = opts.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
     const maxAttempts = opts.maxPollAttempts ?? DEFAULT_MAX_POLL_ATTEMPTS;
+    const retryDelay = opts.rateLimitRetryDelayMs ?? rateLimitRetryDelayMs;
     let nextWaitMs = clampPollMs(started.pollAfterMs, fallbackMs);
+    let pollRateLimitRetries = 0;
+    let lastPollRateLimit: LiveQueryError | null = null;
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       await sleepWithAbort(nextWaitMs, signal);
-      const polled = await transport.poll(reportId, jobId, signal);
+      let polled: LiveAnyPollResponse;
+      try {
+        polled = await transport.poll(reportId, jobId, signal);
+      } catch (err) {
+        if (lastPollRateLimit && err instanceof LiveQueryError && err.code === "job_not_found") {
+          throw new RestartRateLimitedQuery(lastPollRateLimit);
+        }
+        const limited = err instanceof LiveQueryError && err.code === "rate_limited";
+        if (limited && pollRateLimitRetries < MAX_RATE_LIMIT_RETRIES && !signal.aborted) {
+          pollRateLimitRetries += 1;
+          lastPollRateLimit = err;
+          nextWaitMs = retryDelay(err.retryAfterSeconds);
+          continue;
+        }
+        if (limited) cancelServerJob();
+        throw err;
+      }
       if (polled.status === "ready") return polled as LiveReadyResponse<R>;
       if (polled.status === "error") {
-        throw new LiveQueryError(polled.error, isLiveErrorCode(polled.code) ? polled.code : undefined);
+        const code = isLiveErrorCode(polled.code) ? polled.code : undefined;
+        if (lastPollRateLimit && code === "job_not_found") throw new RestartRateLimitedQuery(lastPollRateLimit);
+        throw new LiveQueryError(polled.error, code);
       }
+      pollRateLimitRetries = 0;
+      lastPollRateLimit = null;
       nextWaitMs = clampPollMs(polled.pollAfterMs, fallbackMs);
     }
     cancelServerJob();
@@ -335,11 +364,20 @@ async function executeWithLimits<R extends LiveQueryRequest>(
   for (let attempt = 0; ; attempt++) {
     const slot = acquireSourceSlot(request.dataSourceId, signal);
     const release = typeof slot === "function" ? slot : await slot;
+    let pending = false;
     try {
-      return await executeOverTransport(transport, reportId, request, signal, opts, release);
+      return await executeOverTransport(transport, reportId, request, signal, opts, () => {
+        pending = true;
+        release();
+      });
     } catch (err) {
+      if (err instanceof RestartRateLimitedQuery) {
+        if (attempt >= MAX_RATE_LIMIT_RETRIES || signal.aborted) throw err.error;
+        release();
+        continue;
+      }
       const limited = err instanceof LiveQueryError && err.code === "rate_limited";
-      if (!limited || attempt >= MAX_RATE_LIMIT_RETRIES || signal.aborted) throw err;
+      if (!limited || pending || attempt >= MAX_RATE_LIMIT_RETRIES || signal.aborted) throw err;
       release();
       const delay = opts.rateLimitRetryDelayMs ?? rateLimitRetryDelayMs;
       await sleepWithAbort(delay(err.retryAfterSeconds), signal);
