@@ -136,6 +136,27 @@ describe("chartData", () => {
     ]);
   });
 
+  it("keeps a month the chart draws only a comparison point for, with no row action", () => {
+    const data = chartData(
+      input(
+        { type: "line", comparison: "previousPeriod", query: { dimensions: [{ fieldId: "date", granularity: "month" }], metrics: [sumRevenue], filters: [], sort: [] } },
+        {
+          result: { columns: ["d0", "m0"], rows: [["2024-04-01", 10], ["2024-06-01", 20]] },
+          comparison: { columns: ["d0", "m0"], rows: [["2024-04-01", 99]] },
+          comparisonStatus: { state: "on", offset: { months: -1 }, dateFieldId: "date" },
+          dimensionFields: [date],
+          metricFields: [revenue],
+          metricLabels: [""],
+        },
+      ),
+    );
+    expect(data.rows).toEqual([
+      { cells: ["Apr 2024", "$10.00", ""], element: { value: "2024-04-01" } },
+      { cells: ["May 2024", "", "$99.00"] },
+      { cells: ["Jun 2024", "$20.00", ""], element: { value: "2024-06-01" } },
+    ]);
+  });
+
   it("matches a breakdown's comparison by category and series, and filters an Others row by its category only", () => {
     const data = chartData(
       input(
@@ -170,6 +191,24 @@ describe("chartData", () => {
       ),
     );
     expect(data.rows).toEqual([{ cells: ["EMEA", "$10.00"], element: { value: "EMEA" } }, { cells: ["Other", "$3.00"] }]);
+  });
+
+  it("lists only the points a scatter or treemap draws", () => {
+    const units: Field = { id: "units", sourceName: "units", name: "Units", type: "number", role: "metric" };
+    const scatter = chartData(
+      input(
+        { type: "scatter", query: { dimensions: [{ fieldId: "city" }], metrics: [sumRevenue, { fieldId: "units", agg: "sum" }], filters: [], sort: [] } },
+        { result: { columns: ["d0", "m0", "m1"], rows: [["A", 10, 2], ["B", 20, null]] }, dimensionFields: [city], metricFields: [revenue, units], metricLabels: ["", ""] },
+      ),
+    );
+    expect(scatter.rows).toEqual([{ cells: ["A", "$10.00", "2"], element: { value: "A" } }]);
+    const treemap = chartData(
+      input(
+        { type: "treemap", query: { dimensions: [{ fieldId: "region" }], metrics: [sumRevenue], filters: [], sort: [] } },
+        { result: { columns: ["d0", "m0"], rows: [["A", 10], ["B", 0], ["C", null]] }, dimensionFields: [region], metricFields: [revenue], metricLabels: [""] },
+      ),
+    );
+    expect(treemap.rows).toEqual([{ cells: ["A", "$10.00"], element: { value: "A" } }]);
   });
 
   it("omits second filter value on scatter with a Colour dimension and honours row limit while reporting totalRows", () => {

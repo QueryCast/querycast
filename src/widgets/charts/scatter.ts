@@ -36,6 +36,15 @@ export const MAX_SCATTER_GROUPS = 10;
 const BUBBLE_MIN = 5;
 const POINT_SIZE = 9;
 
+/** Why the chart draws no point for these values: a missing coordinate, or a y a log scale can't place. */
+export function scatterSkip(x: number | null, y: number | null, logScale: boolean): "dropped" | "hiddenByLog" | null {
+  if (x === null || y === null) return "dropped";
+  return logScale && y <= 0 ? "hiddenByLog" : null;
+}
+
+// A scatter never stacks (whatever an imported style says), so the log scale always applies.
+export const scatterLogScale = (widget: ChartRendererProps["widget"]) => Boolean(widget.style.logScale) && canUseLogScale(isChartStacked(widget));
+
 export function scatterPoints(props: Pick<ChartRendererProps, "widget" | "result" | "dimensionFields" | "calendar">, logScale = false): { points: ScatterPoint[]; dropped: number; hiddenByLog: number } {
   const { widget, result, dimensionFields, calendar } = props;
   const { query } = widget;
@@ -50,12 +59,10 @@ export function scatterPoints(props: Pick<ChartRendererProps, "widget" | "result
   for (const row of result.rows) {
     const x = toNumericValue(row[mx]);
     const y = toNumericValue(row[my]);
-    if (x === null || y === null) {
-      dropped++;
-      continue;
-    }
-    if (logScale && y <= 0) {
-      hiddenByLog++;
+    const skip = scatterSkip(x, y, logScale);
+    if (skip !== null || x === null || y === null) {
+      if (skip === "hiddenByLog") hiddenByLog++;
+      else dropped++;
       continue;
     }
     const raw = (dims > 0 ? row[d0] : null) as ScalarValue;
@@ -83,8 +90,7 @@ export function buildScatterModel(props: ChartRendererProps): ChartModel {
   const { widget, metricFields, dimensionFields, theme, selectedValues, width, height } = props;
   const { query, style } = widget;
   if (query.dimensions.length === 0 || query.metrics.length < 2) return { option: {}, empty: true };
-  // A scatter never stacks (whatever an imported style says), so the log scale always applies.
-  const logScale = Boolean(style.logScale) && canUseLogScale(isChartStacked(widget));
+  const logScale = scatterLogScale(widget);
   const { points, dropped, hiddenByLog } = scatterPoints(props, logScale);
   const notes: string[] = [];
   if (dropped > 0) notes.push(`${plural(dropped, "point")} without an X and a Y value left out`);

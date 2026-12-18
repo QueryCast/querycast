@@ -33,6 +33,9 @@ export type TreemapData = {
   skipped: number;
 };
 
+/** A tile's area is its value, so a missing, zero or negative value draws nothing. */
+export const drawsTreemapValue = (value: number | null): value is number => value !== null && value > 0;
+
 export function prepareTreemapData(result: ChartRendererProps["result"], dimensionCount: number): TreemapData {
   const twoLevels = dimensionCount >= 2;
   const d0 = resolveColumnIndex(result.columns, "d0", 0);
@@ -44,7 +47,7 @@ export function prepareTreemapData(result: ChartRendererProps["result"], dimensi
   let skipped = 0;
   for (const row of result.rows) {
     const value = toNumericValue(row[m0]);
-    if (value === null || value <= 0) {
+    if (!drawsTreemapValue(value)) {
       skipped++;
       continue;
     }

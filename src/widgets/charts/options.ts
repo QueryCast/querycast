@@ -1385,7 +1385,7 @@ export type PieSlice = {
   isOther: boolean;
 };
 
-export function preparePieSlices(props: ChartRendererProps): PieSlice[] {
+export function preparePieSlices(props: Pick<ChartRendererProps, "widget" | "result" | "dimensionFields" | "calendar">): PieSlice[] {
   const { widget, result, dimensionFields } = props;
   const dimCount = widget.query.dimensions.length;
   const d0Field = dimensionFields[0] ?? null;

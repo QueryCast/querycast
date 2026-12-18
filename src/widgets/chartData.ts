@@ -1,8 +1,10 @@
-import type { MissingDataPolicy, ScalarValue } from "../document/types";
+import type { ScalarValue } from "../document/types";
 import { COMPARISON_SERIES_SUFFIX } from "../query/comparisonSpec";
 import { hasBreakdown, PIE_OTHER_COLUMN } from "../query/sql";
 import { alignComparison, comparisonDateAlignment, seriesKey } from "./charts/comparison";
-import { cartesianData, fillMissing, labelMetrics, toNumericValue, type CartesianChartType } from "./charts/options";
+import { cartesianData, fillMissing, labelMetrics, preparePieSlices, toNumericValue, type CartesianChartType } from "./charts/options";
+import { scatterLogScale, scatterSkip } from "./charts/scatter";
+import { drawsTreemapValue } from "./charts/treemap";
 import { dimensionLabel, formatDimensionValue, formatMetricValue, resolveMetricFormat } from "./format";
 import { chartMeta, isChartType } from "./meta";
 import type { ChartRendererProps } from "./types";
@@ -27,7 +29,7 @@ const scalarKey = (value: unknown) => `${typeof value}:${String(value)}`;
 const CARTESIAN: readonly string[] = ["bar", "line", "area", "combo"] satisfies CartesianChartType[];
 
 /** One row of the table before formatting. A null last dimension on an `other` point is a grouped remainder. */
-type Point = { dims: unknown[]; other: boolean; key: string; values: unknown[]; element?: ChartDataRow["element"] };
+type Point = { dims: unknown[]; other: boolean; values: unknown[]; previous?: unknown[]; element?: ChartDataRow["element"] };
 
 /**
  * The rows a drawn chart shows as a table: one column per dimension and metric, then one per comparison series, under
@@ -44,9 +46,10 @@ export function chartData(input: ChartDataInput, limit?: number): ChartData {
 
   // Bar, line and area charts fill in dates and carry running totals: the table shows the values they draw.
   const cartesian = CARTESIAN.includes(widget.type) && (dimensions.length < 2 || hasBreakdown(widget.type, widget.query));
-  const { points, policy } = cartesian ? cartesianPoints(input) : { points: resultPoints(input), policy: null };
+  // Only bar, line and area charts compare periods.
+  const points = cartesian ? cartesianPoints(input, compared) : widget.type === "pie" ? piePoints(input) : resultPoints(input);
   const slice = limit === undefined ? points : points.slice(0, limit);
-  const previous = compared ? comparisonValues(input, slice, policy) : null;
+  const previous = cartesian && compared ? slice.map((point) => point.previous ?? []) : null;
 
   const columns: ChartDataColumn[] = [
     ...dimensions.map((d, i) => ({ label: dimensionLabel(d, dimensionFields[i] ?? null), numeric: false })),
@@ -67,31 +70,52 @@ export function chartData(input: ChartDataInput, limit?: number): ChartData {
 const offersSecond = ({ widget }: ChartDataInput) =>
   hasBreakdown(widget.type, widget.query) || (isChartType(widget.type) && chartMeta(widget.type).cellFilter === true);
 
-/** The result's own rows, for charts that draw each row as it is. */
+// Which result rows a chart draws, by its metric values; the rest draw each row.
+const DRAWS: Partial<Record<string, (values: (number | null)[], widget: ChartDataInput["widget"]) => boolean>> = {
+  scatter: ([x = null, y = null], widget) => scatterSkip(x, y, scatterLogScale(widget)) === null,
+  treemap: ([value = null]) => drawsTreemapValue(value),
+  heatmap: ([value = null]) => value !== null,
+};
+
+/** The result rows a chart draws, as they are. */
 function resultPoints(input: ChartDataInput): Point[] {
   const { widget, result } = input;
   const dimCols = widget.query.dimensions.map((_, i) => result.columns.indexOf(`d${i}`));
   const metricCols = widget.query.metrics.map((_, i) => result.columns.indexOf(`m${i}`));
   const otherCol = result.columns.indexOf(PIE_OTHER_COLUMN);
-  const breakdown = hasBreakdown(widget.type, widget.query);
   const twoDimensions = offersSecond(input);
-  return result.rows.map((row) => {
+  const draws = DRAWS[widget.type];
+  return result.rows.flatMap((row) => {
+    const values = metricCols.map((col) => row[col]);
+    if (draws && !draws(values.map(toNumericValue), widget)) return [];
     const other = otherCol >= 0 && row[otherCol] === true;
     const dims = dimCols.map((col) => row[col]);
-    const point: Point = { dims, other, key: seriesKey(breakdown ? (row[dimCols[1]!] as ScalarValue) : null, breakdown && other), values: metricCols.map((col) => row[col]) };
-    if (dims.length === 0 || (other && dims.length === 1)) return point;
+    const point: Point = { dims, other, values };
+    if (dims.length === 0 || (other && dims.length === 1)) return [point];
     const value = dims[0] as ScalarValue;
     const second = twoDimensions && dims.length > 1 && !other ? (dims[1] as ScalarValue) : undefined;
-    return { ...point, element: second === undefined ? { value } : { value, second } };
+    return [{ ...point, element: second === undefined ? { value } : { value, second } }];
   });
 }
 
+/** A pie's slices: it leaves out values it can't draw and gathers what's past its slice limit into "Other". */
+function piePoints(input: ChartDataInput): Point[] {
+  const dimensional = input.widget.query.dimensions.length > 0;
+  return preparePieSlices(input).map((slice) => ({
+    dims: dimensional ? [slice.isOther ? null : slice.rawValue] : [],
+    other: slice.isOther,
+    values: [slice.value],
+    ...(dimensional && !slice.isOther && { element: { value: slice.rawValue } }),
+  }));
+}
+
 /**
- * Every category and series a bar, line or area chart draws a value for, with the value it draws. Points the chart
- * made up (a filled-in date, a running total carried through a month without rows) have no element to filter by.
+ * Every category and series a bar, line or area chart draws a value or a comparison point for, with the values it
+ * draws. Points the chart made up (a filled-in date, a running total carried through a month without rows, a
+ * comparison period with no current rows) have no element to filter by.
  */
-function cartesianPoints(input: ChartDataInput): { points: Point[]; policy: MissingDataPolicy } {
-  const { widget, result } = input;
+function cartesianPoints(input: ChartDataInput, compared: boolean): Point[] {
+  const { widget, result, comparison } = input;
   const { dimensions, metrics } = widget.query;
   const { pivot, policy, rawCategories, sourceIndex, remap, blanks } = cartesianData(widget.type as CartesianChartType, input);
   const series = pivot
@@ -100,6 +124,19 @@ function cartesianPoints(input: ChartDataInput): { points: Point[]; policy: Miss
   const drawn = series.map((s) => s.raw.map((values, m) => remap(values, m)));
   // A breakdown series has no value in a category its breakdown value doesn't occur in, even where "Treat as zero" draws one.
   const present = series.map((s) => (pivot ? s.raw.map((values, m) => blanks(values, m).map((blank) => !blank)) : null));
+  const aligned =
+    compared && comparison
+      ? alignComparison({
+          categories: rawCategories,
+          comparison,
+          metricCount: metrics.length,
+          breakdown: pivot !== null,
+          date: comparisonDateAlignment(input),
+          runningTotals: metrics.map((m) => m.showAs === "runningTotal"),
+        })
+      : null;
+  const previous = series.map((s) => aligned?.series.get(s.key));
+  const previousDrawn = previous.map((values) => values?.map((v, m) => fillMissing(v, metrics[m], policy)));
   const twoDimensions = offersSecond(input);
   // Which category and series pairs have a row of their own, whatever their values: an average of no values is null.
   const d0 = result.columns.indexOf("d0");
@@ -112,38 +149,17 @@ function cartesianPoints(input: ChartDataInput): { points: Point[]; policy: Miss
     const source = sourceIndex[c] ?? null;
     series.forEach((s, i) => {
       const real = source !== null && (!rowPairs || rowPairs.has(pair(category, s.key)));
-      if (!real && !(present[i] ? present[i].some((m) => m[c]) : drawn[i]!.some((values) => values[c] !== null))) return;
-      const point: Point = { dims: dimensions.length === 0 ? [] : [category, ...s.dims], other: s.other, key: s.key, values: drawn[i]!.map((values) => values[c]) };
+      const current = present[i] ? present[i].some((m) => m[c]) : drawn[i]!.some((values) => values[c] !== null);
+      if (!real && !current && !previous[i]?.some((values) => values[c] !== null)) return;
+      const point: Point = {
+        dims: dimensions.length === 0 ? [] : [category, ...s.dims],
+        other: s.other,
+        values: drawn[i]!.map((values) => values[c]),
+        ...(aligned && { previous: metrics.map((_, m) => previousDrawn[i]?.[m]?.[c] ?? null) }),
+      };
       if (!real || dimensions.length === 0) points.push(point);
       else points.push({ ...point, element: twoDimensions && pivot && !s.other ? { value: category, second: s.dims[0] } : { value: category } });
     });
   });
-  return { points, policy };
-}
-
-/** Each point's comparison-period values, matched to it the way the chart lines up its comparison series. */
-function comparisonValues(input: ChartDataInput, points: readonly Point[], policy: MissingDataPolicy | null): unknown[][] {
-  const { widget, comparison } = input;
-  if (points.length === 0 || !comparison) return [];
-  const { metrics } = widget.query;
-  const categories: ScalarValue[] = [];
-  const position = new Map<string, number>();
-  for (const point of points) {
-    const key = scalarKey(point.dims[0]);
-    if (position.has(key)) continue;
-    position.set(key, categories.length);
-    categories.push(point.dims[0] as ScalarValue);
-  }
-  const runningTotals = metrics.map((m) => m.showAs === "runningTotal");
-  const breakdown = hasBreakdown(widget.type, widget.query);
-  const aligned = alignComparison({ categories, comparison, metricCount: metrics.length, breakdown, date: comparisonDateAlignment(input), runningTotals });
-  const filled = new Map<string, (number | null)[][] | undefined>();
-  const seriesFor = (key: string) => {
-    if (!filled.has(key)) filled.set(key, aligned.series.get(key)?.map((values, m) => (policy ? fillMissing(values, metrics[m], policy) : values)));
-    return filled.get(key);
-  };
-  return points.map((point) => {
-    const at = position.get(scalarKey(point.dims[0]))!;
-    return metrics.map((_, m) => seriesFor(point.key)?.[m]?.[at] ?? null);
-  });
+  return points;
 }
