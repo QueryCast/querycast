@@ -27,6 +27,9 @@ export type ChartRendererProps = Omit<ChartQueryBundle<QueryResult>, "main"> & {
   onHeaderSort?: (column: string, additive: boolean) => void;
   page?: number;
   onPageChange?: (page: number) => void;
+  /** Pivot groups opened or closed against the widget's default, by `pivotGroupKey`. */
+  pivotToggled?: readonly string[];
+  onPivotToggle?: (key: string) => void;
   width: number;
   height: number;
 };

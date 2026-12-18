@@ -15,6 +15,9 @@ export const sendsDraftQueries = (s: Pick<UiState, "shareViewOnly" | "versionPre
 
 type UiState = InteractionState & {
   sparklineTooSmall: Record<string, true>;
+  /** Per pivot widget, the groups a viewer opened or closed against the widget's default (`pivotGroupKey`). */
+  pivotToggled: Record<string, string[]>;
+  togglePivotGroup: (widgetId: string, key: string) => void;
   setSparklineTooSmall: (widgetId: string, tooSmall: boolean) => void;
   selectedWidgetId: string | null;
   selectedWidgetIds: string[];
@@ -144,6 +147,12 @@ export function applyInteraction(action: InteractionAction): void {
 export const useUiStore = create<UiState>()((set) => ({
   mode: isViewMode() ? "view" : "edit",
   sparklineTooSmall: {},
+  pivotToggled: {},
+  togglePivotGroup: (widgetId, key) =>
+    set((s) => {
+      const keys = s.pivotToggled[widgetId] ?? [];
+      return { pivotToggled: { ...s.pivotToggled, [widgetId]: keys.includes(key) ? keys.filter((k) => k !== key) : [...keys, key] } };
+    }),
   setSparklineTooSmall: (widgetId, tooSmall) =>
     set((s) => {
       if (!!s.sparklineTooSmall[widgetId] === tooSmall) return s;

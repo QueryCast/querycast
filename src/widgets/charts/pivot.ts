@@ -153,3 +153,29 @@ export function pivotTable(result: QueryResult, query: Pick<QuerySpec, "dimensio
     truncatedColumns: c > 0 && totalColumnCount > cols.tuples.length,
   };
 }
+
+/** Names a group by its row dimension values, so it stays open or closed across refreshes. */
+export function pivotGroupKey(tuple: readonly ScalarValue[], level: number): string {
+  return JSON.stringify(tuple.slice(0, level));
+}
+
+/**
+ * The rows outside every closed group, in order, and which of them are closed groups. A group starts closed when its
+ * level is `openLevels` or deeper; `toggled` flips that one group.
+ */
+export function openPivotRows(table: Pick<PivotTable, "rowHeaders" | "rowLevels">, r: number, openLevels: number, toggled: ReadonlySet<string>) {
+  const rows: number[] = [];
+  const closed = new Set<number>();
+  let closedAt = Infinity;
+  table.rowHeaders.forEach((tuple, i) => {
+    const level = table.rowLevels[i] ?? r;
+    if (level > closedAt) return;
+    closedAt = Infinity;
+    rows.push(i);
+    if (level < r && level >= openLevels !== toggled.has(pivotGroupKey(tuple, level))) {
+      closed.add(i);
+      closedAt = level;
+    }
+  });
+  return { rows, closed };
+}

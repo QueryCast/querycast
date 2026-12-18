@@ -8,7 +8,7 @@ import { gridLineColor, isDarkColor, withAlpha } from "./color";
 import { EmptyState } from "./EmptyState";
 import { measureTextWidth } from "./measure";
 import { isValueSelected, labelMetrics } from "./options";
-import { pivotTable, type PivotTable, type PivotValues } from "./pivot";
+import { openPivotRows, pivotGroupKey, pivotTable, type PivotTable, type PivotValues } from "./pivot";
 import { pivotColumnCount } from "../../query/pivotQuery";
 
 const ROW_H = 30;
@@ -19,6 +19,8 @@ const MAX_COL_W = 220;
 const MAX_ROW_HEADER_W = 200;
 const VSCROLL_RESERVE = 16;
 const INDENT = 14;
+// The expand/collapse button sits in the padding and one indent, so a group's children line up under its label.
+const TOGGLE_W = INDENT + 4;
 // Past this share of the width, the row headers fold into one indented column so values stay in view.
 const COMPACT_AT = 0.5;
 const COMPACT_MAX_SHARE = 0.45;
@@ -94,7 +96,7 @@ function pivotLayout({ table, fontFamily, r, c, metricLabels, metricFields, form
     let w = text(dimName(k), headerFont);
     for (const i of leafRows) w = Math.max(w, text(dimLabel(table.rowHeaders[i]![k] ?? null, k), cellFont));
     table.rowHeaders.forEach((tuple, i) => {
-      if (table.rowLevels[i] === k + 1 && k + 1 < r) w = Math.max(w, text(dimLabel(tuple[k] ?? null, k), boldFont));
+      if (table.rowLevels[i] === k + 1 && k + 1 < r) w = Math.max(w, INDENT + text(dimLabel(tuple[k] ?? null, k), boldFont));
     });
     if (k === 0 && showColumnTotals) w = Math.max(w, text("Total", boldFont));
     return clampW(w, MAX_ROW_HEADER_W);
@@ -105,7 +107,7 @@ function pivotLayout({ table, fontFamily, r, c, metricLabels, metricFields, form
     let w = Math.max(text(compactHeader(r, dimName), headerFont), showColumnTotals ? text("Total", boldFont) : 0);
     table.rowHeaders.forEach((tuple, i) => {
       const level = table.rowLevels[i] ?? r;
-      w = Math.max(w, (level - 1) * INDENT + text(compactRowLabel(tuple, level, levels, dimLabel), level < r ? boldFont : cellFont));
+      w = Math.max(w, (level < r ? level : level - 1) * INDENT + text(compactRowLabel(tuple, level, levels, dimLabel), level < r ? boldFont : cellFont));
     });
     rowHeaderWidths = [Math.ceil(Math.max(MIN_COL_W, Math.min(w, available * COMPACT_MAX_SHARE)))];
   }
@@ -274,7 +276,7 @@ function usePivotLayout(model: PivotModel, metricFields: P["metricFields"], font
 }
 
 export function PivotRenderer(props: ChartRendererProps) {
-  const { widget, result, dimensionFields, metricFields, metricLabels: propMetricLabels, theme, calendar, selectedValues, onElementClick, onElementContextMenu, width, height } = props;
+  const { widget, result, dimensionFields, metricFields, metricLabels: propMetricLabels, theme, calendar, selectedValues, onElementClick, onElementContextMenu, pivotToggled, onPivotToggle, width, height } = props;
   const scopeId = `qc-pivot-${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
   const [scrolled, setScrolled] = useState(false);
 
@@ -293,7 +295,8 @@ export function PivotRenderer(props: ChartRendererProps) {
   const rowHeaderCols = layout.rowHeaderWidths.length;
   // Outline rows need a group row per parent level; repeated adjacent dimensions omit those, so fall back to merged headers.
   const showGroups = compact ? hasGroups : subtotals && hasAllGroupLevels;
-  const shownRows = table.rowHeaders.flatMap((_, i) => (showGroups || !isGroup(i) ? [i] : []));
+  const open = showGroups ? openPivotRows(table, r, widget.style.pivotExpandLevels ?? r, new Set(pivotToggled)) : null;
+  const shownRows = open ? open.rows : table.rowHeaders.flatMap((_, i) => (isGroup(i) ? [] : [i]));
 
   const dark = isDarkColor(theme.surface);
   const line = gridLineColor(theme);
@@ -353,7 +356,30 @@ export function PivotRenderer(props: ChartRendererProps) {
       const label = dim === null ? "" : compactDims ? compactDims.map((d) => dimLabel(tuple[d] ?? null, d)).join(" › ") : dimLabel(raw, dim);
       const boxShadow = [selected && k === 0 ? `inset 3px 0 0 ${theme.accent}` : "", last && scrolled ? stickyShadow : ""].filter(Boolean).join(", ");
       const indent = compact ? (level - minLevel) * INDENT : 0;
-      const textStyle = { color: nullColor ?? "inherit", fontStyle: isNull ? "italic" : undefined, paddingLeft: PAD_X + indent };
+      const toggles = group && dim === level - 1 && onPivotToggle !== undefined;
+      const closed = open?.closed.has(i) ?? false;
+      const textStyle = { color: nullColor ?? "inherit", fontStyle: isNull ? "italic" : undefined, paddingLeft: toggles ? 0 : PAD_X + indent };
+      const labelEl =
+        dim === null ? null : clickable ? (
+          <button
+            type="button"
+            className="qc-pv-btn qc-nodrag"
+            // One tab stop per first-dimension group; inner levels repeat the same filter for the pointer.
+            tabIndex={dim === (compact ? minLevel - 1 : 0) ? 0 : -1}
+            // Every level filters by the row's first value, so the tooltip names that value.
+            title={`Filter by ${dimLabel(first, 0)}`}
+            aria-pressed={selected}
+            onClick={click}
+            onContextMenu={contextMenu}
+            style={textStyle}
+          >
+            {label}
+          </button>
+        ) : (
+          <span className="qc-pv-txt" title={label} style={{ ...textStyle, color: nullColor }}>
+            {label}
+          </span>
+        );
       headers.push(
         <th
           key={k}
@@ -371,25 +397,27 @@ export function PivotRenderer(props: ChartRendererProps) {
             ...paintStyle(headerPaint, theme.surface, true),
           }}
         >
-          {dim === null ? null : clickable ? (
-            <button
-              type="button"
-              className="qc-pv-btn qc-nodrag"
-              // One tab stop per first-dimension group; inner levels repeat the same filter for the pointer.
-              tabIndex={dim === (compact ? minLevel - 1 : 0) ? 0 : -1}
-              // Every level filters by the row's first value, so the tooltip names that value.
-              title={`Filter by ${dimLabel(first, 0)}`}
-              aria-pressed={selected}
-              onClick={click}
-              onContextMenu={contextMenu}
-              style={textStyle}
-            >
-              {label}
-            </button>
+          {toggles ? (
+            <div className="qc-pv-cell" style={{ paddingLeft: indent + PAD_X - 4 }}>
+              <button
+                type="button"
+                className="qc-pv-tog qc-nodrag"
+                aria-expanded={!closed}
+                aria-label={`${closed ? "Expand" : "Collapse"} ${label}`}
+                title={closed ? "Expand" : "Collapse"}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onPivotToggle(pivotGroupKey(tuple, level));
+                }}
+              >
+                <svg width="10" height="10" viewBox="0 0 20 20" aria-hidden="true" style={{ transform: closed ? undefined : "rotate(90deg)" }}>
+                  <path d="m7 5 5 5-5 5" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </button>
+              {labelEl}
+            </div>
           ) : (
-            <span className="qc-pv-txt" title={label} style={{ ...textStyle, color: nullColor }}>
-              {label}
-            </span>
+            labelEl
           )}
         </th>,
       );
@@ -529,6 +557,11 @@ ${s} .qc-pv-rh>.qc-pv-txt{display:block;padding:0 ${PAD_X}px;line-height:${ROW_H
 ${s} .qc-pv-btn{all:unset;box-sizing:border-box;display:block;width:100%;min-height:${ROW_H - 1}px;line-height:${ROW_H - 1}px;padding:0 ${PAD_X}px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
 ${s} .qc-pv-btn:focus-visible{outline:2px solid ${theme.accent};outline-offset:-2px}
 ${s} .qc-pv-txt{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+${s} .qc-pv-cell{display:flex;align-items:center;min-height:${ROW_H - 1}px}
+${s} .qc-pv-cell>.qc-pv-txt,${s} .qc-pv-cell>.qc-pv-btn{flex:1;min-width:0}
+${s} .qc-pv-tog{all:unset;box-sizing:border-box;flex:none;width:${TOGGLE_W}px;height:${ROW_H - 1}px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${theme.mutedText};border-radius:4px}
+${s} .qc-pv-tog:hover{color:${theme.text}}
+${s} .qc-pv-tog:focus-visible{outline:2px solid ${theme.accent};outline-offset:-2px}
 ${s} .qc-pv-num{text-align:right;font-variant-numeric:tabular-nums}
 ${s} .qc-pv-group{border-left:1px solid ${line}}
 ${s} tbody .qc-pv-total{background-color:${withAlpha(theme.mutedText, dark ? 0.08 : 0.04)};font-weight:600}

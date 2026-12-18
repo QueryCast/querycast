@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { QuerySpec } from "../../document/types";
-import { pivotTable } from "./pivot";
+import { openPivotRows, pivotGroupKey, pivotTable } from "./pivot";
 
 const TAIL = ["__kind", "__rn", "__cn", "__total_rows", "__total_cols"];
 const m = (n: number) => Array.from({ length: n }, (_, i) => ({ fieldId: "v", agg: "sum" as const, ...(i > 0 && { agg: "avg" as const }) }));
@@ -182,5 +182,37 @@ describe("pivotTable", () => {
   it("clamps pivotColumns to the dimensions and converts numeric strings", () => {
     const t = pivotTable({ columns: cols(1, 1), rows: [["x", "12.5", "col", null, 1, null, 1]] }, { ...q(1, 0), pivotColumns: 4 });
     expect(t.cells).toEqual([[[12.5]]]);
+  });
+});
+
+describe("openPivotRows", () => {
+  // EMEA > France > {Support, Cloud}, EMEA > Germany > {Support}, APAC > Japan > {Support}
+  const tree = {
+    rowHeaders: [
+      ["EMEA", null, null],
+      ["EMEA", "France", null],
+      ["EMEA", "France", "Support"],
+      ["EMEA", "France", "Cloud"],
+      ["EMEA", "Germany", null],
+      ["EMEA", "Germany", "Support"],
+      ["APAC", null, null],
+      ["APAC", "Japan", null],
+      ["APAC", "Japan", "Support"],
+    ],
+    rowLevels: [1, 2, 3, 3, 2, 3, 1, 2, 3],
+  };
+  const open = (openLevels: number, toggled: string[] = []) => openPivotRows(tree, 3, openLevels, new Set(toggled));
+
+  it("opens every group by default and closes groups from a level down", () => {
+    expect(open(3).rows).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(open(1)).toEqual({ rows: [0, 6], closed: new Set([0, 6]) });
+    expect(open(2)).toEqual({ rows: [0, 1, 4, 6, 7], closed: new Set([1, 4, 7]) });
+  });
+
+  it("flips one group against the default, keeping its own children's defaults", () => {
+    expect(open(1, [pivotGroupKey(["EMEA"], 1)])).toEqual({ rows: [0, 1, 4, 6], closed: new Set([1, 4, 6]) });
+    expect(open(3, [pivotGroupKey(["EMEA", "France"], 2)]).rows).toEqual([0, 1, 4, 5, 6, 7, 8]);
+    // A group inside a closed group stays hidden whatever its own state.
+    expect(open(3, [pivotGroupKey(["EMEA"], 1), pivotGroupKey(["EMEA", "France"], 2)]).rows).toEqual([0, 6, 7, 8]);
   });
 });
