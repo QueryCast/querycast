@@ -317,9 +317,9 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
         if (!owner) return "no-report";
         const known = await trx.selectFrom("blobs").select("kind").where("workspace_id", "=", workspaceId).where("sha256", "=", file.sha256).executeTakeFirst();
         if (opts.grantee && known && known.kind !== "image" && (await heldBlobs(trx, workspaceId, reportId, [file.sha256])).length === 0) return "no-blob";
-        // Re-check existence under the workspace lock if no `blobs` row holds it yet, so a concurrent `unstageBlobs`
-        // cannot delete the object between the initial head check and this registration.
-        if (!known && !(await options.blobs.head({ workspaceId, sha256: file.sha256 }))) return "no-blob";
+        // Checked again under the workspace lock, which gc and `unstageBlobs` delete under, so the bytes can't go
+        // between this check and the registration. A `blobs` row alone doesn't prove them: gc may have died mid-delete.
+        if (!(await options.blobs.head({ workspaceId, sha256: file.sha256 }))) return "no-blob";
         const timestamp = now().toISOString();
         await trx
           .insertInto("blobs")

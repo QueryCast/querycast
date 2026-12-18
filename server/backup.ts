@@ -1,6 +1,7 @@
 /**
- * The database is copied before the blobs: blobs are stored before their rows are registered, so every blob the
- * snapshot references already exists when blobs are copied. A backup is the same whatever the server runs on: a SQLite
+ * Blobs are copied before the database, then any blob the database copy names and the first pass missed (one stored
+ * since) is copied too. Gc deletes bytes only once nothing names them, so a blob gone before the first pass reached it
+ * is one the database copy no longer names. A backup is the same whatever the server runs on: a SQLite
  * database (Postgres is copied into one) and blobs in the local disk layout. `querycast restore` reads it back.
  */
 
@@ -12,10 +13,11 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { sql } from "kysely";
-import type { BlobStore } from "./blobs/blobStore";
+import type { BlobKey, BlobStore } from "./blobs/blobStore";
+import { isReferenced } from "./blobs/refs";
 import { createBlobStore, localBlobDir, type BlobStoreSettings } from "./blobs/selectBlobStore";
 import { BUSY_TIMEOUT_MS } from "./db/bunSqliteDialect";
-import { openDatabase, selectDatabase, SQLITE_FILE_NAME } from "./db";
+import { openDatabase, selectDatabase, SQLITE_FILE_NAME, type DatabaseTarget } from "./db";
 import { lastMigration, migrateToLatest, migrationStatus } from "./db/migrations";
 import { copyAllRows } from "./db/transfer";
 import type { Logger } from "./log";
@@ -111,41 +113,33 @@ async function ensureDirectory(dir: string): Promise<void> {
   }
 }
 
-async function backupSqliteDatabase(sourcePath: string, destPath: string): Promise<void> {
-  if (sourcePath === ":memory:") {
-    throw new Error("Cannot back up an in-memory SQLite database.");
-  }
-  if (!existsSync(sourcePath)) {
-    throw new Error(`SQLite database not found at ${sourcePath}. Check --data-dir or QUERYCAST_DATABASE_URL.`);
-  }
-  const tempPath = `${destPath}.${randomBytes(6).toString("hex")}.tmp`;
+function backupSqliteDatabase(sourcePath: string, tempPath: string): void {
   const db = new BunDatabase(sourcePath, { readwrite: true, create: false });
   try {
     db.run(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
     db.run("VACUUM INTO ?", [tempPath]);
-  } catch (err) {
-    await rm(tempPath, { force: true }).catch(() => undefined);
-    throw err;
   } finally {
     db.close();
   }
-  try {
-    await rename(tempPath, destPath);
-  } catch (err) {
-    await rm(tempPath, { force: true }).catch(() => undefined);
-    throw err;
-  }
 }
 
-async function backupPostgresDatabase(url: string, destPath: string): Promise<void> {
-  const tempPath = `${destPath}.${randomBytes(6).toString("hex")}.tmp`;
-  const source = await openDatabase({ kind: "postgres", url }, { migrate: false });
+/** Before any blob is copied, so a database this version can't read fails fast. */
+async function checkMigrations(target: DatabaseTarget): Promise<void> {
+  const source = await openDatabase(target, { migrate: false });
   try {
     await lastMigration(source.db);
     const { pending } = await migrationStatus(source.db);
     if (pending.length > 0) {
       throw new Error(`The database is missing migrations (${pending.join(", ")}). Back up with the version the server runs, or start the server or run \`querycast migrate\` first.`);
     }
+  } finally {
+    await source.close();
+  }
+}
+
+async function backupPostgresDatabase(url: string, tempPath: string): Promise<void> {
+  const source = await openDatabase({ kind: "postgres", url }, { migrate: false });
+  try {
     const dump = await openDatabase({ kind: "sqlite", path: tempPath }, { migrate: false });
     try {
       await migrateToLatest(dump.db);
@@ -154,40 +148,56 @@ async function backupPostgresDatabase(url: string, destPath: string): Promise<vo
         .setIsolationLevel("repeatable read")
         .setAccessMode("read only")
         .execute((snapshot) => dump.db.transaction().execute((trx) => copyAllRows(snapshot, trx)));
-      // Closing can leave rows in the write-ahead log, which the rename below would leave behind.
-      await sql`pragma journal_mode = delete`.execute(dump.db);
     } finally {
       await dump.close();
     }
-    await rename(tempPath, destPath);
-  } catch (err) {
-    for (const path of [tempPath, `${tempPath}-wal`, `${tempPath}-shm`]) await rm(path, { force: true }).catch(() => undefined);
-    throw err;
   } finally {
     await source.close();
   }
 }
 
-async function copyBlobs(store: BlobStore, destBlobsDir: string): Promise<number> {
-  await mkdir(destBlobsDir, { recursive: true });
-  let count = 0;
-  for (const blob of await store.list()) {
-    const bytes = await store.stream(blob);
-    if (!bytes) continue; // gc removed it since it was listed: nothing references it
-    const dir = join(destBlobsDir, blob.workspaceId);
-    await mkdir(dir, { recursive: true });
-    const final = join(dir, blob.sha256);
-    const partial = `${final}.${randomBytes(6).toString("hex")}.partial`;
-    try {
-      await pipeline(Readable.fromWeb(bytes as unknown as import("node:stream/web").ReadableStream<Uint8Array>), createWriteStream(partial));
-      await rename(partial, final);
-    } catch (err) {
-      await rm(partial, { force: true }).catch(() => undefined);
-      throw err;
-    }
-    count++;
+/** `false`: the store no longer has it. */
+async function copyBlob(store: BlobStore, key: BlobKey, destBlobsDir: string): Promise<boolean> {
+  const bytes = await store.stream(key);
+  if (!bytes) return false;
+  const dir = join(destBlobsDir, key.workspaceId);
+  await mkdir(dir, { recursive: true });
+  const final = join(dir, key.sha256);
+  const partial = `${final}.${randomBytes(6).toString("hex")}.partial`;
+  try {
+    await pipeline(Readable.fromWeb(bytes as unknown as import("node:stream/web").ReadableStream<Uint8Array>), createWriteStream(partial));
+    await rename(partial, final);
+  } catch (err) {
+    await rm(partial, { force: true }).catch(() => undefined);
+    throw err;
   }
-  return count;
+  return true;
+}
+
+/** Copies what the database copy names and the first pass missed; throws if the store no longer has some of it. */
+async function backfillBlobs(store: BlobStore, tempPath: string, destBlobsDir: string, copied: Set<string>): Promise<void> {
+  const dump = await openDatabase({ kind: "sqlite", path: tempPath }, { migrate: false });
+  try {
+    const missing: string[] = [];
+    for (const row of await dump.db.selectFrom("blobs").select(["workspace_id", "sha256"]).execute()) {
+      const name = `${row.workspace_id}/${row.sha256}`;
+      if (copied.has(name) || !(await isReferenced(dump.db, row.workspace_id, row.sha256))) continue;
+      if (await copyBlob(store, { workspaceId: row.workspace_id, sha256: row.sha256 }, destBlobsDir)) copied.add(name);
+      else missing.push(name);
+    }
+    // An upload not yet attached: its bytes may have arrived after the first pass, or never.
+    for (const row of await dump.db.selectFrom("pending_uploads").select(["workspace_id", "sha256"]).distinct().execute()) {
+      const name = `${row.workspace_id}/${row.sha256}`;
+      if (!copied.has(name) && (await copyBlob(store, { workspaceId: row.workspace_id, sha256: row.sha256 }, destBlobsDir))) copied.add(name);
+    }
+    if (missing.length > 0) {
+      throw new Error(`The blob store is missing ${missing.length} file${missing.length === 1 ? "" : "s"} that reports use, so this backup could not be restored: ${missing.join(", ")}`);
+    }
+    // Closing can leave rows in the write-ahead log, which the rename would leave behind.
+    await sql`pragma journal_mode = delete`.execute(dump.db);
+  } finally {
+    await dump.close();
+  }
 }
 
 export async function runBackup(
@@ -224,18 +234,32 @@ export async function runBackup(
 
   await ensureDirectory(resolvedTargetDir);
 
+  await checkMigrations(target);
   const blobSource = blobs.description.replace(/^Blob store: /, "");
-  const destDbPath = join(resolvedTargetDir, SQLITE_FILE_NAME);
-  if (target.kind === "postgres") {
-    log.info(`Backing up Postgres to ${destDbPath}`);
-    await backupPostgresDatabase(target.url, destDbPath);
-  } else {
-    log.info(`Backing up SQLite from ${target.path} to ${destDbPath}`);
-    await backupSqliteDatabase(target.path, destDbPath);
+  log.info(`Backing up blobs from ${blobSource} to ${destBlobsDir}`);
+  await mkdir(destBlobsDir, { recursive: true });
+  const copied = new Set<string>();
+  for (const blob of await blobs.store.list()) {
+    if (await copyBlob(blobs.store, blob, destBlobsDir)) copied.add(`${blob.workspaceId}/${blob.sha256}`);
   }
 
-  log.info(`Backing up blobs from ${blobSource} to ${destBlobsDir}`);
-  const blobCount = await copyBlobs(blobs.store, destBlobsDir);
+  const destDbPath = join(resolvedTargetDir, SQLITE_FILE_NAME);
+  const tempPath = `${destDbPath}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    if (target.kind === "postgres") {
+      log.info(`Backing up Postgres to ${destDbPath}`);
+      await backupPostgresDatabase(target.url, tempPath);
+    } else {
+      log.info(`Backing up SQLite from ${target.path} to ${destDbPath}`);
+      backupSqliteDatabase(target.path, tempPath);
+    }
+    await backfillBlobs(blobs.store, tempPath, destBlobsDir, copied);
+    await rename(tempPath, destDbPath);
+  } catch (err) {
+    for (const path of [tempPath, `${tempPath}-wal`, `${tempPath}-shm`]) await rm(path, { force: true }).catch(() => undefined);
+    throw err;
+  }
+  const blobCount = copied.size;
 
   write(`Backed up the ${target.kind === "postgres" ? "Postgres" : "SQLite"} database to ${destDbPath}.`);
   write(`Copied ${blobCount} blob${blobCount === 1 ? "" : "s"} to ${destBlobsDir}.`);

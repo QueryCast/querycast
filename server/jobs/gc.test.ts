@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createEmptyReport } from "../../src/document/factory";
 import type { Report } from "../../src/document/types";
 import { DEFAULT_WORKSPACE_ID } from "../db/schema";
+import { stageBlobs } from "../limits";
 import { startTestServer, type TestServer } from "../test/harness";
 import { collectGarbage, collectIfDue } from "./gc";
 
@@ -146,6 +147,20 @@ describe("gc", () => {
     // A client about to re-register the old bytes asks whether they exist: that use refreshes their age.
     const answer = await server.request("/api/blobs/uploads", { method: "POST", body: JSON.stringify({ sha256: hash, size: file.size }) });
     expect(await answer.json()).toEqual({ exists: true });
+    expect(await collectGarbage(server.database.db, server.blobs, Date.now() + 1000)).toBe(0);
+    expect(await held(server)).toEqual([hash]);
+  });
+
+  it("spares old bytes a report copy or sheet refresh has just reserved", async () => {
+    const server = await start();
+    const created = await server.reports.create(createEmptyReport("Reuse"));
+    const file = png(95);
+    await server.files.put(created.id, "img_x", file);
+    await server.files.delete(created.id, "img_x");
+    const hash = await hashOf(file);
+    await server.blobs.touch({ workspaceId: DEFAULT_WORKSPACE_ID, sha256: hash }, new Date(Date.now() - 10 * DAY));
+    await stageBlobs(server.database.db, DEFAULT_WORKSPACE_ID, [{ sha256: hash, size: file.size }]);
+
     expect(await collectGarbage(server.database.db, server.blobs, Date.now() + 1000)).toBe(0);
     expect(await held(server)).toEqual([hash]);
   });
