@@ -67,8 +67,8 @@ export async function addGrant(db: Db, grant: { reportId: string; userId: string
 
 export async function removeGrant(db: Db, reportId: string, userId: string): Promise<void> {
   await db.transaction().execute(async (trx) => {
-    await trx.deleteFrom("report_grants").where("report_id", "=", reportId).where("user_id", "=", userId).execute();
     await deleteBindingsForReportUser(trx, reportId, userId);
+    await trx.deleteFrom("report_grants").where("report_id", "=", reportId).where("user_id", "=", userId).execute();
   });
 }
 

@@ -520,6 +520,21 @@ export async function preserveBindingSnapshots(trx: Db, bindings: readonly Bindi
 }
 
 export async function deleteBindingsForCredential(trx: Db, credentialUserId: string, opts: { workspaceId?: string } = {}): Promise<number> {
+  const workspaceIds =
+    opts.workspaceId !== undefined
+      ? [opts.workspaceId]
+      : (
+          await trx
+            .selectFrom("sheet_bindings")
+            .select("workspace_id")
+            .distinct()
+            .where("credential_user_id", "=", credentialUserId)
+            .orderBy("workspace_id", "asc")
+            .execute()
+        ).map((row) => row.workspace_id);
+  for (const workspaceId of workspaceIds) {
+    await holdWorkspace(trx, workspaceId);
+  }
   let deleted = 0;
   let del = trx.deleteFrom("sheet_bindings").where("credential_user_id", "=", credentialUserId);
   if (opts.workspaceId !== undefined) del = del.where("workspace_id", "=", opts.workspaceId);
@@ -537,6 +552,8 @@ export async function deleteBindingsForCredential(trx: Db, credentialUserId: str
 }
 
 export async function deleteBindingsForReportUser(trx: Db, reportId: string, credentialUserId: string): Promise<number> {
+  const report = await trx.selectFrom("reports").select("workspace_id").where("id", "=", reportId).executeTakeFirst();
+  if (report) await holdWorkspace(trx, report.workspace_id);
   let deleted = 0;
   const removed = await trx
     .deleteFrom("sheet_bindings")
