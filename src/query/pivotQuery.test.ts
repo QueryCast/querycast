@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Field, QuerySpec } from "../document/types";
+import { bigqueryDialect, postgresDialect } from "./dialect";
 import { buildPivotQuery, pivotColumnCount } from "./pivotQuery";
 import type { SqlSource } from "./sql";
 
@@ -41,7 +42,8 @@ describe("buildPivotQuery", () => {
     // Each kind reads its own grouping set: GROUPING is 0 for a cell, 1 for a row total (year not grouped), 2 for a
     // column total and 3 for the grand total.
     expect(sql).toContain("FROM pv_g WHERE __gid = 0) AS pv_c");
-    expect(sql).toContain("SELECT __r0, __m0, __m1 FROM pv_g WHERE __gid = 1");
+    expect(sql).toContain("SELECT __r0, __m0, __m1, 1 AS __lvl,");
+    expect(sql).toContain("FROM pv_g WHERE __gid = 1");
     expect(sql).toContain("SELECT __c0, __m0, __m1 FROM pv_g WHERE __gid = 2");
     expect(sql).toContain("SELECT __m0, __m1 FROM pv_g WHERE __gid = 3) AS pv_all");
     expect(sql.split(`FROM "sales"`).length - 1).toBe(1);
@@ -119,8 +121,10 @@ describe("buildPivotQuery", () => {
   it("orders each row level by date, or by a sort on its dimension or a metric, then nests the levels", () => {
     const dateRows = spec({ dimensions: [{ fieldId: "order_date", granularity: "month" }, { fieldId: "region" }], pivotColumns: undefined });
     const nested = buildPivotQuery(dateRows, source)!;
-    expect(nested).toContain("ORDER BY __r0 ASC NULLS LAST) AS __o0");
-    expect(nested).toContain("ORDER BY __m0 DESC NULLS LAST, __r1 ASC NULLS LAST) AS __o1");
+    expect(nested).not.toContain("pv_o0");
+    expect(nested).toContain("ROW_NUMBER() OVER (PARTITION BY __lvl ORDER BY __r0 ASC NULLS LAST) END AS __s0");
+    expect(nested).toContain("ROW_NUMBER() OVER (PARTITION BY __lvl ORDER BY __m0 DESC NULLS LAST, __r1 ASC NULLS LAST) END AS __s1");
+    expect(nested).toContain("MAX(__s0) OVER (PARTITION BY __r0)");
     // A subtotal row has no rank at the deeper levels, so it sorts first in its group.
     expect(nested).toContain("ROW_NUMBER() OVER (ORDER BY __o0 ASC NULLS FIRST, __o1 ASC NULLS FIRST) AS __rn");
     expect(buildPivotQuery(spec({ sort: [{ column: "m1", dir: "asc" }] }), source)).toContain("ORDER BY __m1 ASC NULLS LAST, __r0 ASC NULLS LAST) AS __o0");
@@ -129,6 +133,25 @@ describe("buildPivotQuery", () => {
     expect(buildPivotQuery(spec({ sort: [{ column: "d1", dir: "asc" }, { column: "m5", dir: "asc" }] }), source)).toContain(
       "ORDER BY __m0 DESC NULLS LAST, __r0 ASC NULLS LAST) AS __o0",
     );
+  });
+
+  it("folds multi-level rows and cells into one window pass and one cell part across dialects", () => {
+    const multi = spec({
+      dimensions: [{ fieldId: "region" }, { fieldId: "category" }, { fieldId: "order_date", granularity: "year" }],
+      pivotColumns: 1,
+    });
+    const duck = buildPivotQuery(multi, source)!;
+    expect(kinds(duck)).toEqual(["cell", "row", "col", "all"]);
+    expect(duck).toContain("MAX(__s0) OVER (PARTITION BY __r0)");
+    expect(duck).toContain("JOIN pv_rows ON pv_rows.__lvl = pv_c.__lvl AND pv_c.__r0 IS NOT DISTINCT FROM pv_rows.__r0 AND pv_c.__r1 IS NOT DISTINCT FROM pv_rows.__r1");
+
+    const bq = buildPivotQuery(multi, { table: "p.d.sales", fields, dialect: bigqueryDialect })!;
+    expect(kinds(bq)).toEqual(["cell", "row", "col", "all"]);
+    expect(bq).toContain("MAX(__s0) OVER (PARTITION BY TO_JSON_STRING(STRUCT(__r0)))");
+
+    const pg = buildPivotQuery(multi, { table: `"public"."sales"`, fields, dialect: postgresDialect })!;
+    expect(kinds(pg)).toEqual(["cell", "row", "col", "all"]);
+    expect(pg).toContain("MAX(__s0) OVER (PARTITION BY __r0)");
   });
 
   it("applies the column limit, an absent row limit, and widget plus extra filters to every part", () => {

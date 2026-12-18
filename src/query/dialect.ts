@@ -55,6 +55,8 @@ export type SqlDialect = {
   qualify(select: string, condition: string): string;
   /** `GROUPING(a, b, …)` as one bit mask: bit (n - 1 - i) is 1 when the grouping set leaves out expression i. */
   grouping(exprs: readonly string[]): string;
+  /** `PARTITION BY` list for a window (NULLs group together). BigQuery cannot partition by FLOAT64. */
+  windowPartition(exprs: readonly string[]): string;
   readonly aggregates: {
     countIf(condition: string): string;
     sumIf(value: string, condition: string): string;
@@ -125,6 +127,7 @@ export const duckdbDialect: SqlDialect = {
   materializedCte: (name, body) => `${name} AS MATERIALIZED (${body})`,
   qualify: (select, condition) => `${select} QUALIFY ${condition}`,
   grouping: (exprs) => `GROUPING(${exprs.join(", ")})`,
+  windowPartition: (exprs) => exprs.join(", "),
   aggregates: {
     countIf: (condition) => `COUNT(*) FILTER (WHERE ${condition})`,
     sumIf: (value, condition) => `SUM(${value}) FILTER (WHERE ${condition})`,
@@ -266,6 +269,8 @@ export const bigqueryDialect: SqlDialect = {
     exprs.length === 1
       ? `GROUPING(${exprs[0]})`
       : `(${exprs.map((e, i) => (i === exprs.length - 1 ? `GROUPING(${e})` : `GROUPING(${e}) * ${2 ** (exprs.length - 1 - i)}`)).join(" + ")})`,
+  // BigQuery cannot PARTITION BY FLOAT64: serialize the tuple so any dimension type groups NULL-safely.
+  windowPartition: (exprs) => `TO_JSON_STRING(STRUCT(${exprs.join(", ")}))`,
   aggregates: {
     countIf: (condition) => `COUNTIF(${condition})`,
     sumIf: (value, condition) => `SUM(IF(${condition}, ${value}, NULL))`,
@@ -381,6 +386,7 @@ export const postgresDialect: SqlDialect = {
   // Postgres has no QUALIFY: the window columns are computed in a subquery and filtered outside it.
   qualify: (select, condition) => `SELECT * FROM (${select}) AS __q WHERE ${condition}`,
   grouping: (exprs) => `GROUPING(${exprs.join(", ")})`,
+  windowPartition: (exprs) => exprs.join(", "),
   aggregates: {
     countIf: (condition) => `COUNT(*) FILTER (WHERE ${condition})`,
     sumIf: (value, condition) => `SUM(${value}) FILTER (WHERE ${condition})`,

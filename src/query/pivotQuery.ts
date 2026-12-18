@@ -117,29 +117,40 @@ export function buildPivotQuery(
       if (!terms.some((t) => t.startsWith(`__r${k} `))) terms.push(`__r${k} ASC NULLS LAST`);
       return terms.join(", ");
     };
-    // Ranked across the whole level rather than within each parent (BigQuery cannot partition by a FLOAT64 dimension):
-    // ordering by the ranks of every level in turn still orders each parent's children by their own rank.
-    for (let k = 0; k < r; k++) {
-      ctes.push(
-        dialect.materializedCte(
-          `pv_o${k}`,
-          `SELECT *, ROW_NUMBER() OVER (ORDER BY ${levelSort(k)}) AS __o${k} FROM (${groupOf(rowSet(k), [...rowAliases.slice(0, k + 1), ...metricAliases])})`,
-        ),
+    const lvlGid = (k: number) => gidOf(rowSet(k));
+    const rankLvl = (k: number) => {
+      for (let p = k; p < r; p++) if (rowLevels.includes(p)) return p + 1;
+      return r;
+    };
+    // One window pass over pv_g instead of one CTE per level, so BigQuery (which inlines non-materialised CTEs)
+    // still scans the base table once.
+    let tree: string;
+    if (rowLevels.length === 1) {
+      const ranks = rowAliases.map((_, k) => `ROW_NUMBER() OVER (ORDER BY ${levelSort(k)}) AS __o${k}`);
+      tree = `SELECT ${[...rowAliases, ...metricAliases, `${r} AS __lvl`, ...ranks].join(", ")} FROM pv_g WHERE __gid = ${lvlGid(r - 1)}`;
+    } else {
+      const lvl = `CASE __gid ${rowLevels.map((k) => `WHEN ${lvlGid(k)} THEN ${k + 1}`).join(" ")} END`;
+      const innerRowCols = rowAliases.map((a, i) =>
+        rowExprs.slice(0, i).includes(rowExprs[i]!) ? `CASE WHEN ${lvl} > ${i} THEN ${a} END AS ${a}` : a,
       );
+      const inner = `SELECT ${[...innerRowCols, ...metricAliases, `${lvl} AS __lvl`].join(", ")} FROM pv_g WHERE __gid IN (${rowLevels.map(lvlGid).join(", ")})`;
+      const s1 =
+        `SELECT *, ${rowAliases.map((_, k) => `CASE WHEN __lvl = ${rankLvl(k)} THEN ROW_NUMBER() OVER (PARTITION BY __lvl ORDER BY ${levelSort(k)}) END AS __s${k}`).join(", ")} ` +
+        `FROM (${inner})`;
+      const orderCols = rowAliases.map((_, j) => {
+        const at = rankLvl(j);
+        return at === r
+          ? `__s${j} AS __o${j}`
+          : `CASE WHEN __lvl >= ${at} THEN MAX(__s${j}) OVER (PARTITION BY ${dialect.windowPartition(rowAliases.slice(0, j + 1))}) END AS __o${j}`;
+      });
+      tree = `SELECT ${[...rowAliases, ...metricAliases, "__lvl", ...orderCols].join(", ")} FROM (${s1})`;
     }
-    const tree = rowLevels.map((k) => {
-      const own = rowAliases.slice(0, k + 1);
-      const dims = rowAliases.map((a, i) => (i <= k ? `pv_o${k}.${a}` : "NULL") + ` AS ${a}`);
-      const order = rowAliases.map((_, j) => (j <= k ? `pv_o${j}.__o${j}` : "NULL") + ` AS __o${j}`);
-      const joins = Array.from({ length: k }, (_, j) => ` JOIN pv_o${j} ON ${same(`pv_o${k}`, `pv_o${j}`, own.slice(0, j + 1))}`).join("");
-      return `SELECT ${[...dims, ...metricAliases.map((m) => `pv_o${k}.${m} AS ${m}`), `${k + 1} AS __lvl`, ...order].join(", ")} FROM pv_o${k}${joins}`;
-    });
     const order = rowAliases.map((_, j) => `__o${j} ASC NULLS FIRST`).join(", ");
     const leaf = `CASE WHEN __lvl = ${r} THEN 1 END`;
     const ranked =
       `SELECT *, ROW_NUMBER() OVER (ORDER BY ${order}) AS __rn, COUNT(${leaf}) OVER () AS __nrows` +
       (spec.limit !== undefined ? `, COUNT(${leaf}) OVER (ORDER BY ${order} ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS __before` : "") +
-      ` FROM (${tree.join(" UNION ALL ")})`;
+      ` FROM (${tree})`;
     // A row is kept while fewer than `limit` of the most detailed rows come before it.
     const keep = spec.limit !== undefined ? `__before < ${validateLimit(spec.limit)}` : undefined;
     ctes.push(dialect.materializedCte("pv_rows", keep === undefined ? ranked : dialect.qualify(ranked, keep)));
@@ -169,13 +180,38 @@ export function buildPivotQuery(
   const rowDims = rowAliases.map((a) => `pv_rows.${a}`);
 
   const parts: string[] = [];
-  for (const k of cellLevels) {
-    const own = rowAliases.slice(0, k + 1);
-    parts.push(
-      `${select("cell", [...rowDims, ...colAliases.map((a) => `pv_cols.${a}`)], metricsFrom("pv_c"), ["pv_rows.__rn", "pv_cols.__cn", "pv_rows.__nrows", "pv_cols.__ncols", "pv_rows.__lvl"])} ` +
-        `FROM (${groupOf([...rowSet(k), ...colExprs], [...own, ...colAliases, ...metricAliases])}) AS pv_c ` +
-        `JOIN pv_rows ON pv_rows.__lvl = ${k + 1} AND ${same("pv_c", "pv_rows", own)} JOIN pv_cols ON ${same("pv_c", "pv_cols", colAliases)}`,
-    );
+  if (cellLevels.length > 0) {
+    const cellGid = (k: number) => gidOf([...rowSet(k), ...colExprs]);
+    // Batch levels with distinct __gid values into one scan of pv_g; only a column dimension duplicating a deeper row
+    // dimension collides and needs a separate part.
+    const batches: number[][] = [];
+    for (const k of cellLevels) {
+      const gid = cellGid(k);
+      const batch = batches.find((b) => !b.some((other) => cellGid(other) === gid));
+      if (batch) batch.push(k);
+      else batches.push([k]);
+    }
+    for (const batch of batches) {
+      if (batch.length === 1) {
+        const k = batch[0]!;
+        const own = rowAliases.slice(0, k + 1);
+        parts.push(
+          `${select("cell", [...rowDims, ...colAliases.map((a) => `pv_cols.${a}`)], metricsFrom("pv_c"), ["pv_rows.__rn", "pv_cols.__cn", "pv_rows.__nrows", "pv_cols.__ncols", "pv_rows.__lvl"])} ` +
+            `FROM (${groupOf([...rowSet(k), ...colExprs], [...own, ...colAliases, ...metricAliases])}) AS pv_c ` +
+            `JOIN pv_rows ON pv_rows.__lvl = ${k + 1} AND ${same("pv_c", "pv_rows", own)} JOIN pv_cols ON ${same("pv_c", "pv_cols", colAliases)}`,
+        );
+      } else {
+        const clvl = `CASE __gid ${batch.map((k) => `WHEN ${cellGid(k)} THEN ${k + 1}`).join(" ")} END`;
+        const cellRowCols = rowAliases.map((a, i) =>
+          rowExprs.slice(0, i).includes(rowExprs[i]!) || colExprs.includes(rowExprs[i]!) ? `CASE WHEN ${clvl} > ${i} THEN ${a} END AS ${a}` : a,
+        );
+        parts.push(
+          `${select("cell", [...rowDims, ...colAliases.map((a) => `pv_cols.${a}`)], metricsFrom("pv_c"), ["pv_rows.__rn", "pv_cols.__cn", "pv_rows.__nrows", "pv_cols.__ncols", "pv_rows.__lvl"])} ` +
+            `FROM (SELECT ${[...cellRowCols, ...colAliases, ...metricAliases, `${clvl} AS __lvl`].join(", ")} FROM pv_g WHERE __gid IN (${batch.map(cellGid).join(", ")})) AS pv_c ` +
+            `JOIN pv_rows ON pv_rows.__lvl = pv_c.__lvl AND ${same("pv_c", "pv_rows", rowAliases)} JOIN pv_cols ON ${same("pv_c", "pv_cols", colAliases)}`,
+        );
+      }
+    }
   }
   // The `row` and `col` parts come straight from the ranking CTEs, so they are always returned: they name every shown
   // row and column even where no cell has data.
