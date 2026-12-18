@@ -24,8 +24,6 @@ export type PivotQueryOptions = {
   rowTotals?: boolean;
   /** The Total row at the bottom (style.pivotColumnTotals). Default true. */
   columnTotals?: boolean;
-  /** Each group's cells under the column dimensions (style.pivotSubtotals). Default true. */
-  subtotals?: boolean;
   /** Return only the body's most detailed rows, leaving out subtotals and totals (for CSV export). */
   detailOnly?: boolean;
 };
@@ -53,7 +51,6 @@ export function buildPivotQuery(
   const r = spec.dimensions.length - c;
   const rowTotals = options.rowTotals !== false;
   const columnTotals = options.columnTotals !== false;
-  const subtotals = options.subtotals !== false;
   const detailOnly = options.detailOnly === true;
 
   const rowExprs = spec.dimensions.slice(0, r).map((d) => dimensionExpr(d, source));
@@ -81,7 +78,7 @@ export function buildPivotQuery(
   // Group levels: row dimension prefixes shorter than all of them, skipping one that groups like the next (a repeated field).
   const groupLevels = Array.from({ length: Math.max(0, r - 1) }, (_, k) => k).filter((k) => gidOf(rowSet(k)) !== gidOf(rowSet(k + 1)));
   const rowLevels = r > 0 ? [r - 1, ...groupLevels] : [];
-  const cellLevels = r > 0 && c > 0 ? [r - 1, ...(!detailOnly && subtotals ? groupLevels : [])] : [];
+  const cellLevels = r > 0 && c > 0 ? (detailOnly ? [r - 1] : rowLevels) : [];
   const sets = [
     ...cellLevels.map((k) => [...rowSet(k), ...colExprs]),
     ...Array.from({ length: r }, (_, k) => rowSet(k)),

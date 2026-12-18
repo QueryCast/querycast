@@ -215,15 +215,13 @@ function usePivotModel(
   const valueCells = table.cells.map((rowCells, i) => {
     const cells: ReactNode[] = [];
     const group = isGroup(i);
-    // Without subtotals a group's row only names it (in the compact layout).
-    const shown = (text: string) => (group && !subtotals ? "" : text);
     rowCells.forEach((cell, j) => {
       for (let m = 0; m < metricCount; m++) {
-        const text = shown(value(cell, m));
+        const text = value(cell, m);
         cells.push(
           <td
             key={`${j}:${m}`}
-            className={`qc-pv-num${m === 0 && j > 0 && c > 0 ? " qc-pv-group" : ""}${group && subtotals ? " qc-pv-total" : ""}`}
+            className={`qc-pv-num${m === 0 && j > 0 && c > 0 ? " qc-pv-group" : ""}${group ? " qc-pv-total" : ""}`}
             title={text || undefined}
             style={paintStyle(formatting?.cell(i, j, m), theme.surface)}
           >
@@ -234,7 +232,7 @@ function usePivotModel(
     });
     if (showRowTotals) {
       for (let m = 0; m < metricCount; m++) {
-        const text = shown(value(table.rowTotals![i], m));
+        const text = value(table.rowTotals![i], m);
         cells.push(
           <td key={`t:${m}`} className={m === 0 ? "qc-pv-num qc-pv-total qc-pv-group" : "qc-pv-num qc-pv-total"} title={text || undefined}>
             {text}
@@ -244,11 +242,25 @@ function usePivotModel(
     }
     return cells;
   });
+  // An open group heading when Subtotals is off carries no values; a closed group still shows its values.
+  const blankGroupCells: ReactNode[] = [];
+  if (!subtotals) {
+    table.columnHeaders.forEach((_, j) => {
+      for (let m = 0; m < metricCount; m++) {
+        blankGroupCells.push(<td key={`${j}:${m}`} className={`qc-pv-num${m === 0 && j > 0 && c > 0 ? " qc-pv-group" : ""}`} />);
+      }
+    });
+    if (showRowTotals) {
+      for (let m = 0; m < metricCount; m++) {
+        blankGroupCells.push(<td key={`t:${m}`} className={m === 0 ? "qc-pv-num qc-pv-total qc-pv-group" : "qc-pv-num qc-pv-total"} />);
+      }
+    }
+  }
 
   // Merged header cells, for the layout that shows no subtotal rows.
   const leafTuples = leafRows.map((i) => table.rowHeaders[i]!);
   const levelSpans = Array.from({ length: r }, (_, k) => new Map(spans(leafTuples, k, (n) => leafRows[n]!).map((s) => [s.start, s])));
-  return { table, c, r, metricCount, metricLabels, formats, dimLabel, dimName, showRowTotals, showColumnTotals, showGrand, showMetricRow, note, value, formatting, valueCells, levelSpans, subtotals, isGroup, leafRows, levels, hasGroups, hasAllGroupLevels, minLevel };
+  return { table, c, r, metricCount, metricLabels, formats, dimLabel, dimName, showRowTotals, showColumnTotals, showGrand, showMetricRow, note, value, formatting, valueCells, blankGroupCells, levelSpans, subtotals, isGroup, leafRows, levels, hasGroups, hasAllGroupLevels, minLevel };
 }
 
 type PivotModel = ReturnType<typeof usePivotModel>;
@@ -281,7 +293,7 @@ export function PivotRenderer(props: ChartRendererProps) {
   const [scrolled, setScrolled] = useState(false);
 
   const model = usePivotModel(widget.query, widget.style, result, dimensionFields, metricFields, propMetricLabels, theme, calendar);
-  const { table, c, r, metricCount, metricLabels, dimLabel, dimName, showRowTotals, showColumnTotals, showGrand, showMetricRow, note, value, formatting, valueCells, levelSpans, subtotals, isGroup, levels, hasGroups, hasAllGroupLevels, minLevel } =
+  const { table, c, r, metricCount, metricLabels, dimLabel, dimName, showRowTotals, showColumnTotals, showGrand, showMetricRow, note, value, formatting, valueCells, blankGroupCells, levelSpans, subtotals, isGroup, levels, hasGroups, hasAllGroupLevels, minLevel } =
     model;
 
   const headerRowCount = c + (showMetricRow ? 1 : 0);
@@ -316,6 +328,7 @@ export function PivotRenderer(props: ChartRendererProps) {
     const tuple = table.rowHeaders[i]!;
     const level = table.rowLevels[i] ?? r;
     const group = level < r;
+    const closed = open?.closed.has(i) ?? false;
     const first = r > 0 ? (tuple[0] ?? null) : null;
     const selected = r > 0 && isValueSelected(first, selectedValues);
     const dimmed = hasSelection && !selected;
@@ -357,7 +370,6 @@ export function PivotRenderer(props: ChartRendererProps) {
       const boxShadow = [selected && k === 0 ? `inset 3px 0 0 ${theme.accent}` : "", last && scrolled ? stickyShadow : ""].filter(Boolean).join(", ");
       const indent = compact ? (level - minLevel) * INDENT : 0;
       const toggles = group && dim === level - 1 && onPivotToggle !== undefined;
-      const closed = open?.closed.has(i) ?? false;
       const textStyle = { color: nullColor ?? "inherit", fontStyle: isNull ? "italic" : undefined, paddingLeft: toggles ? 0 : PAD_X + indent };
       const labelEl =
         dim === null ? null : clickable ? (
@@ -431,7 +443,7 @@ export function PivotRenderer(props: ChartRendererProps) {
         style={{ opacity: dimmed ? 0.4 : 1, fontWeight: selected ? 600 : undefined, backgroundColor: selected ? selectedBg : undefined }}
       >
         {headers}
-        {valueCells[i]}
+        {!group || subtotals || closed ? valueCells[i] : blankGroupCells}
       </tr>
     );
   });

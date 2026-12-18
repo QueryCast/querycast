@@ -244,7 +244,7 @@ describe("pivot table query (widget-results seam)", () => {
     flat.style = { pivotSubtotals: false };
     const withoutSubtotals = pivotTable(await runMain(flat), flat.query);
     expect(withoutSubtotals.rowHeaders).toEqual(table.rowHeaders);
-    expect(withoutSubtotals.cells[0]![0]).toEqual([null, null, null]);
+    expect(withoutSubtotals.cells[0]![0]).toEqual(table.cells[0]![0]);
     expect(pivotTable(await runMain(flat), flat.query, { groups: false }).rowLevels.every((l) => l === 2)).toBe(true);
   });
 
