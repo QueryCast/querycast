@@ -38,7 +38,7 @@ export async function collectGarbage(db: Db, blobs: BlobStore, now = Date.now(),
     if (await isReferenced(db, key.workspaceId, key.sha256)) continue;
     const current = await blobs.head(key);
     if (!current || !(Date.parse(current.modifiedAt) < cutoff)) continue;
-    let deleting = false;
+    let failed: { error: unknown } | undefined;
     try {
       await db.transaction().execute(async (trx) => {
         await holdWorkspace(trx, key.workspaceId);
@@ -46,13 +46,13 @@ export async function collectGarbage(db: Db, blobs: BlobStore, now = Date.now(),
         const reserved = await trx.selectFrom("pending_uploads").select("id").where("workspace_id", "=", key.workspaceId)
           .where("sha256", "=", key.sha256).where("created_at", ">=", expiredIso).executeTakeFirst();
         if (reserved || (await isReferenced(trx, key.workspaceId, key.sha256))) throw new Error("in use");
-        deleting = true;
-        await blobs.delete(key);
+        // A delete that failed may still have removed the bytes, so the row goes either way.
+        await blobs.delete(key).catch((error: unknown) => { failed = { error }; });
       });
-    } catch (err) {
-      if (deleting) throw err;
+    } catch {
       continue;
     }
+    if (failed) throw failed.error;
     kept.delete(name);
     deleted++;
   }
