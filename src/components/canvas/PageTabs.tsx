@@ -322,7 +322,8 @@ function PageTabMenu({ x, y, items, onClose }: { x: number; y: number; items: Pa
   }, [x, y, items.length]);
 
   useEffect(() => {
-    const onDown = (e: MouseEvent) => {
+    // Focus moving elsewhere, as into the command palette, closes the menu like a press elsewhere does.
+    const onOutside = (e: Event) => {
       if (!ref.current?.contains(e.target as Node)) onClose();
     };
     const onKey = (e: KeyboardEvent) => {
@@ -332,18 +333,17 @@ function PageTabMenu({ x, y, items, onClose }: { x: number; y: number; items: Pa
         onClose();
       }
     };
-    const onContext = (e: MouseEvent) => {
-      if (!ref.current?.contains(e.target as Node)) onClose();
-    };
-    document.addEventListener("mousedown", onDown, true);
-    document.addEventListener("contextmenu", onContext, true);
+    document.addEventListener("mousedown", onOutside, true);
+    document.addEventListener("contextmenu", onOutside, true);
+    document.addEventListener("focusin", onOutside);
     window.addEventListener("keydown", onKey, true);
     window.addEventListener("resize", onClose);
     window.addEventListener("blur", onClose);
     window.addEventListener("scroll", onClose, true);
     return () => {
-      document.removeEventListener("mousedown", onDown, true);
-      document.removeEventListener("contextmenu", onContext, true);
+      document.removeEventListener("mousedown", onOutside, true);
+      document.removeEventListener("contextmenu", onOutside, true);
+      document.removeEventListener("focusin", onOutside);
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("resize", onClose);
       window.removeEventListener("blur", onClose);
