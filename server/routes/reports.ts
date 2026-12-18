@@ -255,7 +255,7 @@ export function reportRoutes(deps: AppDeps): Hono<AppBindings> {
       name: body.name,
       type: typeof body.type === "string" ? body.type : "",
       sha256: body.sha256,
-    }, byOf(c));
+    }, byOf(c), { grantee: !allows(scope.access, "manage") });
     if (result === "no-report") return c.json(NOT_FOUND, 404);
     if (result === "no-blob") return c.json({ error: "The file's bytes were not uploaded" }, 409);
     return c.body(null, 204);

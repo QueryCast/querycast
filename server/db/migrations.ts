@@ -446,6 +446,47 @@ const migrations: Record<string, Migration> = {
       await db.schema.createIndex("postgres_query_cache_by_expires").on("postgres_query_cache").column("expires_at").execute();
     },
   },
+
+  /** Backfilled from what each report and its versions reference, the only record of it so far. */
+  "017_report_blobs": {
+    async up(db: Kysely<any>) {
+      await db.schema
+        .createTable("report_blobs")
+        .addColumn("workspace_id", "text", (col) => col.notNull())
+        .addColumn("report_id", "text", (col) => col.notNull().references("reports.id").onDelete("cascade"))
+        .addColumn("sha256", "text", (col) => col.notNull())
+        .addPrimaryKeyConstraint("report_blobs_pk", ["report_id", "sha256"])
+        .addForeignKeyConstraint("report_blobs_blob", ["workspace_id", "sha256"], "blobs", ["workspace_id", "sha256"], (cb) => cb.onDelete("cascade"))
+        .execute();
+      await db.schema.createIndex("report_blobs_by_blob").on("report_blobs").columns(["workspace_id", "sha256"]).execute();
+
+      const known = (eb: any, table: string, column: string) =>
+        eb.exists(eb.selectFrom("blobs").select("blobs.sha256").whereRef("blobs.workspace_id", "=", `${table}.workspace_id`).whereRef("blobs.sha256", "=", `${table}.${column}`));
+      const reports = db
+        .selectFrom("blob_refs")
+        .innerJoin("reports", "reports.id", "blob_refs.owner_id")
+        .select(["blob_refs.workspace_id", "reports.id as report_id", "blob_refs.sha256"])
+        .where("blob_refs.owner_kind", "=", "report")
+        .where((eb) => known(eb, "blob_refs", "sha256"));
+      const versions = db
+        .selectFrom("blob_refs")
+        .innerJoin("report_versions", "report_versions.id", "blob_refs.owner_id")
+        .select(["blob_refs.workspace_id", "report_versions.report_id", "blob_refs.sha256"])
+        .where("blob_refs.owner_kind", "=", "version")
+        .where((eb) => known(eb, "blob_refs", "sha256"));
+      const files = db.selectFrom("report_files").select(["workspace_id", "report_id", "sha256"]);
+      const sheets = db
+        .selectFrom("sheet_bindings")
+        .select(["workspace_id", "report_id", "snapshot_hash as sha256"])
+        .where("snapshot_hash", "is not", null)
+        .where((eb) => known(eb, "sheet_bindings", "snapshot_hash"));
+      await db
+        .insertInto("report_blobs")
+        .columns(["workspace_id", "report_id", "sha256"])
+        .expression(reports.union(versions).union(files).union(sheets))
+        .execute();
+    },
+  },
 };
 
 const provider: MigrationProvider = {

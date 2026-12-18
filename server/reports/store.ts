@@ -4,7 +4,7 @@ import type { Report } from "../../src/document/types";
 import type { ReportSummary, SaveResult } from "../../src/persistence/repositories";
 import type { BlobStore } from "../blobs/blobStore";
 import { blobKindOf } from "../blobs/kind";
-import { deleteReportRefs, referencesOf, writeRefs } from "../blobs/refs";
+import { deleteReportRefs, heldBlobs, holdBlobs, referencesOf, registered, writeRefs } from "../blobs/refs";
 import { bindingsOfReport, dropRemovedSourceBindings, withBindingSnapshots } from "../bindings/store";
 import { DEFAULT_WORKSPACE_ID, type BlobKind, type Db, type ReportsTable } from "../db/schema";
 import { uuidv7 } from "../ids";
@@ -82,6 +82,8 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
     return guarded(async (trx) => {
       const result = await trx.insertInto("reports").values(values).onConflict((oc) => oc.column("id").doNothing()).executeTakeFirst();
       if (Number(result.numInsertedOrUpdatedRows ?? 0) === 0) return null;
+      // Only someone who can read the whole workspace creates a report in it, so what it names is theirs to use.
+      await holdBlobs(trx, workspaceId, id, await registered(trx, workspaceId, referencesOf(values.json).hashes));
       await writeRefs(trx, workspaceId, id, { kind: "report", id }, values.json);
       return values;
     });
@@ -190,6 +192,10 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
         for (const file of files) {
           await trx.insertInto("report_files").values({ ...file, size: Number(file.size), report_id: copyId, created_at: timestamp }).execute();
         }
+        await holdBlobs(trx, workspaceId, copyId, [
+          ...(await heldBlobs(trx, workspaceId, id, referencesOf(values.json).hashes)),
+          ...files.map((file) => file.sha256),
+        ]);
         await writeRefs(trx, workspaceId, copyId, { kind: "report", id: copyId }, values.json);
         return summaryOf(values);
       });
@@ -213,7 +219,8 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
       };
       const copiedJson = serializeReport(document);
       // Only what the report references now: a copy never holds bytes its maker could not have read through the original.
-      const { hashes, fileIds } = referencesOf(copiedJson);
+      const { hashes: named, fileIds } = referencesOf(copiedJson);
+      const hashes = await heldBlobs(db, from, sourceId, named);
       const files =
         fileIds.length === 0
           ? []
@@ -255,6 +262,7 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
             .onConflict((oc) => oc.columns(["workspace_id", "sha256"]).doNothing())
             .execute();
         }
+        await holdBlobs(trx, workspaceId, copyId, [...held.keys()]);
         for (const file of files) {
           if (!held.has(file.sha256)) continue;
           await trx
@@ -275,8 +283,11 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
       });
     },
 
-    /** The report row is not touched, so this never conflicts with a save. */
-    async putFile(reportId: string, fileId: string, file: Omit<StoredFile, "size">, by: string | null = null): Promise<PutFileResult> {
+    /**
+     * The report row is not touched, so this never conflicts with a save. `grantee`: the caller can open only this
+     * report, so knowing the hash of data another one uses doesn't attach it here.
+     */
+    async putFile(reportId: string, fileId: string, file: Omit<StoredFile, "size">, by: string | null = null, opts: { grantee?: boolean } = {}): Promise<PutFileResult> {
       const stored = await options.blobs.head({ workspaceId, sha256: file.sha256 });
       if (!stored) return "no-blob";
       // Registering is a use: an old blob someone is re-registering must not be collected out from under them.
@@ -284,12 +295,17 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
       return guarded(async (trx): Promise<PutFileResult> => {
         const owner = await trx.selectFrom("reports").select("id").where("workspace_id", "=", workspaceId).where("id", "=", reportId).executeTakeFirst();
         if (!owner) return "no-report";
+        if (opts.grantee) {
+          const known = await trx.selectFrom("blobs").select("kind").where("workspace_id", "=", workspaceId).where("sha256", "=", file.sha256).executeTakeFirst();
+          if (known && known.kind !== "image" && (await heldBlobs(trx, workspaceId, reportId, [file.sha256])).length === 0) return "no-blob";
+        }
         const timestamp = now().toISOString();
         await trx
           .insertInto("blobs")
           .values({ workspace_id: workspaceId, sha256: file.sha256, size: Number(stored.size), kind: blobKindOf(file.type), created_at: timestamp })
           .onConflict((oc) => oc.columns(["workspace_id", "sha256"]).doNothing())
           .execute();
+        await holdBlobs(trx, workspaceId, reportId, [file.sha256]);
         const values = {
           workspace_id: workspaceId,
           report_id: reportId,

@@ -9,6 +9,7 @@ import { gzipSync } from "node:zlib";
 import { sheetValuesToTable } from "../../src/data/sheetValues";
 import { textTableToParquet } from "../../src/data/textParquet";
 import type { Principal } from "../access";
+import { holdBlobs } from "../blobs/refs";
 import type { BlobStore } from "../blobs/blobStore";
 import type { AuthMode } from "../settings";
 import type { ExpressionBuilder } from "kysely";
@@ -287,7 +288,9 @@ export function createRefresher(deps: RefresherDeps) {
         .where("revision", "=", binding.revision)
         .where("lock_token", "=", binding.lockToken)
         .executeTakeFirst();
-      return Number(updated.numUpdatedRows) > 0 ? null : "lock_lost";
+      if (Number(updated.numUpdatedRows) === 0) return "lock_lost";
+      if (next.changed) await holdBlobs(trx, binding.workspaceId, binding.reportId, [next.hash]);
+      return null;
     });
     return rejection;
   }

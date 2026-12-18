@@ -57,7 +57,8 @@ a route that doesn't.
   images and its charts' results, never a data snapshot ([view links](03_data-sources.md#view-links)). Edit links require sign-in
   and create a **grant**: edit access to that one report and the bytes it and its saved versions reference (version
   previews need them, and restoring one would reference them again), nothing else in the workspace, and none of the
-  owner's powers.
+  owner's powers. Hashes alone open nothing: a grantee can't attach data another report uses
+  ([blob store](04_server.md#blob-store)).
 - A grant lets an account outside the allow-list sign in, but only while the edit link it came through is in force.
   Removing the person or revoking or resetting the link removes it.
 - A report that was taken down, or whose owner is suspended, is **removed**: its links answer 410 `removed` and its grants

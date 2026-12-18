@@ -144,16 +144,19 @@ describe("workspace limits", () => {
       report.dataSources.push({ id: `raw_${i}`, name: "Raw", kind: "csv", fileName: "raw.csv", rowCount: 1, fields: [], snapshot: { hash, rowCount: 1, createdAt: new Date().toISOString() } });
     }
     const rev = async () => ((await (await server.request(`/api/reports/${id}`, { headers: ada })).json()) as { rev: number }).rev;
-    // Named before the bytes are registered, the hashes count for nothing, so this save adds nothing.
     expect((await server.request(`/api/reports/${id}?baseRev=${await rev()}`, { method: "PUT", headers: json, body: serializeReport(report) })).status).toBe(200);
     for (const hash of hashes) {
       await db.insertInto("blobs").values({ workspace_id: workspaceId, sha256: hash, size: 18, kind: "file", created_at: new Date().toISOString() }).execute();
     }
     const resave = await server.request(`/api/reports/${id}?baseRev=${await rev()}`, { method: "PUT", headers: json, body: serializeReport(report) });
-    expect(resave.status).toBe(413);
-    expect(await resave.json()).toMatchObject({ ok: false, reason: "error", limit: true });
-    const rename = await server.request(`/api/reports/${id}`, { method: "PATCH", headers: json, body: JSON.stringify({ name: "Renamed" }) });
-    expect(rename.status).toBe(413);
+    expect(resave.status).toBe(200);
+    expect(await db.selectFrom("blob_refs").select("sha256").where("sha256", "in", hashes).execute()).toEqual([]);
+
+    // Nor for data the report was given before and no longer uses, as undoing a replaced file would.
+    for (const sha256 of hashes) await db.insertInto("report_blobs").values({ workspace_id: workspaceId, report_id: id, sha256 }).execute();
+    const over = await server.request(`/api/reports/${id}?baseRev=${await rev()}`, { method: "PUT", headers: json, body: serializeReport(report) });
+    expect(over.status).toBe(413);
+    expect(await over.json()).toMatchObject({ ok: false, reason: "error", limit: true });
     expect((await me(server, ada)).limits).toMatchObject({ storageUsedBytes: 18 });
 
     // New reports sent together stop at the report limit.

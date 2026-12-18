@@ -16,6 +16,7 @@ import { triggerOf, type Refresher, type RefreshResult, type StartResult } from 
 import type { Db } from "../db/schema";
 import { createCredentials, SERVER_CREDENTIAL_OWNER } from "../google/credentials";
 import { readPublicSheetTarget, readSheetTarget } from "../google/sheetTarget";
+import { viewerHash } from "../reports/forViewer";
 import { createGuard, FORBIDDEN } from "./guard";
 import { credentialOwner, CROSS_SITE, crossSite, googleConnectEnabled } from "./google";
 
@@ -47,13 +48,13 @@ const NOT_FOUND = { error: "Report not found" } as const;
 const PUBLIC_LIMITS = { bindingPerMin: 60, bindingPerHour: 600, bindingMaxInFlight: 20, viewLinkPerMin: 60, viewLinkPerHour: 600 };
 const DATA_SOURCE_ID = /^[A-Za-z0-9_-]{1,100}$/;
 
-async function snapshotOf(blobs: Pick<BlobStore, "signDownload">, binding: Binding, opts: { rows: boolean }): Promise<BoundSnapshot | null> {
+async function snapshotOf(blobs: Pick<BlobStore, "signDownload">, binding: Binding, opts: { editor: boolean }): Promise<BoundSnapshot | null> {
   if (!binding.snapshotHash || !binding.lastCheckedAt) return null;
   return {
-    hash: binding.snapshotHash,
+    hash: opts.editor ? binding.snapshotHash : viewerHash(binding.reportId, binding.snapshotHash),
     rowCount: binding.rowCount ?? 0,
     asOf: binding.lastCheckedAt,
-    ...(opts.rows && { download: await blobs.signDownload({ workspaceId: binding.workspaceId, sha256: binding.snapshotHash }) }),
+    ...(opts.editor && { download: await blobs.signDownload({ workspaceId: binding.workspaceId, sha256: binding.snapshotHash }) }),
   };
 }
 
@@ -148,7 +149,7 @@ export async function bindingsView(
     const owner = foreign ? owners.get(binding.credentialUserId) : undefined;
     const failure = editor && !refreshing ? failureOf(binding, credentialBroken, maxRefreshMb) : undefined;
     view[binding.dataSourceId] = {
-      snapshot: await snapshotOf(deps.blobs, binding, { rows: editor }),
+      snapshot: await snapshotOf(deps.blobs, binding, { editor }),
       refreshing,
       freshnessSeconds: binding.freshnessSeconds,
       ...(isPublicSheet(binding) && { public: true }),
@@ -235,7 +236,7 @@ export function bindingRoutes(deps: AppDeps, refresher: Refresher | null): Hono<
     for (const binding of all) {
       const refreshing = await checkRefreshing(deps, binding, at, viewer, asView && !brokenCredentials.has(binding.credentialUserId));
       bindings[binding.dataSourceId] = {
-        hash: binding.snapshotHash,
+        hash: binding.snapshotHash && !allows(scope.access, "edit") ? viewerHash(id, binding.snapshotHash) : binding.snapshotHash,
         rowCount: binding.rowCount,
         status: refreshing ? "refreshing" : "idle",
         asOf: binding.lastCheckedAt,
@@ -273,7 +274,7 @@ export function bindingRoutes(deps: AppDeps, refresher: Refresher | null): Hono<
     if (result.outcome === "failed" || result.outcome === "rejected") return failureAnswer(result, maxRefreshMb);
     const current = await bindingFor(db, binding.reportId, binding.dataSourceId);
     if (!isSameBinding(current, binding)) return CHANGED;
-    return { status: 200, body: { outcome: result.outcome, snapshot: await snapshotOf(blobs, current, { rows: true }) } };
+    return { status: 200, body: { outcome: result.outcome, snapshot: await snapshotOf(blobs, current, { editor: true }) } };
   }
 
   const send = (c: Context<AppBindings>, answer: Answer) => {
@@ -286,7 +287,7 @@ export function bindingRoutes(deps: AppDeps, refresher: Refresher | null): Hono<
     if (!binding) return send(c, CHANGED);
     const first = await outcomeOf(await refresher.start(binding, triggerOf(c.get("principal")!), { startsCooldown: true }), binding);
     const current = await bindingFor(db, binding.reportId, binding.dataSourceId);
-    const snapshot = isSameBinding(current, binding) ? await snapshotOf(blobs, current, { rows: true }) : null;
+    const snapshot = isSameBinding(current, binding) ? await snapshotOf(blobs, current, { editor: true }) : null;
     const { outcome, error, code, reason, limitMb } = first.body as { outcome?: string; error?: string; code?: string; reason?: string; limitMb?: number };
     return c.json({
       snapshot,
