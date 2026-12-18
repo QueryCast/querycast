@@ -260,13 +260,25 @@ describe("formulas", () => {
   });
 
   it("turns DATE and DATETIME columns into TIMESTAMPs inside formulas, and casts with GoogleSQL types", () => {
+    // NULL where DuckDB gives NaN or Infinity, which results show as empty, instead of failing the query.
+    expect(compile("power([revenue], 0.5)")).toBe("SAFE.POWER(`revenue`, CAST(0.5 AS FLOAT64))");
     expect(compile("dateDiff([order_date], [created_at], \"day\")")).toMatchInlineSnapshot(`"DATETIME_DIFF(DATETIME(\`created_at\`), DATETIME(TIMESTAMP(\`order_date\`)), DAY)"`);
     expect(compile("dateDiff([created_at], [shipped_at], \"hour\")")).toMatchInlineSnapshot(`"DATETIME_DIFF(DATETIME(TIMESTAMP(\`shipped_at\`)), DATETIME(\`created_at\`), HOUR)"`);
     expect(compile("concat([region], \" - \", [channel])")).toMatchInlineSnapshot(`"CONCAT(COALESCE(CAST(\`region\` AS STRING), ''), COALESCE(' - ', ''), COALESCE(CAST(\`channel\` AS STRING), ''))"`);
     expect(compile("dateAdd([order_date], 2, \"week\")")).toMatchInlineSnapshot(`"TIMESTAMP_ADD(TIMESTAMP(\`order_date\`), INTERVAL ((CAST(TRUNC(CAST(CAST(2 AS FLOAT64) AS FLOAT64)) AS INT64)) * 7) DAY)"`);
     expect(compile("dateAdd([created_at], 1, \"month\")")).toMatchInlineSnapshot(`"TIMESTAMP(DATETIME_ADD(DATETIME(\`created_at\`), INTERVAL CAST(TRUNC(CAST(CAST(1 AS FLOAT64) AS FLOAT64)) AS INT64) MONTH))"`);
-    expect(compile("number(text([units]))")).toMatchInlineSnapshot(`"SAFE_CAST(CAST(\`units\` AS STRING) AS FLOAT64)"`);
+    expect(compile("number(text([units]))")).toMatchInlineSnapshot(
+      `"SAFE_CAST(NULLIF(REGEXP_REPLACE(CAST(\`units\` + 0 AS STRING), r'\\.0$|^[-+]?(?i:inf|nan)$', ''), '') AS FLOAT64)"`,
+    );
+    expect(compile("text([created_at])")).toBe("CAST(DATETIME(`created_at`) AS STRING)");
+    expect(compile("number([units] > 2)")).toBe("CAST(CAST((`units` > CAST(2 AS FLOAT64)) AS INT64) AS FLOAT64)");
+    expect(compile("trim([region])")).toBe("TRIM(CAST(`region` AS STRING), ' ')");
     expect(compile("left([region], 3)")).toMatchInlineSnapshot(`"LEFT(CAST(\`region\` AS STRING), CAST(TRUNC(CAST(CAST(3 AS FLOAT64) AS FLOAT64)) AS INT64))"`);
+  });
+
+  it("rounds x * 10^digits for digits known while compiling, as local sources do, and with BigQuery's own ROUND for digits from a field", () => {
+    expect(compile("round([revenue], 2)")).toBe("(round(`revenue` * CAST(1e2 AS FLOAT64)) / CAST(1e2 AS FLOAT64))");
+    expect(compile("round([revenue], [units])")).toMatchInlineSnapshot(`"round(\`revenue\`, CAST(CAST(TRUNC(CAST(\`units\` AS FLOAT64)) AS INT64) AS INT64))"`);
   });
 
   it("fails at compile time, with a message, for what BigQuery can't run yet", () => {

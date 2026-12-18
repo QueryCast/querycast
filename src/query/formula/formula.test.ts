@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
-import type { Field, Parameter } from "../../document/types";
-import { bigqueryDialect } from "../dialect";
+import type { Field, FieldType, Parameter } from "../../document/types";
+import { bigqueryDialect, duckdbDialect, postgresDialect } from "../dialect";
 import { parameterBindings } from "../parameters";
 import { compileFormula, displayFormula, FormulaError, formulaFunctionNames, isAggregatedField } from "./index";
 import { formulaCompletionToken } from "./parser";
@@ -118,6 +118,41 @@ it("refuses calculated fields that double in size each time they use one another
   expect(compileFormula("[f5] + 1", fields).type).toBe("number");
   expect(() => compileFormula("[f40] + 1", fields)).toThrow("too long");
   expect(() => compileFormula(`GREATEST(${Array(2777).fill("1").join(", ")})`, sales, { dialect: bigqueryDialect })).toThrow("written out for BigQuery");
+});
+
+it("writes each argument once on every engine, so a chain of calculated fields grows in step with its length", () => {
+  const steps: [FieldType, string][] = [
+    ["number", "round([revenue] / 3, [prev])"],
+    ["number", "round([prev] / 3, [revenue])"],
+    ["number", "round([prev] / 3, 2)"],
+    ["number", "round([prev] / 3)"],
+    ["number", "power(abs(-[prev]), 0.5)"],
+    ["number", "length(text([prev]))"],
+    ["text", "substring([prev], -3)"],
+    ["text", "substring([prev], -3, 2)"],
+    ["text", "substring([prev], [revenue], 2)"],
+    ["text", 'substring("abcdef", length([prev]) - 3, 2)'],
+    ["text", "trim([prev])"],
+    ["text", 'regexExtract([prev], "(a)", 1)'],
+  ];
+  for (const [type, step] of steps) {
+    const chain: Field[] = Array.from({ length: 8 }, (_, i) => ({
+      id: `s${i + 1}`, name: `S${i + 1}`, sourceName: "", type, role: "dimension",
+      formula: step.replaceAll("[prev]", i > 0 ? `[s${i}]` : type === "number" ? "[revenue]" : "[region]"),
+    }));
+    const dialects = step.startsWith("regexExtract") ? [duckdbDialect, postgresDialect] : [duckdbDialect, postgresDialect, bigqueryDialect];
+    for (const dialect of dialects) {
+      const length = (depth: number) => compileFormula(`[s${depth}]`, [...sales, ...chain], { dialect }).sql.length;
+      expect(length(8), `${step} on ${dialect.id}`).toBeLessThanOrEqual(2.5 * length(4));
+    }
+  }
+});
+
+it("rounds to a parameter's digits, or to arithmetic on numbers, as to the same written digits", () => {
+  const parameters = parameterBindings({ parameters: [{ id: "p_digits", name: "Digits", type: "number", defaultValue: 2 }] });
+  const written = compileFormula("round([revenue], 2)", sales).sql;
+  expect(compileFormula("round([revenue], [@p_digits])", sales, { parameters }).sql).toBe(written);
+  expect(compileFormula("round([revenue], 1 + 2 / 2)", sales).sql).toBe(written);
 });
 
 it("detects parameter completion tokens after [@", () => {

@@ -108,7 +108,7 @@ safeDivide(sum([Revenue]), sum([Units]))
   box suggests field, parameter and function names as you type.
 - Text goes in quotes: `"Australia"` or `'Australia'`. Use `true`, `false` and `null` as they are.
 - Operators: `+ - * / %`, comparisons `= != < <= > >=`, `and`, `or`, `not`, and `in (…)` / `not in (…)`. Dividing by
-  zero gives an empty value.
+  zero gives an empty value, and so does any other result that isn't a finite number, or its `text`.
 - A formula that returns a number becomes a metric; anything else becomes a dimension.
 
 A formula with an aggregate function (`sum`, `avg`, `countIf` and so on) is **aggregated**: it is worked out per group,
@@ -126,8 +126,43 @@ Functions:
 | Conversion | `number`, `text`, `date` |
 | Aggregates | `sum`, `avg`, `min`, `max`, `count([x])`, `countDistinct`, `countIf(condition)`, `sumIf(x, condition)`, `avgIf(x, condition)`, `median`, `percentile(x, 0.9)` |
 
-Date units include `"year"`, `"quarter"`, `"month"`, `"week"`, `"day"`, `"hour"`, `"minute"` and `"second"`. A calculated
-field's formula can't be changed once it is added; add a new field instead.
+Date units include `"year"`, `"quarter"`, `"month"`, `"week"`, `"day"`, `"hour"`, `"minute"` and `"second"`.
+`dateDiff` counts the unit boundaries between two dates, so Sunday to Monday is one week.
+`regexMatch` and `regexExtract` patterns use RE2 syntax, or PostgreSQL's own on PostgreSQL tables.
+
+Functions give the same answer whichever kind of data source a report uses:
+
+- `round` rounds halves away from zero, so `round(2.5)` is 3. With digits given as a number or a parameter, it rounds
+  x × 10^digits: `round(2.675, 2)` is 2.68, but `round(1.005, 2)` is 1, because 1.005 × 100 works out just below 100.5
+  in a computer's arithmetic. Past 22 digits, it rounds to 22.
+- `text` writes whole numbers without a decimal point: `text(300)` is `300`.
+- A negative `substring` start counts from the end: `substring("EMEA", -2)` is `EA`.
+- `regexExtract` gives an empty value when it extracts nothing: the pattern doesn't match, matches empty text, or its
+  group takes no part in the match.
+- On PostgreSQL tables, arithmetic on `numeric` and whole-number columns uses the same floating-point numbers as other
+  sources, so a long decimal, or a whole number past 2^53 (about 9 × 10^15), can lose its last digits. The column
+  itself, and its `text`, stay exact. `round` with digits given as
+  a number or a parameter does the same on PostgreSQL and BigQuery tables, so a stored 1.005 rounds to 1, as above.
+
+Some things still differ. On a local source, `power`, `sqrt`, `ln` and `log10` of a value they can't take, such as
+`power(0, -1)` or `ln(0)`, give an empty value. On PostgreSQL tables they stop the chart with an error, as `sqrt`, `ln`
+and `log10` do on BigQuery tables; so does a `power` result too large or too small to hold. On PostgreSQL tables,
+`text` writes numbers from 10^15 up to 10^16 with an exponent, such as `1.5e+15`, and `%` works in decimals, so
+`1 % 0.001` is 0 where a local source gives 0.0009999999999999792.
+
+When the digits of `round` come from a field, each source rounds its own way, so `round(2.675, [digits])` can be 2.67
+on a local source and 2.68 on PostgreSQL. With digits, `round` works on x × 10^digits, so a result with more than about
+15 significant figures can be off in its last digit, as in 4.183550000000001 for `round(4.18355, 15)`. Where
+x × 10^digits passes about 10^308, the result is empty, or stops the chart on PostgreSQL tables.
+
+On PostgreSQL tables, a negative `substring` start that comes from a field is a position before the first character.
+On BigQuery tables, a start of 0, or one that counts back past the first character, starts at the first character, so
+`substring("EMEA", 0, 2)` is `EM` where other sources give `E`.
+
+`date` reads text the way each source's database does. Only plain dates and times, such as `2024-01-31` or
+`2024-01-31 09:30:00`, read the same everywhere.
+
+A calculated field's formula can't be changed once it is added; add a new field instead.
 
 ### Parameters
 

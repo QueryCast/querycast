@@ -142,6 +142,8 @@ const READ_ONLY_TRANSACTION =
   "BEGIN TRANSACTION READ ONLY; " +
   `SET LOCAL statement_timeout = ${STATEMENT_TIMEOUT_MS}; ` +
   "SET LOCAL TIME ZONE 'UTC'; " +
+  // Doubles as text in their shortest exact form, which `round` and `text` read, whatever the role's default.
+  "SET LOCAL extra_float_digits = 1; " +
   "SET LOCAL standard_conforming_strings = on";
 
 type LimitedClient = pg.PoolClient & ConnectingClient;
