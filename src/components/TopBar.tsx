@@ -65,6 +65,8 @@ export function TopBar() {
   const copyingFilteredLink = job.isRunning("copy-link-filters");
   const savingCopy = job.isRunning("save-copy");
   const offerSaveCopy = !canManage && canSaveCopies();
+  // The file input renders only where an Import button does.
+  const offerImport = mode === "edit" || (!versionPreview && !shareViewOnly);
   const printing = job.isRunning("print");
 
   const print = () =>
@@ -195,7 +197,9 @@ export function TopBar() {
           print,
           exportReport: exportCurrent,
           exportWithData: canManage ? exportWithData : undefined,
+          importReport: offerImport ? () => importInput.current?.click() : undefined,
           share: canManage ? () => setShareOpen(true) : undefined,
+          saveCopy: offerSaveCopy ? saveCopy : undefined,
           shareUnavailable: sharingDisabledOnNone ? SHARE_AUTH_NONE_MESSAGE : undefined,
           versionHistory: () => setHistoryOpen(true),
           copyLink: copyViewLink,

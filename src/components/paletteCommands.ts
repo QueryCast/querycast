@@ -24,7 +24,9 @@ export type PaletteActions = {
   print: () => void;
   exportReport: () => void;
   exportWithData?: () => void;
+  importReport?: () => void;
   share?: () => void;
+  saveCopy?: () => void;
   /** Why Share can't open, when the server has no sign-in. */
   shareUnavailable?: string;
   versionHistory: () => void;
@@ -99,6 +101,7 @@ function viewCommands({ doc, ui, actions, showShortcuts }: PaletteInput): Comman
       }),
     );
   }
+  if (actions.importReport) commands.push(importCommand(actions.running, actions.importReport));
   commands.push(printCommand(actions));
   if (!ui.shareViewOnly) commands.push({ id: "edit-mode", label: "Edit report", group: "Report", icon: "edit", run: () => changeMode("edit") });
   commands.push(helpCommand(showShortcuts));
@@ -217,9 +220,13 @@ function editCommands({ doc, ui, device, actions, showShortcuts }: PaletteInput)
       }),
     );
   }
+  if (actions.importReport) commands.push(importCommand(actions.running, actions.importReport));
   commands.push(printCommand(actions));
   if (actions.share) {
     commands.push({ id: "share", label: "Share…", group: "Report", icon: "link", keywords: ["share link", "invite"], disabledReason: actions.shareUnavailable, run: actions.share });
+  }
+  if (actions.saveCopy) {
+    commands.push(jobCommand(actions.running, { id: "save-copy", label: "Save a copy", group: "Report", icon: "copy", hint: "To your library", run: actions.saveCopy }));
   }
   commands.push({ id: "history", label: "Version history…", group: "Report", icon: "clock", keywords: ["restore"], run: actions.versionHistory });
 
@@ -312,6 +319,10 @@ function widgetName(report: Report, w: Widget): string {
   }
   const text = w.text?.blocks.map(blockPlainText).find((t) => t.trim())?.trim();
   return text || w.image?.alt?.trim() || DECORATION_LABEL[w.kind];
+}
+
+function importCommand(running: TopBarJob | null, run: () => void): CommandEntry {
+  return jobCommand(running, { id: "import", label: "Import report file…", group: "Report", icon: "upload", hint: ".json or .zip", keywords: ["open"], run });
 }
 
 function printCommand(actions: PaletteActions): CommandEntry {
