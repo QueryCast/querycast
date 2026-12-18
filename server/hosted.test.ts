@@ -5,7 +5,9 @@ import { serializeReport } from "../src/document/serialize";
 import { restoreReport, suspendAccount, takeDownReport, unsuspendAccount } from "./abuseCommands";
 import type { ServerExtensions, WorkspaceLimits } from "./extensions";
 import { GC_GRACE_MS, PENDING_UPLOAD_EXPIRY_MS, collectGarbage } from "./jobs/gc";
+import { LimitExceeded, createLimits } from "./limits";
 import { SHARE_TOKEN_HEADER } from "./links/store";
+import { createReportStore } from "./reports/store";
 import { startTestServer, type TestServer, type TestServerOptions } from "./test/harness";
 
 const open: TestServer[] = [];
@@ -287,6 +289,27 @@ describe("workspace limits", () => {
 
     const refused = await server.request(`/api/reports/${adaReport}/copy`, { method: "POST", headers: grace });
     expect(refused.status).toBe(413);
+    expect((await me(server, grace)).limits).toMatchObject({ storageUsedBytes: 10 });
+
+    // Concurrent copies of the same blob cannot let each other's unadmitted stage inflate the guard baseline.
+    const racingText = "r".repeat(12);
+    const racingSha = sha256(new TextEncoder().encode(racingText));
+    const adaRaceDoc = createEmptyReport("Ada Race");
+    adaRaceDoc.dataSources.push({ id: "ds_1", name: "Race", kind: "csv", fileName: "race.csv", rowCount: 1, fields: [], snapshot: { hash: racingSha, rowCount: 1, createdAt: nowIso } });
+    const adaRaceRes = await server.request("/api/reports", { method: "POST", headers: ada, body: serializeReport(adaRaceDoc) });
+    expect(adaRaceRes.status).toBe(201);
+    const adaRace = ((await adaRaceRes.json()) as { id: string }).id;
+    await uploadFile(server, ada, adaRace, "ds_1", racingText);
+    const raceLink = (await (await server.request(`/api/reports/${adaRace}/links`, { method: "POST", headers: { ...ada, "content-type": "application/json" }, body: JSON.stringify({ label: "r", role: "edit" }) })).json()) as { token: string };
+    expect((await server.request("/api/share/join", { method: "POST", headers: { ...grace, [SHARE_TOKEN_HEADER]: raceLink.token } })).status).toBe(200);
+    // Simulate a second concurrent copy having already staged the same hash before our copy's guard runs.
+    await server.database.db
+      .insertInto("pending_uploads")
+      .values({ id: "stage:concurrent-copy", workspace_id: graceWorkspace, sha256: racingSha, size: 12, created_at: nowIso })
+      .execute();
+    expect((await server.request(`/api/reports/${adaRace}/copy`, { method: "POST", headers: grace })).status).toBe(413);
+    const guard = await createLimits(server.database.db, { maxSnapshotMb: 500 }, { limitsFor }).guardFor(graceWorkspace, { newReport: true });
+    await expect(createReportStore(server.database.db, { blobs: server.blobs, workspaceId: graceWorkspace, guard }).copyFrom(adaWorkspace, adaRace)).rejects.toBeInstanceOf(LimitExceeded);
     expect((await me(server, grace)).limits).toMatchObject({ storageUsedBytes: 10 });
   });
 

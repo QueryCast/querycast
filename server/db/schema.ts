@@ -74,8 +74,8 @@ export interface ReportBlobsTable {
 }
 
 /**
- * Bytes a client was let to upload (id `upload:<ws>:<sha>`) or the server is staging (UUID) before registration.
- * `storageUsed` counts them so unregistered or mid-flight bytes can't escape a workspace's storage limit.
+ * Client upload reservations (`upload:<ws>:<sha>`, counted by `storageUsed`) and server-side in-flight stages
+ * (`stage:<uuid>`, which protect concurrent writers during cleanup without inflating guard baselines).
  */
 export interface PendingUploadsTable {
   id: string;

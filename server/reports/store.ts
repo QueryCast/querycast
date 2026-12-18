@@ -49,10 +49,10 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
   const workspaceId = options.workspaceId ?? DEFAULT_WORKSPACE_ID;
   const now = options.now ?? (() => new Date());
   const inWorkspace = <Q extends { where: (...args: any[]) => Q }>(query: Q): Q => query.where("workspace_id", "=", workspaceId);
-  const guarded = <T>(write: (trx: Db) => Promise<T>, ignorePendingIds?: readonly string[]): Promise<T> =>
+  const guarded = <T>(write: (trx: Db) => Promise<T>): Promise<T> =>
     db.transaction().execute(async (trx) => {
       if (!(await holdWorkspace(trx, workspaceId))) throw new WorkspaceGone();
-      return options.guard ? options.guard(trx, () => write(trx), ignorePendingIds) : write(trx);
+      return options.guard ? options.guard(trx, () => write(trx)) : write(trx);
     });
 
   async function row(id: string): Promise<ReportsTable | undefined> {
@@ -259,36 +259,33 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
           const info = await options.blobs.head({ workspaceId, sha256 });
           if (info) held.set(sha256, info.size);
         }
-        const summary = await guarded(
-          async (trx) => {
-            await trx.insertInto("reports").values(values).execute();
-            for (const [sha256, size] of held) {
-              await trx
-                .insertInto("blobs")
-                .values({ workspace_id: workspaceId, sha256, size, kind: kinds.get(sha256)!, created_at: timestamp })
-                .onConflict((oc) => oc.columns(["workspace_id", "sha256"]).doNothing())
-                .execute();
-            }
-            if (held.size > 0) {
-              await trx
-                .deleteFrom("pending_uploads")
-                .where("workspace_id", "=", workspaceId)
-                .where("sha256", "in", [...held.keys()])
-                .execute();
-            }
-            await holdBlobs(trx, workspaceId, copyId, [...held.keys()]);
-            for (const file of files) {
-              if (!held.has(file.sha256)) continue;
-              await trx
-                .insertInto("report_files")
-                .values({ ...file, workspace_id: workspaceId, size: Number(file.size), report_id: copyId, created_at: timestamp, created_by: by })
-                .execute();
-            }
-            await writeRefs(trx, workspaceId, copyId, { kind: "report", id: copyId }, values.json);
-            return summaryOf(values);
-          },
-          staged.map((s) => s.id),
-        );
+        const summary = await guarded(async (trx) => {
+          await trx.insertInto("reports").values(values).execute();
+          for (const [sha256, size] of held) {
+            await trx
+              .insertInto("blobs")
+              .values({ workspace_id: workspaceId, sha256, size, kind: kinds.get(sha256)!, created_at: timestamp })
+              .onConflict((oc) => oc.columns(["workspace_id", "sha256"]).doNothing())
+              .execute();
+          }
+          if (held.size > 0) {
+            await trx
+              .deleteFrom("pending_uploads")
+              .where("workspace_id", "=", workspaceId)
+              .where("sha256", "in", [...held.keys()])
+              .execute();
+          }
+          await holdBlobs(trx, workspaceId, copyId, [...held.keys()]);
+          for (const file of files) {
+            if (!held.has(file.sha256)) continue;
+            await trx
+              .insertInto("report_files")
+              .values({ ...file, workspace_id: workspaceId, size: Number(file.size), report_id: copyId, created_at: timestamp, created_by: by })
+              .execute();
+          }
+          await writeRefs(trx, workspaceId, copyId, { kind: "report", id: copyId }, values.json);
+          return summaryOf(values);
+        });
         const missing = staged.filter((s) => !held.has(s.sha256));
         if (missing.length > 0) await unstageBlobs(db, options.blobs, workspaceId, missing).catch(() => undefined);
         return summary;
@@ -310,13 +307,7 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
      * The report row is not touched, so this never conflicts with a save. `grantee`: the caller can open only this
      * report, so knowing the hash of data another one uses doesn't attach it here.
      */
-    async putFile(
-      reportId: string,
-      fileId: string,
-      file: Omit<StoredFile, "size">,
-      by: string | null = null,
-      opts: { grantee?: boolean; ignorePendingIds?: readonly string[] } = {},
-    ): Promise<PutFileResult> {
+    async putFile(reportId: string, fileId: string, file: Omit<StoredFile, "size">, by: string | null = null, opts: { grantee?: boolean } = {}): Promise<PutFileResult> {
       const stored = await options.blobs.head({ workspaceId, sha256: file.sha256 });
       if (!stored) return "no-blob";
       // Registering is a use: an old blob someone is re-registering must not be collected out from under them.
@@ -355,7 +346,7 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
           )
           .execute();
         return "ok";
-      }, opts.ignorePendingIds);
+      });
     },
 
     async getFile(reportId: string, fileId: string): Promise<StoredFile | null> {

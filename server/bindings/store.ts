@@ -460,9 +460,16 @@ export const isSameBinding = (a: Binding | null, b: Binding): a is Binding => a?
 export async function deleteBinding(db: Db, existing: Binding): Promise<boolean> {
   return db.transaction().execute(async (trx) => {
     if (!(await holdWorkspace(trx, existing.workspaceId))) return false;
+    const current = await trx
+      .selectFrom("sheet_bindings")
+      .selectAll()
+      .where("id", "=", existing.id)
+      .where("revision", "=", existing.revision)
+      .executeTakeFirst();
+    if (!current) return false;
     const result = await trx.deleteFrom("sheet_bindings").where("id", "=", existing.id).where("revision", "=", existing.revision).executeTakeFirst();
     if (Number(result.numDeletedRows) === 0) return false;
-    await preserveBindingSnapshots(trx, [existing]);
+    await preserveBindingSnapshots(trx, [bindingOf(current)]);
     return true;
   });
 }

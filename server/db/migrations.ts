@@ -500,13 +500,18 @@ const migrations: Record<string, Migration> = {
         .execute();
       await db.schema.createIndex("pending_uploads_by_blob").on("pending_uploads").columns(["workspace_id", "sha256"]).execute();
 
-      // Remove stale uploaded copies and advisory report refs for already-bound sheets so each sheet counts once.
+      // Remove stale uploaded copies (preserving any file_id an image widget uses) and advisory report refs for
+      // already-bound sheets so each sheet counts once.
       const bound = await db
         .selectFrom("sheet_bindings")
         .select(["workspace_id", "report_id", "data_source_id"])
         .where("snapshot_hash", "is not", null)
         .execute();
+      const reportIds = [...new Set(bound.map((row: { report_id: string }) => row.report_id))];
+      const reports = reportIds.length > 0 ? await db.selectFrom("reports").select(["id", "workspace_id", "json"]).where("id", "in", reportIds).execute() : [];
+      const imageIdsByReport = new Map<string, Set<string>>(reports.map((report: { id: string; json: string }) => [report.id, new Set(referencesOf(report.json).imageFileIds)]));
       for (const row of bound) {
+        if (imageIdsByReport.get(row.report_id)?.has(row.data_source_id)) continue;
         await db
           .deleteFrom("report_files")
           .where("workspace_id", "=", row.workspace_id)
@@ -514,12 +519,8 @@ const migrations: Record<string, Migration> = {
           .where("file_id", "=", row.data_source_id)
           .execute();
       }
-      const reportIds = [...new Set(bound.map((row: { report_id: string }) => row.report_id))];
-      if (reportIds.length > 0) {
-        const reports = await db.selectFrom("reports").select(["id", "workspace_id", "json"]).where("id", "in", reportIds).execute();
-        for (const report of reports) {
-          await writeRefs(db, report.workspace_id, report.id, { kind: "report", id: report.id }, report.json);
-        }
+      for (const report of reports) {
+        await writeRefs(db, report.workspace_id, report.id, { kind: "report", id: report.id }, report.json);
       }
     },
   },

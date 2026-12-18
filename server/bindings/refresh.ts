@@ -9,7 +9,7 @@ import { gzipSync } from "node:zlib";
 import { sheetValuesToTable } from "../../src/data/sheetValues";
 import { textTableToParquet } from "../../src/data/textParquet";
 import type { Principal } from "../access";
-import { holdBlobs, writeRefs } from "../blobs/refs";
+import { holdBlobs, referencesOf, writeRefs } from "../blobs/refs";
 import type { BlobStore } from "../blobs/blobStore";
 import type { AuthMode } from "../settings";
 import type { ExpressionBuilder } from "kysely";
@@ -230,7 +230,7 @@ export function createRefresher(deps: RefresherDeps) {
     let rejected: PublishRejection | null;
     try {
       if (changed) await put({ workspaceId: binding.workspaceId, sha256: next.hash });
-      rejected = await publish(binding, { ...next, checkedAt, changed }, staged);
+      rejected = await publish(binding, { ...next, checkedAt, changed });
     } catch (error) {
       await unstageBlobs(db, blobs, binding.workspaceId, staged).catch(() => undefined);
       throw error;
@@ -271,7 +271,6 @@ export function createRefresher(deps: RefresherDeps) {
   async function publish(
     binding: Binding,
     next: { hash: string; rowCount: number; size: number; checkedAt: string; changed: boolean; credentialRevision?: number },
-    staged: readonly StagedBlob[],
   ): Promise<PublishRejection | null> {
     const guard = next.changed ? await deps.limits.guardFor(binding.workspaceId) : undefined;
     const write = async (trx: Db): Promise<PublishRejection | null> => {
@@ -312,29 +311,32 @@ export function createRefresher(deps: RefresherDeps) {
         .executeTakeFirst();
       if (Number(updated.numUpdatedRows) === 0) return "lock_lost";
       if (next.changed) await holdBlobs(trx, binding.workspaceId, binding.reportId, [next.hash]);
-      // The binding owns this source's live snapshot now: drop any uploaded copy and advisory report ref.
-      await trx
-        .deleteFrom("report_files")
+      // The binding owns this source's live snapshot now: drop any uploaded copy (unless an image widget shares the id)
+      // and refresh advisory report refs.
+      const report = await trx
+        .selectFrom("reports")
+        .select("json")
         .where("workspace_id", "=", binding.workspaceId)
-        .where("report_id", "=", binding.reportId)
-        .where("file_id", "=", binding.dataSourceId)
-        .execute();
-      if (next.changed) {
-        const report = await trx
-          .selectFrom("reports")
-          .select("json")
+        .where("id", "=", binding.reportId)
+        .executeTakeFirst();
+      const usedByImage = report ? referencesOf(report.json).imageFileIds.includes(binding.dataSourceId) : false;
+      if (!usedByImage) {
+        await trx
+          .deleteFrom("report_files")
           .where("workspace_id", "=", binding.workspaceId)
-          .where("id", "=", binding.reportId)
-          .executeTakeFirst();
+          .where("report_id", "=", binding.reportId)
+          .where("file_id", "=", binding.dataSourceId)
+          .execute();
+      }
+      if (next.changed) {
         if (report) await writeRefs(trx, binding.workspaceId, binding.reportId, { kind: "report", id: binding.reportId }, report.json);
         await trx.deleteFrom("pending_uploads").where("workspace_id", "=", binding.workspaceId).where("sha256", "=", next.hash).execute();
       }
       return null;
     };
-    const ignorePendingIds = staged.map((s) => s.id);
     return db.transaction().execute(async (trx) => {
       if (!(await holdWorkspace(trx, binding.workspaceId))) return "binding_changed";
-      return guard ? guard(trx, () => write(trx), ignorePendingIds) : write(trx);
+      return guard ? guard(trx, () => write(trx)) : write(trx);
     });
   }
 

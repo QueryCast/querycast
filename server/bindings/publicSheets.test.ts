@@ -212,9 +212,12 @@ describe("a sheet in a workspace with a storage limit", () => {
   it("counts once across saves, unlinks, shared data and rejected refreshes, and keeps its last data when new data doesn't fit", async () => {
     let rows = ROWS;
     let storageBytes: number | null = null;
-    let holdNext: { wait: Promise<void>; release: () => void } | null = null;
+    let holdNext: { entered: () => void; wait: Promise<void>; release: () => void } | null = null;
     const google = fakeSheet(async () => {
-      if (holdNext) await holdNext.wait;
+      if (holdNext) {
+        holdNext.entered();
+        await holdNext.wait;
+      }
       return csv(rows);
     });
     const limitsFor = async () => ({ maxReports: null, storageBytes, maxFileBytes: null });
@@ -279,9 +282,12 @@ describe("a sheet in a workspace with a storage limit", () => {
     storageBytes = 1_000_000;
     const blobsBefore = await stored();
     let release!: () => void;
-    holdNext = { wait: new Promise<void>((r) => { release = r; }), release };
+    let entered!: () => void;
+    const fetchEntered = new Promise<void>((r) => { entered = r; });
+    holdNext = { entered, wait: new Promise<void>((r) => { release = r; }), release };
     rows = "region\nLATAM\n";
     const racing = refresh("ds2");
+    await fetchEntered;
     await server.request(`${path}/bindings/ds2`, send("DELETE", { cookie }));
     holdNext.release();
     holdNext = null;
