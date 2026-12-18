@@ -198,6 +198,8 @@ export function EChart({
   };
 
   const labelsFittedRef = useRef(false);
+  const sizeRef = useRef({ width, height });
+  const resizePending = useEffectEvent(() => sizeRef.current.width !== width || sizeRef.current.height !== height);
   const currentOption = useEffectEvent(() => option);
   const getInitConfig = useEffectEvent(() => ({ option, notMerge, width, height, renderer }));
 
@@ -314,6 +316,7 @@ export function EChart({
       });
       chart = instance;
       instanceRef.current = instance;
+      sizeRef.current = { width: init.width, height: init.height };
       // Dev builds (Playwright e2e) can read the drawn option: `el.__echarts.getOption()` on a `[data-echarts]` element.
       if (import.meta.env.DEV) Object.assign(containerRef.current, { __echarts: instance });
 
@@ -363,7 +366,8 @@ export function EChart({
     if (!chart) return;
     if (containerRef.current) containerRef.current.dataset.echarts = "rendering";
     chart.setOption(option, { notMerge });
-    labelsFittedRef.current = fitPeriodLabels(chart, option);
+    // When the size changed too, the resize effect below fits the labels once, after resizing.
+    labelsFittedRef.current = !resizePending() && fitPeriodLabels(chart, option);
     const tap = tapRef.current;
     if (tap && performance.now() - tap.at < TAP_REDRAW_MS && elementName(chart, tap.seriesIndex, tap.dataIndex) === tap.name) {
       chart.dispatchAction({ type: "showTip", seriesIndex: tap.seriesIndex, dataIndex: tap.dataIndex });
@@ -375,6 +379,7 @@ export function EChart({
     if (!chart || width <= 0 || height <= 0) return;
     if (labelsFittedRef.current) chart.setOption(currentOption());
     chart.resize({ width, height });
+    sizeRef.current = { width, height };
     labelsFittedRef.current = fitPeriodLabels(chart, currentOption());
   }, [width, height]);
 
