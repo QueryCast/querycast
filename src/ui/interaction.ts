@@ -45,7 +45,7 @@ export function drillIntoElement(widgetId: string, value: ScalarValue): void {
 
 export function handleTableSort(widgetId: string, column: string, additive: boolean): void {
   const widget = findDataWidget(doc().report, widgetId);
-  if (!widget || widget.type !== "table") return;
+  if (!widget || (widget.type !== "table" && widget.type !== "pivot")) return;
   const { mode, tableSort, filters, drill, metricChoice } = ui();
   if (mode === "view") {
     const current = Object.hasOwn(tableSort, widgetId)

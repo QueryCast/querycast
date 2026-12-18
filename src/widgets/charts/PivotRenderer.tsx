@@ -1,7 +1,7 @@
 import { useId, useState, type CSSProperties, type MouseEvent, type ReactNode, type UIEvent } from "react";
 import type { CellPaint } from "./conditionalFormatting";
 import { compilePivotFormatting } from "./pivotFormatting";
-import type { Field, NumberFormatSettings, ScalarValue } from "../../document/types";
+import type { Field, NumberFormatSettings, ScalarValue, SortSpec } from "../../document/types";
 import { dimensionLabel, formatDimensionValue, formatMetricValue, resolveMetricFormat } from "../format";
 import type { ChartRendererProps } from "../types";
 import { gridLineColor, isDarkColor, withAlpha } from "./color";
@@ -21,6 +21,7 @@ const VSCROLL_RESERVE = 16;
 const INDENT = 14;
 // The expand/collapse button sits in the padding and one indent, so a group's children line up under its label.
 const TOGGLE_W = INDENT + 4;
+const SORT_ICON_W = 14;
 // Past this share of the width, the row headers fold into one indented column so values stay in view.
 const COMPACT_AT = 0.5;
 const COMPACT_MAX_SHARE = 0.45;
@@ -75,6 +76,7 @@ type PivotLayoutInput = {
   showRowTotals: boolean;
   showColumnTotals: boolean;
   showGrand: boolean;
+  sortable: boolean;
   /** Width to stretch the columns to when they need less. */
   available: number;
   /** Indexes of the most detailed rows, the ones that are not a group's subtotal. */
@@ -84,16 +86,17 @@ type PivotLayoutInput = {
 };
 
 /** Column widths that fit each header and value, stretched to fill the available width. */
-function pivotLayout({ table, fontFamily, r, c, metricLabels, metricFields, formats, showMetricRow, showRowTotals, showColumnTotals, showGrand, available, leafRows, dimName, dimLabel }: PivotLayoutInput) {
+function pivotLayout({ table, fontFamily, r, c, metricLabels, metricFields, formats, showMetricRow, showRowTotals, showColumnTotals, showGrand, sortable, available, leafRows, dimName, dimLabel }: PivotLayoutInput) {
   const metricCount = formats.length;
   const headerFont = `600 11px ${fontFamily}`;
   const cellFont = `400 12px ${fontFamily}`;
   const boldFont = `600 12px ${fontFamily}`;
   // Headers are bold with letter spacing, which canvas measuring leaves out.
   const text = (s: string, font: string) => measureTextWidth(s, font, 12, { tabularNums: true }) * (font === headerFont ? 1.08 : 1) + PAD_X * 2 + 4;
+  const sortPad = sortable ? SORT_ICON_W : 0;
   let rowHeaderWidths = Array.from({ length: Math.max(1, r) }, (_, k) => {
     if (r === 0) return MIN_COL_W;
-    let w = text(dimName(k), headerFont);
+    let w = text(dimName(k), headerFont) + sortPad;
     for (const i of leafRows) w = Math.max(w, text(dimLabel(table.rowHeaders[i]![k] ?? null, k), cellFont));
     table.rowHeaders.forEach((tuple, i) => {
       if (table.rowLevels[i] === k + 1 && k + 1 < r) w = Math.max(w, INDENT + text(dimLabel(tuple[k] ?? null, k), boldFont));
@@ -104,7 +107,7 @@ function pivotLayout({ table, fontFamily, r, c, metricLabels, metricFields, form
   const compact = r > 0 && rowHeaderWidths.reduce((a, b) => a + b, 0) > available * COMPACT_AT;
   if (compact) {
     const levels = new Set(table.rowLevels);
-    let w = Math.max(text(compactHeader(r, dimName), headerFont), showColumnTotals ? text("Total", boldFont) : 0);
+    let w = Math.max(text(compactHeader(r, dimName), headerFont) + sortPad, showColumnTotals ? text("Total", boldFont) : 0);
     table.rowHeaders.forEach((tuple, i) => {
       const level = table.rowLevels[i] ?? r;
       w = Math.max(w, (level < r ? level : level - 1) * INDENT + text(compactRowLabel(tuple, level, levels, dimLabel), level < r ? boldFont : cellFont));
@@ -116,8 +119,8 @@ function pivotLayout({ table, fontFamily, r, c, metricLabels, metricFields, form
   const cornerNeed = Math.min(compact ? rowHeaderWidths[0]! : MAX_ROW_HEADER_W * rowHeaderCols, Math.max(0, ...Array.from({ length: showMetricRow ? c : c - 1 }, (_, l) => text(dimName(r + l), headerFont))));
   const cornerHave = rowHeaderWidths.reduce((a, b) => a + b, 0);
   if (cornerNeed > cornerHave) rowHeaderWidths[rowHeaderCols - 1] = rowHeaderWidths[rowHeaderCols - 1]! + Math.ceil(cornerNeed - cornerHave);
-  const metricWidth = (values: (PivotValues | null | undefined)[], m: number, bold: (PivotValues | null | undefined)[] = []) => {
-    let w = showMetricRow ? text(metricLabels[m] ?? "", headerFont) : 0;
+  const metricWidth = (values: (PivotValues | null | undefined)[], m: number, bold: (PivotValues | null | undefined)[] = [], withSort = false) => {
+    let w = showMetricRow ? text(metricLabels[m] ?? "", headerFont) + (withSort ? sortPad : 0) : 0;
     for (const v of values) if (v) w = Math.max(w, text(formatMetricValue(v[m], metricFields[m] ?? null, formats[m]!), cellFont));
     for (const v of bold) if (v) w = Math.max(w, text(formatMetricValue(v[m], metricFields[m] ?? null, formats[m]!), boldFont));
     return w;
@@ -126,7 +129,7 @@ function pivotLayout({ table, fontFamily, r, c, metricLabels, metricFields, form
   table.columnHeaders.forEach((tuple, j) => {
     const values = leafRows.map((i) => table.cells[i]![j]);
     const totals = [...table.cells.filter((_, i) => (table.rowLevels[i] ?? r) < r).map((row) => row[j]), ...(showColumnTotals ? [table.columnTotals?.[j]] : [])];
-    const widths = Array.from({ length: metricCount }, (_, m) => metricWidth(values, m, totals));
+    const widths = Array.from({ length: metricCount }, (_, m) => metricWidth(values, m, totals, c === 0));
     // The innermost column header spans this column's metrics, so they share its width.
     const label = c > 0 ? text(dimLabel(tuple[c - 1] ?? null, r + c - 1), headerFont) : 0;
     const sum = widths.reduce((a, b) => a + b, 0);
@@ -134,7 +137,10 @@ function pivotLayout({ table, fontFamily, r, c, metricLabels, metricFields, form
   });
   const totalWidths = showRowTotals
     ? Array.from({ length: metricCount }, (_, m) =>
-        Math.max(metricWidth([], m, [...(table.rowTotals ?? []), showGrand ? table.grandTotal : null]), text("Total", headerFont) / metricCount),
+        Math.max(
+          metricWidth([], m, [...(table.rowTotals ?? []), showGrand ? table.grandTotal : null], true),
+          (text("Total", headerFont) + (!showMetricRow ? sortPad : 0)) / metricCount,
+        ),
       )
     : [];
   let data = [...dataWidths, ...totalWidths].map((w) => clampW(w));
@@ -159,6 +165,28 @@ function compactRowDims(level: number, levels: ReadonlySet<number>): number[] {
 const compactRowLabel = (tuple: ScalarValue[], level: number, levels: ReadonlySet<number>, dimLabel: (value: ScalarValue, dimIndex: number) => string) =>
   compactRowDims(level, levels).map((d) => dimLabel(tuple[d] ?? null, d)).join(" › ");
 
+function PivotSortIcon({ dir, priority, accent, muted }: { dir: "asc" | "desc" | null; priority: number | null; accent: string; muted: string }) {
+  if (!dir) {
+    return (
+      <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" style={{ flexShrink: 0, opacity: 0.35 }}>
+        <path d="M5 1.5L7.8 4.3H2.2L5 1.5Z" fill={muted} />
+        <path d="M5 8.5L2.2 5.7H7.8L5 8.5Z" fill={muted} />
+      </svg>
+    );
+  }
+  return (
+    <span style={{ display: "inline-flex", alignItems: "center", gap: 2, flexShrink: 0 }}>
+      <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+        {dir === "asc" ? <path d="M5 2L8.2 6.5H1.8L5 2Z" fill={accent} /> : <path d="M5 8L1.8 3.5H8.2L5 8Z" fill={accent} />}
+      </svg>
+      {priority !== null && (
+        <span data-sort-priority={priority} style={{ fontSize: 9, fontWeight: 700, lineHeight: 1, color: accent }}>
+          {priority}
+        </span>
+      )}
+    </span>
+  );
+}
 type P = ChartRendererProps;
 
 // Its own hook so React Compiler caches it on the data and style alone: a selection change or scroll then restyles rows
@@ -265,7 +293,7 @@ function usePivotModel(
 
 type PivotModel = ReturnType<typeof usePivotModel>;
 
-function usePivotLayout(model: PivotModel, metricFields: P["metricFields"], fontFamily: string, available: number, compactAvailable: number) {
+function usePivotLayout(model: PivotModel, metricFields: P["metricFields"], fontFamily: string, available: number, compactAvailable: number, sortable: boolean) {
   "use memo";
   const { table, r, c, metricLabels, formats, showMetricRow, showRowTotals, showColumnTotals, showGrand, dimName, dimLabel, leafRows } = model;
   const input = {
@@ -280,6 +308,7 @@ function usePivotLayout(model: PivotModel, metricFields: P["metricFields"], font
     showRowTotals,
     showColumnTotals,
     showGrand,
+    sortable,
     available,
     leafRows,
     dimName,
@@ -294,7 +323,7 @@ function usePivotLayout(model: PivotModel, metricFields: P["metricFields"], font
 }
 
 export function PivotRenderer(props: ChartRendererProps) {
-  const { widget, result, dimensionFields, metricFields, metricLabels: propMetricLabels, theme, calendar, selectedValues, onElementClick, onElementContextMenu, pivotToggled, onPivotToggle, width, height } = props;
+  const { widget, result, dimensionFields, metricFields, metricLabels: propMetricLabels, theme, calendar, selectedValues, onElementClick, onElementContextMenu, sort, onHeaderSort, pivotToggled, onPivotToggle, width, height } = props;
   const scopeId = `qc-pivot-${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
   const [scrolled, setScrolled] = useState(false);
 
@@ -313,7 +342,8 @@ export function PivotRenderer(props: ChartRendererProps) {
   const available = availableFor(subtotals && hasAllGroupLevels ? openCount : model.leafRows.length);
   const compactAvailable = availableFor(openCount);
 
-  const layout = usePivotLayout(model, metricFields, theme.fontFamily, available, compactAvailable);
+  const canSort = Boolean(onHeaderSort) && r > 0;
+  const layout = usePivotLayout(model, metricFields, theme.fontFamily, available, compactAvailable, canSort);
   const { compact } = layout;
   const rowHeaderCols = layout.rowHeaderWidths.length;
   // Outline rows need a group row per parent level; repeated adjacent dimensions omit those, so fall back to merged headers.
@@ -464,6 +494,45 @@ export function PivotRenderer(props: ChartRendererProps) {
     return <EmptyState width={width} height={height} theme={theme} />;
   }
 
+  const activeSort: SortSpec[] = [];
+  if (sort) {
+    const seen = new Set<string>();
+    for (const s of sort) {
+      if (seen.has(s.column)) continue;
+      const d = /^d(\d+)$/.exec(s.column);
+      const m = /^m(\d+)$/.exec(s.column);
+      if ((d && Number(d[1]) < r) || (m && Number(m[1]) < metricCount)) {
+        seen.add(s.column);
+        activeSort.push(s);
+      }
+    }
+  }
+  const sortInfo = (column: string) => {
+    const idx = activeSort.findIndex((s) => s.column === column);
+    if (idx < 0) return null;
+    return { dir: activeSort[idx]!.dir, priority: activeSort.length > 1 ? idx + 1 : null };
+  };
+  const ariaSortOf = (column: string): "ascending" | "descending" | "none" | undefined => {
+    if (!canSort) return undefined;
+    const info = sortInfo(column);
+    return info?.dir === "asc" ? "ascending" : info?.dir === "desc" ? "descending" : "none";
+  };
+  const sortButton = (column: string, label: string, align: "left" | "right", sortName = label) => {
+    const info = sortInfo(column);
+    return (
+      <button
+        type="button"
+        className="qc-pv-hbtn qc-nodrag"
+        title={`Sort by ${sortName} (Shift+click for secondary sort)`}
+        onClick={(e) => onHeaderSort!(column, e.shiftKey)}
+        style={{ justifyContent: align === "right" ? "flex-end" : "flex-start", color: info ? theme.text : undefined }}
+      >
+        <span className="qc-pv-txt">{label}</span>
+        <PivotSortIcon dir={info?.dir ?? null} priority={info?.priority ?? null} accent={theme.accent} muted={theme.mutedText} />
+      </button>
+    );
+  };
+
   const stickyCorner = (k: number, last: boolean) => ({
     left: layout.lefts[k] ?? 0,
     zIndex: 3,
@@ -471,13 +540,27 @@ export function PivotRenderer(props: ChartRendererProps) {
     boxShadow: last && scrolled ? stickyShadow : undefined,
   });
   const rowDimCorner = () =>
-    Array.from({ length: rowHeaderCols }, (_, k) => (
-      <th key={`rh-${k}`} scope="col" className="qc-pv-corner" style={{ ...stickyCorner(k, k === rowHeaderCols - 1), textAlign: "left" }}>
-        <span className="qc-pv-txt" title={compact ? compactHeader(r, dimName) : undefined}>
-          {r === 0 ? "" : compact ? compactHeader(r, dimName) : dimName(k)}
-        </span>
-      </th>
-    ));
+    Array.from({ length: rowHeaderCols }, (_, k) => {
+      const label = r === 0 ? "" : compact ? compactHeader(r, dimName) : dimName(k);
+      const col = `d${compact ? 0 : k}`;
+      return (
+        <th
+          key={`rh-${k}`}
+          scope="col"
+          aria-sort={ariaSortOf(col)}
+          className={canSort ? "qc-pv-corner qc-pv-sort-th" : "qc-pv-corner"}
+          style={{ ...stickyCorner(k, k === rowHeaderCols - 1), textAlign: "left" }}
+        >
+          {canSort ? (
+            sortButton(col, label, "left", dimName(compact ? 0 : k))
+          ) : (
+            <span className="qc-pv-txt" title={compact ? label : undefined}>
+              {label}
+            </span>
+          )}
+        </th>
+      );
+    });
   const head: ReactNode[] = Array.from({ length: c }, (_, level) => {
     const lastHeaderRow = level === headerRowCount - 1;
     const cornerCells: ReactNode[] = lastHeaderRow
@@ -508,10 +591,19 @@ export function PivotRenderer(props: ChartRendererProps) {
         </th>
       );
     });
+    const totalSortable = canSort && !showMetricRow;
     const totalCell =
       level === 0 && showRowTotals ? (
-        <th key="total" scope="colgroup" colSpan={metricCount} rowSpan={c} className="qc-pv-ch qc-pv-group" style={{ textAlign: metricCount === 1 ? "right" : "left", verticalAlign: c > 1 ? "bottom" : "middle" }}>
-          Total
+        <th
+          key="total"
+          scope={showMetricRow ? "colgroup" : "col"}
+          aria-sort={totalSortable ? ariaSortOf("m0") : undefined}
+          colSpan={metricCount}
+          rowSpan={c}
+          className={`qc-pv-ch qc-pv-group${totalSortable ? " qc-pv-sort-th" : ""}`}
+          style={{ textAlign: metricCount === 1 ? "right" : "left", verticalAlign: c > 1 ? "bottom" : "middle" }}
+        >
+          {totalSortable ? sortButton("m0", "Total", "right", metricLabels[0] ?? "Total") : "Total"}
         </th>
       ) : null;
     return (
@@ -527,11 +619,21 @@ export function PivotRenderer(props: ChartRendererProps) {
     const groups = table.columnHeaders.length + (showRowTotals ? 1 : 0);
     for (let j = 0; j < groups; j++) {
       // A column rule paints the metric names under its column too; the Total group (j past the columns) never is.
-      const paint = j < table.columnHeaders.length ? formatting?.columnHeader(j) : undefined;
+      const isTotalGroup = j === table.columnHeaders.length;
+      const paint = !isTotalGroup ? formatting?.columnHeader(j) : undefined;
+      const metricSortable = canSort && (c === 0 || isTotalGroup);
       for (let m = 0; m < metricCount; m++) {
+        const col = `m${m}`;
         cells.push(
-          <th key={`${j}:${m}`} scope="col" className={m === 0 && j > 0 ? "qc-pv-ch qc-pv-group" : "qc-pv-ch"} title={metricLabels[m]} style={{ textAlign: "right", ...paintStyle(paint, theme.surface, true) }}>
-            <span className="qc-pv-txt">{metricLabels[m]}</span>
+          <th
+            key={`${j}:${m}`}
+            scope="col"
+            aria-sort={metricSortable ? ariaSortOf(col) : undefined}
+            className={`${m === 0 && j > 0 ? "qc-pv-ch qc-pv-group" : "qc-pv-ch"}${metricSortable ? " qc-pv-sort-th" : ""}`}
+            title={metricSortable ? undefined : metricLabels[m]}
+            style={{ textAlign: "right", ...paintStyle(paint, theme.surface, true) }}
+          >
+            {metricSortable ? sortButton(col, metricLabels[m] ?? "", "right") : <span className="qc-pv-txt">{metricLabels[m]}</span>}
           </th>,
         );
       }
@@ -575,6 +677,10 @@ ${s} th,${s} td{height:${ROW_H}px;box-sizing:border-box;padding:0 ${PAD_X}px;bor
 ${s} thead{position:sticky;top:0;z-index:4}
 ${s} thead th{font-size:11px;font-weight:600;letter-spacing:0.02em;color:${theme.mutedText};background-color:${theme.surface};background-image:linear-gradient(${headerBg},${headerBg});border-bottom-color:${theme.border}}
 ${s} thead .qc-pv-ch{color:${theme.text}}
+${s} thead th.qc-pv-sort-th{padding:0}
+${s} .qc-pv-hbtn{all:unset;box-sizing:border-box;display:flex;align-items:center;gap:4px;width:100%;min-height:${ROW_H - 1}px;padding:0 ${PAD_X}px;cursor:pointer;user-select:none}
+${s} .qc-pv-hbtn:hover{color:${theme.text}}
+${s} .qc-pv-hbtn:focus-visible{outline:2px solid ${theme.accent};outline-offset:-2px}
 ${s} .qc-pv-corner{position:sticky}
 ${s} .qc-pv-rh{position:sticky;z-index:1;background-color:${theme.surface};text-align:left;font-weight:400;padding:0}
 ${s} .qc-pv-rh>.qc-pv-txt{display:block;padding:0 ${PAD_X}px;line-height:${ROW_H - 1}px}

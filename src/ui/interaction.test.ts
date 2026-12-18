@@ -330,6 +330,32 @@ describe("table header sorting", () => {
     load([table()]);
     expect(tableSort()).toEqual({});
   });
+
+  it("handles pivot header sort: document edit in edit mode (one undo step) and temporary tableSort in view mode", () => {
+    const pv = table({ id: "pv", type: "pivot", query: { dimensions: [{ fieldId: "region" }, { fieldId: "country" }], pivotColumns: 1, metrics: [{ fieldId: "rev", agg: "sum" }], filters: [], sort: [] } });
+    load([pv]);
+    useUiStore.setState({ mode: "edit" });
+
+    handleTableSort("pv", "m0", false);
+    expect(dataWidgetsOf(useDocumentStore.getState().report.pages[0]!)[0]!.query.sort).toEqual([{ column: "m0", dir: "desc" }]);
+    expect(useDocumentStore.getState().history.past).toHaveLength(1);
+
+    handleTableSort("pv", "m0", false);
+    expect(dataWidgetsOf(useDocumentStore.getState().report.pages[0]!)[0]!.query.sort).toEqual([{ column: "m0", dir: "asc" }]);
+    handleTableSort("pv", "m0", false);
+    expect(dataWidgetsOf(useDocumentStore.getState().report.pages[0]!)[0]!.query.sort).toEqual([]);
+
+    useDocumentStore.getState().undo();
+    expect(dataWidgetsOf(useDocumentStore.getState().report.pages[0]!)[0]!.query.sort).toEqual([{ column: "m0", dir: "asc" }]);
+
+    useUiStore.getState().setMode("view");
+    handleTableSort("pv", "d0", false);
+    expect(tableSort()).toEqual({ pv: [{ column: "d0", dir: "asc" }] });
+    expect(dataWidgetsOf(useDocumentStore.getState().report.pages[0]!)[0]!.query.sort).toEqual([{ column: "m0", dir: "asc" }]);
+
+    useUiStore.getState().setMode("edit");
+    expect(tableSort()).toEqual({});
+  });
 });
 
 describe("table page (unsaved UI state)", () => {
