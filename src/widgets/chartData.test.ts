@@ -68,6 +68,48 @@ describe("chartData", () => {
     ]);
   });
 
+  it("shows a breakdown's running total in a month where that series has no rows, as the chart draws it", () => {
+    const running = { ...sumRevenue, showAs: "runningTotal" as const };
+    const data = chartData(
+      input(
+        { type: "line", comparison: "previousPeriod", query: { dimensions: [{ fieldId: "date", granularity: "month" }, { fieldId: "region" }], metrics: [running], filters: [], sort: [] } },
+        {
+          result: { columns: ["d0", "d1", "m0"], rows: [["2024-03-01", "A", 10], ["2024-03-01", "B", 3], ["2024-04-01", "B", 7]] },
+          comparison: { columns: ["d0", "d1", "m0"], rows: [["2024-02-01", "A", 8], ["2024-02-01", "B", 1], ["2024-03-01", "B", 2]] },
+          comparisonStatus: { state: "on", offset: { months: -1 }, dateFieldId: "date" },
+          dimensionFields: [date, region],
+          metricFields: [revenue],
+          metricLabels: [""],
+        },
+      ),
+    );
+    expect(data.rows).toEqual([
+      { cells: ["Mar 2024", "A", "$10.00", "$8.00"], element: { value: "2024-03-01", second: "A" } },
+      { cells: ["Mar 2024", "B", "$3.00", "$1.00"], element: { value: "2024-03-01", second: "B" } },
+      { cells: ["Apr 2024", "A", "$10.00", "$8.00"] },
+      { cells: ["Apr 2024", "B", "$7.00", "$2.00"], element: { value: "2024-04-01", second: "B" } },
+    ]);
+  });
+
+  it("shows a missing value as the zero a bar chart draws, but keeps a Show as calculation blank", () => {
+    const avgRevenue = { fieldId: "revenue", agg: "avg" as const };
+    const data = chartData(
+      input(
+        { type: "bar", query: { dimensions: [{ fieldId: "region" }], metrics: [avgRevenue, { ...sumRevenue, showAs: "percentChange" as const }], filters: [], sort: [] } },
+        {
+          result: { columns: ["d0", "m0", "m1"], rows: [["A", null, null], ["B", 20, 0.5]] },
+          dimensionFields: [region],
+          metricFields: [revenue, revenue],
+          metricLabels: ["", ""],
+        },
+      ),
+    );
+    expect(data.rows.map((r) => r.cells)).toEqual([
+      ["A", "$0.00", ""],
+      ["B", "$20.00", "50%"],
+    ]);
+  });
+
   it("matches a breakdown's comparison by category and series, and filters an Others row by its category only", () => {
     const data = chartData(
       input(
