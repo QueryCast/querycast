@@ -179,3 +179,24 @@ export function openPivotRows(table: Pick<PivotTable, "rowHeaders" | "rowLevels"
   });
   return { rows, closed };
 }
+
+const MIN_STICKY_VALUE_VIEW = 56;
+const MAX_STICKY_VALUE_VIEW = 90;
+
+/**
+ * Right offsets for sticky row-total columns, and whether they can pin while keeping value columns visible on narrow
+ * widgets.
+ */
+export function stickyRowTotalsLayout(
+  available: number,
+  fixed: number,
+  valueWidths: readonly number[],
+  totalWidths: readonly number[],
+): { sticky: boolean; rights: number[] } {
+  const rowTotalsWidth = totalWidths.reduce((a, b) => a + b, 0);
+  const tableWidth = fixed + valueWidths.reduce((a, b) => a + b, 0) + rowTotalsWidth;
+  const minValueView = Math.max(MIN_STICKY_VALUE_VIEW, Math.min(MAX_STICKY_VALUE_VIEW, valueWidths.reduce((a, b) => Math.max(a, b), 0)));
+  const sticky = totalWidths.length > 0 && tableWidth > available && available - fixed - rowTotalsWidth >= minValueView;
+  const rights = totalWidths.map((_, m) => totalWidths.slice(m + 1).reduce((a, b) => a + b, 0));
+  return { sticky, rights };
+}
