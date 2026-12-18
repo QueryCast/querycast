@@ -1,5 +1,5 @@
 import { findDataWidget, isDataWidget } from "../document/selectors";
-import type { ActiveFilter, CalendarSettings, DrillState, FilterClause, FilterState, MetricChoiceState, NamedDateRange, NamedPeriod, Parameter, ParameterState, RelativeDateRange, Report, ScalarValue, SortSpec, TableSortState, DataWidget, WidgetType } from "../document/types";
+import type { ActiveFilter, CalendarSettings, DrillState, FilterClause, FilterState, MetricChoiceState, NamedDateRange, NamedPeriod, NumericRange, Parameter, ParameterState, RelativeDateRange, Report, ScalarValue, SortSpec, TableSortState, DataWidget, WidgetType } from "../document/types";
 import { CHART_META, chartMeta, CONTROL_TYPES_LIST, isChartType } from "../widgets/meta";
 import { tableViewKey } from "../widgets/charts/tablePager";
 import { crossFilterKey, currentDimension, drillDepth, drillLevels, sameScalar } from "./effectiveSpec";
@@ -133,9 +133,11 @@ export type InteractionAction =
   | { kind: "clearFilters"; keys: string[] }
   | { kind: "replaceFilters"; filters: FilterState }
   | { kind: "filterByElement"; widgetId: string; value: ScalarValue; additive: boolean }
-  | { kind: "filterByBreakdown"; widgetId: string; breakdown: ScalarValue; category?: ScalarValue }
+  | { kind: "filterByBreakdown"; widgetId: string; breakdown: ScalarValue; category?: ScalarValue; range?: NumericRange }
   /** A click on a cell of a chart that filters by both dimensions (heatmap); clicking the same cell again clears it. */
   | { kind: "filterByCell"; widgetId: string; value: ScalarValue; second: ScalarValue }
+  /** A click on a histogram bin that filters by a numeric range on d0; clicking the same bin again clears it. */
+  | { kind: "filterByRange"; widgetId: string; range: NumericRange }
   | { kind: "toggleDrillMode"; widgetId: string }
   | { kind: "drillDown"; widgetId: string; value: ScalarValue }
   | { kind: "drillUp"; widgetId: string; toDepth?: number }
@@ -238,13 +240,32 @@ function applyAction(state: InteractionState, report: Report, action: Interactio
     }
     case "filterByElement":
     case "filterByBreakdown":
-    case "filterByCell": {
+    case "filterByCell":
+    case "filterByRange": {
       const widget = findDataWidget(report, action.widgetId);
       if (!widget || !crossFilterEnabled(widget)) return state;
       const dimension = currentDimension(widget, state.drill[widget.id]);
       if (!dimension) return state;
       const key = crossFilterKey(widget.id);
       const source = { dataSourceId: widget.dataSourceId, sourceWidgetId: widget.id };
+      if (action.kind === "filterByRange") {
+        if (!isChartType(widget.type) || !chartMeta(widget.type).rangeFilter) return state;
+        const clause: FilterClause = {
+          kind: "range",
+          dimension,
+          from: action.range.from,
+          to: action.range.to,
+          ...(action.range.toExclusive && { toExclusive: true }),
+        };
+        const existing = state.filters[key]?.clause;
+        const same =
+          existing?.kind === "range" &&
+          existing.dimension.fieldId === dimension.fieldId &&
+          existing.from === clause.from &&
+          existing.to === clause.to &&
+          Boolean(existing.toExclusive) === Boolean(clause.toExclusive);
+        return same ? withFilters(state, withoutKey(state.filters, key)) : setFilter(state, key, { ...source, clause });
+      }
       if (action.kind === "filterByCell") {
         const second = widget.query.dimensions[1];
         if (!second || !isChartType(widget.type) || !chartMeta(widget.type).cellFilter) return state;
@@ -262,9 +283,20 @@ function applyAction(state: InteractionState, report: Report, action: Interactio
         const twoDimensions = hasBreakdown(widget.type, widget.query) || (isChartType(widget.type) && chartMeta(widget.type).cellFilter === true);
         if (!breakdown || !twoDimensions) return state;
         const clause: FilterClause = { kind: "in", dimension: breakdown, values: [action.breakdown] };
+        const primary: FilterClause | null = action.range
+          ? {
+              kind: "range",
+              dimension,
+              from: action.range.from,
+              to: action.range.to,
+              ...(action.range.toExclusive && { toExclusive: true }),
+            }
+          : action.category !== undefined
+            ? { kind: "in", dimension, values: [action.category] }
+            : null;
         return setFilter(state, key, {
           ...source,
-          clauses: action.category === undefined ? [clause] : [{ kind: "in", dimension, values: [action.category] }, clause],
+          clauses: primary === null ? [clause] : [primary, clause],
         });
       }
       const existing = state.filters[key]?.clause;
@@ -478,7 +510,13 @@ export function reconcileInteraction(state: InteractionState, before: Report, af
     }
     const key = crossFilterKey(id);
     const breakdownChanged = JSON.stringify(queryWithoutLabels(widget.query).dimensions[1]) !== JSON.stringify(queryWithoutLabels(old.query).dimensions[1]);
-    if (fieldSig(widget) !== fieldSig(old) || (next.filters[key]?.clauses && breakdownChanged)) drop.push(key);
+    const binsChanged =
+      widget.type === "histogram" &&
+      (widget.style.histogramBinCount !== old.style.histogramBinCount || widget.style.histogramBinWidth !== old.style.histogramBinWidth);
+    const rangeKindChanged =
+      (isChartType(widget.type) && Boolean(chartMeta(widget.type).rangeFilter)) !==
+      (isChartType(old.type) && Boolean(chartMeta(old.type).rangeFilter));
+    if (fieldSig(widget) !== fieldSig(old) || binsChanged || rangeKindChanged || (next.filters[key]?.clauses && breakdownChanged)) drop.push(key);
   }
   return resetChangedTablePages(state, clearFilters(next, drop), before, after);
 }

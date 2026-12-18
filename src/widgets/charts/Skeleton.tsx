@@ -91,6 +91,13 @@ const SCATTER_POINTS = [
 const WATERFALL_STEPS = [[0, 40], [40, 62], [50, 62], [50, 80], [30, 80], [0, 30]] as const;
 
 const FUNNEL_WIDTHS = [100, 80, 62, 46, 32];
+const HISTOGRAM_HEIGHTS = [12, 24, 42, 66, 86, 92, 78, 54, 34, 18, 10];
+const BOXPLOT_SHAPES = [
+  { low: 15, q1: 30, med: 48, q3: 64, high: 80 },
+  { low: 25, q1: 42, med: 58, q3: 74, high: 90 },
+  { low: 10, q1: 22, med: 36, q3: 52, high: 70 },
+  { low: 20, q1: 38, med: 52, q3: 68, high: 84 },
+] as const;
 
 const block = (background: string, extra?: CSSProperties): CSSProperties => ({ borderRadius: 3, background, ...extra });
 
@@ -193,6 +200,30 @@ function shape(type: WidgetType): ReactNode {
             <div key={w} className="max-h-10 flex-1" style={block(FILL, { width: `${w}%` })} />
           ))}
         </div>
+      );
+    case "histogram":
+      return (
+        <Plot>
+          <div className="absolute inset-0 flex items-end gap-[2px] px-1">
+            {HISTOGRAM_HEIGHTS.map((h, i) => (
+              <div key={i} className="flex-1" style={block(FILL, { height: `${h}%`, borderRadius: "2px 2px 0 0" })} />
+            ))}
+          </div>
+        </Plot>
+      );
+    case "boxplot":
+      return (
+        <Plot>
+          <div className="absolute inset-0 flex items-stretch justify-around px-3">
+            {BOXPLOT_SHAPES.map((b, i) => (
+              <div key={i} className="relative h-full w-8">
+                <div style={{ position: "absolute", left: "50%", bottom: `${b.low}%`, height: `${b.high - b.low}%`, width: 2, translate: "-50%", background: STRONG }} />
+                <div style={block(FILL, { position: "absolute", left: "15%", right: "15%", bottom: `${b.q1}%`, height: `${b.q3 - b.q1}%`, border: `1.5px solid ${STRONG}` })} />
+                <div style={{ position: "absolute", left: "15%", right: "15%", bottom: `${b.med}%`, height: 2, background: STRONG }} />
+              </div>
+            ))}
+          </div>
+        </Plot>
       );
     case "filledMap":
     case "bubbleMap":

@@ -125,9 +125,11 @@ export type MetricRef = NumberFormatSettings & {
 
 export type ScalarValue = string | number | boolean | null;
 
+export type NumericRange = { from: number; to: number; toExclusive?: boolean };
+
 export type FilterClause =
   | { kind: "in"; dimension: DimensionRef; values: ScalarValue[] }
-  | { kind: "range"; dimension: DimensionRef; from?: string | number; to?: string | number }
+  | { kind: "range"; dimension: DimensionRef; from?: string | number; to?: string | number; toExclusive?: boolean }
   | { kind: "contains"; dimension: DimensionRef; text: string };
 
 export type FilterConditionOp =
@@ -195,7 +197,9 @@ export type ChartType =
   | "bubbleMap"
   | "area"
   | "combo"
-  | "scatter";
+  | "scatter"
+  | "histogram"
+  | "boxplot";
 export type ControlType = "dropdown" | "multiselect" | "daterange" | "fixedlist" | "input" | "slider" | "checkbox" | "parameter";
 export type WidgetType = ChartType | ControlType;
 
@@ -252,7 +256,13 @@ export type WidgetStyle = NumberFormatSettings & {
   /** Combo's right axis or scatter's X axis. */
   axisMin2?: number;
   axisMax2?: number;
+  histogramBinCount?: number;
+  histogramBinWidth?: number;
+  histogramDisplay?: HistogramDisplay;
+  boxplotOutliers?: boolean;
 };
+
+export type HistogramDisplay = "stacked" | "overlaid";
 
 export type ComboSeries = { type?: "bar" | "line"; axis?: "left" | "right" };
 export type ReferenceLineKind = "constant" | "average" | "median" | "min" | "max" | "percentile";

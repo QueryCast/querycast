@@ -22,8 +22,8 @@ With nothing selected, the panel holds the report's settings:
 
 **Add** lists every widget, grouped and searchable:
 
-- Charts: scorecard, table, gauge, pivot table, bar, combo, waterfall, line, area, pie, funnel, treemap, scatter,
-  heatmap, filled map and bubble map.
+- Charts: scorecard, table, gauge, pivot table, bar, combo, waterfall, line, area, pie, funnel, treemap, histogram,
+  box plot, scatter, heatmap, filled map and bubble map.
 - **Controls**: dropdown, multi-select, fixed-size list, date range, input box, slider, checkbox and parameter control.
 - **Text & shapes**: text, rectangle, ellipse, line, arrow, divider and image. You can also paste an image.
 
@@ -41,9 +41,9 @@ Select a chart to edit it in the panel. The **Data** tab says what it shows:
 - **Data source**, then a **dimension** (what to group by, such as Region or Date by month) and one or more **metrics**
   (what to add up, such as Sum of Revenue). Choose **Record count** to count rows. Each metric's **⋯** renames it and
   sets its number format.
-- **Breakdown dimension** (bar, line and area charts; **Subgroup** on a treemap) splits each category into one series
-  per value: revenue by month, one line per region. **Top values** keeps the largest ones, and **Group the rest as
-  Others** adds them up into one more series.
+- **Breakdown dimension** (bar, line, area and histogram charts; **Subgroup** on a treemap) splits each category or bin
+  into one series per value: revenue by month, one line per region. **Top values** keeps the largest ones, and **Group
+  the rest as Others** adds them up into one more series.
 - **Optional metrics**: extra metrics viewers can switch on from the chart.
 - **Sort & limit**: the order, and how many categories, rows or slices to show.
 - **Widget date range**, **Comparison**, **Drill down**, **Filters** and **Interactions**: covered below.
@@ -172,9 +172,11 @@ Every control except a parameter control has a **URL name** that presets it from
 
 ## Cross-filtering
 
-Click a bar, slice, row or point and every other widget on the same data source filters to that value. Ctrl-, ⌘- or
-Shift-click picks several. Click it again, press Esc, or use the filter bar to clear it. Turn off **Cross-filtering**
-under **Interactions** for a chart that shouldn't filter others. Scorecards and gauges never cross-filter.
+Click a bar, bin, box, slice, row or point and every other widget on the same data source filters to that value or range.
+Ctrl-, ⌘- or Shift-click picks several on categorical charts. Click it again, press Esc, or use the filter bar to clear
+it. Turn off **Cross-filtering** under **Interactions** for a chart that shouldn't filter others. Scorecards and gauges
+never cross-filter.
+People opening a view link can't filter by a histogram bin, so a narrow range can't reveal single values.
 
 The filter bar above the page lists every filter that controls and clicks have applied; **Clear all** removes them.
 None of them are saved into the report.

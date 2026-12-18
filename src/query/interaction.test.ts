@@ -281,6 +281,56 @@ describe("cell clicks filter by both dimensions (heatmap)", () => {
   });
 });
 
+describe("range clicks filter by a numeric bin (histogram)", () => {
+  const hist: DataWidget = {
+    ...bar,
+    id: "hist",
+    type: "histogram",
+    query: { dimensions: [{ fieldId: "amount" }, { fieldId: "region" }], metrics: [], filters: [], sort: [] },
+  };
+  const report = createEmptyReport();
+  report.pages[0]!.widgets = [hist, { ...bar, id: "plain" }];
+  const state: InteractionState = { mode: "view", filters: {}, drill: {}, drillMode: new Set(), tableSort: {}, tablePage: {}, parameters: {}, metricChoice: {} };
+
+  it("sets a range clause on d0 and clears it when the same bin is clicked again", () => {
+    const next = transitionInteraction(state, report, {
+      kind: "filterByRange",
+      widgetId: "hist",
+      range: { from: 10, to: 20, toExclusive: true },
+    });
+    expect(next.filters["xf:hist"]?.clause).toEqual({
+      kind: "range",
+      dimension: { fieldId: "amount" },
+      from: 10,
+      to: 20,
+      toExclusive: true,
+    });
+    const cleared = transitionInteraction(next, report, {
+      kind: "filterByRange",
+      widgetId: "hist",
+      range: { from: 10, to: 20, toExclusive: true },
+    });
+    expect(cleared.filters).toEqual({});
+  });
+
+  it("supports range + breakdown filtering from the right-click menu", () => {
+    const both = transitionInteraction(state, report, {
+      kind: "filterByBreakdown",
+      widgetId: "hist",
+      breakdown: "West",
+      range: { from: 10, to: 20, toExclusive: true },
+    });
+    expect(both.filters["xf:hist"]?.clauses).toEqual([
+      { kind: "range", dimension: { fieldId: "amount" }, from: 10, to: 20, toExclusive: true },
+      { kind: "in", dimension: { fieldId: "region" }, values: ["West"] },
+    ]);
+  });
+
+  it("is ignored on charts without range filtering", () => {
+    expect(transitionInteraction(state, report, { kind: "filterByRange", widgetId: "plain", range: { from: 0, to: 10 } })).toBe(state);
+  });
+});
+
 describe("table pagination transitions", () => {
   const table: DataWidget = { ...drillable, id: "tbl", type: "table", style: { pageSize: 10 } };
   const report = createEmptyReport();

@@ -42,6 +42,7 @@ import type {
   GaugeBand,
   GaugeDisplay,
   HeatmapScale,
+  HistogramDisplay,
   LegendPosition,
   MissingDataPolicy,
   TrendLine,
@@ -635,6 +636,9 @@ function validateFilterClause(raw: unknown, path: string): FilterClause {
       }
       clause.to = obj.to;
     }
+    if (obj.toExclusive !== undefined) {
+      if (expectBoolean(obj.toExclusive, `${path}.toExclusive`)) clause.toExclusive = true;
+    }
     return clause;
   }
 
@@ -884,6 +888,24 @@ function validateWidgetStyle(raw: unknown, path: string): WidgetStyle {
     // The editor's rule (`axisRangeIssue`); the log rule is not checked here, as a log scale may be turned on later.
     if (axisRangeIssue(style[minKey], style[maxKey]) !== null) fail(`${path}.${maxKey}`, "expected a maximum above the minimum");
   }
+  if (obj.histogramBinCount !== undefined) {
+    const count = expectFiniteNumber(obj.histogramBinCount, `${path}.histogramBinCount`);
+    if (!Number.isInteger(count) || count < 2 || count > 100) {
+      fail(`${path}.histogramBinCount`, "expected a whole number from 2 to 100");
+    }
+    style.histogramBinCount = count;
+  }
+  if (obj.histogramBinWidth !== undefined) {
+    const width = expectFiniteNumber(obj.histogramBinWidth, `${path}.histogramBinWidth`);
+    if (width <= 0) fail(`${path}.histogramBinWidth`, "expected a positive number");
+    style.histogramBinWidth = width;
+  }
+  if (obj.histogramDisplay !== undefined) {
+    style.histogramDisplay = expectEnum<HistogramDisplay>(obj.histogramDisplay, HISTOGRAM_DISPLAYS, `${path}.histogramDisplay`);
+  }
+  if (obj.boxplotOutliers !== undefined) {
+    style.boxplotOutliers = expectBoolean(obj.boxplotOutliers, `${path}.boxplotOutliers`);
+  }
 
   return { ...style, ...readNumberFormat(obj, path) };
 }
@@ -925,6 +947,7 @@ function validateReferenceLine(raw: unknown, path: string): ReferenceLine {
 
 const GAUGE_DISPLAYS: ReadonlySet<string> = new Set<GaugeDisplay>(["gauge", "bullet"]);
 const HEATMAP_SCALES: ReadonlySet<string> = new Set<HeatmapScale>(["sequential", "diverging"]);
+const HISTOGRAM_DISPLAYS: ReadonlySet<string> = new Set<HistogramDisplay>(["stacked", "overlaid"]);
 const LEGEND_POSITIONS: ReadonlySet<string> = new Set<LegendPosition>(["top", "bottom", "left", "right"]);
 const MISSING_DATA_POLICIES: ReadonlySet<string> = new Set<MissingDataPolicy>(["gap", "zero", "connect"]);
 const TREND_LINE_KINDS: ReadonlySet<string> = new Set<TrendLineKind>(["linear", "exponential", "polynomial", "movingAverage"]);

@@ -57,6 +57,11 @@ export type SqlDialect = {
   grouping(exprs: readonly string[]): string;
   /** `PARTITION BY` list for a window (NULLs group together). BigQuery cannot partition by FLOAT64. */
   windowPartition(exprs: readonly string[]): string;
+  /**
+   * One or more CTEs ending with a CTE named `name` holding columns
+   * `(__d0, __q1, __med, __q3, __min, __max, __n)` grouped by `categoryExpr`.
+   */
+  quartilesCte(name: string, args: { table: string; where: string; categoryExpr: string; valueExpr: string }): string;
   readonly aggregates: {
     countIf(condition: string): string;
     sumIf(value: string, condition: string): string;
@@ -128,6 +133,14 @@ export const duckdbDialect: SqlDialect = {
   qualify: (select, condition) => `${select} QUALIFY ${condition}`,
   grouping: (exprs) => `GROUPING(${exprs.join(", ")})`,
   windowPartition: (exprs) => exprs.join(", "),
+  quartilesCte(name, { table, where, categoryExpr, valueExpr }) {
+    return this.materializedCte(
+      name,
+      `SELECT ${categoryExpr} AS __d0, quantile_cont(${valueExpr}, 0.25) AS __q1, quantile_cont(${valueExpr}, 0.5) AS __med, ` +
+        `quantile_cont(${valueExpr}, 0.75) AS __q3, MIN(${valueExpr}) AS __min, MAX(${valueExpr}) AS __max, COUNT(${valueExpr}) AS __n ` +
+        `FROM ${table}${where} GROUP BY ${categoryExpr}`,
+    );
+  },
   aggregates: {
     countIf: (condition) => `COUNT(*) FILTER (WHERE ${condition})`,
     sumIf: (value, condition) => `SUM(${value}) FILTER (WHERE ${condition})`,
@@ -271,6 +284,28 @@ export const bigqueryDialect: SqlDialect = {
       : `(${exprs.map((e, i) => (i === exprs.length - 1 ? `GROUPING(${e})` : `GROUPING(${e}) * ${2 ** (exprs.length - 1 - i)}`)).join(" + ")})`,
   // BigQuery cannot PARTITION BY FLOAT64: serialize the tuple so any dimension type groups NULL-safely.
   windowPartition: (exprs) => `TO_JSON_STRING(STRUCT(${exprs.join(", ")}))`,
+  // BigQuery computes continuous percentiles only as window functions and disallows FLOAT64 in PARTITION BY / GROUP BY,
+  // so partition and collapse on TO_JSON_STRING(category) while keeping the typed category via ANY_VALUE.
+  quartilesCte(name, { table, where, categoryExpr, valueExpr }) {
+    const win = `${name}_w`;
+    const partKey = `TO_JSON_STRING(${categoryExpr})`;
+    return (
+      `${win} AS (` +
+        `SELECT ${categoryExpr} AS __d0, ${partKey} AS __k, ` +
+        `PERCENTILE_CONT(${valueExpr}, 0.25) OVER (PARTITION BY ${partKey}) AS __q1, ` +
+        `PERCENTILE_CONT(${valueExpr}, 0.5) OVER (PARTITION BY ${partKey}) AS __med, ` +
+        `PERCENTILE_CONT(${valueExpr}, 0.75) OVER (PARTITION BY ${partKey}) AS __q3, ` +
+        `MIN(${valueExpr}) OVER (PARTITION BY ${partKey}) AS __min, ` +
+        `MAX(${valueExpr}) OVER (PARTITION BY ${partKey}) AS __max, ` +
+        `COUNT(${valueExpr}) OVER (PARTITION BY ${partKey}) AS __n ` +
+        `FROM ${table}${where}` +
+      `), ${name} AS (` +
+        `SELECT ANY_VALUE(__d0) AS __d0, ANY_VALUE(__q1) AS __q1, ANY_VALUE(__med) AS __med, ANY_VALUE(__q3) AS __q3, ` +
+        `ANY_VALUE(__min) AS __min, ANY_VALUE(__max) AS __max, ANY_VALUE(__n) AS __n ` +
+        `FROM ${win} GROUP BY __k` +
+      `)`
+    );
+  },
   aggregates: {
     countIf: (condition) => `COUNTIF(${condition})`,
     sumIf: (value, condition) => `SUM(IF(${condition}, ${value}, NULL))`,
@@ -387,6 +422,16 @@ export const postgresDialect: SqlDialect = {
   qualify: (select, condition) => `SELECT * FROM (${select}) AS __q WHERE ${condition}`,
   grouping: (exprs) => `GROUPING(${exprs.join(", ")})`,
   windowPartition: (exprs) => exprs.join(", "),
+  quartilesCte(name, { table, where, categoryExpr, valueExpr }) {
+    return this.materializedCte(
+      name,
+      `SELECT ${categoryExpr} AS __d0, percentile_cont(0.25) WITHIN GROUP (ORDER BY ${valueExpr}) AS __q1, ` +
+        `percentile_cont(0.5) WITHIN GROUP (ORDER BY ${valueExpr}) AS __med, ` +
+        `percentile_cont(0.75) WITHIN GROUP (ORDER BY ${valueExpr}) AS __q3, ` +
+        `MIN(${valueExpr}) AS __min, MAX(${valueExpr}) AS __max, COUNT(${valueExpr}) AS __n ` +
+        `FROM ${table}${where} GROUP BY ${categoryExpr}`,
+    );
+  },
   aggregates: {
     countIf: (condition) => `COUNT(*) FILTER (WHERE ${condition})`,
     sumIf: (value, condition) => `SUM(${value}) FILTER (WHERE ${condition})`,
