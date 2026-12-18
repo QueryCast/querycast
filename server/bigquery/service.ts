@@ -5,7 +5,7 @@ import type { Db } from "../db/schema";
 import { CredentialUnavailable } from "../google/credentials";
 import { BIGQUERY_READONLY_SCOPE, GoogleError } from "../google/google";
 import type { TokenMinter } from "../google/tokenCache";
-import { getCachedLiveResult, putCachedLiveResult } from "../live/cache";
+import { getCachedLiveResult, getCachedLiveResults, putCachedLiveResult } from "../live/cache";
 import { SOURCE_UNAVAILABLE, type LiveBackend, type LiveHandle } from "../live/service";
 import { BigQueryError, type BigQueryApi } from "./client";
 import { BIGQUERY_CACHE, clearBigQueryTableError, getBigQueryBinding, recordBigQueryBindingError } from "./store";
@@ -20,6 +20,7 @@ export function bigqueryBackend(deps: { db: Db; bq: BigQueryApi; minter: TokenMi
 
   return {
     dialect: bigqueryDialect,
+    coalesce: { backslashEscapes: true },
     ownerCannotEditMessage: OWNER_CANNOT_EDIT_MESSAGE,
     serves: (source) => source.kind === "bigquery",
 
@@ -62,6 +63,7 @@ export function bigqueryBackend(deps: { db: Db; bq: BigQueryApi; minter: TokenMi
     },
 
     getCached: (key, now) => getCachedLiveResult(db, BIGQUERY_CACHE, key, now),
+    getCachedMany: (key, now) => getCachedLiveResults(db, BIGQUERY_CACHE, key, now),
     putCached: (entry, now) => putCachedLiveResult(db, BIGQUERY_CACHE, entry, now),
     brokenReason: (error) =>
       error instanceof BigQueryError && (error.kind === "no_access" || error.kind === "not_found") ? error.kind : null,

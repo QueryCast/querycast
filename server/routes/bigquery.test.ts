@@ -160,6 +160,7 @@ async function setupServer(opts: {
   /** Wraps the fake BigQuery client, e.g. to hold a call open. */
   wrapApi?: (api: BigQueryApi) => BigQueryApi;
   rateLimiter?: BigQueryRateLimiter;
+  queryRequestLimits?: TestServerOptions["queryRequestLimits"];
 } = {}) {
   const google = createFakeGoogle();
   const bq = createFakeBigQuery({ scopesOfAccessToken: google.scopesOfAccessToken });
@@ -169,6 +170,7 @@ async function setupServer(opts: {
     google,
     bigquery: opts.wrapApi ? opts.wrapApi(bq.api) : bq.api,
     ...(opts.rateLimiter && { bigqueryRateLimiter: opts.rateLimiter }),
+    ...(opts.queryRequestLimits && { queryRequestLimits: opts.queryRequestLimits }),
     settings: {
       ...(opts.accounts && { auth: "accounts" as const, allowedDomains: ["example.com"] }),
       ...opts.settings,
@@ -1638,6 +1640,284 @@ describe("BigQuery live queries: viewer scope, sharing, job races, cache upkeep"
       await ctx.server.request(`/api/reports/${ctx.reportId}/bigquery/bindings`, { headers: ctx.authHeaders() })
     ).json()) as { bindings: Record<string, { failure?: unknown }> };
     expect(listed.bindings.ds_bq!.failure).toBeUndefined();
+  });
+
+  it("streams /live/batch NDJSON, coalesces sibling scorecards into one warehouse query, populates per-statement cache, and falls back on bytes_limit", async () => {
+    const ctx = await setupServer();
+    await bind(ctx, { freshnessSeconds: 900 });
+    const sc1: DataWidget = { ...ctx.scorecardWidget, id: "sc1", query: { dimensions: [], metrics: [{ fieldId: "revenue", agg: "sum" }], filters: [], sort: [] } };
+    const sc2: DataWidget = { ...ctx.scorecardWidget, id: "sc2", query: { dimensions: [], metrics: [{ fieldId: "revenue", agg: "avg" }], filters: [], sort: [] } };
+    const req1 = { kind: "widget" as const, dataSourceId: "ds_bq", sourceRevision: "", widget: sc1, interaction: { filters: {}, drill: {} }, today: "2026-03-01" };
+    const req2 = { kind: "widget" as const, dataSourceId: "ds_bq", sourceRevision: "", widget: sc2, interaction: { filters: {}, drill: {} }, today: "2026-03-01" };
+
+    const res = await ctx.server.request(`/api/reports/${ctx.reportId}/live/batch`, {
+      method: "POST",
+      headers: ctx.authHeaders(),
+      body: JSON.stringify({ requests: [{ id: "a", request: req1 }, { id: "b", request: req2 }] }),
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("application/x-ndjson");
+    const lines = (await res.text()).trim().split("\n").map((l) => JSON.parse(l) as { id: string; status: number; body: { status: string; cached?: boolean; results?: { main?: { rows: unknown[][] } } } });
+    expect(lines).toHaveLength(2);
+    // Two sibling scorecards coalesced into a single BigQuery startQuery call.
+    expect(ctx.bq.queries).toHaveLength(1);
+    const byId = new Map(lines.map((l) => [l.id, l]));
+    expect(byId.get("a")!.body.results?.main?.rows).toEqual([[650]]);
+    expect(byId.get("b")!.body.results?.main?.rows).toEqual([[162.5]]);
+
+    // Each split statement is cached individually so a single /live/query hits cache with zero BigQuery calls.
+    const cachedSingle = await query(ctx, req2);
+    expect(cachedSingle.status).toBe(200);
+    expect((await cachedSingle.json()) as { cached: boolean; results: { main: { rows: unknown[][] } } }).toMatchObject({
+      cached: true,
+      results: { main: { rows: [[162.5]] } },
+    });
+    expect(ctx.bq.queries).toHaveLength(1);
+
+    // If a merged scan hits bytes_limit, it transparently falls back to running each original statement on its own.
+    const sc3: DataWidget = { ...ctx.scorecardWidget, id: "sc3", query: { dimensions: [], metrics: [{ fieldId: "revenue", agg: "min" }], filters: [], sort: [] } };
+    const sc4: DataWidget = { ...ctx.scorecardWidget, id: "sc4", query: { dimensions: [], metrics: [{ fieldId: "revenue", agg: "max" }], filters: [], sort: [] } };
+    ctx.bq.failNextQuery(new BigQueryError("bytes_limit", "Query exceeded limit.", 400, "bytesBilledLimitExceeded"));
+    const fbRes = await ctx.server.request(`/api/reports/${ctx.reportId}/live/batch`, {
+      method: "POST",
+      headers: ctx.authHeaders(),
+      body: JSON.stringify({
+        requests: [
+          { id: "c", request: { ...req1, widget: sc3 } },
+          { id: "d", request: { ...req1, widget: sc4 } },
+        ],
+      }),
+    });
+    expect(fbRes.status).toBe(200);
+    const fbLines = (await fbRes.text()).trim().split("\n").map((l) => JSON.parse(l) as { id: string; status: number; body: { results?: { main?: { rows: unknown[][] } } } });
+    const fbById = new Map(fbLines.map((l) => [l.id, l]));
+    expect(fbById.get("c")!.status).toBe(200);
+    expect(fbById.get("d")!.status).toBe(200);
+    expect(fbById.get("c")!.body.results?.main?.rows).toEqual([[50]]);
+    expect(fbById.get("d")!.body.results?.main?.rows).toEqual([[300]]);
+  });
+
+  it("deduplicates concurrent coalesced /live/batch misses across callers and holds starter viewer slot until all merged jobs drop", async () => {
+    const starts = holdable("startQuery");
+    const limiter = createBigQueryRateLimiter({ viewLinkMaxInFlight: 1 });
+    const ctx = await setupServer({ accounts: true, wrapApi: starts.wrap, rateLimiter: limiter });
+    await bind(ctx, { freshnessSeconds: 0 });
+    const sc1: DataWidget = { ...ctx.scorecardWidget, id: "sc1", query: { dimensions: [], metrics: [{ fieldId: "revenue", agg: "sum" }], filters: [], sort: [] } };
+    const sc2: DataWidget = { ...ctx.scorecardWidget, id: "sc2", query: { dimensions: [], metrics: [{ fieldId: "revenue", agg: "avg" }], filters: [], sort: [] } };
+    const req1 = { kind: "widget" as const, dataSourceId: "ds_bq", sourceRevision: "", widget: sc1, interaction: { filters: {}, drill: {} }, today: "2026-03-01" };
+    const req2 = { kind: "widget" as const, dataSourceId: "ds_bq", sourceRevision: "", widget: sc2, interaction: { filters: {}, drill: {} }, today: "2026-03-01" };
+    const { cookie: graceCookie } = await ctx.server.signIn("grace@example.com");
+    await ctx.server.request(`/api/reports/${ctx.reportId}/grants`, {
+      method: "POST",
+      headers: ctx.authHeaders(),
+      body: JSON.stringify({ email: "grace@example.com", role: "edit" }),
+    });
+
+    // Two concurrent /live/batch callers send identical uncached scorecards (in opposite order) -> 1 coalesced BQ query.
+    starts.state.hold = true;
+    const p1 = ctx.server.request(`/api/reports/${ctx.reportId}/live/batch`, {
+      method: "POST",
+      headers: ctx.authHeaders(),
+      body: JSON.stringify({ requests: [{ id: "a", request: req1 }, { id: "b", request: req2 }] }),
+    });
+    await starts.waitUntilHeld();
+    const p2 = ctx.server.request(`/api/reports/${ctx.reportId}/live/batch`, {
+      method: "POST",
+      headers: ctx.authHeaders({ cookie: graceCookie }),
+      body: JSON.stringify({ requests: [{ id: "b", request: req2 }, { id: "a", request: req1 }] }),
+    });
+    starts.release();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1.status).toBe(200);
+    expect(r2.status).toBe(200);
+    expect(ctx.bq.queries).toHaveLength(1);
+    const parseNdjson = async (r: Response) =>
+      new Map(
+        (await r.text())
+          .trim()
+          .split("\n")
+          .map((l) => JSON.parse(l) as { id: string; status: number; body: { status: string; jobId?: string; results?: { main?: { rows: unknown[][] } } } })
+          .map((item) => [item.id, item]),
+      );
+    const m1 = await parseNdjson(r1);
+    const m2 = await parseNdjson(r2);
+    expect(m1.get("a")!.body.results?.main?.rows).toEqual([[650]]);
+    expect(m2.get("b")!.body.results?.main?.rows).toEqual([[162.5]]);
+
+    // Pending merged job for a viewer: cancelling 1 of 2 jobs keeps viewLinkMaxInFlight=1 occupied until the 2nd cancels too.
+    const sc1Saved: DataWidget = { ...ctx.scorecardWidget, style: {} };
+    const sc2Saved: DataWidget = { ...ctx.scorecardWidget, id: "w_sc_avg", style: {}, query: { dimensions: [], metrics: [{ fieldId: "revenue", agg: "avg" }], filters: [], sort: [] } };
+    await saveWidgets(ctx, [ctx.barWidget, sc1Saved, sc2Saved]);
+    const viewerHeaders = await viewLink(ctx);
+
+    ctx.bq.makeNextQueryPending();
+    const pendingBatch = await ctx.server.request(`/api/reports/${ctx.reportId}/live/batch`, {
+      method: "POST",
+      headers: ctx.authHeaders(viewerHeaders),
+      body: JSON.stringify({
+        requests: [
+          { id: "v1", request: { kind: "widget", dataSourceId: "ds_bq", sourceRevision: "", widgetId: sc1Saved.id, interaction: { filters: {}, drill: {} } } },
+          { id: "v2", request: { kind: "widget", dataSourceId: "ds_bq", sourceRevision: "", widgetId: sc2Saved.id, interaction: { filters: {}, drill: {} } } },
+        ],
+      }),
+    });
+    expect(pendingBatch.status).toBe(200);
+    const pm = await parseNdjson(pendingBatch);
+    const job1 = pm.get("v1")!.body.jobId!;
+    const job2 = pm.get("v2")!.body.jobId!;
+    expect(job1).toBeTruthy();
+    expect(job2).toBeTruthy();
+
+    // Cancel job1: viewer still owns job2 on the merged execution, so a 3rd query waits behind viewLinkMaxInFlight=1.
+    const queriesBefore = ctx.bq.queries.length;
+    expect((await ctx.server.request(`/api/reports/${ctx.reportId}/live/jobs/${job1}`, { method: "DELETE", headers: ctx.authHeaders(viewerHeaders) })).status).toBe(204);
+    const waiting = ctx.server.request(`/api/reports/${ctx.reportId}/live/query`, {
+      method: "POST",
+      headers: ctx.authHeaders(viewerHeaders),
+      body: JSON.stringify({ kind: "widget", dataSourceId: "ds_bq", sourceRevision: "", widgetId: ctx.barWidget.id, interaction: { filters: {}, drill: {} } }),
+    });
+    // Flush async report/binding lookups; the query must remain queued while job2 still holds the viewer slot.
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+    expect(ctx.bq.queries.length).toBe(queriesBefore);
+    expect(limiter.inFlightCount(`${ctx.reportId}:ds_bq`)).toBe(1);
+
+    // Cancel job2: now all starter refs drop, releasing the viewer slot so the queued query runs and returns 200.
+    expect((await ctx.server.request(`/api/reports/${ctx.reportId}/live/jobs/${job2}`, { method: "DELETE", headers: ctx.authHeaders(viewerHeaders) })).status).toBe(204);
+    const afterCancel = await waiting;
+    expect(afterCancel.status).toBe(200);
+    expect(ctx.bq.queries.length).toBe(queriesBefore + 1);
+  });
+
+  it("enforces QueryRequestLimiter per-item tokens and holds the in-flight slot until /live/batch finishes streaming", async () => {
+    const starts = holdable("startQuery");
+    const ctx = await setupServer({
+      accounts: true,
+      wrapApi: starts.wrap,
+      queryRequestLimits: { capacity: 3, refillPerSecond: 1, maxInFlight: 1 },
+    });
+    await bind(ctx, { freshnessSeconds: 0 });
+    const req = { kind: "widget" as const, dataSourceId: "ds_bq", sourceRevision: "", widget: ctx.scorecardWidget, interaction: { filters: {}, drill: {} }, today: "2026-03-01" };
+
+    // A batch of 4 items exceeds capacity=3 and is refused with 429 before running any query.
+    const tooBig = await ctx.server.request(`/api/reports/${ctx.reportId}/live/batch`, {
+      method: "POST",
+      headers: ctx.authHeaders(),
+      body: JSON.stringify({ requests: [{ id: "1", request: req }, { id: "2", request: req }, { id: "3", request: req }, { id: "4", request: req }] }),
+    });
+    expect(tooBig.status).toBe(429);
+    expect(ctx.bq.queries).toHaveLength(0);
+
+    // Refill tokens, then hold a 1-item streaming batch open: a second concurrent request hits maxInFlight=1.
+    ctx.server.advanceSeconds(5);
+    starts.state.hold = true;
+    const streamingRes = await ctx.server.request(`/api/reports/${ctx.reportId}/live/batch`, {
+      method: "POST",
+      headers: ctx.authHeaders(),
+      body: JSON.stringify({ requests: [{ id: "s1", request: req }] }),
+    });
+    expect(streamingRes.status).toBe(200);
+    await starts.waitUntilHeld();
+
+    const concurrent = await ctx.server.request(`/api/reports/${ctx.reportId}/live/query`, {
+      method: "POST",
+      headers: ctx.authHeaders(),
+      body: JSON.stringify(req),
+    });
+    expect(concurrent.status).toBe(429);
+
+    // Once the streaming batch finishes, the in-flight slot is released and a follow-up request succeeds.
+    starts.release();
+    await streamingRes.text();
+    ctx.server.advanceSeconds(2);
+    const afterStream = await ctx.server.request(`/api/reports/${ctx.reportId}/live/query`, {
+      method: "POST",
+      headers: ctx.authHeaders(),
+      body: JSON.stringify(req),
+    });
+    expect(afterStream.status).toBe(200);
+  });
+
+  it("falls back to each original SQL when a pending merged 202 job fails with bytes_limit on poll", async () => {
+    let failFirstPoll = true;
+    const ctx = await setupServer({
+      wrapApi: (api) => ({
+        ...api,
+        pollQueryJob: async (...args) => {
+          if (failFirstPoll) {
+            failFirstPoll = false;
+            throw new BigQueryError("bytes_limit", "Query exceeded limit.", 400, "bytesBilledLimitExceeded");
+          }
+          return api.pollQueryJob(...args);
+        },
+      }),
+    });
+    await bind(ctx, { freshnessSeconds: 0 });
+    const sc1: DataWidget = { ...ctx.scorecardWidget, id: "sc_p1", style: {}, query: { dimensions: [], metrics: [{ fieldId: "revenue", agg: "sum" }], filters: [], sort: [] } };
+    const sc2: DataWidget = { ...ctx.scorecardWidget, id: "sc_p2", style: {}, query: { dimensions: [], metrics: [{ fieldId: "revenue", agg: "avg" }], filters: [], sort: [] } };
+    const req1 = { kind: "widget" as const, dataSourceId: "ds_bq", sourceRevision: "", widget: sc1, interaction: { filters: {}, drill: {} }, today: "2026-03-01" };
+    const req2 = { kind: "widget" as const, dataSourceId: "ds_bq", sourceRevision: "", widget: sc2, interaction: { filters: {}, drill: {} }, today: "2026-03-01" };
+
+    ctx.bq.makeNextQueryPending();
+    const res = await ctx.server.request(`/api/reports/${ctx.reportId}/live/batch`, {
+      method: "POST",
+      headers: ctx.authHeaders(),
+      body: JSON.stringify({ requests: [{ id: "a", request: req1 }, { id: "b", request: req2 }] }),
+    });
+    expect(res.status).toBe(200);
+    const lines = (await res.text()).trim().split("\n").map((l) => JSON.parse(l) as { id: string; status: number; body: { jobId?: string } });
+    const byId = new Map(lines.map((l) => [l.id, l]));
+    expect(ctx.bq.queries).toHaveLength(1);
+
+    const p1 = await poll(ctx, byId.get("a")!.body.jobId!);
+    const p2 = await poll(ctx, byId.get("b")!.body.jobId!);
+    expect(p1.status).toBe(200);
+    expect(p2.status).toBe(200);
+    expect(((await p1.json()) as { results: { main: { rows: unknown[][] } } }).results.main.rows).toEqual([[650]]);
+    expect(((await p2.json()) as { results: { main: { rows: unknown[][] } } }).results.main.rows).toEqual([[162.5]]);
+    // 1 failed merged query + 2 individual fallback queries.
+    expect(ctx.bq.queries).toHaveLength(3);
+  });
+
+  it("refuses pending merged fallback with 409 without running statements if the Google account was replaced mid-poll", async () => {
+    const ctx = await setupServer({
+      wrapApi: (api) => ({
+        ...api,
+        pollQueryJob: async () => {
+          throw new BigQueryError("bytes_limit", "Query exceeded limit.", 400, "bytesBilledLimitExceeded");
+        },
+      }),
+    });
+    await bind(ctx, { freshnessSeconds: 0 });
+    const sc1: DataWidget = { ...ctx.scorecardWidget, id: "sc_r1", style: {}, query: { dimensions: [], metrics: [{ fieldId: "revenue", agg: "sum" }], filters: [], sort: [] } };
+    const sc2: DataWidget = { ...ctx.scorecardWidget, id: "sc_r2", style: {}, query: { dimensions: [], metrics: [{ fieldId: "revenue", agg: "avg" }], filters: [], sort: [] } };
+    const req1 = { kind: "widget" as const, dataSourceId: "ds_bq", sourceRevision: "", widget: sc1, interaction: { filters: {}, drill: {} }, today: "2026-03-01" };
+    const req2 = { kind: "widget" as const, dataSourceId: "ds_bq", sourceRevision: "", widget: sc2, interaction: { filters: {}, drill: {} }, today: "2026-03-01" };
+
+    ctx.bq.makeNextQueryPending();
+    const res = await ctx.server.request(`/api/reports/${ctx.reportId}/live/batch`, {
+      method: "POST",
+      headers: ctx.authHeaders(),
+      body: JSON.stringify({ requests: [{ id: "a", request: req1 }, { id: "b", request: req2 }] }),
+    });
+    expect(res.status).toBe(200);
+    const lines = (await res.text()).trim().split("\n").map((l) => JSON.parse(l) as { id: string; status: number; body: { jobId?: string } });
+    const jobA = lines.find((l) => l.id === "a")!.body.jobId!;
+    expect(ctx.bq.queries).toHaveLength(1);
+
+    // Replace the Google account while the merged query is still pending.
+    const otherCode = ctx.google.issueCode({
+      sub: "g-other",
+      email: "other@example.com",
+      scope: [...CONNECT_SCOPES, ...BIGQUERY_CONNECT_SCOPES].join(" "),
+    });
+    expect((await ctx.server.request("/api/google/connect", { method: "POST", headers: ctx.authHeaders(), body: JSON.stringify({ code: otherCode, flow: "popup", purpose: "bigquery" }) })).status).toBe(409);
+    expect((await ctx.server.request("/api/google/connect/replace", { method: "POST", headers: ctx.authHeaders(), body: JSON.stringify({}) })).status).toBe(200);
+
+    // Poll encounters bytes_limit on the merged job -> refuses with 409 auth_required and submits zero fallback queries.
+    const refused = await poll(ctx, jobA);
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ status: "error", code: "auth_required" });
+    expect(ctx.bq.queries).toHaveLength(1);
   });
 
   it("gives every caller who can't edit their own rate-limit bucket", () => {

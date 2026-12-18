@@ -4,8 +4,10 @@ import {
   parseReportRouteId,
   parseShareRouteToken,
   parseVersionRoute,
+  reportHasECharts,
   type InitialReportLoad,
 } from "../app/earlyStart";
+import { preloadECharts } from "../widgets/charts/EChart";
 import { createInFlightGuard } from "../app/inFlight";
 import {
   accountJustDeleted,
@@ -66,9 +68,12 @@ async function joinThroughEditLink(token: string, reportName: string): Promise<P
 }
 
 async function resolveRoute(): Promise<Page | "leaving"> {
+  const shareToken = parseShareRouteToken(window.location.pathname);
+  // Share links can resolve their report in parallel with /api/config to save a full network round trip.
+  const sharePromise = shareToken !== null ? resolveShareLink(shareToken) : null;
+  sharePromise?.catch(() => undefined);
   await initLibrary();
   if (window.location.pathname === "/set-password" && serverConfig()?.auth === "accounts") return { kind: "set-password" };
-  const shareToken = parseShareRouteToken(window.location.pathname);
   if (shareToken === null) {
     const signIn = await resolveSignIn();
     if (signIn.kind !== "ok") return signIn;
@@ -76,7 +81,7 @@ async function resolveRoute(): Promise<Page | "leaving"> {
   const reportId = parseReportRouteId(window.location.pathname);
   let next: Page;
   if (shareToken !== null) {
-    const resolved = await resolveShareLink(shareToken);
+    const resolved = await sharePromise!;
     if (resolved.kind === "edit") {
       setActiveShareToken(null);
       return joinThroughEditLink(shareToken, resolved.name);
@@ -125,6 +130,7 @@ function applyResolvedPage(next: Page) {
     if (next.shareViewOnly) useUiStore.getState().setShareViewOnly(true);
     useUiStore.getState().setVersionPreview(next.versionPreview ?? null);
     useUiStore.getState().setDraftLoading(true);
+    if (reportHasECharts(next.initialReport.stored.report)) void preloadECharts();
   }
 }
 

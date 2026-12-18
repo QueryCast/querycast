@@ -112,6 +112,12 @@ const ROUTES: Record<string, RouteCase> = {
     view: 400,
     edit: 400,
   },
+  "POST /api/reports/:reportId/live/batch": {
+    call: (s) => s.server.request(`/api/reports/${s.report.id}/live/batch`, { method: "POST", body: "not a batch", headers: OWN_PAGE }),
+    none: 404,
+    view: 400,
+    edit: 400,
+  },
   // "edit" is past the guard: this report has no such source.
   ...Object.fromEntries(
     ["profile", "cardinalities", "sample", "fields"].map((what) => [

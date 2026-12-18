@@ -594,6 +594,120 @@ describe("liveQuery runner, cache, polling, cancellation, and HTTP transport", (
     );
     expect(new LiveQueryError("x", "invalid_spec", 400)).toBeInstanceOf(Error);
   });
+
+  it("microtask-batches concurrent requests through startBatch, streams out-of-order results, and isolates single-item aborts", async () => {
+    const startCalls: string[] = [];
+    const batches: { ids: string[]; aborted: boolean }[] = [];
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const transport: LiveQueryTransport = {
+      async start(_rid, req) {
+        startCalls.push(req.kind);
+        return { status: "ready", result: { columns: ["v"], rows: [[1]] } };
+      },
+      async startBatch(_rid, items, onItem, signal) {
+        const record = { ids: items.map((i) => i.id), aborted: false };
+        batches.push(record);
+        signal?.addEventListener("abort", () => {
+          record.aborted = true;
+        });
+        // Stream second item before first item.
+        onItem({ id: items[1]!.id, status: 200, body: { status: "ready", result: { columns: ["v"], rows: [["second"]] } } });
+        await gate;
+        onItem({ id: items[0]!.id, status: 200, body: { status: "ready", result: { columns: ["v"], rows: [["first"]] } } });
+      },
+      async poll() {
+        return { status: "pending" };
+      },
+    };
+    setLiveQueryTransport(transport);
+
+    const ac1 = new AbortController();
+    const p1 = runLiveQuery({ ...optionsSearchReq, search: "alpha" }, { signal: ac1.signal });
+    const p2 = runLiveQuery({ ...optionsSearchReq, search: "beta" });
+
+    // Single-item abort after batch starts must not abort its sibling in the same batch.
+    const r2 = await p2;
+    expect(r2.result.rows).toEqual([["second"]]);
+    ac1.abort();
+    releaseFirst();
+    await expect(p1).rejects.toThrow("aborted");
+    expect(batches).toHaveLength(1);
+    expect(batches[0]!.ids).toHaveLength(2);
+    expect(startCalls).toHaveLength(0);
+
+    // A solitary request falls back directly to `start` without batch overhead.
+    const solo = await runLiveQuery({ ...optionsSearchReq, search: "solo" });
+    expect(solo.result.rows).toEqual([[1]]);
+    expect(startCalls).toEqual(["optionsSearch"]);
+  });
+
+  it("cancels a server-side 202 job when a batched widget aborted before its pending line streamed", async () => {
+    const cancelled: string[] = [];
+    let releasePending!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releasePending = resolve;
+    });
+    const transport: LiveQueryTransport = {
+      async start() {
+        return { status: "ready", result: { columns: ["v"], rows: [[1]] } };
+      },
+      async startBatch(_rid, items, onItem) {
+        onItem({ id: items[1]!.id, status: 200, body: { status: "ready", result: { columns: ["v"], rows: [["ok"]] } } });
+        await gate;
+        onItem({ id: items[0]!.id, status: 202, body: { status: "pending", jobId: "orphan_job_42", pollAfterMs: 0 } });
+      },
+      async poll() {
+        return { status: "pending" };
+      },
+      async cancel(_rid, jobId) {
+        cancelled.push(jobId);
+      },
+    };
+    setLiveQueryTransport(transport);
+
+    const ac = new AbortController();
+    const p1 = runLiveQuery({ ...optionsSearchReq, search: "aborted-slow" }, { signal: ac.signal });
+    const p2 = runLiveQuery({ ...optionsSearchReq, search: "fast-sibling" });
+
+    expect((await p2).result.rows).toEqual([["ok"]]);
+    ac.abort();
+    await expect(p1).rejects.toThrow("aborted");
+    releasePending();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(cancelled).toEqual(["orphan_job_42"]);
+  });
+
+  it("retries individually after a batch-level 429 rate-limit refusal instead of regrouping into the same batch", async () => {
+    let batchCalls = 0;
+    const singleSearches: string[] = [];
+    const transport: LiveQueryTransport = {
+      async start(_rid, req) {
+        if (req.kind === "optionsSearch") singleSearches.push(req.search);
+        return { status: "ready", result: { columns: ["v"], rows: [[req.kind === "optionsSearch" ? req.search : "ok"]] } };
+      },
+      async startBatch() {
+        batchCalls += 1;
+        throw new LiveQueryError("Too many queries", "rate_limited", 429, 1);
+      },
+      async poll() {
+        return { status: "pending" };
+      },
+    };
+    setLiveQueryTransport(transport);
+
+    const [r1, r2] = await Promise.all([
+      runLiveQuery({ ...optionsSearchReq, search: "one" }, { rateLimitRetryDelayMs: () => 0 }),
+      runLiveQuery({ ...optionsSearchReq, search: "two" }, { rateLimitRetryDelayMs: () => 0 }),
+    ]);
+    expect(batchCalls).toBe(1);
+    expect(singleSearches.sort()).toEqual(["one", "two"]);
+    expect(r1.result.rows).toEqual([["one"]]);
+    expect(r2.result.rows).toEqual([["two"]]);
+  });
 });
 
 describe("live-source scan guards", () => {

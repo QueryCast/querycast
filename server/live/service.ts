@@ -30,6 +30,7 @@ import { isControlType } from "../../src/query/interaction";
 import { dateRangeField } from "../../src/query/widgetDateRange";
 import {
   type ChartQueryKey,
+  type LiveBatchItemRequest,
   type LiveErrorCode,
   type LiveErrorResponse,
   type LivePendingResponse,
@@ -55,7 +56,8 @@ import { credentialStillEdits, type EditAccessDeps } from "../bindings/editAcces
 import { DEFAULT_IN_FLIGHT_WAIT_MS, type BigQueryRateLimiter } from "../bigquery/rateLimit";
 import type { Db } from "../db/schema";
 import type { Logger } from "../log";
-import { hashLiveSql } from "./cache";
+import { hashLiveSql, LIVE_MAX_CACHE_BYTES, type CachedLiveEntry } from "./cache";
+import { coalesceLiveSql, type CoalescedPlan, type CoalesceOptions } from "./coalesce";
 
 const JOB_TTL_MS = 15 * 60_000;
 /** Well above the client's 500 ms poll, even when a background tab throttles its timers to once a minute. */
@@ -86,6 +88,7 @@ const VALID_CHART_KEYS = new Set<ChartQueryKey>([
 export type LiveCaller = {
   callerKey: string;
   isEditor: boolean;
+  bypassCache?: boolean;
   viewLinkKey?: string;
 };
 
@@ -141,6 +144,8 @@ export type SourceDraft = { fields?: Field[]; snapshot?: string };
 
 export type LiveBackend = {
   readonly dialect: SqlDialect;
+  /** Folds compatible simple aggregate statements within one request or batch into fewer warehouse scans. */
+  readonly coalesce?: CoalesceOptions;
   /** Replaces the shared limits for a source whose queries cost nothing per statement. */
   readonly rateLimiter?: BigQueryRateLimiter;
   /** `draft` is `null` for a viewer. */
@@ -148,6 +153,7 @@ export type LiveBackend = {
   /** A refusal before anything runs, such as a connection whose account was replaced. */
   refuse?(binding: LiveBinding, isEditor: boolean): LiveServiceResponse | null;
   getCached(key: LiveCacheKey, now: Date): Promise<QueryResult | null>;
+  getCachedMany?(key: LiveCacheManyKey, now: Date): Promise<Map<string, CachedLiveEntry>>;
   putCached(entry: LiveCacheKey & LiveResult, now: Date): Promise<unknown>;
   /** The reason to record on the binding when `error` means its table is unreadable, else null. */
   brokenReason(error: unknown): string | null;
@@ -162,6 +168,13 @@ export type LiveBackend = {
 };
 
 export type LiveCacheKey = { reportId: string; dataSourceId: string; bindingRevision: number; sqlHash: string; freshnessSeconds: number };
+export type LiveCacheManyKey = {
+  reportId: string;
+  dataSourceId: string;
+  bindingRevision: number;
+  sqlHashes: readonly string[];
+  freshnessSeconds: number;
+};
 
 export type FailResponse = (
   status: LiveHttpStatus,
@@ -185,17 +198,29 @@ type Execution = {
   handle: LiveHandle;
   cacheTarget: { reportId: string; dataSourceId: string; bindingRevision: number; freshnessSeconds: number };
   refs: number;
+  starterRefs: number;
   release: () => void;
   /** Called when the starter drops its hold while others still share the job. */
   releaseStarterViewer: () => void;
   outcome?: { ok: true; result: QueryResult } | { ok: false; error: unknown };
   polling: Promise<void> | null;
+  /** Custom caching hook for coalesced executions that split into multiple original SQL entries. */
+  onReady?: (result: QueryResult, bytesProcessed: number | null) => Promise<void>;
 };
 /**
  * Dropping the starter's hold also frees its per-viewer in-flight share, so a viewer who cancels isn't held at its cap
  * by others' polls.
  */
-type PendingSlot = { status: "pending"; exec: Execution; dropped: boolean; starter?: boolean };
+type PendingSlot = {
+  status: "pending";
+  exec: Execution;
+  dropped: boolean;
+  starter?: boolean;
+  /** Extracts one original statement's result when sharing a coalesced execution. */
+  extract?: (result: QueryResult) => QueryResult;
+  /** Unmerged statement to retry if a coalesced execution fails on poll with bytes_limit or invalid_spec. */
+  fallbackSql?: string;
+};
 type JobSlot = ReadySlot | PendingSlot;
 
 type PendingJob = {
@@ -204,8 +229,11 @@ type PendingJob = {
   dataSourceId: string;
   backend: LiveBackend;
   target: LiveTarget;
+  savedReport: SavedReport;
+  draft: SourceDraft | null;
   callerKey: string;
   isEditor: boolean;
+  bypassCache?: boolean;
   viewLinkKey?: string;
   kind: "widget" | "single";
   boundsKey?: string;
@@ -243,6 +271,13 @@ export class OwnerCannotEdit extends Error {
 
 export type LiveService = {
   executeQuery(reportId: string, request: LiveQueryRequest, caller: LiveCaller, signal?: AbortSignal): Promise<LiveServiceResponse>;
+  executeBatch(
+    reportId: string,
+    items: readonly LiveBatchItemRequest[],
+    caller: LiveCaller,
+    onItem: (id: string, response: LiveServiceResponse) => void,
+    signal?: AbortSignal,
+  ): Promise<void>;
   pollJob(reportId: string, jobId: string, caller: LiveCaller): Promise<LiveServiceResponse>;
   cancelJob(reportId: string, jobId: string, caller: LiveCaller): Promise<void>;
   pendingJobCount(): number;
@@ -843,6 +878,79 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
   /** Statements whose `jobs.query` call is under way, so a second identical miss waits for it instead. */
   const starting = new Map<string, { outcome: Promise<StartOutcome>; signal: AbortSignal | undefined }>();
   const recentBounds = new Map<string, { result: QueryResult; atMs: number }>();
+  type MemCacheEntry = { result: QueryResult; createdAtMs: number; expiresAtMs: number; bytes: number };
+  const MAX_MEM_CACHE_ENTRIES = 1_000;
+  const MAX_MEM_CACHE_BYTES = 32 * 1024 * 1024;
+  const memCache = new Map<string, MemCacheEntry>();
+  let memCacheBytes = 0;
+
+  const memCacheKey = (key: Pick<LiveCacheKey, "reportId" | "dataSourceId" | "bindingRevision" | "sqlHash">) =>
+    [key.reportId, key.dataSourceId, key.bindingRevision, key.sqlHash].join("\u0000");
+
+  function memCacheGet(key: LiveCacheKey, nowMs: number): QueryResult | null {
+    if (key.freshnessSeconds <= 0) return null;
+    const k = memCacheKey(key);
+    const entry = memCache.get(k);
+    if (!entry) return null;
+    if (nowMs >= entry.expiresAtMs) {
+      memCache.delete(k);
+      memCacheBytes -= entry.bytes;
+      return null;
+    }
+    if (nowMs - entry.createdAtMs >= key.freshnessSeconds * 1000) return null;
+    // Promote in LRU order.
+    memCache.delete(k);
+    memCache.set(k, entry);
+    return entry.result;
+  }
+
+  function memCachePut(
+    key: Pick<LiveCacheKey, "reportId" | "dataSourceId" | "bindingRevision" | "sqlHash" | "freshnessSeconds">,
+    result: QueryResult,
+    createdAtMs: number,
+    expiresAtMs = createdAtMs + key.freshnessSeconds * 1000,
+  ): void {
+    if (key.freshnessSeconds <= 0) return;
+    const approxBytes = Buffer.byteLength(JSON.stringify(result), "utf8");
+    if (approxBytes > LIVE_MAX_CACHE_BYTES) return;
+    const k = memCacheKey(key);
+    const prev = memCache.get(k);
+    if (prev) {
+      memCache.delete(k);
+      memCacheBytes -= prev.bytes;
+    }
+    memCache.set(k, {
+      result,
+      createdAtMs,
+      expiresAtMs,
+      bytes: approxBytes,
+    });
+    memCacheBytes += approxBytes;
+    while (memCache.size > MAX_MEM_CACHE_ENTRIES || memCacheBytes > MAX_MEM_CACHE_BYTES) {
+      const oldestKey = memCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldest = memCache.get(oldestKey)!;
+      memCache.delete(oldestKey);
+      memCacheBytes -= oldest.bytes;
+    }
+  }
+
+  async function cacheResult(
+    backend: LiveBackend,
+    cacheTarget: { reportId: string; dataSourceId: string; bindingRevision: number; freshnessSeconds: number },
+    sqlHash: string,
+    result: QueryResult,
+    bytesProcessed: number | null,
+  ): Promise<void> {
+    if (cacheTarget.freshnessSeconds <= 0) return;
+    const at = nowFn();
+    const stored = await backend
+      .putCached({ ...cacheTarget, sqlHash, result, bytesProcessed }, at)
+      .catch(() => false);
+    if (stored === true) {
+      memCachePut({ ...cacheTarget, sqlHash }, result, at.getTime());
+    }
+  }
 
   function boundsKeyOf({ binding, runKey }: LiveTarget, sql: string): string {
     return [binding.reportId, binding.dataSourceId, binding.revision, runKey, hashLiveSql(sql)].join("\u0000");
@@ -913,7 +1021,10 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
     if (slot.dropped) return Promise.resolve();
     slot.dropped = true;
     const exec = slot.exec;
-    if (slot.starter) exec.releaseStarterViewer();
+    if (slot.starter) {
+      exec.starterRefs -= 1;
+      if (exec.starterRefs <= 0) exec.releaseStarterViewer();
+    }
     exec.refs -= 1;
     if (exec.refs > 0 || exec.outcome) return Promise.resolve();
     settleExecution(exec, { ok: false, error: new SpecError("Query cancelled.", 404, "job_not_found") });
@@ -926,9 +1037,10 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
     await Promise.all(drops);
   }
 
-  function holdExecution(exec: Execution): PendingSlot {
+  function holdExecution(exec: Execution, starter = false): PendingSlot {
     exec.refs += 1;
-    return { status: "pending", exec, dropped: false };
+    if (starter) exec.starterRefs += 1;
+    return { status: "pending", exec, dropped: false, ...(starter && { starter: true }) };
   }
 
   /** Concurrent callers share one poll. */
@@ -939,10 +1051,10 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
         const polled = await exec.handle.poll();
         if (polled.status !== "ready") return;
         if (!settleExecution(exec, { ok: true, result: polled.result })) return;
-        if (exec.cacheTarget.freshnessSeconds > 0) {
-          await exec.backend
-            .putCached({ ...exec.cacheTarget, sqlHash: exec.sqlHash, result: polled.result, bytesProcessed: polled.bytesProcessed }, nowFn())
-            .catch(() => undefined);
+        if (exec.onReady) {
+          await exec.onReady(polled.result, polled.bytesProcessed).catch(() => undefined);
+        } else {
+          await cacheResult(exec.backend, exec.cacheTarget, exec.sqlHash, polled.result, polled.bytesProcessed);
         }
       } catch (err) {
         if (settleExecution(exec, { ok: false, error: err })) void cancelExecution(exec);
@@ -959,7 +1071,7 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
     if (!outcome) return null;
     void dropSlot(slot);
     if (!outcome.ok) throw outcome.error;
-    return outcome.result;
+    return slot.extract ? slot.extract(outcome.result) : outcome.result;
   }
 
   async function ownerStillEdits({ credentialOwner, reportId }: LiveBinding, workspaceId: string): Promise<boolean> {
@@ -979,7 +1091,18 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
     | { kind: "pending"; exec: Execution }
     | { kind: "rate_limited"; retryAfterSeconds: number };
 
-  async function startExecution(sql: string, sqlHash: string, key: string, ctx: ExecCtx): Promise<StartOutcome> {
+  type StartOpts = {
+    initialRefs?: number;
+    onReady?: (result: QueryResult, bytesProcessed: number | null) => Promise<void>;
+  };
+
+  async function startExecution(
+    sql: string,
+    sqlHash: string,
+    key: string,
+    ctx: ExecCtx,
+    opts?: StartOpts,
+  ): Promise<StartOutcome> {
     const { binding } = ctx.target;
     const acquired = await (ctx.backend.rateLimiter ?? rateLimiter).acquireWaiting(
       { bindingKey: `${binding.reportId}:${binding.dataSourceId}`, ...(ctx.viewLinkKey && { viewLinkKey: ctx.viewLinkKey }) },
@@ -996,13 +1119,14 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
       const started = await ctx.target.run(sql, ctx.signal);
       if (started.status === "ready") {
         acquired.release();
-        if (cacheTarget.freshnessSeconds > 0) {
-          await ctx.backend
-            .putCached({ ...cacheTarget, sqlHash, result: started.result, bytesProcessed: started.bytesProcessed }, nowFn())
-            .catch(() => undefined);
+        if (opts?.onReady) {
+          await opts.onReady(started.result, started.bytesProcessed);
+        } else {
+          await cacheResult(ctx.backend, cacheTarget, sqlHash, started.result, started.bytesProcessed);
         }
         return { kind: "ready", result: started.result };
       }
+      const initialRefs = opts?.initialRefs ?? 1;
       const exec: Execution = {
         key,
         sqlHash,
@@ -1010,10 +1134,12 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
         handle: started.handle,
         cacheTarget,
         // Counted from the start, so nobody can cancel it before the starter's continuation runs.
-        refs: 1,
+        refs: initialRefs,
+        starterRefs: initialRefs,
         release: acquired.release,
         releaseStarterViewer: acquired.releaseViewer,
         polling: null,
+        ...(opts?.onReady && { onReady: opts.onReady }),
       };
       executions.set(key, exec);
       return { kind: "pending", exec };
@@ -1024,7 +1150,13 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
   }
 
   /** `led`: this caller owns the new execution's first hold. A joiner takes its own hold when the start settles. */
-  async function startOrJoin(sql: string, sqlHash: string, key: string, ctx: ExecCtx): Promise<{ outcome: StartOutcome; led: boolean }> {
+  async function startOrJoin(
+    sql: string,
+    sqlHash: string,
+    key: string,
+    ctx: ExecCtx,
+    opts?: StartOpts,
+  ): Promise<{ outcome: StartOutcome; led: boolean }> {
     const existing = starting.get(key);
     if (existing) {
       const joined = await existing.outcome.catch((error: unknown) => {
@@ -1033,9 +1165,9 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
         throw error;
       });
       if (joined) return { outcome: joined, led: false };
-      return startOrJoin(sql, sqlHash, key, ctx);
+      return startOrJoin(sql, sqlHash, key, ctx, opts);
     }
-    const start = { outcome: startExecution(sql, sqlHash, key, ctx), signal: ctx.signal };
+    const start = { outcome: startExecution(sql, sqlHash, key, ctx, opts), signal: ctx.signal };
     starting.set(key, start);
     const done = () => {
       if (starting.get(key) === start) starting.delete(key);
@@ -1047,21 +1179,41 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
   async function startOneSql(
     sql: string,
     ctx: ExecCtx,
+    skipCacheCheck = false,
   ): Promise<{ ok: true; slot: JobSlot } | { ok: false; rateLimited: { retryAfterSeconds: number } }> {
     const sqlHash = hashLiveSql(sql);
     const { binding } = ctx.target;
-    if (!ctx.bypassCache && binding.freshnessSeconds > 0) {
-      const cached = await ctx.backend.getCached(
-        {
-          reportId: binding.reportId,
-          dataSourceId: binding.dataSourceId,
-          bindingRevision: binding.revision,
-          sqlHash,
-          freshnessSeconds: binding.freshnessSeconds,
-        },
-        nowFn(),
-      );
-      if (cached) return { ok: true, slot: { status: "ready", result: cached, cached: true } };
+    if (!skipCacheCheck && !ctx.bypassCache && binding.freshnessSeconds > 0) {
+      const cacheKey: LiveCacheKey = {
+        reportId: binding.reportId,
+        dataSourceId: binding.dataSourceId,
+        bindingRevision: binding.revision,
+        sqlHash,
+        freshnessSeconds: binding.freshnessSeconds,
+      };
+      const at = nowFn();
+      const memHit = memCacheGet(cacheKey, at.getTime());
+      if (memHit) return { ok: true, slot: { status: "ready", result: memHit, cached: true } };
+      if (ctx.backend.getCachedMany) {
+        const hits = await ctx.backend.getCachedMany(
+          {
+            reportId: binding.reportId,
+            dataSourceId: binding.dataSourceId,
+            bindingRevision: binding.revision,
+            sqlHashes: [sqlHash],
+            freshnessSeconds: binding.freshnessSeconds,
+          },
+          at,
+        );
+        const hit = hits.get(sqlHash);
+        if (hit) {
+          memCachePut(cacheKey, hit.result, hit.createdAtMs, hit.expiresAtMs);
+          return { ok: true, slot: { status: "ready", result: hit.result, cached: true } };
+        }
+      } else {
+        const cached = await ctx.backend.getCached(cacheKey, at);
+        if (cached) return { ok: true, slot: { status: "ready", result: cached, cached: true } };
+      }
     }
 
     if (ctx.ownerStillEdits && !(await ctx.ownerStillEdits())) throw new OwnerCannotEdit();
@@ -1087,6 +1239,250 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
         if (outcome.exec.outcome) throw outcome.exec.outcome.error;
         return { ok: true, slot: holdExecution(outcome.exec) };
     }
+  }
+
+  type SqlOutcome =
+    | { ok: true; slot: JobSlot }
+    | { ok: false; rateLimited: { retryAfterSeconds: number } }
+    | { ok: false; error: unknown };
+
+  function isCoalesceFallbackError(backend: LiveBackend, err: unknown): boolean {
+    const mapped = backend.errorResponse(
+      err,
+      (status, code) => ({ status, body: { status: "error", error: "", code } }),
+      log,
+      "query",
+    );
+    return mapped?.body.status === "error" && (mapped.body.code === "bytes_limit" || mapped.body.code === "invalid_spec");
+  }
+
+  async function runMergedPlan(plan: CoalescedPlan, ctx: ExecCtx, onSettled: (sql: string, outcome: SqlOutcome) => void): Promise<void> {
+    const { binding } = ctx.target;
+    const cacheTarget = {
+      reportId: binding.reportId,
+      dataSourceId: binding.dataSourceId,
+      bindingRevision: binding.revision,
+      freshnessSeconds: binding.freshnessSeconds,
+    };
+    const mergedHash = hashLiveSql(plan.sql);
+    const mergedKey = [binding.reportId, binding.dataSourceId, binding.revision, ctx.target.runKey, mergedHash].join("\u0000");
+
+    let splitCache: Map<string, QueryResult> | null = null;
+    const getSplit = (res: QueryResult) => (splitCache ??= plan.split(res));
+
+    const emitReady = (mergedResult: QueryResult) => {
+      const split = getSplit(mergedResult);
+      for (const orig of plan.originals) {
+        const res = split.get(orig);
+        if (res) onSettled(orig, { ok: true, slot: { status: "ready", result: res, cached: false } });
+        else onSettled(orig, { ok: false, error: new Error("Coalesced query omitted expected slice.") });
+      }
+    };
+
+    const emitPending = (exec: Execution, led: boolean) => {
+      for (const orig of plan.originals) {
+        const extract = (mergedRes: QueryResult) => getSplit(mergedRes).get(orig) ?? { columns: [], rows: [] };
+        const slot: PendingSlot = led
+          ? { status: "pending", exec, dropped: false, starter: true, extract, fallbackSql: orig }
+          : { ...holdExecution(exec), extract, fallbackSql: orig };
+        onSettled(orig, { ok: true, slot });
+      }
+    };
+
+    const running = executions.get(mergedKey);
+    if (running && !running.outcome) {
+      emitPending(running, false);
+      return;
+    }
+
+    const startOpts: StartOpts = {
+      initialRefs: plan.originals.length,
+      onReady: async (mergedResult, bytesProcessed) => {
+        const split = getSplit(mergedResult);
+        if (cacheTarget.freshnessSeconds <= 0) return;
+        let first = true;
+        await Promise.all(
+          [...split.entries()].map(([origSql, res]) => {
+            const bytes = first ? bytesProcessed : null;
+            first = false;
+            return cacheResult(ctx.backend, cacheTarget, hashLiveSql(origSql), res, bytes);
+          }),
+        );
+      },
+    };
+
+    try {
+      let { outcome, led } = await startOrJoin(plan.sql, mergedHash, mergedKey, ctx, startOpts);
+      const lostJoin =
+        outcome.kind === "rate_limited" || (outcome.kind === "pending" && outcome.exec.outcome !== undefined && !outcome.exec.outcome.ok);
+      if (!led && lostJoin) ({ outcome, led } = await startOrJoin(plan.sql, mergedHash, mergedKey, ctx, startOpts));
+
+      switch (outcome.kind) {
+        case "ready":
+          emitReady(outcome.result);
+          return;
+        case "rate_limited":
+          for (const orig of plan.originals) onSettled(orig, { ok: false, rateLimited: { retryAfterSeconds: outcome.retryAfterSeconds } });
+          return;
+        case "pending":
+          if (led) {
+            emitPending(outcome.exec, true);
+            return;
+          }
+          if (outcome.exec.outcome?.ok) {
+            emitReady(outcome.exec.outcome.result);
+            return;
+          }
+          if (outcome.exec.outcome) throw outcome.exec.outcome.error;
+          emitPending(outcome.exec, false);
+          return;
+      }
+    } catch (err) {
+      // If combining queries tripped a scan limit or dialect quirk, transparently retry each original SQL on its own.
+      if (isCoalesceFallbackError(ctx.backend, err)) {
+        await Promise.all(
+          plan.originals.map(async (orig) => {
+            try {
+              const res = await startOneSql(orig, ctx, true);
+              onSettled(orig, res);
+            } catch (origErr) {
+              onSettled(orig, { ok: false, error: origErr });
+            }
+          }),
+        );
+        return;
+      }
+      for (const orig of plan.originals) onSettled(orig, { ok: false, error: err });
+    }
+  }
+
+  /**
+   * Executes a set of SQL statements for one `(backend, target, bypassCache)` group: resolves cache hits in one shot
+   * (memory LRU + batched DB lookup), joins any in-flight statements, and coalesces new misses when supported.
+   */
+  async function runSqlSet(
+    sqlList: readonly string[],
+    ctx: ExecCtx,
+    onSettled: (sql: string, outcome: SqlOutcome) => void,
+  ): Promise<void> {
+    const unique = [...new Set(sqlList)];
+    if (unique.length === 0) return;
+
+    const { binding } = ctx.target;
+    const missed: string[] = [];
+
+    if (!ctx.bypassCache && binding.freshnessSeconds > 0) {
+      const at = nowFn();
+      const nowMs = at.getTime();
+      const hashBySql = new Map<string, string>();
+      const dbLookupSqls: string[] = [];
+      const dbLookupHashes: string[] = [];
+      for (const sql of unique) {
+        const sqlHash = hashLiveSql(sql);
+        hashBySql.set(sql, sqlHash);
+        const memHit = memCacheGet(
+          { reportId: binding.reportId, dataSourceId: binding.dataSourceId, bindingRevision: binding.revision, sqlHash, freshnessSeconds: binding.freshnessSeconds },
+          nowMs,
+        );
+        if (memHit) {
+          onSettled(sql, { ok: true, slot: { status: "ready", result: memHit, cached: true } });
+        } else {
+          dbLookupSqls.push(sql);
+          dbLookupHashes.push(sqlHash);
+        }
+      }
+      if (dbLookupHashes.length > 0) {
+        let dbHits: Map<string, CachedLiveEntry>;
+        try {
+          dbHits = ctx.backend.getCachedMany
+            ? await ctx.backend.getCachedMany(
+                { reportId: binding.reportId, dataSourceId: binding.dataSourceId, bindingRevision: binding.revision, sqlHashes: dbLookupHashes, freshnessSeconds: binding.freshnessSeconds },
+                at,
+              )
+            : new Map<string, CachedLiveEntry>(
+                (
+                  await Promise.all(
+                    dbLookupHashes.map(async (sqlHash) => {
+                      const hit = await ctx.backend.getCached(
+                        { reportId: binding.reportId, dataSourceId: binding.dataSourceId, bindingRevision: binding.revision, sqlHash, freshnessSeconds: binding.freshnessSeconds },
+                        at,
+                      );
+                      return hit ? ([sqlHash, { result: hit, createdAtMs: 0, expiresAtMs: 0 }] as [string, CachedLiveEntry]) : null;
+                    }),
+                  )
+                ).filter((x): x is [string, CachedLiveEntry] => x !== null),
+              );
+        } catch (err) {
+          for (const sql of dbLookupSqls) onSettled(sql, { ok: false, error: err });
+          return;
+        }
+        for (const sql of dbLookupSqls) {
+          const sqlHash = hashBySql.get(sql)!;
+          const hit = dbHits.get(sqlHash);
+          if (hit) {
+            if (hit.expiresAtMs > 0) {
+              memCachePut(
+                { reportId: binding.reportId, dataSourceId: binding.dataSourceId, bindingRevision: binding.revision, sqlHash, freshnessSeconds: binding.freshnessSeconds },
+                hit.result,
+                hit.createdAtMs,
+                hit.expiresAtMs,
+              );
+            }
+            onSettled(sql, { ok: true, slot: { status: "ready", result: hit.result, cached: true } });
+          } else {
+            missed.push(sql);
+          }
+        }
+      }
+    } else {
+      missed.push(...unique);
+    }
+
+    if (missed.length === 0) return;
+
+    try {
+      if (ctx.ownerStillEdits && !(await ctx.ownerStillEdits())) throw new OwnerCannotEdit();
+    } catch (err) {
+      for (const sql of missed) onSettled(sql, { ok: false, error: err });
+      return;
+    }
+
+    // Statements already in flight join their running execution; only new misses are coalesced.
+    const toJoin: string[] = [];
+    const newMisses: string[] = [];
+    for (const sql of missed) {
+      const key = [binding.reportId, binding.dataSourceId, binding.revision, ctx.target.runKey, hashLiveSql(sql)].join("\u0000");
+      if (executions.has(key) || starting.has(key)) toJoin.push(sql);
+      else newMisses.push(sql);
+    }
+
+    const plans: CoalescedPlan[] =
+      ctx.backend.coalesce && newMisses.length > 0
+        ? coalesceLiveSql([...newMisses].sort(), ctx.backend.coalesce)
+        : newMisses.map((sql) => ({ sql, originals: [sql], split: (r) => new Map([[sql, r]]) }));
+
+    const tasks: Promise<void>[] = [
+      ...toJoin.map(async (sql) => {
+        try {
+          onSettled(sql, await startOneSql(sql, ctx, true));
+        } catch (err) {
+          onSettled(sql, { ok: false, error: err });
+        }
+      }),
+      ...plans.map(async (plan) => {
+        if (plan.originals.length === 1 && plan.sql === plan.originals[0]) {
+          const sql = plan.originals[0]!;
+          try {
+            onSettled(sql, await startOneSql(sql, ctx, true));
+          } catch (err) {
+            onSettled(sql, { ok: false, error: err });
+          }
+        } else {
+          await runMergedPlan(plan, ctx, onSettled);
+        }
+      }),
+    ];
+    await Promise.all(tasks);
   }
 
   function buildReadyResponse(job: Pick<PendingJob, "kind" | "comparisonStatus" | "sparklineMeta" | "hasRowCountColumn" | "slots">): LiveServiceResponse {
@@ -1137,6 +1533,41 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
     if (reason) await backend.recordError(binding.reportId, binding.dataSourceId, reason, nowFn()).catch(() => undefined);
   }
 
+  /** Re-reads the live binding before submitting any fresh statement on poll so account replacement, cap updates, or unbinds take effect. */
+  async function refreshPollTarget(jobId: string, job: PendingJob): Promise<{ ok: true; target: LiveTarget } | { ok: false; response: LiveServiceResponse }> {
+    const fresh = await job.backend.find(job.reportId, job.dataSourceId, job.savedReport, job.draft);
+    if (!fresh) {
+      if (jobs.get(jobId) === job) jobs.delete(jobId);
+      await cancelSlotsBestEffort(job.slots.values());
+      return {
+        ok: false,
+        response: {
+          status: 404,
+          body: {
+            status: "error",
+            error: job.isEditor
+              ? "This data source isn't connected on the server. Reconnect it to run queries."
+              : "This data source is currently unavailable.",
+            code: "no_access",
+          },
+        },
+      };
+    }
+    if (fresh.table !== job.target.table || fresh.binding.revision !== job.target.binding.revision) {
+      if (jobs.get(jobId) === job) jobs.delete(jobId);
+      await cancelSlotsBestEffort(job.slots.values());
+      return { ok: false, response: JOB_NOT_FOUND };
+    }
+    const refused = job.backend.refuse?.(fresh.binding, job.isEditor);
+    if (refused) {
+      if (jobs.get(jobId) === job) jobs.delete(jobId);
+      await cancelSlotsBestEffort(job.slots.values());
+      return { ok: false, response: refused };
+    }
+    job.target = fresh;
+    return { ok: true, target: fresh };
+  }
+
   /**
    * A cancel, sweep or error can drop the job during any await, so after each one it checks the job is still live and,
    * if not, drops whatever it started instead of leaking its slot.
@@ -1145,21 +1576,81 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
     const live = () => jobs.get(jobId) === job;
     try {
       const pending = [...job.slots].filter((entry): entry is [string, PendingSlot] => entry[1].status === "pending");
-      const polled = await Promise.all(pending.map(async ([key, slot]) => [key, await pollSlot(slot)] as const));
+      const polled = await Promise.all(
+        pending.map(async ([key, slot]) => {
+          try {
+            return { key, kind: "polled" as const, result: await pollSlot(slot) };
+          } catch (err) {
+            if (slot.fallbackSql && isCoalesceFallbackError(job.backend, err)) {
+              return { key, kind: "fallback" as const, sql: slot.fallbackSql };
+            }
+            throw err;
+          }
+        }),
+      );
       if (!live()) return JOB_NOT_FOUND;
-      for (const [key, result] of polled) {
-        if (result) job.slots.set(key, { status: "ready", result, cached: false });
+
+      const fallbacks: { key: string; sql: string }[] = [];
+      for (const entry of polled) {
+        if (entry.kind === "polled") {
+          if (entry.result) job.slots.set(entry.key, { status: "ready", result: entry.result, cached: false });
+        } else {
+          fallbacks.push({ key: entry.key, sql: entry.sql });
+        }
+      }
+
+      if (fallbacks.length > 0) {
+        const refreshed = await refreshPollTarget(jobId, job);
+        if (!refreshed.ok) return refreshed.response;
+        if (!live()) return JOB_NOT_FOUND;
+        let ownerCheck: Promise<boolean> | null = null;
+        const fbCtx: ExecCtx = {
+          backend: job.backend,
+          target: refreshed.target,
+          bypassCache: job.bypassCache === true,
+          ...(job.viewLinkKey && { viewLinkKey: job.viewLinkKey }),
+          ownerStillEdits: () => (ownerCheck ??= ownerStillEdits(refreshed.target.binding, job.workspaceId)),
+        };
+        const started = await Promise.all(
+          fallbacks.map(async ({ key, sql }) => {
+            try {
+              return { key, failed: false as const, res: await startOneSql(sql, fbCtx) };
+            } catch (err) {
+              return { key, failed: true as const, error: err };
+            }
+          }),
+        );
+        if (!live()) {
+          await cancelSlotsBestEffort(started.flatMap((s) => (!s.failed && s.res.ok ? [s.res.slot] : [])));
+          return JOB_NOT_FOUND;
+        }
+        let rateLimited: { retryAfterSeconds: number } | null = null;
+        let failure: { error: unknown } | null = null;
+        for (const entry of started) {
+          if (entry.failed) {
+            failure ??= { error: entry.error };
+          } else if (!entry.res.ok) {
+            rateLimited ??= entry.res.rateLimited;
+          } else {
+            job.slots.set(entry.key, entry.res.slot);
+          }
+        }
+        if (failure) throw failure.error;
+        if (rateLimited) return rateLimitedResponse(rateLimited.retryAfterSeconds);
       }
 
       if (job.kind === "widget" && job.rowCountSql && !job.slots.has("rowCount")) {
         const mainSlot = job.slots.get("main");
         if (mainSlot?.status === "ready" && !splitRowCount(mainSlot.result).rowCount) {
+          const refreshed = await refreshPollTarget(jobId, job);
+          if (!refreshed.ok) return refreshed.response;
+          if (!live()) return JOB_NOT_FOUND;
           const rc = await startOneSql(job.rowCountSql, {
             backend: job.backend,
-            target: job.target,
+            target: refreshed.target,
             bypassCache: false,
             ...(job.viewLinkKey && { viewLinkKey: job.viewLinkKey }),
-            ownerStillEdits: () => ownerStillEdits(job.target.binding, job.workspaceId),
+            ownerStillEdits: () => ownerStillEdits(refreshed.target.binding, job.workspaceId),
           });
           if (!live()) {
             if (rc.ok) await cancelSlotsBestEffort([rc.slot]);
@@ -1187,233 +1678,484 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
     return readySingle(job);
   }
 
+  async function executeBatch(
+    reportId: string,
+    items: readonly LiveBatchItemRequest[],
+    caller: LiveCaller,
+    onItem: (id: string, response: LiveServiceResponse) => void,
+    signal?: AbortSignal,
+  ): Promise<void> {
+      sweepExpiredJobs();
+      if (items.length === 0) return;
+
+      const reportRow = await db.selectFrom("reports").select(["json", "workspace_id"]).where("id", "=", reportId).executeTakeFirst();
+      if (!reportRow) {
+        const missing: LiveServiceResponse = { status: 404, body: { status: "error", error: "Report not found.", code: "invalid_spec" } };
+        for (const item of items) onItem(item.id, missing);
+        return;
+      }
+
+      const now = nowFn();
+      type ReportResolution = { ok: true; report: Report } | { ok: false; response: LiveServiceResponse };
+      const corruptReport: ReportResolution = {
+        ok: false,
+        response: { status: 500, body: { status: "error", error: "Saved report could not be read.", code: "invalid_spec" } },
+      };
+      let baseResolution: ReportResolution | null = null;
+      const versionReports = new Map<string, ReportResolution>();
+      const resolveReport = async (versionId: string | undefined): Promise<ReportResolution> => {
+        if (versionId === undefined) {
+          if (!baseResolution) {
+            const parsed = parseReport(reportRow.json);
+            baseResolution = parsed.ok ? { ok: true, report: parsed.report } : corruptReport;
+          }
+          return baseResolution;
+        }
+        const cached = versionReports.get(versionId);
+        if (cached) return cached;
+        const row = await db.selectFrom("report_versions").select("json").where("id", "=", versionId).where("report_id", "=", reportId).executeTakeFirst();
+        if (!row) {
+          const res: ReportResolution = {
+            ok: false,
+            response: { status: 404, body: { status: "error", error: "This version no longer exists.", code: "invalid_spec" } },
+          };
+          versionReports.set(versionId, res);
+          return res;
+        }
+        const parsed = parseReport(row.json);
+        const res: ReportResolution = parsed.ok ? { ok: true, report: parsed.report } : corruptReport;
+        versionReports.set(versionId, res);
+        return res;
+      };
+
+      const targetCache = new Map<string, Promise<{ backend: LiveBackend; target: LiveTarget } | null>>();
+      const resolveTarget = (
+        report: Report,
+        dataSourceId: string,
+        draft: SourceDraft | null,
+        draftKey: string,
+      ) => {
+        const cacheKey = `${dataSourceId}\u0000${draftKey}`;
+        let pending = targetCache.get(cacheKey);
+        if (!pending) {
+          pending = (async () => {
+            const saved = report.dataSources.find((source) => source.id === dataSourceId);
+            for (const backend of deps.backends) {
+              if (!caller.isEditor && saved && !backend.serves(saved)) continue;
+              const target = await backend.find(reportId, dataSourceId, { report, workspaceId: reportRow.workspace_id }, draft);
+              if (target) return { backend, target };
+            }
+            return null;
+          })();
+          targetCache.set(cacheKey, pending);
+        }
+        return pending;
+      };
+
+      const ownerChecks = new Map<string, Promise<boolean>>();
+      const checkOwnerEdits = (binding: LiveBinding) => {
+        const k = `${binding.reportId}:${binding.dataSourceId}:${binding.credentialOwner ?? ""}`;
+        let p = ownerChecks.get(k);
+        if (!p) {
+          p = ownerStillEdits(binding, reportRow.workspace_id);
+          ownerChecks.set(k, p);
+        }
+        return p;
+      };
+
+      type PreparedItem = {
+        id: string;
+        request: LiveQueryRequest;
+        report: Report;
+        draft: SourceDraft | null;
+        backend: LiveBackend;
+        target: LiveTarget;
+        plan: CompiledPlan;
+        bypassCache: boolean;
+        anchorReachedSource: boolean;
+        boundsKey?: string;
+        entries: [string, string][];
+        groupKey: string;
+      };
+
+      const prepared: PreparedItem[] = [];
+      const anchorExecs = new Map<string, Promise<{ ok: true; slot: JobSlot } | { ok: false; rateLimited: { retryAfterSeconds: number } }>>();
+      const unexpectedPrepareError = (err: unknown): LiveServiceResponse => {
+        log.error(`Live prepare unexpected error: ${err instanceof Error ? err.message : String(err)}`);
+        return {
+          status: 500,
+          body: {
+            status: "error",
+            error: caller.isEditor ? "The query failed unexpectedly." : "This visualization couldn't be loaded.",
+            code: "invalid_spec",
+          },
+        };
+      };
+
+      for (const item of items) {
+        const request = item.request;
+        if (!request || typeof request !== "object" || typeof request.dataSourceId !== "string" || !request.dataSourceId) {
+          onItem(item.id, { status: 400, body: { status: "error", error: "Invalid query request.", code: "invalid_spec" } });
+          continue;
+        }
+        const versionId = caller.isEditor && typeof request.versionId === "string" ? request.versionId : undefined;
+        let resolved: ReportResolution;
+        try {
+          resolved = await resolveReport(versionId);
+        } catch (err) {
+          onItem(item.id, unexpectedPrepareError(err));
+          continue;
+        }
+        if (!resolved.ok) {
+          onItem(item.id, resolved.response);
+          continue;
+        }
+        const report = resolved.report;
+
+        let draft: SourceDraft | null = null;
+        let draftKey = "";
+        if (caller.isEditor) {
+          const fields = checkedFields(request.fields);
+          if (fields === null) {
+            onItem(item.id, { status: 400, body: { status: "error", error: "Invalid fields.", code: "invalid_spec" } });
+            continue;
+          }
+          draft = { ...(fields && { fields }), ...(typeof request.snapshot === "string" && { snapshot: request.snapshot }) };
+          draftKey = `${versionId ?? ""}\u0000${draft.snapshot ?? ""}\u0000${draft.fields ? hashLiveSql(JSON.stringify(draft.fields)) : ""}`;
+        }
+
+        let found: { backend: LiveBackend; target: LiveTarget } | null;
+        try {
+          found = await resolveTarget(report, request.dataSourceId, draft, draftKey);
+        } catch (err) {
+          onItem(item.id, unexpectedPrepareError(err));
+          continue;
+        }
+        if (!found) {
+          onItem(item.id, {
+            status: 404,
+            body: {
+              status: "error",
+              error: caller.isEditor
+                ? "This data source isn't connected on the server. Reconnect it to run queries."
+                : "This data source is currently unavailable.",
+              code: "no_access",
+            },
+          });
+          continue;
+        }
+
+        const { backend, target } = found;
+        const { binding } = target;
+        const refused = backend.refuse?.(binding, caller.isEditor);
+        if (refused) {
+          onItem(item.id, refused);
+          continue;
+        }
+
+        let plan: CompiledPlan;
+        try {
+          plan = compileRequest(request, target, backend.dialect, report, caller.isEditor, { now });
+        } catch (err) {
+          onItem(item.id, errorResponse(err, backend, caller.isEditor, log, "compile"));
+          continue;
+        }
+
+        if (plan.kind === "single" && plan.sql === null) {
+          onItem(item.id, { status: 200, body: { status: "ready", result: { columns: [], rows: [] }, cached: true } });
+          continue;
+        }
+
+        const bypassCache = caller.isEditor && request.bypassCache === true;
+        let anchorReachedSource = false;
+
+        if (
+          !caller.isEditor &&
+          request.kind === "widget" &&
+          request.anchors &&
+          typeof request.anchors === "object" &&
+          plan.kind === "widget" &&
+          plan.anchorSql
+        ) {
+          const anchorKey = boundsKeyOf(target, plan.anchorSql);
+          const recalled = recalledBounds(anchorKey);
+          let anchorResult: { ok: true; slot: JobSlot } | { ok: false; rateLimited: { retryAfterSeconds: number } };
+          try {
+            if (recalled) {
+              anchorResult = { ok: true, slot: { status: "ready", result: recalled, cached: true } };
+            } else {
+              let p = anchorExecs.get(anchorKey);
+              if (!p) {
+                p = startOneSql(plan.anchorSql, {
+                  backend,
+                  target,
+                  bypassCache,
+                  viewLinkKey: caller.viewLinkKey,
+                  signal,
+                  ownerStillEdits: () => checkOwnerEdits(binding),
+                });
+                anchorExecs.set(anchorKey, p);
+              }
+              anchorResult = await p;
+            }
+          } catch (err) {
+            await maybeRecordBindingError(backend, binding, err);
+            onItem(item.id, errorResponse(err, backend, caller.isEditor, log, "query"));
+            continue;
+          }
+          if (!anchorResult.ok) {
+            onItem(item.id, rateLimitedResponse(anchorResult.rateLimited.retryAfterSeconds));
+            continue;
+          }
+          if (anchorResult.slot.status === "ready") {
+            anchorReachedSource = !anchorResult.slot.cached;
+            if (!recalled) rememberBounds(anchorKey, anchorResult.slot.result);
+            const row = anchorResult.slot.result.rows[0];
+            const resolvedAnchors = { earliestDate: toIsoDate(row?.[0]), latestDate: toIsoDate(row?.[1]) };
+            try {
+              plan = compileRequest(request, target, backend.dialect, report, caller.isEditor, { now, resolvedAnchors });
+            } catch (err) {
+              onItem(item.id, errorResponse(err, backend, caller.isEditor, log, "compile"));
+              continue;
+            }
+          } else {
+            await dropSlot(anchorResult.slot);
+          }
+        }
+
+        if (plan.kind === "widget" && Object.keys(plan.queries).length === 0) {
+          if (anchorReachedSource && clearableError(binding)) {
+            await backend.clearError(reportId, binding.dataSourceId, nowFn()).catch(() => undefined);
+          }
+          onItem(item.id, {
+            status: 200,
+            body: {
+              status: "ready",
+              results: {},
+              comparisonStatus: plan.comparisonStatus,
+              ...(plan.sparklineMeta && { sparklineMeta: plan.sparklineMeta }),
+              cached: !anchorReachedSource,
+            },
+          });
+          continue;
+        }
+
+        const boundsKey =
+          !caller.isEditor && request.kind === "range" && plan.kind === "single" && plan.sql
+            ? boundsKeyOf(target, plan.sql)
+            : undefined;
+        const entries: [string, string][] =
+          plan.kind === "single"
+            ? [["single", plan.sql!]]
+            : Object.entries(plan.queries).filter((e): e is [string, string] => typeof e[1] === "string");
+
+        prepared.push({
+          id: item.id,
+          request,
+          report,
+          draft,
+          backend,
+          target,
+          plan,
+          bypassCache,
+          anchorReachedSource,
+          boundsKey,
+          entries,
+          groupKey: `${binding.dataSourceId}\u0000${binding.revision}\u0000${target.runKey}\u0000${bypassCache ? "1" : "0"}`,
+        });
+      }
+
+      if (prepared.length === 0) return;
+
+      // Group prepared items by source target + cache mode so all sibling widgets coalesce together.
+      const groups = new Map<string, PreparedItem[]>();
+      for (const item of prepared) {
+        const list = groups.get(item.groupKey);
+        if (list) list.push(item);
+        else groups.set(item.groupKey, [item]);
+      }
+
+      const clearedSources = new Set<string>();
+      const finalizePromises: Promise<void>[] = [];
+
+      await Promise.all(
+        [...groups.values()].map(async (groupItems) => {
+          const first = groupItems[0]!;
+          const { backend, target, bypassCache } = first;
+          const { binding } = target;
+          const execCtx: ExecCtx = {
+            backend,
+            target,
+            bypassCache,
+            viewLinkKey: caller.viewLinkKey,
+            signal,
+            ownerStillEdits: () => checkOwnerEdits(binding),
+          };
+
+          type ItemState = {
+            item: PreparedItem;
+            slots: Map<string, JobSlot>;
+            remaining: number;
+            rateLimited: { retryAfterSeconds: number } | null;
+            failure: { error: unknown } | null;
+            finalized: boolean;
+          };
+
+          const statesBySql = new Map<string, { state: ItemState; slotKey: string }[]>();
+          const allSqls: string[] = [];
+
+          for (const item of groupItems) {
+            const state: ItemState = {
+              item,
+              slots: new Map(),
+              remaining: item.entries.length,
+              rateLimited: null,
+              failure: null,
+              finalized: false,
+            };
+            for (const [slotKey, sql] of item.entries) {
+              allSqls.push(sql);
+              const waiters = statesBySql.get(sql);
+              if (waiters) waiters.push({ state, slotKey });
+              else statesBySql.set(sql, [{ state, slotKey }]);
+            }
+          }
+
+          const finalizeItem = async (state: ItemState) => {
+            if (state.finalized) return;
+            state.finalized = true;
+            const { item, slots } = state;
+            try {
+              if (state.failure) throw state.failure.error;
+              if (state.rateLimited) {
+                await cancelSlotsBestEffort(slots.values());
+                onItem(item.id, rateLimitedResponse(state.rateLimited.retryAfterSeconds));
+                return;
+              }
+              if (item.plan.kind === "widget" && item.plan.rowCountSql && !slots.has("rowCount")) {
+                const mainSlot = slots.get("main");
+                if (mainSlot?.status === "ready" && !splitRowCount(mainSlot.result).rowCount) {
+                  const rc = await startOneSql(item.plan.rowCountSql, execCtx);
+                  if (!rc.ok) {
+                    await cancelSlotsBestEffort(slots.values());
+                    onItem(item.id, rateLimitedResponse(rc.rateLimited.retryAfterSeconds));
+                    return;
+                  }
+                  slots.set("rowCount", rc.slot);
+                }
+              }
+            } catch (err) {
+              await cancelSlotsBestEffort(slots.values());
+              await maybeRecordBindingError(backend, binding, err);
+              onItem(item.id, errorResponse(err, backend, caller.isEditor, log, "query"));
+              return;
+            }
+
+            const reachedSource =
+              item.anchorReachedSource || [...slots.values()].some((slot) => slot.status === "pending" || !slot.cached);
+            if (reachedSource && clearableError(binding) && !clearedSources.has(binding.dataSourceId)) {
+              clearedSources.add(binding.dataSourceId);
+              await backend.clearError(reportId, binding.dataSourceId, nowFn()).catch(() => undefined);
+            }
+
+            if (![...slots.values()].some((slot) => slot.status === "pending")) {
+              onItem(
+                item.id,
+                readySingle({
+                  kind: item.plan.kind,
+                  comparisonStatus: item.plan.kind === "widget" ? item.plan.comparisonStatus : undefined,
+                  sparklineMeta: item.plan.kind === "widget" ? item.plan.sparklineMeta : undefined,
+                  hasRowCountColumn: item.plan.kind === "widget" ? item.plan.hasRowCountColumn : false,
+                  slots,
+                  ...(item.boundsKey && { boundsKey: item.boundsKey }),
+                }),
+              );
+              return;
+            }
+
+            const jobId = randomBytes(16).toString("hex");
+            addJob({
+              jobId,
+              reportId,
+              dataSourceId: binding.dataSourceId,
+              backend,
+              target,
+              savedReport: { report: item.report, workspaceId: reportRow.workspace_id },
+              draft: item.draft,
+              callerKey: caller.callerKey,
+              isEditor: caller.isEditor,
+              bypassCache: item.bypassCache,
+              viewLinkKey: caller.viewLinkKey,
+              kind: item.plan.kind,
+              comparisonStatus: item.plan.kind === "widget" ? item.plan.comparisonStatus : undefined,
+              sparklineMeta: item.plan.kind === "widget" ? item.plan.sparklineMeta : undefined,
+              rowCountSql: item.plan.kind === "widget" ? item.plan.rowCountSql : undefined,
+              ...(item.boundsKey && { boundsKey: item.boundsKey }),
+              workspaceId: reportRow.workspace_id,
+              hasRowCountColumn: item.plan.kind === "widget" ? item.plan.hasRowCountColumn : false,
+              expiresAtMs: nowFn().getTime() + JOB_TTL_MS,
+              lastPolledAtMs: nowFn().getTime(),
+              busy: false,
+              slots,
+            });
+            onItem(item.id, { status: 202, body: { status: "pending", jobId, pollAfterMs: DEFAULT_POLL_AFTER_MS } });
+          };
+
+          await runSqlSet(allSqls, execCtx, (sql, outcome) => {
+            const waiters = statesBySql.get(sql);
+            if (!waiters) return;
+            let usedOriginalPending = false;
+            for (const { state, slotKey } of waiters) {
+              if (!outcome.ok) {
+                if ("rateLimited" in outcome) state.rateLimited ??= outcome.rateLimited;
+                else state.failure ??= { error: outcome.error };
+              } else if (outcome.slot.status === "pending") {
+                if (!usedOriginalPending) {
+                  usedOriginalPending = true;
+                  state.slots.set(slotKey, outcome.slot);
+                } else {
+                  const extra = holdExecution(outcome.slot.exec, outcome.slot.starter === true);
+                  state.slots.set(slotKey, {
+                    ...extra,
+                    ...(outcome.slot.extract && { extract: outcome.slot.extract }),
+                    ...(outcome.slot.fallbackSql && { fallbackSql: outcome.slot.fallbackSql }),
+                  });
+                }
+              } else {
+                state.slots.set(slotKey, outcome.slot);
+              }
+              state.remaining -= 1;
+              if (state.remaining === 0) {
+                finalizePromises.push(finalizeItem(state));
+              }
+            }
+          });
+        }),
+      );
+
+      await Promise.all(finalizePromises);
+  }
+
   return {
     async executeQuery(reportId, request, caller, signal) {
       sweepExpiredJobs();
       if (!request || typeof request !== "object" || typeof request.dataSourceId !== "string" || !request.dataSourceId) {
         return { status: 400, body: { status: "error", error: "Invalid query request.", code: "invalid_spec" } };
       }
-
-      const reportRow = await db.selectFrom("reports").select(["json", "workspace_id"]).where("id", "=", reportId).executeTakeFirst();
-      if (!reportRow) {
-        return { status: 404, body: { status: "error", error: "Report not found.", code: "invalid_spec" } };
-      }
-      const versionId = caller.isEditor && typeof request.versionId === "string" ? request.versionId : undefined;
-      const versionRow = versionId !== undefined
-        ? await db.selectFrom("report_versions").select("json").where("id", "=", versionId).where("report_id", "=", reportId).executeTakeFirst()
-        : undefined;
-      if (versionId !== undefined && !versionRow) {
-        return { status: 404, body: { status: "error", error: "This version no longer exists.", code: "invalid_spec" } };
-      }
-      const parsedReport = parseReport((versionRow ?? reportRow).json);
-      if (!parsedReport.ok) {
-        return { status: 500, body: { status: "error", error: "Saved report could not be read.", code: "invalid_spec" } };
-      }
-
-      let draft: SourceDraft | null = null;
-      if (caller.isEditor) {
-        const fields = checkedFields(request.fields);
-        if (fields === null) return { status: 400, body: { status: "error", error: "Invalid fields.", code: "invalid_spec" } };
-        draft = { ...(fields && { fields }), ...(typeof request.snapshot === "string" && { snapshot: request.snapshot }) };
-      }
-      let found: { backend: LiveBackend; target: LiveTarget } | null = null;
-      const saved = parsedReport.report.dataSources.find((source) => source.id === request.dataSourceId);
-      for (const backend of deps.backends) {
-        // A binding can outlive the kind of source it was made for, and a viewer gets only what the report shows now.
-        if (!caller.isEditor && saved && !backend.serves(saved)) continue;
-        const target = await backend.find(reportId, request.dataSourceId, { report: parsedReport.report, workspaceId: reportRow.workspace_id }, draft);
-        if (target) {
-          found = { backend, target };
-          break;
-        }
-      }
-      if (!found) {
-        return {
-          status: 404,
-          body: {
-            status: "error",
-            error: caller.isEditor
-              ? "This data source isn't connected on the server. Reconnect it to run queries."
-              : "This data source is currently unavailable.",
-            code: "no_access",
-          },
-        };
-      }
-      const { backend, target } = found;
-      const { binding } = target;
-      const refused = backend.refuse?.(binding, caller.isEditor);
-      if (refused) return refused;
-
-      const now = nowFn();
-      let plan: CompiledPlan;
-      try {
-        plan = compileRequest(request, target, backend.dialect, parsedReport.report, caller.isEditor, { now });
-      } catch (err) {
-        return errorResponse(err, backend, caller.isEditor, log, "compile");
-      }
-
-      if (plan.kind === "single" && plan.sql === null) {
-        return { status: 200, body: { status: "ready", result: { columns: [], rows: [] }, cached: true } };
-      }
-
-      const bypassCache = caller.isEditor && request.bypassCache === true;
-      let ownerEditCheck: Promise<boolean> | null = null;
-      const execCtx: ExecCtx = {
-        backend,
-        target,
-        bypassCache,
-        viewLinkKey: caller.viewLinkKey,
-        signal,
-        ownerStillEdits: () =>
-          (ownerEditCheck ??= ownerStillEdits(binding, reportRow.workspace_id)),
-      };
-
-      let anchorReachedSource = false;
-      if (
-        !caller.isEditor &&
-        request.kind === "widget" &&
-        request.anchors &&
-        typeof request.anchors === "object" &&
-        plan.kind === "widget" &&
-        plan.anchorSql
-      ) {
-        let anchorResult: Awaited<ReturnType<typeof startOneSql>>;
-        const anchorKey = boundsKeyOf(target, plan.anchorSql);
-        const recalled = recalledBounds(anchorKey);
-        try {
-          anchorResult = recalled
-            ? { ok: true, slot: { status: "ready", result: recalled, cached: true } }
-            : await startOneSql(plan.anchorSql, execCtx);
-        } catch (err) {
-          await maybeRecordBindingError(backend, binding, err);
-          return errorResponse(err, backend, caller.isEditor, log, "query");
-        }
-        if (!anchorResult.ok) return rateLimitedResponse(anchorResult.rateLimited.retryAfterSeconds);
-        if (anchorResult.slot.status === "ready") {
-          anchorReachedSource = !anchorResult.slot.cached;
-          if (!recalled) rememberBounds(anchorKey, anchorResult.slot.result);
-          const row = anchorResult.slot.result.rows[0];
-          const resolvedAnchors = {
-            earliestDate: toIsoDate(row?.[0]),
-            latestDate: toIsoDate(row?.[1]),
-          };
-          try {
-            plan = compileRequest(request, target, backend.dialect, parsedReport.report, caller.isEditor, { now, resolvedAnchors });
-          } catch (err) {
-            return errorResponse(err, backend, caller.isEditor, log, "compile");
-          }
-        } else {
-          await dropSlot(anchorResult.slot);
-        }
-      }
-
-      if (plan.kind === "widget" && Object.keys(plan.queries).length === 0) {
-        if (anchorReachedSource && clearableError(binding)) {
-          await backend.clearError(reportId, binding.dataSourceId, nowFn()).catch(() => undefined);
-        }
-        return {
-          status: 200,
-          body: {
-            status: "ready",
-            results: {},
-            comparisonStatus: plan.comparisonStatus,
-            ...(plan.sparklineMeta && { sparklineMeta: plan.sparklineMeta }),
-            cached: !anchorReachedSource,
-          },
-        };
-      }
-
-      const boundsKey =
-        !caller.isEditor && request.kind === "range" && plan.kind === "single" && plan.sql
-          ? boundsKeyOf(target, plan.sql)
-          : undefined;
-      const entries: [string, string][] =
-        plan.kind === "single"
-          ? [["single", plan.sql!]]
-          : Object.entries(plan.queries).filter((e): e is [string, string] => typeof e[1] === "string");
-
-      const slots = new Map<string, JobSlot>();
-      try {
-        // Started together: each may wait for its first answer (BigQuery's `timeoutMs`, Postgres's start wait).
-        const settled = await Promise.allSettled(entries.map(([, sql]) => startOneSql(sql, execCtx)));
-        let rateLimited: { retryAfterSeconds: number } | null = null;
-        let failure: { error: unknown } | null = null;
-        settled.forEach((outcome, i) => {
-          if (outcome.status === "rejected") failure ??= { error: outcome.reason };
-          else if (!outcome.value.ok) rateLimited ??= outcome.value.rateLimited;
-          else slots.set(entries[i]![0], outcome.value.slot);
-        });
-        if (failure) throw (failure as { error: unknown }).error;
-        if (rateLimited) {
-          await cancelSlotsBestEffort(slots.values());
-          return rateLimitedResponse((rateLimited as { retryAfterSeconds: number }).retryAfterSeconds);
-        }
-
-        if (plan.kind === "widget" && plan.rowCountSql && !slots.has("rowCount")) {
-          const mainSlot = slots.get("main");
-          if (mainSlot?.status === "ready") {
-            const split = splitRowCount(mainSlot.result);
-            if (!split.rowCount) {
-              const rc = await startOneSql(plan.rowCountSql, execCtx);
-              if (!rc.ok) {
-                await cancelSlotsBestEffort(slots.values());
-                return rateLimitedResponse(rc.rateLimited.retryAfterSeconds);
-              }
-              slots.set("rowCount", rc.slot);
-            }
-          }
-        }
-      } catch (err) {
-        await cancelSlotsBestEffort(slots.values());
-        await maybeRecordBindingError(backend, binding, err);
-        return errorResponse(err, backend, caller.isEditor, log, "query");
-      }
-
-      const reachedSource = anchorReachedSource || [...slots.values()].some((slot) => slot.status === "pending" || !slot.cached);
-      if (reachedSource && clearableError(binding)) {
-        await backend.clearError(reportId, binding.dataSourceId, nowFn()).catch(() => undefined);
-      }
-
-      const hasPending = [...slots.values()].some((slot) => slot.status === "pending");
-      if (!hasPending) {
-        return readySingle({
-          kind: plan.kind,
-          comparisonStatus: plan.kind === "widget" ? plan.comparisonStatus : undefined,
-          sparklineMeta: plan.kind === "widget" ? plan.sparklineMeta : undefined,
-          hasRowCountColumn: plan.kind === "widget" ? plan.hasRowCountColumn : false,
-          slots,
-          ...(boundsKey && { boundsKey }),
-        });
-      }
-
-      const jobId = randomBytes(16).toString("hex");
-      addJob({
-        jobId,
+      let response: LiveServiceResponse | null = null;
+      await executeBatch(
         reportId,
-        dataSourceId: binding.dataSourceId,
-        backend,
-        target,
-        callerKey: caller.callerKey,
-        isEditor: caller.isEditor,
-        viewLinkKey: caller.viewLinkKey,
-        kind: plan.kind,
-        comparisonStatus: plan.kind === "widget" ? plan.comparisonStatus : undefined,
-        sparklineMeta: plan.kind === "widget" ? plan.sparklineMeta : undefined,
-        rowCountSql: plan.kind === "widget" ? plan.rowCountSql : undefined,
-        ...(boundsKey && { boundsKey }),
-        workspaceId: reportRow.workspace_id,
-        hasRowCountColumn: plan.kind === "widget" ? plan.hasRowCountColumn : false,
-        expiresAtMs: nowFn().getTime() + JOB_TTL_MS,
-        lastPolledAtMs: nowFn().getTime(),
-        busy: false,
-        slots,
-      });
-
-      return {
-        status: 202,
-        body: { status: "pending", jobId, pollAfterMs: DEFAULT_POLL_AFTER_MS },
-      };
+        [{ id: "single", request }],
+        caller,
+        (_id, res) => {
+          response = res;
+        },
+        signal,
+      );
+      return response ?? { status: 500, body: { status: "error", error: "The query failed unexpectedly.", code: "invalid_spec" } };
     },
+
+    executeBatch,
 
     async pollJob(reportId, jobId, caller) {
       sweepExpiredJobs();
