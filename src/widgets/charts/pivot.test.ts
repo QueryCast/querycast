@@ -347,6 +347,26 @@ describe("pivotLayout", () => {
     );
     expect(multi.data[multi.data.length - 1]!).toBeGreaterThan(single.data[single.data.length - 1]!);
   });
+
+  it("measures every row on large pivots so unsampled rows do not truncate or shift widths on re-sort", () => {
+    const makeLarge = (wideAt: number): PivotTable => ({
+      rowHeaders: Array.from({ length: 1000 }, (_, i) => [i === wideAt ? "R0001 Northern Territories" : `R${String(i).padStart(4, "0")}`]),
+      rowLevels: Array.from({ length: 1000 }, () => 1),
+      columnHeaders: [["Q1"], ["Q2"]],
+      cells: Array.from({ length: 1000 }, (_, i) => (i === wideAt ? [[123456789012], [10]] : [[10], [20]])),
+      rowTotals: Array.from({ length: 1000 }, (_, i) => (i === wideAt ? [123456789022] : [30])),
+      columnTotals: [[100], [200]],
+      grandTotal: [300],
+      totalRowCount: 1000,
+      totalColumnCount: 2,
+      truncatedRows: false,
+      truncatedColumns: false,
+    });
+    const atOne = layoutFor(makeLarge(1), { available: 400 });
+    const atZero = layoutFor(makeLarge(0), { available: 400 });
+    expect(atOne.rowHeaderWidths).toEqual(atZero.rowHeaderWidths);
+    expect(atOne.data).toEqual(atZero.data);
+  });
 });
 
 describe("buildPivotRowSpans / clippedPivotRowSpan", () => {

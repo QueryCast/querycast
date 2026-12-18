@@ -3,6 +3,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import type { CellPaint } from "./conditionalFormatting";
 import { compilePivotFormatting } from "./pivotFormatting";
 import type { Field, NumberFormatSettings, ScalarValue, SortSpec } from "../../document/types";
+import { isCoordinateSemantic, semanticOf } from "../../document/fieldSemantics";
 import { dimensionLabel, formatDimensionValue, formatMetricValue, resolveMetricFormat } from "../format";
 import type { ChartRendererProps } from "../types";
 import { gridLineColor, isDarkColor, withAlpha } from "./color";
@@ -28,17 +29,7 @@ const SORT_PRIORITY_W = 10;
 // Past this share of the width, the row headers fold into one indented column so values stay in view.
 const COMPACT_AT = 0.5;
 const COMPACT_MAX_SHARE = 0.45;
-const SAMPLE_LIMIT = 200;
 const OVERSCAN = 10;
-
-function sampleIndices(length: number): number[] {
-  if (length <= SAMPLE_LIMIT) return Array.from({ length }, (_, i) => i);
-  const stride = Math.max(1, Math.floor(length / SAMPLE_LIMIT));
-  const out: number[] = [];
-  for (let i = 0; i < length; i += stride) out.push(i);
-  if (out[out.length - 1] !== length - 1) out.push(length - 1);
-  return out;
-}
 
 type Span = { start: number; size: number; rows: number[] };
 
@@ -126,19 +117,24 @@ export function pivotLayout({ table, fontFamily, r, c, metricLabels, metricField
   const headerFont = `600 11px ${fontFamily}`;
   const cellFont = `400 12px ${fontFamily}`;
   const boldFont = `600 12px ${fontFamily}`;
+  const textCache = new Map<string, number>();
   // Headers are bold with letter spacing, which canvas measuring leaves out.
-  const text = (s: string, font: string) => measureTextWidth(s, font, 12, { tabularNums: true }) * (font === headerFont ? 1.08 : 1) + PAD_X * 2 + 4;
+  const text = (s: string, font: string) => {
+    const key = `${font}\0${s}`;
+    const hit = textCache.get(key);
+    if (hit !== undefined) return hit;
+    const w = measureTextWidth(s, font, 12, { tabularNums: true }) * (font === headerFont ? 1.08 : 1) + PAD_X * 2 + 4;
+    textCache.set(key, w);
+    return w;
+  };
   const sortPad = sortable ? SORT_ICON_W + (multiSort ? SORT_PRIORITY_W : 0) : 0;
-  // Sample rows evenly on large pivots so layout measurement stays O(1).
-  const sampledAllRows = sampleIndices(table.rowHeaders.length);
-  const sampledLeafRows = sampleIndices(leafRows.length).map((pos) => leafRows[pos]!);
   let rawRowHeaderWidths = Array.from({ length: Math.max(1, r) }, (_, k) => {
     if (r === 0) return MIN_COL_W;
     let w = text(dimName(k), headerFont) + sortPad;
-    for (const i of sampledLeafRows) w = Math.max(w, text(dimLabel(table.rowHeaders[i]![k] ?? null, k), cellFont));
-    for (const i of sampledAllRows) {
-      if (table.rowLevels[i] === k + 1 && k + 1 < r) w = Math.max(w, INDENT + text(dimLabel(table.rowHeaders[i]![k] ?? null, k), boldFont));
-    }
+    for (const i of leafRows) w = Math.max(w, text(dimLabel(table.rowHeaders[i]![k] ?? null, k), cellFont));
+    table.rowHeaders.forEach((tuple, i) => {
+      if (table.rowLevels[i] === k + 1 && k + 1 < r) w = Math.max(w, INDENT + text(dimLabel(tuple[k] ?? null, k), boldFont));
+    });
     if (k === 0 && showColumnTotals) w = Math.max(w, text("Total", boldFont));
     return Math.ceil(Math.max(MIN_COL_W, w));
   });
@@ -147,11 +143,10 @@ export function pivotLayout({ table, fontFamily, r, c, metricLabels, metricField
   if (compact) {
     const levels = new Set(table.rowLevels);
     let w = Math.max(text(compactHeader(r, dimName), headerFont) + sortPad, showColumnTotals ? text("Total", boldFont) : 0);
-    for (const i of sampledAllRows) {
-      const tuple = table.rowHeaders[i]!;
+    table.rowHeaders.forEach((tuple, i) => {
       const level = table.rowLevels[i] ?? r;
       w = Math.max(w, (level < r ? level : level - 1) * INDENT + text(compactRowLabel(tuple, level, levels, dimLabel), level < r ? boldFont : cellFont));
-    }
+    });
     rawRowHeaderWidths = [Math.ceil(Math.max(MIN_COL_W, w))];
     rowHeaderWidths = [Math.ceil(Math.max(MIN_COL_W, Math.min(w, available * COMPACT_MAX_SHARE)))];
   }
@@ -165,10 +160,55 @@ export function pivotLayout({ table, fontFamily, r, c, metricLabels, metricField
   if (cornerNeed > cornerHave) rowHeaderWidths[rowHeaderCols - 1] = rowHeaderWidths[rowHeaderCols - 1]! + Math.ceil(cornerNeed - cornerHave);
   const rawCornerHave = rawRowHeaderWidths.reduce((a, b) => a + b, 0);
   if (cornerRawNeed > rawCornerHave) rawRowHeaderWidths[rowHeaderCols - 1] = rawRowHeaderWidths[rowHeaderCols - 1]! + Math.ceil(cornerRawNeed - rawCornerHave);
-  // Measure numeric values at bold (600) weight so selected rows never clip.
+  // Measure numeric values at bold (600) weight so selected rows never clip; digits share width under tabular-nums.
   const valueWidth = (values: (PivotValues | null | undefined)[], m: number) => {
+    const field = metricFields[m] ?? null;
+    const format = formats[m]!;
+    const mode = format.numberFormat ?? "auto";
+    // Fixed-decimal and auto formats are monotonic in |n| per sign and decimal bucket, so only extremes need formatting.
+    const fixed = mode === "integer" || mode === "decimal2" || mode === "currency";
+    const auto = mode === "auto" && !(format.numberFormat === undefined && field !== null && isCoordinateSemantic(semanticOf(field)));
     let w = 0;
-    for (const v of values) if (v) w = Math.max(w, text(formatMetricValue(v[m], metricFields[m] ?? null, formats[m]!), boldFont));
+    const seen = new Set<string>();
+    const measure = (n: number) => {
+      const skeleton = formatMetricValue(n, field, format).replace(/\d/g, "0");
+      if (seen.has(skeleton)) return;
+      seen.add(skeleton);
+      w = Math.max(w, text(skeleton, boldFont));
+    };
+    let maxPos = -Infinity;
+    let minNeg = Infinity;
+    let maxPosDec1 = -Infinity;
+    let minNegDec1 = Infinity;
+    let maxPosDec2 = -Infinity;
+    let minNegDec2 = Infinity;
+    for (const v of values) {
+      const n = v?.[m];
+      if (n === null || n === undefined || Number.isNaN(n)) continue;
+      if (!Number.isFinite(n)) {
+        measure(n);
+      } else if (fixed || (auto && Number.isInteger(n))) {
+        if (n >= 0) { if (n > maxPos) maxPos = n; }
+        else if (n < minNeg) minNeg = n;
+      } else if (auto && Math.abs(n) >= 1 && Math.abs(n) < 1e13) {
+        const r2 = Math.round(Math.abs(n) * 100);
+        if (r2 % 100 === 0) {
+          if (n >= 0) { if (n > maxPos) maxPos = n; }
+          else if (n < minNeg) minNeg = n;
+        } else if (r2 % 10 === 0) {
+          if (n >= 0) { if (n > maxPosDec1) maxPosDec1 = n; }
+          else if (n < minNegDec1) minNegDec1 = n;
+        } else {
+          if (n >= 0) { if (n > maxPosDec2) maxPosDec2 = n; }
+          else if (n < minNegDec2) minNegDec2 = n;
+        }
+      } else {
+        measure(n);
+      }
+    }
+    for (const n of [maxPos, minNeg, maxPosDec1, minNegDec1, maxPosDec2, minNegDec2]) {
+      if (Number.isFinite(n)) measure(n);
+    }
     return w;
   };
   const metricHeaderWidth = (m: number, withSort: boolean) => (showMetricRow ? text(metricLabels[m] ?? "", headerFont) + (withSort ? sortPad : 0) : 0);
@@ -176,7 +216,7 @@ export function pivotLayout({ table, fontFamily, r, c, metricLabels, metricField
   const valueOnlyWidths: number[] = [];
   table.columnHeaders.forEach((_, j) => {
     const values = [
-      ...sampledAllRows.map((i) => table.cells[i]![j]),
+      ...table.cells.map((row) => row[j]),
       ...(showColumnTotals ? [table.columnTotals?.[j]] : []),
     ];
     for (let m = 0; m < metricCount; m++) {
@@ -219,7 +259,7 @@ export function pivotLayout({ table, fontFamily, r, c, metricLabels, metricField
   }
   const totalValueWidths = showRowTotals
     ? Array.from({ length: metricCount }, (_, m) =>
-        valueWidth([...sampledAllRows.map((i) => table.rowTotals?.[i]), showGrand ? table.grandTotal : null], m),
+        valueWidth([...(table.rowTotals ?? []), showGrand ? table.grandTotal : null], m),
       )
     : [];
   const totalWidths = showRowTotals
@@ -416,6 +456,7 @@ export function PivotRenderer(props: ChartRendererProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [scrollSizeRef, scrollBox] = useElementSize<HTMLDivElement>();
   const [scrollEdge, setScrollEdge] = useState<"start" | "mid" | "end">("start");
+  const [focusedRow, setFocusedRow] = useState<number | null>(null);
 
   const model = usePivotModel(widget.query, widget.style, result, dimensionFields, metricFields, propMetricLabels, theme, calendar);
   const { table, c, r, metricCount, metricLabels, dimLabel, dimName, showRowTotals, showColumnTotals, showGrand, showMetricRow, note, value, formatting, levelSpans, subtotals, levels, hasGroups, hasAllGroupLevels, minLevel } =
@@ -457,8 +498,7 @@ export function PivotRenderer(props: ChartRendererProps) {
   const open = showGroups ? openAll : null;
   const shownRows = open ? open.rows : model.leafRows;
   const { start: visStart, end: visEnd } = usePivotVirtualizer(shownRows.length, scrollRef, width, bodyHeight, headerRowCount * ROW_H);
-  const topPad = visStart * ROW_H;
-  const bottomPad = visEnd >= visStart ? Math.max(0, (shownRows.length - 1 - visEnd) * ROW_H) : 0;
+  const focusedPos = focusedRow !== null ? shownRows.indexOf(focusedRow) : -1;
   const totalCols = rowHeaderCols + layout.data.length;
 
   const dark = isDarkColor(theme.surface);
@@ -484,9 +524,7 @@ export function PivotRenderer(props: ChartRendererProps) {
     if (el) syncScrollEdge(el);
   }, [scrollBox.width, scrollBox.height, width, bodyHeight, layout.total, empty]);
 
-  const visibleRows = visEnd >= visStart ? shownRows.slice(visStart, visEnd + 1) : [];
-  const bodyRows = visibleRows.map((i, offset) => {
-    const pos = visStart + offset;
+  const renderRow = (i: number, pos: number, segStart: number, segEnd: number) => {
     const tuple = table.rowHeaders[i]!;
     const level = table.rowLevels[i] ?? r;
     const group = level < r;
@@ -514,7 +552,7 @@ export function PivotRenderer(props: ChartRendererProps) {
       ? [{ col: 0, dim: level - 1, rowSpan: 1, rows: [i] }]
       : Array.from({ length: r }, (_, k) => {
           if (!showGroups) {
-            const clipped = clippedPivotRowSpan(levelSpans[k]!, pos, visStart, visEnd);
+            const clipped = clippedPivotRowSpan(levelSpans[k]!, pos, segStart, segEnd);
             return clipped ? { col: k, dim: k, rowSpan: clipped.rowSpan, rows: clipped.rows } : null;
           }
           return { col: k, dim: k === level - 1 ? k : null, rowSpan: 1, rows: [i] };
@@ -652,24 +690,43 @@ export function PivotRenderer(props: ChartRendererProps) {
         {rowTotalCells}
       </tr>
     );
-  });
-  const body: ReactNode[] = [
-    ...(topPad > 0
-      ? [
-          <tr key="spacer-top" aria-hidden="true" className="qc-pv-spacer">
-            <td colSpan={totalCols} style={{ height: topPad }} />
-          </tr>,
-        ]
-      : []),
-    ...bodyRows,
-    ...(bottomPad > 0
-      ? [
-          <tr key="spacer-bottom" aria-hidden="true" className="qc-pv-spacer">
-            <td colSpan={totalCols} style={{ height: bottomPad }} />
-          </tr>,
-        ]
-      : []),
-  ];
+  };
+  // Keep a focused row mounted across scroll jumps so keyboard focus never drops to <body>.
+  const segments: [number, number][] = [];
+  if (visEnd >= visStart) {
+    if (focusedPos < 0 || (focusedPos >= visStart && focusedPos <= visEnd)) {
+      segments.push([visStart, visEnd]);
+    } else if (focusedPos < visStart) {
+      if (focusedPos === visStart - 1) segments.push([focusedPos, visEnd]);
+      else segments.push([focusedPos, focusedPos], [visStart, visEnd]);
+    } else if (focusedPos === visEnd + 1) {
+      segments.push([visStart, focusedPos]);
+    } else {
+      segments.push([visStart, visEnd], [focusedPos, focusedPos]);
+    }
+  }
+  const body: ReactNode[] = [];
+  let cursor = 0;
+  for (const [segStart, segEnd] of segments) {
+    if (segStart > cursor) {
+      body.push(
+        <tr key={cursor === 0 ? "spacer-top" : "spacer-mid"} aria-hidden="true" className="qc-pv-spacer">
+          <td colSpan={totalCols} style={{ height: (segStart - cursor) * ROW_H }} />
+        </tr>,
+      );
+    }
+    for (let pos = segStart; pos <= segEnd; pos++) {
+      body.push(renderRow(shownRows[pos]!, pos, segStart, segEnd));
+    }
+    cursor = segEnd + 1;
+  }
+  if (cursor < shownRows.length) {
+    body.push(
+      <tr key="spacer-bottom" aria-hidden="true" className="qc-pv-spacer">
+        <td colSpan={totalCols} style={{ height: (shownRows.length - cursor) * ROW_H }} />
+      </tr>,
+    );
+  }
 
   if (empty) {
     return <EmptyState width={width} height={height} theme={theme} />;
@@ -930,7 +987,17 @@ ${s} tfoot .qc-pv-rh{padding:0}
             ))}
           </colgroup>
           <thead>{head}</thead>
-          <tbody>{body}</tbody>
+          <tbody
+            onFocus={(e) => {
+              const row = Number((e.target as HTMLElement).closest<HTMLTableRowElement>("tr[data-pivot-row]")?.dataset.pivotRow);
+              setFocusedRow(Number.isFinite(row) ? row : null);
+            }}
+            onBlur={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocusedRow(null);
+            }}
+          >
+            {body}
+          </tbody>
           {footer}
         </table>
       </div>
