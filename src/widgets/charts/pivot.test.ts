@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { QuerySpec } from "../../document/types";
-import { openPivotRows, pivotGroupKey, pivotTable, stickyRowTotalsLayout, type PivotTable } from "./pivot";
+import { buildPivotRowSpans, clippedPivotRowSpan, openPivotRows, pivotGroupKey, pivotTable, stickyRowTotalsLayout, type PivotTable } from "./pivot";
 import { pivotLayout } from "./PivotRenderer";
 
 const TAIL = ["__kind", "__rn", "__cn", "__total_rows", "__total_cols"];
@@ -346,5 +346,32 @@ describe("pivotLayout", () => {
       { available: 400, multiSort: true },
     );
     expect(multi.data[multi.data.length - 1]!).toBeGreaterThan(single.data[single.data.length - 1]!);
+  });
+});
+
+describe("buildPivotRowSpans / clippedPivotRowSpan", () => {
+  it("clips merged row spans to a virtualized window while preserving full logical group rows", () => {
+    // Leaf rows: APAC/(A/1, A/2, B/1), EMEA/(C/1, C/2) at table indexes [1, 2, 4, 6, 7]
+    const rowHeaders = [
+      ["APAC", null, null],
+      ["APAC", "A", "1"],
+      ["APAC", "A", "2"],
+      ["APAC", "B", null],
+      ["APAC", "B", "1"],
+      ["EMEA", null, null],
+      ["EMEA", "C", "1"],
+      ["EMEA", "C", "2"],
+    ];
+    const leafRows = [1, 2, 4, 6, 7];
+    const spans = buildPivotRowSpans(rowHeaders, leafRows, 3);
+
+    // Window [1..3] cuts through APAC (leaf pos 0..2) and EMEA (leaf pos 3..4).
+    expect(clippedPivotRowSpan(spans[0]!, 1, 1, 3)).toEqual({ rowSpan: 2, rows: [1, 2, 4] });
+    expect(clippedPivotRowSpan(spans[0]!, 2, 1, 3)).toBeNull();
+    expect(clippedPivotRowSpan(spans[0]!, 3, 1, 3)).toEqual({ rowSpan: 1, rows: [6, 7] });
+    // Level 1 inside window [1..3]: A ends at pos 1 (rowSpan 1), B at pos 2 (rowSpan 1), C starts at pos 3 (clipped to 1).
+    expect(clippedPivotRowSpan(spans[1]!, 1, 1, 3)).toEqual({ rowSpan: 1, rows: [1, 2] });
+    expect(clippedPivotRowSpan(spans[1]!, 2, 1, 3)).toEqual({ rowSpan: 1, rows: [4] });
+    expect(clippedPivotRowSpan(spans[1]!, 3, 1, 3)).toEqual({ rowSpan: 1, rows: [6, 7] });
   });
 });
