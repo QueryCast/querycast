@@ -105,7 +105,7 @@ function cartesianPoints(input: ChartDataInput): { points: Point[]; policy: Miss
   const d0 = result.columns.indexOf("d0");
   const d1 = result.columns.indexOf("d1");
   const otherCol = result.columns.indexOf(PIE_OTHER_COLUMN);
-  const pair = (category: unknown, key: string) => `${scalarKey(category)}|${key}`;
+  const pair = (category: unknown, key: string) => JSON.stringify([scalarKey(category), key]);
   const rowPairs = pivot ? new Set(result.rows.map((row) => pair(row[d0], seriesKey(row[d1] as ScalarValue, otherCol >= 0 && row[otherCol] === true)))) : null;
   const points: Point[] = [];
   rawCategories.forEach((category, c) => {
