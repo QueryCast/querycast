@@ -399,7 +399,8 @@ export function RichTextEditor({ content, theme, anchorEl, onChange, onExit }: P
     } else if (isShortcut(e.nativeEvent, "italic")) {
       e.preventDefault();
       onToggleMark("italic");
-    } else if (isShortcut(e.nativeEvent, "link")) {
+    } else if (isShortcut(e.nativeEvent, "link") && !(APPLE && e.ctrlKey)) {
+      // ⌃K on a Mac deletes to the end of the line, so only ⌘K adds a link there.
       e.preventDefault();
       openLinkBar();
     }
