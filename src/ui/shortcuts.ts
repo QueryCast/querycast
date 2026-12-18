@@ -53,11 +53,11 @@ export const isComposing = (event: KeyboardEvent) => event.isComposing || event.
 /** A modal dialog owns the keyboard, so shortcuts that act behind it wait until it closes. */
 export const modalOpen = () => document.querySelector('[aria-modal="true"]') !== null;
 
-/** Whether the target edits text, where a Mac's ⌃K and ⌃Y cut and paste back a line. Text-like inputs have a caret. */
+/** Whether the target edits text, where a Mac's ⌃K and ⌃Y cut and paste back a line. Chromium gives number inputs no selectionStart. */
 export function editsText(t: EventTarget | null): boolean {
-  const el = t as (HTMLElement & { selectionStart?: number | null }) | null;
+  const el = t as (HTMLElement & { selectionStart?: number | null; type?: string }) | null;
   if (!el || !el.tagName) return false;
-  return el.isContentEditable || el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && el.selectionStart != null);
+  return el.isContentEditable || el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && (el.selectionStart != null || el.type === "number"));
 }
 
 export function isShortcut(event: KeyboardEvent, id: ShortcutId) {
