@@ -8,9 +8,15 @@ in-memory database. `server/start.ts` opens the database and blob store and list
 The hosted service runs the same CLI with `runCli(argv, { extensions })` from a private repo. Its hooks decide each
 workspace's limits, whether view links show the "Made with" badge, and add billing routes. This server only enforces
 what `limitsFor` returns (`server/limits.ts`), so with no extensions a server has no limits beyond `--max-snapshot-mb`.
-A hook's answer is trusted as is: keep it fast, since uploads and report creation ask it each time. Server-side sheet
-refreshes are the exception: they replace a snapshot under `--max-refresh-mb` alone, without asking the workspace's
-limits, so a bound sheet can grow a workspace past its storage limit.
+A hook's answer is trusted as is: keep it fast, since uploads, report creation and sheet refreshes ask it each time.
+
+Storage counts each distinct blob currently held by a workspace's saved reports, uploaded files, bound sheets or
+pending uploads (`server/limits.ts`). A bound sheet with a snapshot has one live owner (`sheet_bindings.snapshot_hash`):
+publishing a refresh drops any uploaded file copy and advisory report reference for that source, and unlinking moves
+the current snapshot back onto the report, so replaced sheet data never counts twice or reappears over the limit. A
+sheet refresh that doesn't fit stores nothing, keeps the last data and retries later like any temporary failure. Signed
+uploads count from when the URL is given (`pending_uploads`), and server-side blob writes stage there before writing
+to the blob store so a failed or interrupted write leaves no uncounted bytes.
 
 JSON request bodies are capped at 10 MB, and sign-in bodies at 64 KB, before they are read: Bun accepts a body as large as
 a data snapshot, which only file uploads and the signed blob upload need. The page's CSP lets scripts load only from the app's own origin
@@ -82,7 +88,7 @@ briefly use two and a half times the setting.
 
 `querycast job gc` (`server/jobs/gc.ts`) thins versions older than 30 days to the newest of each day, deletes blobs
 nothing references once they are more than 7 days old, drops
-orphaned bindings and prunes expired live query cache rows. Startup runs it once before listening, so an unreachable
+orphaned bindings and expired or collected pending uploads, and prunes expired live query cache rows. Startup runs it once before listening, so an unreachable
 bucket stops startup with the bucket's own error. It is safe to run while the server is up.
 
 ## Backup and restore

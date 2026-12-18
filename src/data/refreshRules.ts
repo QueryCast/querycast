@@ -43,6 +43,7 @@ const RULES = {
   account_replaced: sheet(409, "The Google account that picked this sheet was replaced"),
   rate_limited: temporary(429, "Google is busy. Try again in a minute."),
   unavailable: temporary(503, "Couldn't reach Google. Try again."),
+  storage_full: { ...temporary(413, "This workspace has no room for the sheet's new data. Delete reports or files to make room, then try again."), notice: "No storage left for this sheet's new data" },
   no_capacity: temporary(503, "The server is busy refreshing other data sources. Try again in a minute."),
   // A public sheet has no tab picker, and sharing it again fixes it, so none of these stop it for good.
   not_shared: {

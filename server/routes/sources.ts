@@ -12,7 +12,7 @@ import { ImportError, type Received } from "../duckdb/importer";
 import { SnapshotQueryError, type Snapshot, type SnapshotEngine } from "../duckdb/engine";
 import { cardinalitiesOf, detectFields, profileOf, sampleColumn, type RawQuery } from "../duckdb/profile";
 import { draftProblem, snapshotHashOf, snapshotOf } from "../duckdb/service";
-import { LimitExceeded, createLimits } from "../limits";
+import { LimitExceeded, createLimits, stageBlobs, unstageBlobs } from "../limits";
 import { checkedFields } from "../live/service";
 import { WorkspaceGone, createReportStore } from "../reports/store";
 import { createGuard } from "./guard";
@@ -40,7 +40,7 @@ export function sourceRoutes(deps: AppDeps): Hono<AppBindings> {
   const { snapshots: engine, importer } = deps;
   if (!engine || !importer) return app;
   const guard = createGuard(deps);
-  const limits = createLimits(db, deps.settings, deps.extensions);
+  const limits = createLimits(db, deps.settings, deps.extensions, deps.now);
   const now = deps.now ?? (() => new Date());
 
   type Asked = { engine: SnapshotEngine; snapshot: Snapshot; raw: RawQuery; body: SourceDraftRequest & Record<string, unknown>; fields: NonNullable<ReturnType<typeof checkedFields>> };
@@ -119,17 +119,28 @@ export function sourceRoutes(deps: AppDeps): Hono<AppBindings> {
       throw error;
     }
 
-    const isStored = (sha256: string) => db.selectFrom("blobs").select("sha256").where("workspace_id", "=", workspaceId).where("sha256", "=", sha256).executeTakeFirst();
     const read = async (send: (line: UploadLine) => void): Promise<UploadLine> => {
       const parquet = await importer.convert(file, source, maxUploadBytes * UNPACKED_PER_SNAPSHOT, () => send({ phase: "reading" }), gone.signal);
-      const refused = (await limits.refuseUploadSize(workspaceId, parquet.size, "This file's data takes")) ?? (await isStored(parquet.sha256) ? null : await limits.refuseStorage(workspaceId, parquet.size));
+      const refused = (await limits.refuseUploadSize(workspaceId, parquet.size, "This file's data takes")) ?? ((await limits.isCounted(workspaceId, parquet.sha256)) ? null : await limits.refuseStorage(workspaceId, parquet.size));
       if (refused) return { error: refused.body.error };
       const { fields, columns, rowCount } = await importer.detect(workspaceId, parquet);
       if (gone.signal.aborted) return { error: "The upload was cancelled." };
-      await blobs.putFile({ workspaceId, sha256: parquet.sha256 }, parquet.path);
-      const store = createReportStore(db, { blobs, workspaceId, guard: await limits.guardFor(workspaceId) });
-      const stored = await store.putFile(reportId!, dataSourceId!, { name: `${dataSourceId}.parquet`, type: PARQUET_TYPE, sha256: parquet.sha256 }, by);
-      if (stored !== "ok") return { error: NOT_FOUND.error };
+      const staged = await stageBlobs(db, workspaceId, [{ sha256: parquet.sha256, size: parquet.size }], now);
+      if (!staged) return { error: NOT_FOUND.error };
+      try {
+        await blobs.putFile({ workspaceId, sha256: parquet.sha256 }, parquet.path);
+        const store = createReportStore(db, { blobs, workspaceId, now, guard: await limits.guardFor(workspaceId) });
+        const stored = await store.putFile(reportId!, dataSourceId!, { name: `${dataSourceId}.parquet`, type: PARQUET_TYPE, sha256: parquet.sha256 }, by, {
+          stagedIds: staged.map((s) => s.id),
+        });
+        if (stored !== "ok") {
+          await unstageBlobs(db, blobs, workspaceId, staged).catch(() => undefined);
+          return { error: NOT_FOUND.error };
+        }
+      } catch (error) {
+        await unstageBlobs(db, blobs, workspaceId, staged).catch(() => undefined);
+        throw error;
+      }
       return { done: true, fields, columns, snapshot: { hash: parquet.sha256, rowCount, createdAt: now().toISOString() } };
     };
     const lines = new ReadableStream<Uint8Array>({

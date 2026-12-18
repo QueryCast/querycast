@@ -9,6 +9,8 @@ import { pruneVersions } from "../reports/versions";
 import type { Settings } from "../settings";
 
 export const GC_GRACE_MS = 7 * 86400_000;
+/** Well past signed upload URL expiry (5 min) and any in-flight upload stream: bytes that never arrived cannot arrive later. */
+export const PENDING_UPLOAD_EXPIRY_MS = 24 * 3600_000;
 
 /**
  * References never come from report JSON. A blob's age and references are checked again just before it goes, and its
@@ -21,9 +23,12 @@ export async function collectGarbage(db: Db, blobs: BlobStore, now = Date.now())
   // A binding whose source no saved revision holds (bound, then undone before saving) stops keeping its snapshot.
   await dropOrphanBindings(db, new Date(cutoff));
   let deleted = 0;
+  const kept = new Set<string>();
   for (const listed of await blobs.list()) {
-    if (!(Date.parse(listed.modifiedAt) < cutoff)) continue;
     const key = { workspaceId: listed.workspaceId, sha256: listed.sha256 };
+    const name = `${key.workspaceId}/${key.sha256}`;
+    kept.add(name);
+    if (!(Date.parse(listed.modifiedAt) < cutoff)) continue;
     if (await isReferenced(db, key.workspaceId, key.sha256)) continue;
     const current = await blobs.head(key);
     if (!current || !(Date.parse(current.modifiedAt) < cutoff)) continue;
@@ -34,7 +39,21 @@ export async function collectGarbage(db: Db, blobs: BlobStore, now = Date.now())
     }
     if (await isReferenced(db, key.workspaceId, key.sha256)) continue;
     await blobs.delete(key);
+    kept.delete(name);
     deleted++;
+  }
+  // An upload counts while its bytes are stored unreferenced, or while its signed link / staging write may still land.
+  const cutoffIso = new Date(cutoff).toISOString();
+  const expiredIso = new Date(now - PENDING_UPLOAD_EXPIRY_MS).toISOString();
+  for (const row of await db
+    .selectFrom("pending_uploads")
+    .select(["id", "workspace_id", "sha256", "created_at"])
+    .where("created_at", "<", expiredIso)
+    .execute()) {
+    const key = { workspaceId: row.workspace_id, sha256: row.sha256 };
+    const stored = kept.has(`${key.workspaceId}/${key.sha256}`) || Boolean(await blobs.head(key));
+    if (stored && (row.created_at >= cutoffIso || !(await isReferenced(db, key.workspaceId, key.sha256)))) continue;
+    await db.deleteFrom("pending_uploads").where("id", "=", row.id).where("created_at", "=", row.created_at).execute();
   }
   return deleted;
 }

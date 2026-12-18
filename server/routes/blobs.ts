@@ -14,7 +14,7 @@ import { FORBIDDEN, createGuard } from "./guard";
 export function blobRoutes(deps: AppDeps): Hono<AppBindings> {
   const { blobs, db, settings } = deps;
   const guard = createGuard(deps);
-  const limits = createLimits(db, settings, deps.extensions);
+  const limits = createLimits(db, settings, deps.extensions, deps.now);
   const app = new Hono<AppBindings>();
 
   app.post("/api/blobs/uploads", async (c) => {
@@ -30,13 +30,14 @@ export function blobRoutes(deps: AppDeps): Hono<AppBindings> {
     const tooBig = await limits.refuseUploadSize(scope.workspaceId, size);
     if (tooBig) return c.json(tooBig.body, tooBig.status);
     const key = { workspaceId: scope.workspaceId, sha256: body.sha256 };
-    if (await blobs.head(key)) {
+    const stored = await blobs.head(key);
+    const noRoom = await limits.reserveUpload(scope.workspaceId, body.sha256, stored?.size ?? size);
+    if (noRoom) return c.json(noRoom.body, noRoom.status);
+    if (stored) {
       // The caller is about to rely on these bytes: an old blob must not be collected before it registers them.
       await blobs.touch(key);
       return c.json({ exists: true });
     }
-    const noRoom = await limits.refuseStorage(scope.workspaceId, size);
-    if (noRoom) return c.json(noRoom.body, noRoom.status);
     return c.json({ exists: false, ...(await blobs.signUpload(key, { size })) });
   });
 

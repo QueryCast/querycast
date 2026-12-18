@@ -10,7 +10,6 @@ import { allows, type Principal } from "../access";
 import type { AppBindings, AppDeps } from "../app";
 import type { BlobStore, SignedRequest } from "../blobs/blobStore";
 import { createBigQueryRateLimiter } from "../bigquery/rateLimit";
-import { createLimits } from "../limits";
 import { PUBLIC_SHEET, bindingFor, bindsTo, isSameBinding, brokenReasonOf, isPublicSheet, liveBindingsOfReport, deleteBinding, refreshDue, retryAfter, setFreshness, saveBinding, type Binding } from "../bindings/store";
 import { triggerOf, type Refresher, type RefreshResult, type StartResult } from "../bindings/refresh";
 import type { Db } from "../db/schema";
@@ -198,7 +197,6 @@ export function bindingRoutes(deps: AppDeps, refresher: Refresher | null): Hono<
   }
   const guard = createGuard(deps);
   const credentials = googleConnect && googleConnectEnabled(deps) && createCredentials(db as Db, googleConnect.cipher, deps.now);
-  const limits = createLimits(db, settings, deps.extensions);
   const maxRefreshMb = settings.maxRefreshMb ?? 50;
   const nowFn = deps.now ?? (() => new Date());
   const publicLimiter = createBigQueryRateLimiter(PUBLIC_LIMITS, () => nowFn().getTime());
@@ -311,8 +309,6 @@ export function bindingRoutes(deps: AppDeps, refresher: Refresher | null): Hono<
     if (existing && !isPublicSheet(existing) && existing.credentialUserId !== owner) return c.json({ error: REBIND_FORBIDDEN, code: "rebind_forbidden" }, 403);
     const to = { workspaceId: scope.workspaceId, reportId: id, dataSourceId, ...target };
     if (isPublic) {
-      const full = await limits.refuseStorage(scope.workspaceId, 1);
-      if (full) return c.json(full.body, full.status);
       return asPublicReader(c, owner, async () => {
         const next = { ...to, credentialUserId: PUBLIC_SHEET };
         // Two editors opening the report at once ask for the same sheet: the second joins the first's read.

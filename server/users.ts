@@ -2,6 +2,7 @@ import { PostgresAdapter } from "kysely";
 import { deleteBindingsForCredential } from "./bindings/store";
 import { deletePostgresSourcesOf } from "./postgres/store";
 import type { Db, MembershipRole } from "./db/schema";
+import { holdWorkspace } from "./db/workspaceLock";
 
 /** Safe to call on every request and from concurrent first requests. */
 export async function ensureMember(db: Db, userId: string, workspaceId: string, role: MembershipRole): Promise<void> {
@@ -44,6 +45,7 @@ export async function membershipRole(db: Db, userId: string, workspaceId: string
 /** Leaves their Google credential and bindings in other workspaces intact, with no Google revoke. */
 export async function removeMember(db: Db, workspaceId: string, userId: string): Promise<void> {
   await db.transaction().execute(async (trx) => {
+    if (!(await holdWorkspace(trx, workspaceId))) return;
     await trx.deleteFrom("memberships").where("workspace_id", "=", workspaceId).where("user_id", "=", userId).execute();
     await deleteBindingsForCredential(trx, userId, { workspaceId });
     await deletePostgresSourcesOf(trx, userId, { workspaceId });
@@ -58,11 +60,20 @@ export async function deleteAccount(db: Db, userId: string): Promise<void> {
   await db.transaction().execute(async (trx) => {
     const owned = await trx.selectFrom("memberships").select("workspace_id").where("user_id", "=", userId).where("role", "=", "owner").execute();
     const workspaceIds = owned.map((row) => row.workspace_id);
-    if (workspaceIds.length > 0) {
-      // Locked first, as report writes lock them before touching reports: the other order deadlocks on Postgres.
-      if (trx.getExecutor().adapter instanceof PostgresAdapter) {
-        await trx.selectFrom("workspaces").select("id").where("id", "in", workspaceIds).forUpdate().execute();
+    const ownedSet = new Set(workspaceIds);
+    const bound = await trx.selectFrom("sheet_bindings").select("workspace_id").distinct().where("credential_user_id", "=", userId).execute();
+    const allWorkspaceIds = [...new Set([...workspaceIds, ...bound.map((row) => row.workspace_id)])].sort();
+    // Locked first in id order, as report and unlink writes lock workspaces before touching child rows.
+    for (const id of allWorkspaceIds) {
+      if (ownedSet.has(id)) {
+        if (trx.getExecutor().adapter instanceof PostgresAdapter) {
+          await trx.selectFrom("workspaces").select("id").where("id", "=", id).forUpdate().execute();
+        }
+      } else {
+        await holdWorkspace(trx, id);
       }
+    }
+    if (workspaceIds.length > 0) {
       await trx.deleteFrom("blob_refs").where("workspace_id", "in", workspaceIds).execute();
       await trx.deleteFrom("reports").where("workspace_id", "in", workspaceIds).execute();
       await trx.deleteFrom("blobs").where("workspace_id", "in", workspaceIds).execute();

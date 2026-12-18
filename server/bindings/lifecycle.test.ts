@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { sql } from "kysely";
 import { afterEach, describe, expect, it } from "vitest";
 import { createEmptyReport } from "../../src/document/factory";
 import { serializeReport } from "../../src/document/serialize";
@@ -11,7 +12,7 @@ import { collectGarbage, GC_GRACE_MS } from "../jobs/gc";
 import { createFakeGoogle, type FakeGoogle } from "../test/fakeGoogle";
 import { ORIGIN, startTestServer, type TestServer, type TestServerOptions } from "../test/harness";
 import { ensureMember, removeMember } from "../users";
-import { brokenSourceCounts, brokenSourcesOf, countBindingsForCredential } from "./store";
+import { brokenSourceCounts, brokenSourcesOf, countBindingsForCredential, deleteBindingsForCredential } from "./store";
 
 const open: TestServer[] = [];
 /** Servers restarted on an open database close with it, so their blob folders are cleaned up here. */
@@ -444,6 +445,126 @@ describe("Disconnect Google and member removal", () => {
     const joined = logLines.join("\n");
     for (const token of google.allRefreshTokens()) expect(joined).not.toContain(token);
   });
+
+  it("disconnecting Google concurrently with renaming a report keeps both the new name and the latest snapshot", async () => {
+    const google = createFakeGoogle();
+    const server = await serve({ google });
+    await connectAccount(server, google, "g-1", "team@example.com");
+    google.setSheet(FILE, 7, SALES_V1);
+
+    const created = await createReport(server, reportWithSheet("Sales"));
+    const first = (await (await bindSheet(server, created.id)).json()) as { snapshot: { hash: string; rowCount: number; asOf: string } };
+    const saved = await server.request(`/api/reports/${created.id}?baseRev=${created.rev}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: serializeReport({
+        ...created.report,
+        id: created.id,
+        dataSources: created.report.dataSources.map((ds) => ({
+          ...ds,
+          rowCount: first.snapshot.rowCount,
+          snapshot: { hash: first.snapshot.hash, rowCount: first.snapshot.rowCount, createdAt: first.snapshot.asOf },
+        })),
+      }),
+    });
+    expect(saved.status).toBe(200);
+    google.setSheet(FILE, 7, SALES_V2);
+    server.advanceSeconds(61);
+    const refreshed = (await (await server.request(`/api/reports/${created.id}/bindings/ds1/refresh`, send("POST", {}))).json()) as {
+      snapshot: { hash: string; rowCount: number; asOf: string };
+    };
+    expect(refreshed.snapshot.hash).not.toBe(first.snapshot.hash);
+
+    const [discRes, renameRes] = await Promise.all([
+      server.request("/api/google/connection", send("DELETE")),
+      server.request(`/api/reports/${created.id}`, send("PATCH", { name: "Renamed" })),
+    ]);
+    expect(discRes.status).toBe(204);
+    expect(renameRes.status).toBe(200);
+
+    const after = await readStored(server, created.id);
+    expect(after.bindings).toEqual({});
+    expect(after.report.name).toBe("Renamed");
+    expect(after.report.dataSources[0]!.snapshot).toMatchObject({ hash: refreshed.snapshot.hash, rowCount: 3 });
+  });
+
+  it.skipIf(!process.env.TEST_DATABASE_URL?.trim())(
+    "bulk unlink holds the workspace lock on Postgres so a concurrent rename cannot overwrite the preserved snapshot",
+    async () => {
+      const google = createFakeGoogle();
+      const server = await serve({ google });
+      await connectAccount(server, google, "g-1", "team@example.com");
+      google.setSheet(FILE, 7, SALES_V1);
+
+      const created = await createReport(server, reportWithSheet("Sales"));
+      const first = (await (await bindSheet(server, created.id)).json()) as { snapshot: { hash: string; rowCount: number; asOf: string } };
+      const saved = await server.request(`/api/reports/${created.id}?baseRev=${created.rev}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: serializeReport({
+          ...created.report,
+          id: created.id,
+          dataSources: created.report.dataSources.map((ds) => ({
+            ...ds,
+            rowCount: first.snapshot.rowCount,
+            snapshot: { hash: first.snapshot.hash, rowCount: first.snapshot.rowCount, createdAt: first.snapshot.asOf },
+          })),
+        }),
+      });
+      expect(saved.status).toBe(200);
+      google.setSheet(FILE, 7, SALES_V2);
+      server.advanceSeconds(61);
+      const refreshed = (await (await server.request(`/api/reports/${created.id}/bindings/ds1/refresh`, send("POST", {}))).json()) as {
+        snapshot: { hash: string; rowCount: number; asOf: string };
+      };
+      expect(refreshed.snapshot.hash).not.toBe(first.snapshot.hash);
+
+      const db = server.database.db;
+      const bindingRow = await db.selectFrom("sheet_bindings").select(["workspace_id", "credential_user_id"]).executeTakeFirstOrThrow();
+      let preserved!: () => void;
+      const onPreserved = new Promise<void>((resolve) => {
+        preserved = resolve;
+      });
+      let commitUnlink!: () => void;
+      const releaseUnlink = new Promise<void>((resolve) => {
+        commitUnlink = resolve;
+      });
+
+      let removedCount = 0;
+      const unlinkTx = db.transaction().execute(async (trx) => {
+        removedCount = await deleteBindingsForCredential(trx, bindingRow.credential_user_id);
+        preserved();
+        await releaseUnlink;
+      });
+
+      let lockError: unknown = null;
+      let renameStatus = 0;
+      try {
+        await onPreserved;
+        await sql`select id from workspaces where id = ${bindingRow.workspace_id} for no key update nowait`
+          .execute(db)
+          .catch((error) => {
+            lockError = error;
+          });
+        const renamePromise = server.request(`/api/reports/${created.id}`, send("PATCH", { name: "Renamed" }));
+        commitUnlink();
+        const [, renameRes] = await Promise.all([unlinkTx, renamePromise]);
+        renameStatus = renameRes.status;
+      } finally {
+        commitUnlink();
+        await unlinkTx.catch(() => {});
+      }
+
+      expect(removedCount).toBe(1);
+      expect(lockError).toBeTruthy();
+      expect(renameStatus).toBe(200);
+
+      const after = await readStored(server, created.id);
+      expect(after.bindings).toEqual({});
+      expect(after.report.name).toBe("Renamed");
+      expect(after.report.dataSources[0]!.snapshot).toMatchObject({ hash: refreshed.snapshot.hash, rowCount: 3 });
+    },
+  );
 
   it("removing a workspace member deletes only that workspace's bindings (preserving snapshots) with no Google revoke", async () => {
     const google = createFakeGoogle();

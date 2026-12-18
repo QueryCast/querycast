@@ -74,6 +74,18 @@ export interface ReportBlobsTable {
 }
 
 /**
+ * Client upload reservations (`upload:<ws>:<sha>`, counted by `storageUsed`) and server-side in-flight stages
+ * (`stage:<uuid>`, which protect concurrent writers during cleanup without inflating guard baselines).
+ */
+export interface PendingUploadsTable {
+  id: string;
+  workspace_id: string;
+  sha256: string;
+  size: number;
+  created_at: string;
+}
+
+/**
  * gc deletes only blobs with no row here and no `report_files` row. Owner ids are not foreign keys: a report's refs and
  * its versions' are deleted with it in code.
  */
@@ -266,6 +278,7 @@ export interface Schema {
   report_versions: ReportVersionsTable;
   blob_refs: BlobRefsTable;
   report_blobs: ReportBlobsTable;
+  pending_uploads: PendingUploadsTable;
   users: UsersTable;
   memberships: MembershipsTable;
   share_links: ShareLinksTable;

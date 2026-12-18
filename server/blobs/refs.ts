@@ -10,22 +10,32 @@ import { SHA256_PATTERN } from "./blobStore";
 export type RefOwner = { kind: "report" | "version"; id: string };
 
 /** A malformed row names nothing. */
-export function referencesOf(json: string): { hashes: string[]; fileIds: string[] } {
-  const hashes = new Set<string>();
-  const fileIds = new Set<string>();
+export function referencesOf(json: string): {
+  hashes: string[];
+  fileIds: string[];
+  snapshots: { sourceId: string; hash: string }[];
+  imageFileIds: string[];
+} {
+  const snapshots: { sourceId: string; hash: string }[] = [];
+  const sourceIds = new Set<string>();
   let report: any;
   try {
     report = JSON.parse(json);
   } catch {
-    return { hashes: [], fileIds: [] };
+    return { hashes: [], fileIds: [], snapshots, imageFileIds: [] };
   }
   for (const source of Array.isArray(report?.dataSources) ? report.dataSources : []) {
-    if (typeof source?.id === "string") fileIds.add(source.id);
+    if (typeof source?.id === "string") sourceIds.add(source.id);
     const hash = source?.snapshot?.hash;
-    if (typeof hash === "string" && SHA256_PATTERN.test(hash)) hashes.add(hash);
+    if (typeof hash === "string" && SHA256_PATTERN.test(hash)) snapshots.push({ sourceId: String(source.id), hash });
   }
-  for (const fileId of imageFileIds(report)) fileIds.add(fileId);
-  return { hashes: [...hashes], fileIds: [...fileIds] };
+  const images = imageFileIds(report);
+  return {
+    hashes: [...new Set(snapshots.map(({ hash }) => hash))],
+    fileIds: [...new Set([...sourceIds, ...images])],
+    snapshots,
+    imageFileIds: images,
+  };
 }
 
 function imageFileIds(report: any): string[] {
@@ -73,7 +83,23 @@ export async function heldBlobs(db: Db, workspaceId: string, reportId: string, h
 }
 
 export async function writeRefs(db: Db, workspaceId: string, reportId: string, owner: RefOwner, json: string): Promise<void> {
-  const { hashes, fileIds } = referencesOf(json);
+  const { snapshots, fileIds: allFileIds, imageFileIds: images } = referencesOf(json);
+  // A bound sheet with a snapshot has one live owner (`sheet_bindings.snapshot_hash`), so its advisory hash in saved
+  // report JSON isn't also kept in `blob_refs`. Versions keep their own historical refs.
+  let boundIds = new Set<string>();
+  if (owner.kind === "report") {
+    const bound = await db
+      .selectFrom("sheet_bindings")
+      .select("data_source_id")
+      .where("workspace_id", "=", workspaceId)
+      .where("report_id", "=", reportId)
+      .where("snapshot_hash", "is not", null)
+      .execute();
+    boundIds = new Set(bound.map((row) => row.data_source_id));
+  }
+  const hashes = [...new Set(snapshots.filter(({ sourceId }) => !boundIds.has(sourceId)).map(({ hash }) => hash))];
+  const imageSet = new Set(images);
+  const fileIds = boundIds.size === 0 ? allFileIds : allFileIds.filter((id) => imageSet.has(id) || !boundIds.has(id));
   const shas = new Set(await heldBlobs(db, workspaceId, reportId, hashes));
   if (fileIds.length > 0) {
     const files = await db

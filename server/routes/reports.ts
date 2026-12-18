@@ -42,7 +42,7 @@ export function reportRoutes(deps: AppDeps): Hono<AppBindings> {
   const guard = createGuard(deps);
   const storeIn = (workspaceId: string) => createReportStore(db, { blobs, workspaceId });
   const versionsIn = (workspaceId: string) => createVersionStore(db, { workspaceId });
-  const limits = createLimits(db, deps.settings, deps.extensions);
+  const limits = createLimits(db, deps.settings, deps.extensions, nowFn);
   const guardedIn = async (workspaceId: string, opts?: { newReport?: boolean }) =>
     createReportStore(db, { blobs, workspaceId, guard: await limits.guardFor(workspaceId, opts) });
   const app = new Hono<AppBindings>();

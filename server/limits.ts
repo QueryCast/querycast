@@ -1,12 +1,16 @@
 /**
  * Enforces the limits `ServerExtensions.limitsFor` sets; with no extension there are none beyond --max-snapshot-mb.
- * Storage counts the bytes reports use now. Old versions also hold bytes, but nobody can see or delete them, so they
- * don't count against a limit.
+ * Storage counts the distinct bytes currently held by saved reports, uploaded files, bound sheets and pending uploads.
+ * Old versions also hold bytes, but nobody can see or delete them, so they don't count against a limit.
  */
 
 import type { ExpressionBuilder } from "kysely";
+import type { BlobStore } from "./blobs/blobStore";
+import { referencesOf } from "./blobs/refs";
 import type { Db, Schema } from "./db/schema";
+import { holdWorkspace } from "./db/workspaceLock";
 import type { ServerExtensions } from "./extensions";
+import { uuidv7 } from "./ids";
 import type { Settings } from "./settings";
 
 const MB = 1024 * 1024;
@@ -25,6 +29,8 @@ export type Refusal = { status: 403 | 413; body: { error: string; limit: true; l
  */
 export type WriteGuard = <T>(trx: Db, write: () => Promise<T>) => Promise<T>;
 
+export type StagedBlob = { id: string; sha256: string };
+
 export class LimitExceeded extends Error {
   constructor(readonly refusal: Refusal) {
     super(refusal.body.error);
@@ -33,7 +39,7 @@ export class LimitExceeded extends Error {
 
 const mb = (bytes: number) => `${Number((bytes / MB).toFixed(1))} MB`;
 
-const usedNow = (eb: ExpressionBuilder<Schema, "blobs">) =>
+const liveBlob = (eb: ExpressionBuilder<Schema, "blobs">) =>
   eb.or([
     eb.exists(
       eb
@@ -50,11 +56,74 @@ const usedNow = (eb: ExpressionBuilder<Schema, "blobs">) =>
         .whereRef("report_files.workspace_id", "=", "blobs.workspace_id")
         .whereRef("report_files.sha256", "=", "blobs.sha256"),
     ),
+    eb.exists(
+      eb
+        .selectFrom("sheet_bindings")
+        .select("sheet_bindings.id")
+        .whereRef("sheet_bindings.workspace_id", "=", "blobs.workspace_id")
+        .whereRef("sheet_bindings.snapshot_hash", "=", "blobs.sha256"),
+    ),
   ]);
 
 const refusal = (status: Refusal["status"], error: string, extra: { limitMb?: number } = {}): Refusal => ({ status, body: { error, limit: true, ...extra } });
 
-export function createLimits(db: Db, settings: Pick<Settings, "maxSnapshotMb">, extensions?: ServerExtensions) {
+const UPLOAD_PREFIX = "upload:";
+const STAGE_PREFIX = "stage:";
+const UPLOAD_PATTERN = `${UPLOAD_PREFIX}%`;
+
+export const uploadPendingId = (workspaceId: string, sha256: string) => `${UPLOAD_PREFIX}${workspaceId}:${sha256}`;
+
+/**
+ * Records bytes the server is about to put into the blob store, so `unstageBlobs` won't delete a blob another
+ * concurrent write is staging and gc cleans it up if the process crashes. Unlike client `upload:` reservations,
+ * unadmitted `stage:` rows are not counted in `storageUsed`, so concurrent stages can never inflate a guard baseline.
+ * `null`: the workspace is gone.
+ */
+export async function stageBlobs(
+  db: Db,
+  workspaceId: string,
+  entries: readonly { sha256: string; size: number }[],
+  now: () => Date = () => new Date(),
+): Promise<StagedBlob[] | null> {
+  if (entries.length === 0) return [];
+  const at = now().toISOString();
+  const unique = new Map<string, number>();
+  for (const entry of entries) unique.set(entry.sha256, Math.max(unique.get(entry.sha256) ?? 0, entry.size));
+  const staged = [...unique.entries()].map(([sha256, size]) => ({ id: `${STAGE_PREFIX}${uuidv7()}`, sha256, size }));
+  return db.transaction().execute(async (trx) => {
+    if (!(await holdWorkspace(trx, workspaceId))) return null;
+    await trx
+      .insertInto("pending_uploads")
+      .values(staged.map(({ id, sha256, size }) => ({ id, workspace_id: workspaceId, sha256, size, created_at: at })))
+      .execute();
+    return staged.map(({ id, sha256 }) => ({ id, sha256 }));
+  });
+}
+
+/** Removes staged rows and deletes their bytes from the blob store only when nothing else holds or stages them. */
+export async function unstageBlobs(db: Db, blobs: Pick<BlobStore, "delete">, workspaceId: string, staged: readonly StagedBlob[]): Promise<void> {
+  if (staged.length === 0) return;
+  await db.transaction().execute(async (trx) => {
+    if (!(await holdWorkspace(trx, workspaceId))) return;
+    for (const { id, sha256 } of staged) {
+      const held =
+        (await trx.selectFrom("blobs").select("sha256").where("workspace_id", "=", workspaceId).where("sha256", "=", sha256).executeTakeFirst()) ??
+        (await trx
+          .selectFrom("pending_uploads")
+          .select("id")
+          .where("workspace_id", "=", workspaceId)
+          .where("sha256", "=", sha256)
+          .where("id", "!=", id)
+          .executeTakeFirst());
+      if (!held) await blobs.delete({ workspaceId, sha256 });
+      await trx.deleteFrom("pending_uploads").where("id", "=", id).execute();
+    }
+  });
+}
+
+export type Limits = ReturnType<typeof createLimits>;
+
+export function createLimits(db: Db, settings: Pick<Settings, "maxSnapshotMb">, extensions?: ServerExtensions, now: () => Date = () => new Date()) {
   const serverCap = Math.floor(settings.maxSnapshotMb * MB);
 
   async function limits(workspaceId: string): Promise<EffectiveLimits> {
@@ -69,13 +138,55 @@ export function createLimits(db: Db, settings: Pick<Settings, "maxSnapshotMb">, 
   }
 
   async function storageUsed(workspaceId: string, executor: Db = db): Promise<number> {
-    const row = await executor
+    const live = await executor
       .selectFrom("blobs")
       .select((eb) => eb.fn.sum<number | string | null>("size").as("bytes"))
       .where("workspace_id", "=", workspaceId)
-      .where(usedNow)
+      .where(liveBlob)
       .executeTakeFirst();
-    return Number(row?.bytes ?? 0);
+    const pendingBySha = executor
+      .selectFrom("pending_uploads")
+      .select((eb) => ["pending_uploads.sha256", eb.fn.max<number | string>("pending_uploads.size").as("size")])
+      .where("pending_uploads.workspace_id", "=", workspaceId)
+      .where("pending_uploads.id", "like", UPLOAD_PATTERN)
+      .where((eb) =>
+        eb.not(
+          eb.exists(
+            eb
+              .selectFrom("blobs")
+              .select("blobs.sha256")
+              .whereRef("blobs.workspace_id", "=", "pending_uploads.workspace_id")
+              .whereRef("blobs.sha256", "=", "pending_uploads.sha256")
+              .where(liveBlob),
+          ),
+        ),
+      )
+      .groupBy("pending_uploads.sha256")
+      .as("pending");
+    const pending = await executor
+      .selectFrom(pendingBySha)
+      .select((eb) => eb.fn.sum<number | string | null>("pending.size").as("bytes"))
+      .executeTakeFirst();
+    return Number(live?.bytes ?? 0) + Number(pending?.bytes ?? 0);
+  }
+
+  async function isCounted(workspaceId: string, sha256: string, executor: Db = db): Promise<boolean> {
+    const live = await executor
+      .selectFrom("blobs")
+      .select("sha256")
+      .where("workspace_id", "=", workspaceId)
+      .where("sha256", "=", sha256)
+      .where(liveBlob)
+      .executeTakeFirst();
+    if (live) return true;
+    const pending = await executor
+      .selectFrom("pending_uploads")
+      .select("id")
+      .where("workspace_id", "=", workspaceId)
+      .where("sha256", "=", sha256)
+      .where("id", "like", UPLOAD_PATTERN)
+      .executeTakeFirst();
+    return Boolean(pending);
   }
 
   async function reportCount(workspaceId: string, executor: Db = db): Promise<number> {
@@ -96,6 +207,7 @@ export function createLimits(db: Db, settings: Pick<Settings, "maxSnapshotMb">, 
 
   return {
     limits,
+    isCounted,
 
     async usage(workspaceId: string): Promise<WorkspaceUsage> {
       const [own, reports, storageUsedBytes] = await Promise.all([limits(workspaceId), reportCount(workspaceId), storageUsed(workspaceId)]);
@@ -117,6 +229,95 @@ export function createLimits(db: Db, settings: Pick<Settings, "maxSnapshotMb">, 
     },
 
     refuseStorage,
+
+    /**
+     * Makes room for bytes a client uploads itself. They count from here until a report registers them or gc collects
+     * them, so uploads that are never registered can't fill the server, and a reserved upload is never later refused.
+     */
+    async reserveUpload(workspaceId: string, sha256: string, size: number): Promise<Refusal | null> {
+      const { storageBytes } = await limits(workspaceId);
+      if (storageBytes === null) return null;
+      const at = now().toISOString();
+      const id = uploadPendingId(workspaceId, sha256);
+      try {
+        await db.transaction().execute(async (trx) => {
+          if (!(await holdWorkspace(trx, workspaceId))) return;
+          // Already live in this workspace: needs no reservation, and must not linger after that report is deleted.
+          const live = await trx
+            .selectFrom("blobs")
+            .select("sha256")
+            .where("workspace_id", "=", workspaceId)
+            .where("sha256", "=", sha256)
+            .where(liveBlob)
+            .executeTakeFirst();
+          if (live) {
+            await trx.deleteFrom("pending_uploads").where("id", "=", id).execute();
+            return;
+          }
+          const before = await storageUsed(workspaceId, trx);
+          // The same bytes asked for again with a smaller size: the first signed URL still takes them all.
+          const existing = await trx.selectFrom("pending_uploads").select("size").where("id", "=", id).executeTakeFirst();
+          const reserved = Math.max(size, Number(existing?.size ?? 0));
+          await trx
+            .insertInto("pending_uploads")
+            .values({ id, workspace_id: workspaceId, sha256, size: reserved, created_at: at })
+            .onConflict((oc) => oc.column("id").doUpdateSet({ size: reserved, created_at: at }))
+            .execute();
+          const after = await storageUsed(workspaceId, trx);
+          if (after > before && after > storageBytes) throw new LimitExceeded(storageRefusal(after - before, before, storageBytes));
+        });
+        return null;
+      } catch (err) {
+        if (err instanceof LimitExceeded) return err.refusal;
+        throw err;
+      }
+    },
+
+    /**
+     * Conservative early check before putting a refreshed sheet's bytes in the blob store: uses an upper bound on what
+     * replacing this source can free, so it never refuses a refresh that `guardFor` would accept.
+     */
+    async refuseSheet(workspaceId: string, reportId: string, dataSourceId: string, next: { hash: string; size: number }): Promise<Refusal | null> {
+      const { storageBytes } = await limits(workspaceId);
+      if (storageBytes === null || (await isCounted(workspaceId, next.hash))) return null;
+      const oldHashes = new Set<string>();
+      const binding = await db
+        .selectFrom("sheet_bindings")
+        .select("snapshot_hash")
+        .where("workspace_id", "=", workspaceId)
+        .where("report_id", "=", reportId)
+        .where("data_source_id", "=", dataSourceId)
+        .executeTakeFirst();
+      if (binding?.snapshot_hash) oldHashes.add(binding.snapshot_hash);
+      const file = await db
+        .selectFrom("report_files")
+        .select("sha256")
+        .where("workspace_id", "=", workspaceId)
+        .where("report_id", "=", reportId)
+        .where("file_id", "=", dataSourceId)
+        .executeTakeFirst();
+      if (file?.sha256) oldHashes.add(file.sha256);
+      const report = await db.selectFrom("reports").select("json").where("workspace_id", "=", workspaceId).where("id", "=", reportId).executeTakeFirst();
+      if (report) {
+        for (const { sourceId, hash } of referencesOf(report.json).snapshots) {
+          if (sourceId === dataSourceId) oldHashes.add(hash);
+        }
+      }
+      let maxFreed = 0;
+      if (oldHashes.size > 0) {
+        const row = await db
+          .selectFrom("blobs")
+          .select((eb) => eb.fn.sum<number | string | null>("size").as("bytes"))
+          .where("workspace_id", "=", workspaceId)
+          .where("sha256", "in", [...oldHashes])
+          .where(liveBlob)
+          .executeTakeFirst();
+        maxFreed = Number(row?.bytes ?? 0);
+      }
+      const used = await storageUsed(workspaceId);
+      const minAfter = used - maxFreed + next.size;
+      return minAfter > used && minAfter > storageBytes ? storageRefusal(next.size, Math.max(0, used - maxFreed), storageBytes) : null;
+    },
 
     /**
      * The enforcing check, for every write that can add a report or count new bytes. Early checks like `refuseStorage`
@@ -141,19 +342,56 @@ export function createLimits(db: Db, settings: Pick<Settings, "maxSnapshotMb">, 
       };
     },
 
-    /** Bytes a copy of `reportId` would add to `to`: what the report uses now that `to` doesn't hold yet. */
+    /** Bytes a copy of `reportId` would add to `to`: what the report uses now that `to` doesn't already count. */
     async bytesToCopy(from: string, reportId: string, to: string): Promise<number> {
       const row = await db
-        .selectFrom("blobs")
-        .select((eb) => eb.fn.sum<number | string | null>("size").as("bytes"))
-        .where("workspace_id", "=", from)
+        .selectFrom("blobs as src")
+        .select((eb) => eb.fn.sum<number | string | null>("src.size").as("bytes"))
+        .where("src.workspace_id", "=", from)
         .where((eb) =>
           eb.or([
-            eb.exists(eb.selectFrom("blob_refs").select("sha256").whereRef("blob_refs.sha256", "=", "blobs.sha256").where("blob_refs.workspace_id", "=", from).where("blob_refs.owner_kind", "=", "report").where("blob_refs.owner_id", "=", reportId)),
-            eb.exists(eb.selectFrom("report_files").select("sha256").whereRef("report_files.sha256", "=", "blobs.sha256").where("report_files.workspace_id", "=", from).where("report_files.report_id", "=", reportId)),
+            eb.exists(
+              eb
+                .selectFrom("blob_refs")
+                .select("blob_refs.sha256")
+                .whereRef("blob_refs.sha256", "=", "src.sha256")
+                .where("blob_refs.workspace_id", "=", from)
+                .where("blob_refs.owner_kind", "=", "report")
+                .where("blob_refs.owner_id", "=", reportId),
+            ),
+            eb.exists(
+              eb
+                .selectFrom("report_files")
+                .select("report_files.sha256")
+                .whereRef("report_files.sha256", "=", "src.sha256")
+                .where("report_files.workspace_id", "=", from)
+                .where("report_files.report_id", "=", reportId),
+            ),
+            eb.exists(
+              eb
+                .selectFrom("sheet_bindings")
+                .select("sheet_bindings.id")
+                .whereRef("sheet_bindings.snapshot_hash", "=", "src.sha256")
+                .where("sheet_bindings.workspace_id", "=", from)
+                .where("sheet_bindings.report_id", "=", reportId),
+            ),
           ]),
         )
-        .where((eb) => eb.not(eb.exists(eb.selectFrom("blobs as held").select("held.sha256").whereRef("held.sha256", "=", "blobs.sha256").where("held.workspace_id", "=", to))))
+        .where((eb) =>
+          eb.not(
+            eb.or([
+              eb.exists(eb.selectFrom("blobs").select("blobs.sha256").whereRef("blobs.sha256", "=", "src.sha256").where("blobs.workspace_id", "=", to).where(liveBlob)),
+              eb.exists(
+                eb
+                  .selectFrom("pending_uploads")
+                  .select("pending_uploads.sha256")
+                  .whereRef("pending_uploads.sha256", "=", "src.sha256")
+                  .where("pending_uploads.workspace_id", "=", to)
+                  .where("pending_uploads.id", "like", UPLOAD_PATTERN),
+              ),
+            ]),
+          ),
+        )
         .executeTakeFirst();
       return Number(row?.bytes ?? 0);
     },

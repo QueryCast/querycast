@@ -9,6 +9,7 @@ import type { Principal } from "../access";
 import { DEFAULT_WORKSPACE_ID, type Db, type ShareLinkRole, type ShareLinksTable } from "../db/schema";
 import { uuidv7 } from "../ids";
 import { removeLinkGrants } from "./grants";
+import { holdWorkspace } from "../db/workspaceLock";
 
 /** A request header, never a cookie. */
 export const SHARE_TOKEN_HEADER = "x-querycast-share-token";
@@ -151,6 +152,7 @@ export function createShareLinkStore(db: Db, options: ShareLinkStoreOptions = {}
     /** Removes the grants made through the link too. */
     async reset(reportId: string, linkId: string): Promise<{ link: ShareLinkSummary; token: string } | null> {
       return db.transaction().execute(async (trx) => {
+        if (!(await holdWorkspace(trx, workspaceId))) return null;
         const existing = await trx
           .selectFrom("share_links")
           .selectAll()
@@ -177,6 +179,7 @@ export function createShareLinkStore(db: Db, options: ShareLinkStoreOptions = {}
     /** Removes its grants and the grantees' bindings too. */
     async revoke(reportId: string, linkId: string): Promise<void> {
       await db.transaction().execute(async (trx) => {
+        if (!(await holdWorkspace(trx, workspaceId))) return;
         const existing = await trx
           .selectFrom("share_links")
           .select("id")

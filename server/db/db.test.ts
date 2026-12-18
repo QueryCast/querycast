@@ -191,6 +191,7 @@ describe("the SQLite database", () => {
       "015_report_version_authors",
       "016_postgres_sources",
       "017_report_blobs",
+      "018_storage_counts",
     ]);
     expect(await migrateDatabase(target)).toEqual([]);
 
@@ -204,7 +205,7 @@ describe("the SQLite database", () => {
     const old = await openDatabase(behind, { migrate: false });
     await migrateToLatest(old.db, "012_google_credential_scopes");
     await old.close();
-    await expect(openDatabase(behind, { migrate: "new-only" })).rejects.toThrow(/missing migrations \(013_bigquery_bindings_and_cache, 014_suspensions_and_takedowns, 015_report_version_authors, 016_postgres_sources, 017_report_blobs\)\. Start the server or run `querycast migrate`/);
+    await expect(openDatabase(behind, { migrate: "new-only" })).rejects.toThrow(/missing migrations \(013_bigquery_bindings_and_cache, 014_suspensions_and_takedowns, 015_report_version_authors, 016_postgres_sources, 017_report_blobs, 018_storage_counts\)\. Start the server or run `querycast migrate`/);
   });
 
   it("012_google_credential_scopes backfills existing google_credentials and google_pending_credentials rows", async () => {
@@ -228,6 +229,7 @@ describe("the SQLite database", () => {
       "015_report_version_authors",
       "016_postgres_sources",
       "017_report_blobs",
+      "018_storage_counts",
     ]);
     const expected = formatScopes(CONNECT_SCOPES);
     const cred = await database.db.selectFrom("google_credentials").select("scopes").where("user_id", "=", "server").executeTakeFirstOrThrow();
@@ -262,6 +264,39 @@ describe("the SQLite database", () => {
     await migrateToLatest(database.db);
     const rows = await database.db.selectFrom("report_blobs").select(["report_id", "sha256"]).orderBy("report_id").orderBy("sha256").execute();
     expect(rows.map((row) => `${row.report_id} ${row.sha256}`)).toEqual(["r1 saved", "r1 version", "r2 file", "r2 sheet"]);
+  });
+
+  it("018_storage_counts cleans stale report_files and advisory blob_refs for pre-existing bound sheets", async () => {
+    const database = await openDatabase({ kind: "sqlite", path: ":memory:" }, { migrate: false });
+    open.push(database);
+    await migrateToLatest(database.db, "017_report_blobs");
+    const now = "2026-12-06T00:00:00.000Z";
+    const ws = DEFAULT_WORKSPACE_ID;
+    const oldSha = "a".repeat(64);
+    const curSha = "b".repeat(64);
+    const imgSha = "c".repeat(64);
+    const json = JSON.stringify({
+      dataSources: [{ id: "ds1", snapshot: { hash: oldSha } }],
+      pages: [{ widgets: [{ kind: "image", image: { fileId: "img1" } }] }],
+    });
+    const run = (query: ReturnType<typeof sql>) => query.execute(database.db);
+    await run(sql`insert into reports (id, workspace_id, name, rev, created_at, updated_at, json) values ('r1', ${ws}, 'Sales', 1, ${now}, ${now}, ${json})`);
+    for (const [sha, kind] of [[oldSha, "snapshot"], [curSha, "snapshot"], [imgSha, "image"]] as const) {
+      await run(sql`insert into blobs (workspace_id, sha256, size, kind, created_at) values (${ws}, ${sha}, 10, ${kind}, ${now})`);
+      await run(sql`insert into report_blobs (workspace_id, report_id, sha256) values (${ws}, 'r1', ${sha})`);
+    }
+    await run(sql`insert into report_files (workspace_id, report_id, file_id, name, type, size, sha256, created_at) values (${ws}, 'r1', 'ds1', 'sheet.parquet', 'application/vnd.apache.parquet', 10, ${oldSha}, ${now})`);
+    await run(sql`insert into report_files (workspace_id, report_id, file_id, name, type, size, sha256, created_at) values (${ws}, 'r1', 'img1', 'logo.png', 'image/png', 10, ${imgSha}, ${now})`);
+    await run(sql`insert into blob_refs (workspace_id, owner_kind, owner_id, sha256) values (${ws}, 'report', 'r1', ${oldSha})`);
+    await run(sql`insert into blob_refs (workspace_id, owner_kind, owner_id, sha256) values (${ws}, 'report', 'r1', ${imgSha})`);
+    await run(sql`
+      insert into sheet_bindings (id, workspace_id, report_id, data_source_id, credential_user_id, file_id, sheet_id, revision, snapshot_hash, failure_count, status, created_at, updated_at)
+      values ('b1', ${ws}, 'r1', 'ds1', 'server', 'f', 0, 1, ${curSha}, 0, 'active', ${now}, ${now})
+    `);
+
+    await migrateToLatest(database.db);
+    expect(await database.db.selectFrom("report_files").select("file_id").execute()).toEqual([{ file_id: "img1" }]);
+    expect(await database.db.selectFrom("blob_refs").select("sha256").where("owner_kind", "=", "report").execute()).toEqual([{ sha256: imgSha }]);
   });
 
   it("013_bigquery_bindings_and_cache enforces FKs, cascades cache rows on binding/report delete, and applies defaults", async () => {
@@ -390,6 +425,7 @@ describe.skipIf(!postgresUrl)("the Postgres database", () => {
       "015_report_version_authors",
       "016_postgres_sources",
       "017_report_blobs",
+      "018_storage_counts",
     ]);
     expect(await migrateDatabase(target)).toEqual([]);
 

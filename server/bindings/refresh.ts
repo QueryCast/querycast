@@ -9,14 +9,16 @@ import { gzipSync } from "node:zlib";
 import { sheetValuesToTable } from "../../src/data/sheetValues";
 import { textTableToParquet } from "../../src/data/textParquet";
 import type { Principal } from "../access";
-import { holdBlobs } from "../blobs/refs";
+import { holdBlobs, referencesOf, writeRefs } from "../blobs/refs";
 import type { BlobStore } from "../blobs/blobStore";
 import type { AuthMode } from "../settings";
 import type { ExpressionBuilder } from "kysely";
 import type { Db, Schema } from "../db/schema";
+import { holdWorkspace } from "../db/workspaceLock";
 import { CredentialUnavailable, type Credentials } from "../google/credentials";
 import { DRIVE_FILE_SCOPE, GoogleError, type GoogleApi } from "../google/google";
 import { createTokenMinter, type AccessTokenCache } from "../google/tokenCache";
+import { LimitExceeded, stageBlobs, unstageBlobs, type Limits, type StagedBlob } from "../limits";
 import type { Logger } from "../log";
 import { isBrokenReason, isCredentialReason, type BrokenReason, type RefreshReason } from "../../src/data/refreshRules";
 import { credentialStillEdits } from "./editAccess";
@@ -68,7 +70,8 @@ export type RefresherDeps = {
   /** Absent when Google connection isn't set up: only public sheets refresh. */
   google?: { api: GoogleApi; credentials: Credentials; tokenCache?: AccessTokenCache };
   publicSheets?: { read: PublicSheetReader; importer: Importer };
-  blobs: Pick<BlobStore, "put" | "putFile">;
+  blobs: Pick<BlobStore, "put" | "putFile" | "delete">;
+  limits: Pick<Limits, "refuseSheet" | "guardFor">;
   log: Logger;
   auth: AuthMode;
   now: () => Date;
@@ -164,11 +167,19 @@ export function createRefresher(deps: RefresherDeps) {
       );
     try {
       if (options.noCapacity) throw new NoCapacity();
+      // Only delete a pre-existing uploaded copy if it is still the same row when we publish, never a newer tab upload.
+      const fileBefore = await db
+        .selectFrom("report_files")
+        .select(["sha256", "created_at"])
+        .where("workspace_id", "=", binding.workspaceId)
+        .where("report_id", "=", binding.reportId)
+        .where("file_id", "=", binding.dataSourceId)
+        .executeTakeFirst();
       if (isPublicSheet(binding)) {
-        result = await fetchAndPublishPublic(binding);
+        result = await fetchAndPublishPublic(binding, fileBefore);
       } else {
         startRevision = (await google?.credentials.get(binding.credentialUserId))?.revision ?? null;
-        result = await fetchAndPublish(binding);
+        result = await fetchAndPublish(binding, fileBefore);
       }
       if (result.outcome === "rejected" && result.reason === "not_editor") {
         await recordAs("error");
@@ -188,7 +199,9 @@ export function createRefresher(deps: RefresherDeps) {
   /** A sheet under the byte limit can still hold too much to convert. */
   const tooLarge = (error: unknown) => (error instanceof ImportError && error.status === 413 ? new PublicSheetError("sheet_too_large") : error);
 
-  async function fetchAndPublishPublic(binding: Binding): Promise<RefreshResult> {
+  type PriorFile = { sha256: string; created_at: string } | undefined;
+
+  async function fetchAndPublishPublic(binding: Binding, fileBefore: PriorFile): Promise<RefreshResult> {
     if (!publicSheets) throw new Error("Public sheets need the query engine");
     const { read, importer } = publicSheets;
     const maxBytes = deps.maxRefreshBytes;
@@ -201,7 +214,7 @@ export function createRefresher(deps: RefresherDeps) {
       if (file.size === 0) throw new EmptySheet();
       const parquet = await importer.convert(file, { name: "sheet.csv", type: "text/csv" }, maxBytes, () => {}, new AbortController().signal);
       const { rowCount } = await importer.detect(binding.workspaceId, parquet);
-      return await store(binding, { hash: parquet.sha256, size: parquet.size, rowCount, put: (key) => blobs.putFile(key, parquet.path) });
+      return await store(binding, { hash: parquet.sha256, size: parquet.size, rowCount, fileBefore, put: (key) => blobs.putFile(key, parquet.path) });
     } catch (error) {
       throw tooLarge(error);
     } finally {
@@ -211,18 +224,35 @@ export function createRefresher(deps: RefresherDeps) {
 
   async function store(
     binding: Binding,
-    read: { hash: string; size: number; rowCount: number; put: (key: { workspaceId: string; sha256: string }) => Promise<unknown>; credentialRevision?: number },
+    read: { hash: string; size: number; rowCount: number; fileBefore: PriorFile; put: (key: { workspaceId: string; sha256: string }) => Promise<unknown>; credentialRevision?: number },
   ): Promise<RefreshResult> {
     const { put, ...next } = read;
     const changed = next.hash !== binding.snapshotHash;
-    if (changed) await put({ workspaceId: binding.workspaceId, sha256: next.hash });
+    let staged: StagedBlob[] = [];
+    if (changed) {
+      const noRoom = await deps.limits.refuseSheet(binding.workspaceId, binding.reportId, binding.dataSourceId, next);
+      if (noRoom) throw new LimitExceeded(noRoom);
+      const reserved = await stageBlobs(db, binding.workspaceId, [{ sha256: next.hash, size: next.size }], now);
+      if (!reserved) return { outcome: "rejected", reason: "binding_changed" };
+      staged = reserved;
+    }
     const checkedAt = now().toISOString();
-    const rejected = await publish(binding, { ...next, checkedAt, changed });
-    if (rejected) return { outcome: "rejected", reason: rejected };
+    let rejected: PublishRejection | null;
+    try {
+      if (changed) await put({ workspaceId: binding.workspaceId, sha256: next.hash });
+      rejected = await publish(binding, { ...next, checkedAt, changed }, staged);
+    } catch (error) {
+      await unstageBlobs(db, blobs, binding.workspaceId, staged).catch(() => undefined);
+      throw error;
+    }
+    if (rejected) {
+      await unstageBlobs(db, blobs, binding.workspaceId, staged).catch(() => undefined);
+      return { outcome: "rejected", reason: rejected };
+    }
     return { outcome: changed ? "updated" : "unchanged", hash: next.hash, rowCount: next.rowCount, checkedAt };
   }
 
-  async function fetchAndPublish(binding: Binding): Promise<RefreshResult> {
+  async function fetchAndPublish(binding: Binding, fileBefore: PriorFile): Promise<RefreshResult> {
     if (!google || !minter) throw new Error("Google connection is not set up");
     if (!(await credentialStillEditsReport(db, binding))) return { outcome: "rejected", reason: "not_editor" };
     const { values, credentialRevision } = await minter.withAccessToken(
@@ -237,7 +267,7 @@ export function createRefresher(deps: RefresherDeps) {
     if (table.columns.length === 0) throw new EmptySheet();
     const bytes = textTableToParquet(table, { compress: (page) => gzipSync(page) });
     const hash = createHash("sha256").update(bytes).digest("hex");
-    return store(binding, { hash, size: bytes.byteLength, rowCount: table.rows.length, put: (key) => blobs.put(key, bytes), credentialRevision });
+    return store(binding, { hash, size: bytes.byteLength, rowCount: table.rows.length, fileBefore, put: (key) => blobs.put(key, bytes), credentialRevision });
   }
 
   function credentialStillEditsReport(trx: Db, binding: Binding): Promise<boolean> {
@@ -250,9 +280,11 @@ export function createRefresher(deps: RefresherDeps) {
 
   async function publish(
     binding: Binding,
-    next: { hash: string; rowCount: number; size: number; checkedAt: string; changed: boolean; credentialRevision?: number },
+    next: { hash: string; rowCount: number; size: number; fileBefore: PriorFile; checkedAt: string; changed: boolean; credentialRevision?: number },
+    staged: readonly StagedBlob[],
   ): Promise<PublishRejection | null> {
-    const rejection = await db.transaction().execute(async (trx): Promise<PublishRejection | null> => {
+    const guard = next.changed ? await deps.limits.guardFor(binding.workspaceId) : undefined;
+    const write = async (trx: Db): Promise<PublishRejection | null> => {
       const row = await trx.selectFrom("sheet_bindings").select(["revision", "lock_token"]).where("id", "=", binding.id).executeTakeFirst();
       if (!row || Number(row.revision) !== binding.revision) return "binding_changed";
       if (row.lock_token !== binding.lockToken) return "lock_lost";
@@ -290,9 +322,37 @@ export function createRefresher(deps: RefresherDeps) {
         .executeTakeFirst();
       if (Number(updated.numUpdatedRows) === 0) return "lock_lost";
       if (next.changed) await holdBlobs(trx, binding.workspaceId, binding.reportId, [next.hash]);
+      // The binding owns this source's live snapshot now: drop any uploaded copy (unless an image widget shares the id)
+      // and refresh advisory report refs.
+      const report = await trx
+        .selectFrom("reports")
+        .select("json")
+        .where("workspace_id", "=", binding.workspaceId)
+        .where("id", "=", binding.reportId)
+        .executeTakeFirst();
+      const usedByImage = report ? referencesOf(report.json).imageFileIds.includes(binding.dataSourceId) : false;
+      if (!usedByImage && next.fileBefore) {
+        await trx
+          .deleteFrom("report_files")
+          .where("workspace_id", "=", binding.workspaceId)
+          .where("report_id", "=", binding.reportId)
+          .where("file_id", "=", binding.dataSourceId)
+          .where("sha256", "=", next.fileBefore.sha256)
+          .where("created_at", "=", next.fileBefore.created_at)
+          .execute();
+      }
+      if (next.changed) {
+        if (report) await writeRefs(trx, binding.workspaceId, binding.reportId, { kind: "report", id: binding.reportId }, report.json);
+        if (staged.length > 0) {
+          await trx.deleteFrom("pending_uploads").where("id", "in", staged.map((s) => s.id)).execute();
+        }
+      }
       return null;
+    };
+    return db.transaction().execute(async (trx) => {
+      if (!(await holdWorkspace(trx, binding.workspaceId))) return "binding_changed";
+      return guard ? guard(trx, () => write(trx)) : write(trx);
     });
-    return rejection;
   }
 
   async function release(binding: Binding, extra: { backoff_until?: string } = {}): Promise<void> {
@@ -328,7 +388,8 @@ export function createRefresher(deps: RefresherDeps) {
         last_failure_at: atIso,
         updated_at: atIso,
         ...(lasting && { status: "broken" as const }),
-        ...((lasting || isPublicSheet(binding)) && { broken_reason: reason }),
+        // Another sheet on the same credential may have just broken this one: that reason stays.
+        broken_reason: lasting ? reason : eb.case().when("status", "=", "active").then(isPublicSheet(binding) || reason === "storage_full" ? reason : null).else(eb.ref("broken_reason")).end(),
         ...(reason === "rate_limited" && { backoff_until: iso(at.getTime() + (retryAfterSeconds ?? DEFAULT_RATE_LIMIT_SECONDS) * 1000) }),
       }))
       .where("id", "=", binding.id)
@@ -376,6 +437,7 @@ class NoCapacity extends Error {}
 function failureReasonOf(error: unknown): FailureReason {
   if (error instanceof PublicSheetError) return error.reason;
   if (error instanceof EmptySheet) return "empty";
+  if (error instanceof LimitExceeded) return "storage_full";
   if (error instanceof NoCapacity) return "no_capacity";
   if (error instanceof GoogleError) return error.kind === "unauthorized" ? "no_access" : error.kind;
   if (error instanceof CredentialUnavailable) {

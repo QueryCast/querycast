@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { serializeReport } from "../../src/document/serialize";
+import type { Report } from "../../src/document/types";
 import { collectGarbage, GC_GRACE_MS } from "../jobs/gc";
 import { createFakeGoogle, type FakeGoogle } from "../test/fakeGoogle";
 import { ORIGIN, startTestServer, type TestServer, type TestServerOptions, sheetReport } from "../test/harness";
@@ -370,13 +372,18 @@ describe("audit and storage", () => {
     for (const secret of [...ctx.google.allRefreshTokens(), "ya29.", "Sales"]) expect(all).not.toContain(secret);
   });
 
-  it("gc keeps a binding's snapshot, which no report JSON names, and collects it once the binding is gone", async () => {
+  it("gc keeps a binding's snapshot, which no report JSON names, and collects it once the source is removed", async () => {
     const ctx = await connected();
     const { hash } = (await (await bind(ctx)).json()).snapshot;
     const later = Date.now() + GC_GRACE_MS + 86_400_000;
     expect(await collectGarbage(ctx.server.database.db, ctx.server.blobs, later)).toBe(0);
     expect(await ctx.server.blobs.head({ workspaceId: "00000000-0000-7000-8000-000000000000", sha256: hash })).not.toBeNull();
-    await ctx.server.request(`/api/reports/${ctx.reportId}/bindings/ds1`, send("DELETE"));
+    const current = (await (await ctx.server.request(`/api/reports/${ctx.reportId}`)).json()) as { rev: number; report: Report };
+    await ctx.server.request(`/api/reports/${ctx.reportId}?baseRev=${current.rev}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: serializeReport({ ...current.report, dataSources: [] }),
+    });
     await ctx.server.blobs.touch({ workspaceId: "00000000-0000-7000-8000-000000000000", sha256: hash }, new Date(0));
     expect(await collectGarbage(ctx.server.database.db, ctx.server.blobs, later)).toBe(1);
   });
@@ -386,5 +393,33 @@ describe("audit and storage", () => {
     const created = await server.reports.create(sheetReport("Sales"));
     expect((await server.request(`/api/reports/${created.id}/bindings/ds1`, send("PUT", { fileId: FILE, sheetId: 7 }))).status).toBe(404);
     expect(((await (await server.request(`/api/reports/${created.id}`)).json()) as { bindings: unknown }).bindings).toEqual({});
+  });
+
+  it("drops the initial uploaded copy when a private sheet binds, so it counts once and fits at the limit", async () => {
+    let storageBytes: number | null = null;
+    const ctx = await connected({ extensions: { limitsFor: async () => ({ maxReports: null, storageBytes, maxFileBytes: null }) } });
+    const used = async () =>
+      ((await (await ctx.server.request("/api/me")).json()) as { limits: { storageUsedBytes: number } }).limits.storageUsedBytes;
+    // Mirror addPrivateSheet: upload a file copy into report_files and save its hash, then bind to the server.
+    const uploaded = new File(["region,amount\nEMEA,10\nAPAC,20\n".repeat(40)], "sheet.parquet", { type: "application/vnd.apache.parquet" });
+    await ctx.server.files.put(ctx.reportId, "ds1", uploaded);
+    const meta = (await (await ctx.server.request(`/api/reports/${ctx.reportId}/files/ds1`)).json()) as { sha256: string };
+    const current = (await (await ctx.server.request(`/api/reports/${ctx.reportId}`)).json()) as { rev: number; report: Report };
+    current.report.dataSources[0]!.snapshot = { hash: meta.sha256, rowCount: 2, createdAt: new Date().toISOString() };
+    expect(
+      (await ctx.server.request(`/api/reports/${ctx.reportId}?baseRev=${current.rev}`, { method: "PUT", headers: { "content-type": "application/json" }, body: serializeReport(current.report) })).status,
+    ).toBe(200);
+    const initial = await used();
+    expect(initial).toBe(uploaded.size);
+
+    // At the exact limit of the uploaded copy, binding replaces it with the server's snapshot instead of counting both.
+    storageBytes = initial;
+    const bound = await bind(ctx);
+    expect(bound.status).toBe(200);
+    expect(await bound.json()).toMatchObject({ refresh: { ok: true, outcome: "updated" } });
+    expect(await ctx.server.files.list(ctx.reportId)).toEqual([]);
+    const after = await used();
+    expect(after).toBeGreaterThan(0);
+    expect(after).toBeLessThanOrEqual(initial);
   });
 });

@@ -4,8 +4,10 @@ import { createEmptyReport } from "../src/document/factory";
 import { serializeReport } from "../src/document/serialize";
 import { restoreReport, suspendAccount, takeDownReport, unsuspendAccount } from "./abuseCommands";
 import type { ServerExtensions, WorkspaceLimits } from "./extensions";
-import { GC_GRACE_MS, collectGarbage } from "./jobs/gc";
+import { GC_GRACE_MS, PENDING_UPLOAD_EXPIRY_MS, collectGarbage } from "./jobs/gc";
+import { LimitExceeded, createLimits } from "./limits";
 import { SHARE_TOKEN_HEADER } from "./links/store";
+import { createReportStore } from "./reports/store";
 import { startTestServer, type TestServer, type TestServerOptions } from "./test/harness";
 
 const open: TestServer[] = [];
@@ -118,17 +120,16 @@ describe("workspace limits", () => {
     const json = { ...ada, "content-type": "application/json" };
     const id = await createReport(server, ada, "Sales");
     const texts = Array.from({ length: 8 }, (_, i) => `col${i}\n${"x".repeat(12)}\n`);
-    for (const text of texts) {
-      const answer = (await (await askUpload(server, ada, text)).json()) as { url: string };
-      await server.fetch(`http://querycast.test${answer.url}`, { method: "PUT", body: new TextEncoder().encode(text) as BodyInit });
-    }
     const hashOf = (text: string) => sha256(new TextEncoder().encode(text));
+    const { id: workspaceId } = await server.database.db.selectFrom("users").select("id").where("email", "=", "ada@example.com").executeTakeFirstOrThrow();
+    for (const text of texts) await server.blobs.put({ workspaceId, sha256: hashOf(text) }, new TextEncoder().encode(text));
     const register = (text: string, fileId: string) =>
       server.request(`/api/reports/${id}/files/${fileId}`, { method: "PUT", headers: json, body: JSON.stringify({ sha256: hashOf(text), name: "data.csv", type: "text/csv" }) });
 
-    // Registrations sent together, each of which passed the upload check alone.
+    // Registrations sent together, for bytes stored without reserving through /api/blobs/uploads.
     const statuses = (await Promise.all(texts.map((text, i) => register(text, `ds_${i}`)))).map((r) => r.status);
     expect(statuses.filter((s) => s === 204)).toHaveLength(1);
+    expect(statuses.filter((s) => s === 413)).toHaveLength(texts.length - 1);
     const kept = texts[statuses.indexOf(204)]!;
     expect((await me(server, ada)).limits).toMatchObject({ storageUsedBytes: 18 });
     // Registering bytes it already counts needs no room.
@@ -137,7 +138,6 @@ describe("workspace limits", () => {
     // Registered once and then let go (a `blobs` row gc hasn't collected yet), bytes can't be counted back in by naming
     // them in a save.
     const db = server.database.db;
-    const workspaceId = (await db.selectFrom("users").select("id").where("email", "=", "ada@example.com").executeTakeFirstOrThrow()).id;
     const report = createEmptyReport("Sales");
     const hashes = texts.filter((t) => t !== kept).map(hashOf);
     for (const [i, hash] of hashes.entries()) {
@@ -179,6 +179,138 @@ describe("workspace limits", () => {
     const link = (await (await server.request(`/api/reports/${id}/links`, { method: "POST", headers: { ...ada, "content-type": "application/json" }, body: JSON.stringify({ label: "x", role: "view" }) })).json()) as { token: string };
     expect((await server.request(`/api/blobs/${hash}`, { headers: { [SHARE_TOKEN_HEADER]: link.token } })).status).toBe(404);
     expect(await collectGarbage(server.database.db, server.blobs, Date.now() + 2 * GC_GRACE_MS)).toBe(1);
+  });
+
+  it("counts pending uploads against every write, guarantees reserved uploads register, and frees them on gc", async () => {
+    const server = await startHosted({ extensions: limitedBy({ storageBytes: 20 }).extensions });
+    const ada = await server.signIn("ada@example.com");
+    const json = { ...ada, "content-type": "application/json" };
+    const first = "a".repeat(12);
+    const second = "b".repeat(12);
+    expect((await Promise.all([first, second].map((text) => askUpload(server, ada, text)))).map((r) => r.status).sort()).toEqual([200, 413]);
+    expect((await me(server, ada)).limits).toMatchObject({ storageUsedBytes: 12 });
+
+    const id = await createReport(server, ada, "Sales");
+    const db = server.database.db;
+    const { id: workspaceId } = await db.selectFrom("users").select("id").where("email", "=", "ada@example.com").executeTakeFirstOrThrow();
+    const kept = (await db.selectFrom("pending_uploads").select("sha256").executeTakeFirstOrThrow()).sha256 === sha256(new TextEncoder().encode(first)) ? first : second;
+    const other = kept === first ? second : first;
+    const otherSha = sha256(new TextEncoder().encode(other));
+
+    // A smaller claim for the same bytes never frees room.
+    await server.request("/api/blobs/uploads", { method: "POST", headers: json, body: JSON.stringify({ sha256: sha256(new TextEncoder().encode(kept)), size: 0 }) });
+    expect((await askUpload(server, ada, other)).status).toBe(413);
+
+    // Another write cannot steal the room reserved by the pending upload, and registering the reserved upload succeeds.
+    await server.blobs.put({ workspaceId, sha256: otherSha }, new TextEncoder().encode(other));
+    const steal = await server.request(`/api/reports/${id}/files/ds_steal`, { method: "PUT", headers: json, body: JSON.stringify({ sha256: otherSha, name: "other.csv", type: "text/csv" }) });
+    expect(steal.status).toBe(413);
+    await uploadFile(server, ada, id, "ds_1", kept);
+    expect(await db.selectFrom("pending_uploads").selectAll().execute()).toEqual([]);
+
+    // Deleting the report frees room; re-asking for the deleted bytes counts them again until gc removes them after grace.
+    await server.request(`/api/reports/${id}`, { method: "DELETE", headers: ada });
+    expect(await (await askUpload(server, ada, kept)).json()).toEqual({ exists: true });
+    expect((await me(server, ada)).limits).toMatchObject({ storageUsedBytes: 12 });
+    expect((await askUpload(server, ada, other)).status).toBe(413);
+    await collectGarbage(db, server.blobs, Date.now() + GC_GRACE_MS / 2);
+    expect((await askUpload(server, ada, other)).status).toBe(413);
+    await collectGarbage(db, server.blobs, Date.now() + 2 * GC_GRACE_MS);
+    expect((await me(server, ada)).limits).toMatchObject({ storageUsedBytes: 0 });
+
+    // An abandoned upload whose bytes never arrived is freed once its link has expired.
+    expect((await askUpload(server, ada, "c".repeat(12))).status).toBe(200);
+    expect((await me(server, ada)).limits).toMatchObject({ storageUsedBytes: 12 });
+    await collectGarbage(db, server.blobs, Date.now() + PENDING_UPLOAD_EXPIRY_MS + 1000);
+    expect((await me(server, ada)).limits).toMatchObject({ storageUsedBytes: 0 });
+  });
+
+  it("estimates and enforces cross-workspace copies against the target's counted storage, including bound sheets", async () => {
+    const limitsFor = async (workspaceId: string) => ({ maxReports: null, storageBytes: workspaceId === graceWorkspace ? 20 : null, maxFileBytes: null });
+    let graceWorkspace = "";
+    const server = await startHosted({ extensions: { limitsFor } });
+    const ada = await server.signIn("ada@example.com");
+    const grace = await server.signIn("grace@example.com");
+    graceWorkspace = (await server.database.db.selectFrom("users").select("id").where("email", "=", "grace@example.com").executeTakeFirstOrThrow()).id;
+
+    // Grace holds a deleted (unreferenced) blob with the same bytes, plus 10 counted bytes: copying 12 more must be refused.
+    const sharedText = "s".repeat(12);
+    const sharedSha = sha256(new TextEncoder().encode(sharedText));
+    const graceOld = await createReport(server, grace, "Old");
+    await uploadFile(server, grace, graceOld, "ds_1", sharedText);
+    await server.request(`/api/reports/${graceOld}`, { method: "DELETE", headers: grace });
+    const graceLive = await createReport(server, grace, "Live");
+    await uploadFile(server, grace, graceLive, "ds_1", "g".repeat(10));
+
+    // Ada's report holds those 12 bytes only via a sheet binding (not in reports.json or report_files).
+    const adaDoc = createEmptyReport("Ada");
+    adaDoc.dataSources.push({ id: "ds_1", name: "Sheet", kind: "sheets", fileName: "Sheet", fields: [], sheet: { id: "f", published: false } });
+    const adaRes = await server.request("/api/reports", { method: "POST", headers: ada, body: serializeReport(adaDoc) });
+    expect(adaRes.status).toBe(201);
+    const adaReport = ((await adaRes.json()) as { id: string }).id;
+    const adaWorkspace = (await server.database.db.selectFrom("users").select("id").where("email", "=", "ada@example.com").executeTakeFirstOrThrow()).id;
+    const nowIso = new Date().toISOString();
+    await server.blobs.put({ workspaceId: adaWorkspace, sha256: sharedSha }, new TextEncoder().encode(sharedText));
+    await server.database.db.insertInto("blobs").values({ workspace_id: adaWorkspace, sha256: sharedSha, size: 12, kind: "snapshot", created_at: nowIso }).execute();
+    await server.database.db.insertInto("report_blobs").values({ workspace_id: adaWorkspace, report_id: adaReport, sha256: sharedSha }).execute();
+    await server.database.db
+      .insertInto("sheet_bindings")
+      .values({
+        id: "b_copy",
+        workspace_id: adaWorkspace,
+        report_id: adaReport,
+        data_source_id: "ds_1",
+        credential_user_id: "public",
+        file_id: "f",
+        sheet_id: 0,
+        start_row_index: null,
+        end_row_index: null,
+        start_column_index: null,
+        end_column_index: null,
+        revision: 1,
+        freshness_seconds: 3600,
+        snapshot_hash: sharedSha,
+        row_count: 1,
+        last_checked_at: nowIso,
+        lock_token: null,
+        lock_until: null,
+        refresh_requested_at: null,
+        backoff_until: null,
+        status: "active",
+        broken_reason: null,
+        failure_count: 0,
+        last_failure_at: null,
+        created_at: nowIso,
+        updated_at: nowIso,
+      })
+      .execute();
+    const link = (await (await server.request(`/api/reports/${adaReport}/links`, { method: "POST", headers: { ...ada, "content-type": "application/json" }, body: JSON.stringify({ label: "e", role: "edit" }) })).json()) as { token: string };
+    expect((await server.request("/api/share/join", { method: "POST", headers: { ...grace, [SHARE_TOKEN_HEADER]: link.token } })).status).toBe(200);
+
+    const refused = await server.request(`/api/reports/${adaReport}/copy`, { method: "POST", headers: grace });
+    expect(refused.status).toBe(413);
+    expect((await me(server, grace)).limits).toMatchObject({ storageUsedBytes: 10 });
+
+    // Concurrent copies of the same blob cannot let each other's unadmitted stage inflate the guard baseline.
+    const racingText = "r".repeat(12);
+    const racingSha = sha256(new TextEncoder().encode(racingText));
+    const adaRaceDoc = createEmptyReport("Ada Race");
+    adaRaceDoc.dataSources.push({ id: "ds_1", name: "Race", kind: "csv", fileName: "race.csv", rowCount: 1, fields: [], snapshot: { hash: racingSha, rowCount: 1, createdAt: nowIso } });
+    const adaRaceRes = await server.request("/api/reports", { method: "POST", headers: ada, body: serializeReport(adaRaceDoc) });
+    expect(adaRaceRes.status).toBe(201);
+    const adaRace = ((await adaRaceRes.json()) as { id: string }).id;
+    await uploadFile(server, ada, adaRace, "ds_1", racingText);
+    const raceLink = (await (await server.request(`/api/reports/${adaRace}/links`, { method: "POST", headers: { ...ada, "content-type": "application/json" }, body: JSON.stringify({ label: "r", role: "edit" }) })).json()) as { token: string };
+    expect((await server.request("/api/share/join", { method: "POST", headers: { ...grace, [SHARE_TOKEN_HEADER]: raceLink.token } })).status).toBe(200);
+    // Simulate a second concurrent copy having already staged the same hash before our copy's guard runs.
+    await server.database.db
+      .insertInto("pending_uploads")
+      .values({ id: "stage:concurrent-copy", workspace_id: graceWorkspace, sha256: racingSha, size: 12, created_at: nowIso })
+      .execute();
+    expect((await server.request(`/api/reports/${adaRace}/copy`, { method: "POST", headers: grace })).status).toBe(413);
+    const guard = await createLimits(server.database.db, { maxSnapshotMb: 500 }, { limitsFor }).guardFor(graceWorkspace, { newReport: true });
+    await expect(createReportStore(server.database.db, { blobs: server.blobs, workspaceId: graceWorkspace, guard }).copyFrom(adaWorkspace, adaRace)).rejects.toBeInstanceOf(LimitExceeded);
+    expect((await me(server, grace)).limits).toMatchObject({ storageUsedBytes: 10 });
   });
 
   it("caps one file at the workspace's size, and never above the server's", async () => {
