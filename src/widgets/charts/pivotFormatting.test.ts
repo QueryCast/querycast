@@ -15,6 +15,7 @@ const query: QuerySpec = {
 
 const table: PivotTable = {
   rowHeaders: [["East"], ["West"]],
+  rowLevels: [1, 1],
   columnHeaders: [["2024-01-01"], ["2025-01-01"]],
   cells: [
     [[100, 1], [500, 5]],
@@ -125,12 +126,12 @@ describe("pivot conditional formatting", () => {
   it("a merged row header takes a row rule only when every row it spans has it", () => {
     // Two row dimensions: Europe spans France and Germany.
     const q2: QuerySpec = { ...query, dimensions: [{ fieldId: "region" }, { fieldId: "country" }, { fieldId: "date", granularity: "year" }] };
-    const t2: PivotTable = { ...table, rowHeaders: [["Europe", "France"], ["Europe", "Germany"]] };
+    const t2: PivotTable = { ...table, rowHeaders: [["Europe", "France"], ["Europe", "Germany"]], rowLevels: [2, 2] };
     const onlyFrance = compilePivotFormatting([dimRule("country", "France", "row")], [], q2, t2, defaultTheme)!;
     expect(onlyFrance.rowHeader(0, 1)?.background).toBe("#00ff00");
-    expect(onlyFrance.rowHeader(0, 0, 2)).toBeUndefined();
+    expect(onlyFrance.rowHeader(0, 0, [0, 1])).toBeUndefined();
     const both = compilePivotFormatting([dimRule("region", "Europe", "row")], [], q2, t2, defaultTheme)!;
-    expect(both.rowHeader(0, 0, 2)?.background).toBe("#00ff00");
+    expect(both.rowHeader(0, 0, [0, 1])?.background).toBe("#00ff00");
   });
 
   it("tells repeated metrics apart by occurrence", () => {

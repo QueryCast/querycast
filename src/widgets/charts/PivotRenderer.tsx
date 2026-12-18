@@ -18,17 +18,30 @@ const MIN_COL_W = 56;
 const MAX_COL_W = 220;
 const MAX_ROW_HEADER_W = 200;
 const VSCROLL_RESERVE = 16;
+const INDENT = 14;
+// Past this share of the width, the row headers fold into one indented column so values stay in view.
+const COMPACT_AT = 0.5;
+const COMPACT_MAX_SHARE = 0.45;
 
-type Span = { start: number; size: number };
+type Span = { start: number; size: number; rows: number[] };
 
-/** Runs of consecutive tuples that share their first `depth + 1` values (the merged header cells at that level). */
-function spans(tuples: ScalarValue[][], depth: number): Span[] {
+/**
+ * Runs of consecutive tuples that share their first `depth + 1` values (the merged header cells at that level). `index`
+ * names each tuple's position in the table when only some of its rows are shown.
+ */
+function spans(tuples: ScalarValue[][], depth: number, index: (n: number) => number = (n) => n): Span[] {
   const out: Span[] = [];
-  for (let i = 0; i < tuples.length; i++) {
+  let prevTuple: ScalarValue[] | undefined;
+  for (let n = 0; n < tuples.length; n++) {
     const prev = out[out.length - 1];
-    const same = prev !== undefined && tuples[i]!.slice(0, depth + 1).every((v, k) => v === tuples[prev.start]![k]);
-    if (same) prev.size++;
-    else out.push({ start: i, size: 1 });
+    const same = prev !== undefined && tuples[n]!.slice(0, depth + 1).every((v, k) => v === prevTuple![k]);
+    if (same) {
+      prev.size++;
+      prev.rows.push(index(n));
+    } else {
+      out.push({ start: index(n), size: 1, rows: [index(n)] });
+      prevTuple = tuples[n];
+    }
   }
   return out;
 }
@@ -62,28 +75,42 @@ type PivotLayoutInput = {
   showGrand: boolean;
   /** Width to stretch the columns to when they need less. */
   available: number;
+  /** Indexes of the most detailed rows, the ones that are not a group's subtotal. */
+  leafRows: number[];
   dimName: (i: number) => string;
   dimLabel: (value: ScalarValue, dimIndex: number) => string;
 };
 
 /** Column widths that fit each header and value, stretched to fill the available width. */
-function pivotLayout({ table, fontFamily, r, c, metricLabels, metricFields, formats, showMetricRow, showRowTotals, showColumnTotals, showGrand, available, dimName, dimLabel }: PivotLayoutInput) {
-  const rowHeaderCols = Math.max(1, r);
+function pivotLayout({ table, fontFamily, r, c, metricLabels, metricFields, formats, showMetricRow, showRowTotals, showColumnTotals, showGrand, available, leafRows, dimName, dimLabel }: PivotLayoutInput) {
   const metricCount = formats.length;
   const headerFont = `600 11px ${fontFamily}`;
   const cellFont = `400 12px ${fontFamily}`;
   const boldFont = `600 12px ${fontFamily}`;
   // Headers are bold with letter spacing, which canvas measuring leaves out.
   const text = (s: string, font: string) => measureTextWidth(s, font, 12, { tabularNums: true }) * (font === headerFont ? 1.08 : 1) + PAD_X * 2 + 4;
-  const rowHeaderWidths = Array.from({ length: rowHeaderCols }, (_, k) => {
+  let rowHeaderWidths = Array.from({ length: Math.max(1, r) }, (_, k) => {
     if (r === 0) return MIN_COL_W;
     let w = text(dimName(k), headerFont);
-    for (const tuple of table.rowHeaders) w = Math.max(w, text(dimLabel(tuple[k] ?? null, k), cellFont));
+    for (const i of leafRows) w = Math.max(w, text(dimLabel(table.rowHeaders[i]![k] ?? null, k), cellFont));
+    table.rowHeaders.forEach((tuple, i) => {
+      if (table.rowLevels[i] === k + 1 && k + 1 < r) w = Math.max(w, text(dimLabel(tuple[k] ?? null, k), boldFont));
+    });
     if (k === 0 && showColumnTotals) w = Math.max(w, text("Total", boldFont));
     return clampW(w, MAX_ROW_HEADER_W);
   });
+  const compact = r > 0 && rowHeaderWidths.reduce((a, b) => a + b, 0) > available * COMPACT_AT;
+  if (compact) {
+    let w = Math.max(text(compactHeader(r, dimName), headerFont), showColumnTotals ? text("Total", boldFont) : 0);
+    table.rowHeaders.forEach((tuple, i) => {
+      const level = table.rowLevels[i] ?? r;
+      w = Math.max(w, (level - 1) * INDENT + text(dimLabel(tuple[level - 1] ?? null, level - 1), level < r ? boldFont : cellFont));
+    });
+    rowHeaderWidths = [Math.ceil(Math.max(MIN_COL_W, Math.min(w, available * COMPACT_MAX_SHARE)))];
+  }
+  const rowHeaderCols = rowHeaderWidths.length;
   // The corner above the row headers names the column dimensions, so it must fit them too.
-  const cornerNeed = Math.min(MAX_ROW_HEADER_W * rowHeaderCols, Math.max(0, ...Array.from({ length: showMetricRow ? c : c - 1 }, (_, l) => text(dimName(r + l), headerFont))));
+  const cornerNeed = Math.min(compact ? rowHeaderWidths[0]! : MAX_ROW_HEADER_W * rowHeaderCols, Math.max(0, ...Array.from({ length: showMetricRow ? c : c - 1 }, (_, l) => text(dimName(r + l), headerFont))));
   const cornerHave = rowHeaderWidths.reduce((a, b) => a + b, 0);
   if (cornerNeed > cornerHave) rowHeaderWidths[rowHeaderCols - 1] = rowHeaderWidths[rowHeaderCols - 1]! + Math.ceil(cornerNeed - cornerHave);
   const metricWidth = (values: (PivotValues | null | undefined)[], m: number, bold: (PivotValues | null | undefined)[] = []) => {
@@ -94,8 +121,8 @@ function pivotLayout({ table, fontFamily, r, c, metricLabels, metricFields, form
   };
   const dataWidths: number[] = [];
   table.columnHeaders.forEach((tuple, j) => {
-    const values = table.cells.map((row) => row[j]);
-    const totals = showColumnTotals ? [table.columnTotals?.[j]] : [];
+    const values = leafRows.map((i) => table.cells[i]![j]);
+    const totals = [...table.cells.filter((_, i) => (table.rowLevels[i] ?? r) < r).map((row) => row[j]), ...(showColumnTotals ? [table.columnTotals?.[j]] : [])];
     const widths = Array.from({ length: metricCount }, (_, m) => metricWidth(values, m, totals));
     // The innermost column header spans this column's metrics, so they share its width.
     const label = c > 0 ? text(dimLabel(tuple[c - 1] ?? null, r + c - 1), headerFont) : 0;
@@ -115,8 +142,10 @@ function pivotLayout({ table, fontFamily, r, c, metricLabels, metricFields, form
     data = data.map((w) => Math.floor(w + extra));
   }
   const lefts = rowHeaderWidths.map((_, k) => rowHeaderWidths.slice(0, k).reduce((a, b) => a + b, 0));
-  return { rowHeaderWidths, data, lefts, total: fixed + data.reduce((a, b) => a + b, 0) };
+  return { compact, rowHeaderWidths, data, lefts, total: fixed + data.reduce((a, b) => a + b, 0) };
 }
+
+const compactHeader = (r: number, dimName: (i: number) => string) => Array.from({ length: r }, (_, k) => dimName(k)).join(" › ");
 
 type P = ChartRendererProps;
 
@@ -148,8 +177,11 @@ function usePivotModel(
   const showColumnTotals = style.pivotColumnTotals !== false && r > 0 && table.columnTotals !== null;
   const showGrand = showRowTotals && showColumnTotals && table.grandTotal !== null;
   const showMetricRow = c === 0 || metricCount > 1;
+  const subtotals = style.pivotSubtotals !== false;
+  const isGroup = (i: number) => (table.rowLevels[i] ?? r) < r;
+  const leafRows = table.rowHeaders.flatMap((_, i) => (isGroup(i) ? [] : [i]));
   const noteParts: string[] = [];
-  if (table.truncatedRows) noteParts.push(`Showing the first ${table.rowHeaders.length} rows`);
+  if (table.truncatedRows) noteParts.push(`Showing the first ${leafRows.length} rows`);
   if (table.truncatedColumns) noteParts.push(`top ${table.columnHeaders.length} columns`);
   const note = noteParts.length > 0 ? (noteParts.length === 1 && table.truncatedColumns ? `Showing the ${noteParts[0]}` : noteParts.join(" · ")) : null;
 
@@ -160,13 +192,16 @@ function usePivotModel(
   // Value cells depend on the data and formats only, so a selection change (which restyles every row) reuses them.
   const valueCells = table.cells.map((rowCells, i) => {
     const cells: ReactNode[] = [];
+    const group = isGroup(i);
+    // Without subtotals a group's row only names it (in the compact layout).
+    const shown = (text: string) => (group && !subtotals ? "" : text);
     rowCells.forEach((cell, j) => {
       for (let m = 0; m < metricCount; m++) {
-        const text = value(cell, m);
+        const text = shown(value(cell, m));
         cells.push(
           <td
             key={`${j}:${m}`}
-            className={m === 0 && j > 0 && c > 0 ? "qc-pv-num qc-pv-group" : "qc-pv-num"}
+            className={`qc-pv-num${m === 0 && j > 0 && c > 0 ? " qc-pv-group" : ""}${group && subtotals ? " qc-pv-total" : ""}`}
             title={text || undefined}
             style={paintStyle(formatting?.cell(i, j, m), theme.surface)}
           >
@@ -177,7 +212,7 @@ function usePivotModel(
     });
     if (showRowTotals) {
       for (let m = 0; m < metricCount; m++) {
-        const text = value(table.rowTotals![i], m);
+        const text = shown(value(table.rowTotals![i], m));
         cells.push(
           <td key={`t:${m}`} className={m === 0 ? "qc-pv-num qc-pv-total qc-pv-group" : "qc-pv-num qc-pv-total"} title={text || undefined}>
             {text}
@@ -188,15 +223,17 @@ function usePivotModel(
     return cells;
   });
 
-  const levelSpans = Array.from({ length: r }, (_, k) => new Map(spans(table.rowHeaders, k).map((s) => [s.start, s])));
-  return { table, c, r, metricCount, metricLabels, formats, dimLabel, dimName, showRowTotals, showColumnTotals, showGrand, showMetricRow, note, value, formatting, valueCells, levelSpans };
+  // Merged header cells, for the layout that shows no subtotal rows.
+  const leafTuples = leafRows.map((i) => table.rowHeaders[i]!);
+  const levelSpans = Array.from({ length: r }, (_, k) => new Map(spans(leafTuples, k, (n) => leafRows[n]!).map((s) => [s.start, s])));
+  return { table, c, r, metricCount, metricLabels, formats, dimLabel, dimName, showRowTotals, showColumnTotals, showGrand, showMetricRow, note, value, formatting, valueCells, levelSpans, subtotals, isGroup, leafRows };
 }
 
 type PivotModel = ReturnType<typeof usePivotModel>;
 
 function usePivotLayout(model: PivotModel, metricFields: P["metricFields"], fontFamily: string, available: number) {
   "use memo";
-  const { table, r, c, metricLabels, formats, showMetricRow, showRowTotals, showColumnTotals, showGrand, dimName, dimLabel } = model;
+  const { table, r, c, metricLabels, formats, showMetricRow, showRowTotals, showColumnTotals, showGrand, dimName, dimLabel, leafRows } = model;
   return pivotLayout({
     table,
     fontFamily,
@@ -210,6 +247,7 @@ function usePivotLayout(model: PivotModel, metricFields: P["metricFields"], font
     showColumnTotals,
     showGrand,
     available,
+    leafRows,
     dimName,
     dimLabel,
   });
@@ -221,9 +259,8 @@ export function PivotRenderer(props: ChartRendererProps) {
   const [scrolled, setScrolled] = useState(false);
 
   const model = usePivotModel(widget.query, widget.style, result, dimensionFields, metricFields, propMetricLabels, theme, calendar);
-  const { table, c, r, metricCount, metricLabels, dimLabel, dimName, showRowTotals, showColumnTotals, showGrand, showMetricRow, note, value, formatting, valueCells, levelSpans } =
+  const { table, c, r, metricCount, metricLabels, dimLabel, dimName, showRowTotals, showColumnTotals, showGrand, showMetricRow, note, value, formatting, valueCells, levelSpans, subtotals, isGroup } =
     model;
-  const rowHeaderCols = Math.max(1, r);
 
   const headerRowCount = c + (showMetricRow ? 1 : 0);
   const bodyHeight = Math.max(0, height - (note ? NOTE_H : 0));
@@ -232,6 +269,11 @@ export function PivotRenderer(props: ChartRendererProps) {
   const available = Math.max(0, width - (tableHeight > bodyHeight ? VSCROLL_RESERVE : 0));
 
   const layout = usePivotLayout(model, metricFields, theme.fontFamily, available);
+  const { compact } = layout;
+  const rowHeaderCols = layout.rowHeaderWidths.length;
+  // Subtotal rows show when they carry values, and in the compact layout, where they are the only place a group is named.
+  const showGroups = subtotals || compact;
+  const shownRows = table.rowHeaders.flatMap((_, i) => (showGroups || !isGroup(i) ? [i] : []));
 
   const dark = isDarkColor(theme.surface);
   const line = gridLineColor(theme);
@@ -247,7 +289,10 @@ export function PivotRenderer(props: ChartRendererProps) {
     setScrolled((prev) => (prev === next ? prev : next));
   };
 
-  const body = table.rowHeaders.map((tuple, i) => {
+  const body = shownRows.map((i) => {
+    const tuple = table.rowHeaders[i]!;
+    const level = table.rowLevels[i] ?? r;
+    const group = level < r;
     const first = r > 0 ? (tuple[0] ?? null) : null;
     const selected = r > 0 && isValueSelected(first, selectedValues);
     const dimmed = hasSelection && !selected;
@@ -266,48 +311,62 @@ export function PivotRenderer(props: ChartRendererProps) {
         </th>,
       );
     }
-    for (let k = 0; k < r; k++) {
-      const span = levelSpans[k]!.get(i);
-      if (!span) continue;
-      const headerPaint = formatting?.rowHeader(i, k, span.size);
+    // One header cell per row dimension, merged down over its group without subtotal rows; one indented cell when compact.
+    const cells: { col: number; dim: number | null; rows: number[] }[] = compact
+      ? [{ col: 0, dim: level - 1, rows: [i] }]
+      : Array.from({ length: r }, (_, k) => {
+          if (!showGroups) {
+            const span = levelSpans[k]!.get(i);
+            return span ? { col: k, dim: k, rows: span.rows } : null;
+          }
+          return { col: k, dim: k === level - 1 ? k : null, rows: [i] };
+        }).filter((cell) => cell !== null);
+    for (const { col: k, dim, rows } of r > 0 ? cells : []) {
+      const span = rows.length;
+      const last = k === rowHeaderCols - 1;
+      const raw = dim === null ? null : (tuple[dim] ?? null);
+      const headerPaint = dim === null ? undefined : formatting?.rowHeader(i, dim, rows);
       // A muted blank label, unless a rule sets the text colour (muted grey on a rule's background can be unreadable).
-      const nullColor = tuple[k] === null && !headerPaint?.color ? theme.mutedText : undefined;
-      const label = dimLabel(tuple[k] ?? null, k);
-      const isNull = tuple[k] === null;
-      const boxShadow = [selected && k === 0 ? `inset 3px 0 0 ${theme.accent}` : "", k === r - 1 && scrolled ? stickyShadow : ""].filter(Boolean).join(", ");
+      const isNull = dim !== null && raw === null;
+      const nullColor = isNull && !headerPaint?.color ? theme.mutedText : undefined;
+      const label = dim === null ? "" : dimLabel(raw, dim);
+      const boxShadow = [selected && k === 0 ? `inset 3px 0 0 ${theme.accent}` : "", last && scrolled ? stickyShadow : ""].filter(Boolean).join(", ");
+      const indent = compact ? (level - 1) * INDENT : 0;
+      const textStyle = { color: nullColor ?? "inherit", fontStyle: isNull ? "italic" : undefined, paddingLeft: PAD_X + indent };
       headers.push(
         <th
           key={k}
-          scope={span.size > 1 ? "rowgroup" : "row"}
-          rowSpan={span.size > 1 ? span.size : undefined}
+          scope={group ? "rowgroup" : span > 1 ? "rowgroup" : "row"}
+          rowSpan={span > 1 ? span : undefined}
           className="qc-pv-rh"
           style={{
             left: layout.lefts[k],
-            verticalAlign: span.size > 1 ? "top" : "middle",
-            borderRight: k === r - 1 ? `1px solid ${line}` : undefined,
+            verticalAlign: span > 1 ? "top" : "middle",
+            borderRight: last ? `1px solid ${line}` : undefined,
             boxShadow: boxShadow || undefined,
+            fontWeight: group ? 600 : undefined,
             ...(selected ? tint(selectedBg, theme.surface) : {}),
             // A formatting rule's colours show over the selection tint; the selection keeps its accent edge.
             ...paintStyle(headerPaint, theme.surface, true),
           }}
         >
-          {clickable ? (
+          {dim === null ? null : clickable ? (
             <button
               type="button"
               className="qc-pv-btn qc-nodrag"
               // One tab stop per first-dimension group; inner levels repeat the same filter for the pointer.
-              tabIndex={k === 0 ? 0 : -1}
+              tabIndex={dim === 0 ? 0 : -1}
               // Every level filters by the row's first value, so the tooltip names that value.
               title={`Filter by ${dimLabel(first, 0)}`}
               aria-pressed={selected}
               onClick={click}
               onContextMenu={contextMenu}
-              style={{ color: nullColor ?? "inherit", fontStyle: isNull ? "italic" : undefined }}
+              style={textStyle}
             >
               {label}
             </button>
           ) : (
-            <span className="qc-pv-txt" title={label} style={{ color: nullColor, fontStyle: isNull ? "italic" : undefined }}>
+            <span className="qc-pv-txt" title={label} style={{ ...textStyle, color: nullColor }}>
               {label}
             </span>
           )}
@@ -318,6 +377,7 @@ export function PivotRenderer(props: ChartRendererProps) {
       <tr
         key={i}
         data-pivot-row={i}
+        className={group ? "qc-pv-sub" : undefined}
         aria-selected={selected || undefined}
         style={{ opacity: dimmed ? 0.4 : 1, fontWeight: selected ? 600 : undefined, backgroundColor: selected ? selectedBg : undefined }}
       >
@@ -340,7 +400,9 @@ export function PivotRenderer(props: ChartRendererProps) {
   const rowDimCorner = () =>
     Array.from({ length: rowHeaderCols }, (_, k) => (
       <th key={`rh-${k}`} scope="col" className="qc-pv-corner" style={{ ...stickyCorner(k, k === rowHeaderCols - 1), textAlign: "left" }}>
-        <span className="qc-pv-txt">{r > 0 ? dimName(k) : ""}</span>
+        <span className="qc-pv-txt" title={compact ? compactHeader(r, dimName) : undefined}>
+          {r === 0 ? "" : compact ? compactHeader(r, dimName) : dimName(k)}
+        </span>
       </th>
     ));
   const head: ReactNode[] = Array.from({ length: c }, (_, level) => {
@@ -449,6 +511,7 @@ ${s} .qc-pv-txt{display:block;overflow:hidden;text-overflow:ellipsis;white-space
 ${s} .qc-pv-num{text-align:right;font-variant-numeric:tabular-nums}
 ${s} .qc-pv-group{border-left:1px solid ${line}}
 ${s} tbody .qc-pv-total{background-color:${withAlpha(theme.mutedText, dark ? 0.08 : 0.04)};font-weight:600}
+${s} tbody .qc-pv-sub>th{background-image:linear-gradient(${withAlpha(theme.mutedText, dark ? 0.08 : 0.04)},${withAlpha(theme.mutedText, dark ? 0.08 : 0.04)})}
 ${s} tbody tr:hover>td{background-image:linear-gradient(${hoverBg},${hoverBg})}
 ${s} tbody tr:hover>th{background-image:linear-gradient(${hoverBg},${hoverBg})}
 ${s} tfoot{position:sticky;bottom:0;z-index:4}
@@ -464,7 +527,7 @@ ${s} tfoot .qc-pv-rh{padding:0}
         data-pivot-scroll="true"
         style={{ width: Math.max(0, width), height: bodyHeight, overflow: "auto", position: "relative" }}
       >
-        <table aria-rowcount={headerRowCount + table.rowHeaders.length + (showColumnTotals ? 1 : 0)} style={{ width: layout.total }}>
+        <table aria-rowcount={headerRowCount + shownRows.length + (showColumnTotals ? 1 : 0)} style={{ width: layout.total }}>
           <colgroup>
             {layout.rowHeaderWidths.map((w, k) => (
               <col key={`r${k}`} style={{ width: w }} />

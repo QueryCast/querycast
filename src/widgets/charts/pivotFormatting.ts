@@ -1,6 +1,6 @@
 // Rules apply in order and the first match wins; a cell rule beats a row or column rule. A header merged over several
 // rows or columns takes a row or column rule only when every row or column it spans has it. A rule's background beats
-// the heatmap; its text colour still applies where it reads (`paintOverHeat`). Totals are never painted.
+// the heatmap; its text colour still applies where it reads (`paintOverHeat`). Totals and subtotals are never painted.
 import type { ColumnHeatmap, ConditionalFormatRule, QuerySpec, Theme } from "../../document/types";
 import { pivotColumnCount } from "../../query/pivotQuery";
 import { paintOfRule, ruleColumnId, ruleMatches, type CellPaint } from "./conditionalFormatting";
@@ -9,7 +9,8 @@ import type { PivotTable } from "./pivot";
 
 export type PivotFormatting = {
   cell(i: number, j: number, m: number): CellPaint | undefined;
-  rowHeader(i: number, k: number, span?: number): CellPaint | undefined;
+  /** `rows` lists every row a merged header spans. */
+  rowHeader(i: number, k: number, rows?: readonly number[]): CellPaint | undefined;
   columnHeader(j: number, span?: number): CellPaint | undefined;
 };
 
@@ -40,7 +41,8 @@ export function compilePivotFormatting(
 
   const metricCount = query.metrics.length;
   const columns = query.metrics.map((_, m) => ({ id: `m${m}`, colIdx: m }));
-  const bodyCells = table.cells.flat().filter((v): v is (number | null)[] => Array.isArray(v));
+  const isSubtotal = (i: number) => (table.rowLevels[i] ?? r) < r;
+  const bodyCells = table.cells.filter((_, i) => !isSubtotal(i)).flat().filter((v): v is (number | null)[] => Array.isArray(v));
   const heat = compileHeatmaps(heatmaps, query, columns, bodyCells, theme);
   if (compiled.length === 0 && !heat) return undefined;
 
@@ -57,7 +59,7 @@ export function compilePivotFormatting(
     const index = compiled.findIndex(test);
     return index < 0 ? undefined : { index, paint: compiled[index]!.paint };
   };
-  const rowHit = table.rowHeaders.map((_, i) => firstHit((x) => x.rule.target === "row" && x.on !== "column" && rowMatches(i, x)));
+  const rowHit = table.rowHeaders.map((_, i) => isSubtotal(i) ? undefined : firstHit((x) => x.rule.target === "row" && x.on !== "column" && rowMatches(i, x)));
   const columnHit = table.columnHeaders.map((_, j) => firstHit((x) => x.on === "column" && columnMatches(j, x)));
 
   const rulePaint = (i: number, j: number, m: number): CellPaint | undefined => {
@@ -72,26 +74,25 @@ export function compilePivotFormatting(
 
   return {
     cell(i, j, m) {
-      if (m < 0 || m >= metricCount) return undefined;
+      if (m < 0 || m >= metricCount || isSubtotal(i)) return undefined;
       const paint = rulePaint(i, j, m);
       if (paint?.background !== undefined) return paint;
       const cell = table.cells[i]?.[j];
       const scale = cell ? heat?.paint(`m${m}`, cell) : undefined;
       return scale ? paintOverHeat(scale, paint) : paint;
     },
-    rowHeader(i, k, span = 1) {
+    rowHeader(i, k, rows = [i]) {
       const own = compiled.find((x) => x.on === "row" && x.dim === k && x.rule.target === "cell" && ruleMatches(x.rule, table.rowHeaders[i]?.[k] ?? null));
       if (own) return own.paint;
-      return sharedHit(rowHit, i, span);
+      return sharedHit(rows.map((n) => rowHit[n]));
     },
     columnHeader(j, span = 1) {
-      return sharedHit(columnHit, j, span);
+      return sharedHit(columnHit.slice(j, j + span));
     },
   };
 }
 
-function sharedHit(hits: readonly ({ index: number; paint: CellPaint } | undefined)[], start: number, span: number): CellPaint | undefined {
-  const first = hits[start];
-  for (let n = 1; n < span; n++) if (hits[start + n]?.index !== first?.index) return undefined;
-  return first?.paint;
+function sharedHit(hits: readonly ({ index: number; paint: CellPaint } | undefined)[]): CellPaint | undefined {
+  const first = hits[0];
+  return hits.every((hit) => hit?.index === first?.index) ? first?.paint : undefined;
 }

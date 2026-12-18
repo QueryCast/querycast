@@ -1,5 +1,5 @@
 import type { Field, QuerySpec, WidgetType } from "../document/types";
-import { pivotColumnCount, PIVOT_KIND_COLUMN, type PivotRowKind } from "../query/pivotQuery";
+import { pivotColumnCount, PIVOT_KIND_COLUMN, PIVOT_ROW_LEVEL_COLUMN, type PivotRowKind } from "../query/pivotQuery";
 import type { QueryResult } from "../query/result";
 import { PIE_OTHER_COLUMN } from "../query/sql";
 import { dimensionLabel, formatDimensionValue, metricLabel } from "./format";
@@ -84,9 +84,13 @@ export function widgetCsv(input: {
   const otherIndex = result.columns.indexOf(PIE_OTHER_COLUMN);
   const kindIndex = type === "pivot" ? result.columns.indexOf(PIVOT_KIND_COLUMN) : -1;
   const bodyKind = kindIndex >= 0 ? pivotBodyKind(spec) : null;
+  // Subtotal rows would count every value twice in a sum over the file.
+  const levelIndex = kindIndex >= 0 ? result.columns.indexOf(PIVOT_ROW_LEVEL_COLUMN) : -1;
+  const rowDimensions = spec.dimensions.length - pivotColumnCount(spec);
   const lines = [columns.map((c) => quote(text(c.header))).join(",")];
   for (const row of result.rows) {
     if (bodyKind !== null && row[kindIndex] !== bodyKind) continue;
+    if (levelIndex >= 0 && row[levelIndex] !== null && Number(row[levelIndex]) < rowDimensions) continue;
     const other = otherIndex >= 0 && row[otherIndex] === true;
     lines.push(columns.map((c) => quote(c.cell(row[c.index], other))).join(","));
   }

@@ -842,6 +842,7 @@ function validateWidgetStyle(raw: unknown, path: string): WidgetStyle {
   }
   if (obj.pivotRowTotals !== undefined) style.pivotRowTotals = expectBoolean(obj.pivotRowTotals, `${path}.pivotRowTotals`);
   if (obj.pivotColumnTotals !== undefined) style.pivotColumnTotals = expectBoolean(obj.pivotColumnTotals, `${path}.pivotColumnTotals`);
+  if (obj.pivotSubtotals !== undefined) style.pivotSubtotals = expectBoolean(obj.pivotSubtotals, `${path}.pivotSubtotals`);
   if (obj.legendPosition !== undefined) {
     style.legendPosition = expectEnum<LegendPosition>(obj.legendPosition, LEGEND_POSITIONS, `${path}.legendPosition`);
   }

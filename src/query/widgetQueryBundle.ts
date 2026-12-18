@@ -85,7 +85,11 @@ export function buildChartQueryBundle(
     : widget.type === "heatmap"
       ? buildHeatmapQuery(spec, source, filters)
       : widget.type === "pivot"
-        ? buildPivotQuery(spec, source, filters, { rowTotals: widget.style.pivotRowTotals !== false, columnTotals: widget.style.pivotColumnTotals !== false })
+        ? buildPivotQuery(spec, source, filters, {
+            rowTotals: widget.style.pivotRowTotals !== false,
+            columnTotals: widget.style.pivotColumnTotals !== false,
+            subtotals: widget.style.pivotSubtotals !== false,
+          })
         : widget.type === "pie"
           ? buildPieQuery(spec, source, filters, pieMaxSlices(spec.limit))
           : buildQuery(sqlSpec, source, filters, page ?? undefined);

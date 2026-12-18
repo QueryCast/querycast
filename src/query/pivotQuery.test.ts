@@ -49,9 +49,9 @@ describe("buildPivotQuery", () => {
     expect(sql).toContain("pv_top AS MATERIALIZED (");
     expect(sql).toContain("pv_cols AS MATERIALIZED (");
     expect(kinds(sql)).toEqual(["cell", "row", "col", "all"]);
-    // Rows: by m0 descending (the first row dimension is text), ties by the row dimensions, cut at the row limit.
-    expect(sql).toContain('ROW_NUMBER() OVER (ORDER BY __m0 DESC NULLS LAST, __r0 ASC NULLS LAST) AS __rn');
-    expect(sql).toContain("QUALIFY __rn <= 100");
+    // Rows: by m0 descending (the first row dimension is text), ties by the row dimension, cut at the row limit.
+    expect(sql).toContain("ROW_NUMBER() OVER (ORDER BY __m0 DESC NULLS LAST, __r0 ASC NULLS LAST) AS __o0");
+    expect(sql).toContain("QUALIFY __before < 100");
     // Columns: the top 20 by m0, displayed in column order.
     expect(sql).toContain("QUALIFY __crk <= 20");
     expect(sql).toContain("ROW_NUMBER() OVER (ORDER BY __c0 ASC NULLS LAST) AS __cn FROM pv_top");
@@ -61,7 +61,7 @@ describe("buildPivotQuery", () => {
     expect(sql).not.toMatch(/\bIN \(SELECT/);
     // The grand total is the empty grouping set over the raw rows (a true average), not a sum of cells.
     expect(sql).toContain(`AVG("revenue") AS __m1`);
-    expect(sql).toContain(`'all' AS __kind, NULL AS __rn, NULL AS __cn, NULL AS __total_rows, NULL AS __total_cols FROM (`);
+    expect(sql).toContain(`'all' AS __kind, NULL AS __rn, NULL AS __cn, NULL AS __total_rows, NULL AS __total_cols, NULL AS __lvl FROM (`);
     expect(sql).toMatch(/ORDER BY __rn NULLS LAST, __cn NULLS LAST$/);
   });
 
@@ -87,8 +87,8 @@ describe("buildPivotQuery", () => {
     const sql = buildPivotQuery(spec(), source)!;
     const parts = sql.slice(sql.indexOf(") SELECT ") + 2).split(" UNION ALL ");
     for (const part of parts) {
-      const aliases = [...part.matchAll(/ AS (d\d|m\d|__kind|__rn|__cn|__total_rows|__total_cols)\b/g)].map((m) => m[1]);
-      expect(aliases).toEqual(["d0", "d1", "m0", "m1", "__kind", "__rn", "__cn", "__total_rows", "__total_cols"]);
+      const aliases = [...part.matchAll(/ AS (d\d|m\d|__kind|__rn|__cn|__total_rows|__total_cols|__lvl)\b/g)].map((m) => m[1]);
+      expect(aliases).toEqual(["d0", "d1", "m0", "m1", "__kind", "__rn", "__cn", "__total_rows", "__total_cols", "__lvl"]);
     }
   });
 
@@ -116,14 +116,18 @@ describe("buildPivotQuery", () => {
     expect(kinds(buildPivotQuery(noRows, source, [], { rowTotals: false })!)).toEqual(["col"]);
   });
 
-  it("orders rows by a date first row dimension, or by a sort on a row dimension or metric", () => {
+  it("orders each row level by date, or by a sort on its dimension or a metric, then nests the levels", () => {
     const dateRows = spec({ dimensions: [{ fieldId: "order_date", granularity: "month" }, { fieldId: "region" }], pivotColumns: undefined });
-    expect(buildPivotQuery(dateRows, source)).toContain("ORDER BY __r0 ASC NULLS LAST, __r1 ASC NULLS LAST) AS __rn");
-    expect(buildPivotQuery(spec({ sort: [{ column: "m1", dir: "asc" }] }), source)).toContain("ORDER BY __m1 ASC NULLS LAST, __r0 ASC NULLS LAST) AS __rn");
-    expect(buildPivotQuery(spec({ sort: [{ column: "d0", dir: "desc" }] }), source)).toContain("ORDER BY __r0 DESC NULLS LAST) AS __rn");
+    const nested = buildPivotQuery(dateRows, source)!;
+    expect(nested).toContain("ORDER BY __r0 ASC NULLS LAST) AS __o0");
+    expect(nested).toContain("ORDER BY __m0 DESC NULLS LAST, __r1 ASC NULLS LAST) AS __o1");
+    // A subtotal row has no rank at the deeper levels, so it sorts first in its group.
+    expect(nested).toContain("ROW_NUMBER() OVER (ORDER BY __o0 ASC NULLS FIRST, __o1 ASC NULLS FIRST) AS __rn");
+    expect(buildPivotQuery(spec({ sort: [{ column: "m1", dir: "asc" }] }), source)).toContain("ORDER BY __m1 ASC NULLS LAST, __r0 ASC NULLS LAST) AS __o0");
+    expect(buildPivotQuery(spec({ sort: [{ column: "d0", dir: "desc" }] }), source)).toContain("ORDER BY __r0 DESC NULLS LAST) AS __o0");
     // d1 is a column dimension, and m5 does not exist: both are ignored.
     expect(buildPivotQuery(spec({ sort: [{ column: "d1", dir: "asc" }, { column: "m5", dir: "asc" }] }), source)).toContain(
-      "ORDER BY __m0 DESC NULLS LAST, __r0 ASC NULLS LAST) AS __rn",
+      "ORDER BY __m0 DESC NULLS LAST, __r0 ASC NULLS LAST) AS __o0",
     );
   });
 
