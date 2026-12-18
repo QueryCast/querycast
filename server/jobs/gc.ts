@@ -4,6 +4,7 @@ import { isReferenced } from "../blobs/refs";
 import { pruneExpiredLiveCaches } from "../live/cache";
 import { dropOrphanBindings } from "../bindings/store";
 import { openDatabase, selectDatabase } from "../db";
+import { holdWorkspace } from "../db/workspaceLock";
 import type { Db } from "../db/schema";
 import { pruneVersions } from "../reports/versions";
 import type { Settings } from "../settings";
@@ -13,11 +14,12 @@ export const GC_GRACE_MS = 7 * 86400_000;
 export const PENDING_UPLOAD_EXPIRY_MS = 24 * 3600_000;
 
 /**
- * References never come from report JSON. A blob's age and references are checked again just before it goes, and its
- * `blobs` row is removed first: a registration that slipped in between fails that delete's foreign key, and it stays.
+ * References never come from report JSON. Each blob goes under its workspace's lock, which registrations take too:
+ * they reserve the bytes or check for them again under it, so none attaches a blob while it is being deleted.
  */
 export async function collectGarbage(db: Db, blobs: BlobStore, now = Date.now(), signal?: AbortSignal): Promise<number> {
   const cutoff = now - GC_GRACE_MS;
+  const expiredIso = new Date(now - PENDING_UPLOAD_EXPIRY_MS).toISOString();
   await pruneExpiredLiveCaches(db, new Date(now));
   if (signal?.aborted) return 0;
   await pruneVersions(db, now);
@@ -36,19 +38,26 @@ export async function collectGarbage(db: Db, blobs: BlobStore, now = Date.now(),
     if (await isReferenced(db, key.workspaceId, key.sha256)) continue;
     const current = await blobs.head(key);
     if (!current || !(Date.parse(current.modifiedAt) < cutoff)) continue;
+    let deleting = false;
     try {
-      await db.deleteFrom("blobs").where("workspace_id", "=", key.workspaceId).where("sha256", "=", key.sha256).execute();
-    } catch {
+      await db.transaction().execute(async (trx) => {
+        await holdWorkspace(trx, key.workspaceId);
+        await trx.deleteFrom("blobs").where("workspace_id", "=", key.workspaceId).where("sha256", "=", key.sha256).execute();
+        const reserved = await trx.selectFrom("pending_uploads").select("id").where("workspace_id", "=", key.workspaceId)
+          .where("sha256", "=", key.sha256).where("created_at", ">=", expiredIso).executeTakeFirst();
+        if (reserved || (await isReferenced(trx, key.workspaceId, key.sha256))) throw new Error("in use");
+        deleting = true;
+        await blobs.delete(key);
+      });
+    } catch (err) {
+      if (deleting) throw err;
       continue;
     }
-    if (await isReferenced(db, key.workspaceId, key.sha256)) continue;
-    await blobs.delete(key);
     kept.delete(name);
     deleted++;
   }
   // An upload counts while its bytes are stored unreferenced, or while its signed link / staging write may still land.
   const cutoffIso = new Date(cutoff).toISOString();
-  const expiredIso = new Date(now - PENDING_UPLOAD_EXPIRY_MS).toISOString();
   for (const row of await db
     .selectFrom("pending_uploads")
     .select(["id", "workspace_id", "sha256", "created_at"])

@@ -214,8 +214,12 @@ export function createLocalBlobStore(options: LocalBlobStoreOptions): LocalBlobS
 
     async stream(key) {
       assertKey(key);
-      if (!(await head(key))) return null;
-      return Readable.toWeb(createReadStream(fileOf(key))) as unknown as ReadableStream<Uint8Array>;
+      // Opened before streaming, so a file deleted in between answers null rather than failing the stream.
+      const handle = await open(fileOf(key), "r").catch((err: NodeJS.ErrnoException) => {
+        if (err.code === "ENOENT") return null;
+        throw err;
+      });
+      return handle && (Readable.toWeb(handle.createReadStream()) as unknown as ReadableStream<Uint8Array>);
     },
 
     async copy(from, to) {

@@ -91,7 +91,9 @@ briefly use two and a half times the setting.
 
 `querycast job gc` (`server/jobs/gc.ts`) thins versions older than 30 days to the newest of each day, deletes blobs
 nothing references once they are more than 7 days old, drops orphaned bindings and expired or collected pending
-uploads, and prunes expired live query cache rows. It is safe to run while the server is up. Startup only checks that
+uploads, and prunes expired live query cache rows. It is safe to run while the server is up: each blob goes under its
+workspace's lock, which registrations also take, either reserving the bytes in `pending_uploads` or checking for them
+again under it, so a registration never attaches a blob gc is deleting. Startup only checks that
 the bucket answers, so one that is unreachable stops startup with its own error. Once listening, and every hour after,
 each server tries to claim the day's run in the database and one wins. A run that fails is not tried again until the
 next day. The CLI ignores the schedule.
@@ -102,4 +104,9 @@ A backup is a SQLite file and the blobs in the local disk layout, whatever the s
 serves every pair of source and target. Rows move between dialects with `server/db/transfer.ts`, which copies table by
 table in foreign key order: a migration that adds a table adds it there too. Restore upgrades a copy of the backup's
 database, never the backup, and fills the target in one transaction, so a failure leaves it as it was. Blobs go in
-before rows, for the same reason backup copies rows first.
+before rows, so a restored row never names a file that isn't there.
+
+Backup runs alongside a live server and its daily gc. It copies blobs first, then the database, then any blob the
+database copy names that the first pass missed, and only then writes `querycast.db`. Gc removes a blob's references
+before its bytes, so a blob deleted before the first pass reached it is one the database copy no longer names. Copying
+the database first instead could save rows naming a blob gc deleted before its bytes were copied, which restore refuses.
