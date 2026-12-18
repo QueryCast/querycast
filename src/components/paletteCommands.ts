@@ -27,7 +27,7 @@ export type PaletteActions = {
   share?: () => void;
   /** Why Share can't open, when the server has no sign-in. */
   shareUnavailable?: string;
-  versionHistory?: () => void;
+  versionHistory: () => void;
   copyLink: (withFilters: boolean) => void;
 };
 
@@ -221,9 +221,7 @@ function editCommands({ doc, ui, device, actions, showShortcuts }: PaletteInput)
   if (actions.share) {
     commands.push({ id: "share", label: "Share…", group: "Report", icon: "link", keywords: ["share link", "invite"], disabledReason: actions.shareUnavailable, run: actions.share });
   }
-  if (actions.versionHistory) {
-    commands.push({ id: "history", label: "Version history…", group: "Report", icon: "clock", keywords: ["restore"], run: actions.versionHistory });
-  }
+  commands.push({ id: "history", label: "Version history…", group: "Report", icon: "clock", keywords: ["restore"], run: actions.versionHistory });
 
   for (const theme of themes) {
     if (!hasData || theme.id === report.theme.id) continue;
