@@ -680,6 +680,34 @@ describe("liveQuery runner, cache, polling, cancellation, and HTTP transport", (
     await Promise.resolve();
     expect(cancelled).toEqual(["orphan_job_42"]);
   });
+
+  it("retries individually after a batch-level 429 rate-limit refusal instead of regrouping into the same batch", async () => {
+    let batchCalls = 0;
+    const singleSearches: string[] = [];
+    const transport: LiveQueryTransport = {
+      async start(_rid, req) {
+        if (req.kind === "optionsSearch") singleSearches.push(req.search);
+        return { status: "ready", result: { columns: ["v"], rows: [[req.kind === "optionsSearch" ? req.search : "ok"]] } };
+      },
+      async startBatch() {
+        batchCalls += 1;
+        throw new LiveQueryError("Too many queries", "rate_limited", 429, 1);
+      },
+      async poll() {
+        return { status: "pending" };
+      },
+    };
+    setLiveQueryTransport(transport);
+
+    const [r1, r2] = await Promise.all([
+      runLiveQuery({ ...optionsSearchReq, search: "one" }, { rateLimitRetryDelayMs: () => 0 }),
+      runLiveQuery({ ...optionsSearchReq, search: "two" }, { rateLimitRetryDelayMs: () => 0 }),
+    ]);
+    expect(batchCalls).toBe(1);
+    expect(singleSearches.sort()).toEqual(["one", "two"]);
+    expect(r1.result.rows).toEqual([["one"]]);
+    expect(r2.result.rows).toEqual([["two"]]);
+  });
 });
 
 describe("live-source scan guards", () => {

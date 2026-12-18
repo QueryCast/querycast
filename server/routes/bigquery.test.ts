@@ -1837,6 +1837,47 @@ describe("BigQuery live queries: viewer scope, sharing, job races, cache upkeep"
     expect(afterStream.status).toBe(200);
   });
 
+  it("falls back to each original SQL when a pending merged 202 job fails with bytes_limit on poll", async () => {
+    let failFirstPoll = true;
+    const ctx = await setupServer({
+      wrapApi: (api) => ({
+        ...api,
+        pollQueryJob: async (...args) => {
+          if (failFirstPoll) {
+            failFirstPoll = false;
+            throw new BigQueryError("bytes_limit", "Query exceeded limit.", 400, "bytesBilledLimitExceeded");
+          }
+          return api.pollQueryJob(...args);
+        },
+      }),
+    });
+    await bind(ctx, { freshnessSeconds: 0 });
+    const sc1: DataWidget = { ...ctx.scorecardWidget, id: "sc_p1", style: {}, query: { dimensions: [], metrics: [{ fieldId: "revenue", agg: "sum" }], filters: [], sort: [] } };
+    const sc2: DataWidget = { ...ctx.scorecardWidget, id: "sc_p2", style: {}, query: { dimensions: [], metrics: [{ fieldId: "revenue", agg: "avg" }], filters: [], sort: [] } };
+    const req1 = { kind: "widget" as const, dataSourceId: "ds_bq", sourceRevision: "", widget: sc1, interaction: { filters: {}, drill: {} }, today: "2026-03-01" };
+    const req2 = { kind: "widget" as const, dataSourceId: "ds_bq", sourceRevision: "", widget: sc2, interaction: { filters: {}, drill: {} }, today: "2026-03-01" };
+
+    ctx.bq.makeNextQueryPending();
+    const res = await ctx.server.request(`/api/reports/${ctx.reportId}/live/batch`, {
+      method: "POST",
+      headers: ctx.authHeaders(),
+      body: JSON.stringify({ requests: [{ id: "a", request: req1 }, { id: "b", request: req2 }] }),
+    });
+    expect(res.status).toBe(200);
+    const lines = (await res.text()).trim().split("\n").map((l) => JSON.parse(l) as { id: string; status: number; body: { jobId?: string } });
+    const byId = new Map(lines.map((l) => [l.id, l]));
+    expect(ctx.bq.queries).toHaveLength(1);
+
+    const p1 = await poll(ctx, byId.get("a")!.body.jobId!);
+    const p2 = await poll(ctx, byId.get("b")!.body.jobId!);
+    expect(p1.status).toBe(200);
+    expect(p2.status).toBe(200);
+    expect(((await p1.json()) as { results: { main: { rows: unknown[][] } } }).results.main.rows).toEqual([[650]]);
+    expect(((await p2.json()) as { results: { main: { rows: unknown[][] } } }).results.main.rows).toEqual([[162.5]]);
+    // 1 failed merged query + 2 individual fallback queries.
+    expect(ctx.bq.queries).toHaveLength(3);
+  });
+
   it("gives every caller who can't edit their own rate-limit bucket", () => {
     expect(callerOf({ kind: "share-link", linkId: "l1", workspaceId: "w", reportId: "r1", role: "view" }, false, "r1")).toEqual({
       callerKey: "share:l1",

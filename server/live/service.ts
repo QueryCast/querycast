@@ -88,6 +88,7 @@ const VALID_CHART_KEYS = new Set<ChartQueryKey>([
 export type LiveCaller = {
   callerKey: string;
   isEditor: boolean;
+  bypassCache?: boolean;
   viewLinkKey?: string;
 };
 
@@ -217,6 +218,8 @@ type PendingSlot = {
   starter?: boolean;
   /** Extracts one original statement's result when sharing a coalesced execution. */
   extract?: (result: QueryResult) => QueryResult;
+  /** Unmerged statement to retry if a coalesced execution fails on poll with bytes_limit or invalid_spec. */
+  fallbackSql?: string;
 };
 type JobSlot = ReadySlot | PendingSlot;
 
@@ -228,6 +231,7 @@ type PendingJob = {
   target: LiveTarget;
   callerKey: string;
   isEditor: boolean;
+  bypassCache?: boolean;
   viewLinkKey?: string;
   kind: "widget" | "single";
   boundsKey?: string;
@@ -1277,8 +1281,8 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
       for (const orig of plan.originals) {
         const extract = (mergedRes: QueryResult) => getSplit(mergedRes).get(orig) ?? { columns: [], rows: [] };
         const slot: PendingSlot = led
-          ? { status: "pending", exec, dropped: false, starter: true, extract }
-          : { ...holdExecution(exec), extract };
+          ? { status: "pending", exec, dropped: false, starter: true, extract, fallbackSql: orig }
+          : { ...holdExecution(exec), extract, fallbackSql: orig };
         onSettled(orig, { ok: true, slot });
       }
     };
@@ -1369,6 +1373,7 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
       const at = nowFn();
       const nowMs = at.getTime();
       const hashBySql = new Map<string, string>();
+      const dbLookupSqls: string[] = [];
       const dbLookupHashes: string[] = [];
       for (const sql of unique) {
         const sqlHash = hashLiveSql(sql);
@@ -1380,31 +1385,37 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
         if (memHit) {
           onSettled(sql, { ok: true, slot: { status: "ready", result: memHit, cached: true } });
         } else {
+          dbLookupSqls.push(sql);
           dbLookupHashes.push(sqlHash);
         }
       }
       if (dbLookupHashes.length > 0) {
-        const dbHits = ctx.backend.getCachedMany
-          ? await ctx.backend.getCachedMany(
-              { reportId: binding.reportId, dataSourceId: binding.dataSourceId, bindingRevision: binding.revision, sqlHashes: dbLookupHashes, freshnessSeconds: binding.freshnessSeconds },
-              at,
-            )
-          : new Map<string, CachedLiveEntry>(
-              (
-                await Promise.all(
-                  dbLookupHashes.map(async (sqlHash) => {
-                    const hit = await ctx.backend.getCached(
-                      { reportId: binding.reportId, dataSourceId: binding.dataSourceId, bindingRevision: binding.revision, sqlHash, freshnessSeconds: binding.freshnessSeconds },
-                      at,
-                    );
-                    return hit ? ([sqlHash, { result: hit, createdAtMs: 0, expiresAtMs: 0 }] as [string, CachedLiveEntry]) : null;
-                  }),
-                )
-              ).filter((x): x is [string, CachedLiveEntry] => x !== null),
-            );
-        for (const sql of unique) {
+        let dbHits: Map<string, CachedLiveEntry>;
+        try {
+          dbHits = ctx.backend.getCachedMany
+            ? await ctx.backend.getCachedMany(
+                { reportId: binding.reportId, dataSourceId: binding.dataSourceId, bindingRevision: binding.revision, sqlHashes: dbLookupHashes, freshnessSeconds: binding.freshnessSeconds },
+                at,
+              )
+            : new Map<string, CachedLiveEntry>(
+                (
+                  await Promise.all(
+                    dbLookupHashes.map(async (sqlHash) => {
+                      const hit = await ctx.backend.getCached(
+                        { reportId: binding.reportId, dataSourceId: binding.dataSourceId, bindingRevision: binding.revision, sqlHash, freshnessSeconds: binding.freshnessSeconds },
+                        at,
+                      );
+                      return hit ? ([sqlHash, { result: hit, createdAtMs: 0, expiresAtMs: 0 }] as [string, CachedLiveEntry]) : null;
+                    }),
+                  )
+                ).filter((x): x is [string, CachedLiveEntry] => x !== null),
+              );
+        } catch (err) {
+          for (const sql of dbLookupSqls) onSettled(sql, { ok: false, error: err });
+          return;
+        }
+        for (const sql of dbLookupSqls) {
           const sqlHash = hashBySql.get(sql)!;
-          if (!dbLookupHashes.includes(sqlHash)) continue;
           const hit = dbHits.get(sqlHash);
           if (hit) {
             if (hit.expiresAtMs > 0) {
@@ -1528,10 +1539,64 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
     const live = () => jobs.get(jobId) === job;
     try {
       const pending = [...job.slots].filter((entry): entry is [string, PendingSlot] => entry[1].status === "pending");
-      const polled = await Promise.all(pending.map(async ([key, slot]) => [key, await pollSlot(slot)] as const));
+      const polled = await Promise.all(
+        pending.map(async ([key, slot]) => {
+          try {
+            return { key, kind: "polled" as const, result: await pollSlot(slot) };
+          } catch (err) {
+            if (slot.fallbackSql && isCoalesceFallbackError(job.backend, err)) {
+              return { key, kind: "fallback" as const, sql: slot.fallbackSql };
+            }
+            throw err;
+          }
+        }),
+      );
       if (!live()) return JOB_NOT_FOUND;
-      for (const [key, result] of polled) {
-        if (result) job.slots.set(key, { status: "ready", result, cached: false });
+
+      const fallbacks: { key: string; sql: string }[] = [];
+      for (const entry of polled) {
+        if (entry.kind === "polled") {
+          if (entry.result) job.slots.set(entry.key, { status: "ready", result: entry.result, cached: false });
+        } else {
+          fallbacks.push({ key: entry.key, sql: entry.sql });
+        }
+      }
+
+      if (fallbacks.length > 0) {
+        let ownerCheck: Promise<boolean> | null = null;
+        const fbCtx: ExecCtx = {
+          backend: job.backend,
+          target: job.target,
+          bypassCache: job.bypassCache === true,
+          ...(job.viewLinkKey && { viewLinkKey: job.viewLinkKey }),
+          ownerStillEdits: () => (ownerCheck ??= ownerStillEdits(job.target.binding, job.workspaceId)),
+        };
+        const started = await Promise.all(
+          fallbacks.map(async ({ key, sql }) => {
+            try {
+              return { key, failed: false as const, res: await startOneSql(sql, fbCtx) };
+            } catch (err) {
+              return { key, failed: true as const, error: err };
+            }
+          }),
+        );
+        if (!live()) {
+          await cancelSlotsBestEffort(started.flatMap((s) => (!s.failed && s.res.ok ? [s.res.slot] : [])));
+          return JOB_NOT_FOUND;
+        }
+        let rateLimited: { retryAfterSeconds: number } | null = null;
+        let failure: { error: unknown } | null = null;
+        for (const entry of started) {
+          if (entry.failed) {
+            failure ??= { error: entry.error };
+          } else if (!entry.res.ok) {
+            rateLimited ??= entry.res.rateLimited;
+          } else {
+            job.slots.set(entry.key, entry.res.slot);
+          }
+        }
+        if (failure) throw failure.error;
+        if (rateLimited) return rateLimitedResponse(rateLimited.retryAfterSeconds);
       }
 
       if (job.kind === "widget" && job.rowCountSql && !job.slots.has("rowCount")) {
@@ -1949,6 +2014,7 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
               target,
               callerKey: caller.callerKey,
               isEditor: caller.isEditor,
+              bypassCache: item.bypassCache,
               viewLinkKey: caller.viewLinkKey,
               kind: item.plan.kind,
               comparisonStatus: item.plan.kind === "widget" ? item.plan.comparisonStatus : undefined,
@@ -1979,7 +2045,11 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
                   state.slots.set(slotKey, outcome.slot);
                 } else {
                   const extra = holdExecution(outcome.slot.exec, outcome.slot.starter === true);
-                  state.slots.set(slotKey, outcome.slot.extract ? { ...extra, extract: outcome.slot.extract } : extra);
+                  state.slots.set(slotKey, {
+                    ...extra,
+                    ...(outcome.slot.extract && { extract: outcome.slot.extract }),
+                    ...(outcome.slot.fallbackSql && { fallbackSql: outcome.slot.fallbackSql }),
+                  });
                 }
               } else {
                 state.slots.set(slotKey, outcome.slot);

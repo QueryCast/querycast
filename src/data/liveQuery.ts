@@ -585,7 +585,7 @@ async function executeWithLimits<R extends LiveQueryRequest>(
   signal: AbortSignal,
   opts: { pollIntervalMs?: number; maxPollAttempts?: number; rateLimitRetryDelayMs?: (retryAfterSeconds?: number) => number },
 ): Promise<LiveReadyResponse<R>> {
-  const useBatch = typeof transport.startBatch === "function";
+  let useBatch = typeof transport.startBatch === "function";
   for (let attempt = 0; ; attempt++) {
     let release = () => {};
     if (!useBatch) {
@@ -609,11 +609,14 @@ async function executeWithLimits<R extends LiveQueryRequest>(
     } catch (err) {
       if (err instanceof RestartRateLimitedQuery) {
         if (attempt >= MAX_RATE_LIMIT_RETRIES || signal.aborted) throw err.error;
+        useBatch = false;
         release();
         continue;
       }
       const limited = err instanceof LiveQueryError && err.code === "rate_limited";
       if (!limited || pending || attempt >= MAX_RATE_LIMIT_RETRIES || signal.aborted) throw err;
+      // After a batch-level admission refusal, retry individually so a batch larger than the burst cap can recover.
+      useBatch = false;
       release();
       const delay = opts.rateLimitRetryDelayMs ?? rateLimitRetryDelayMs;
       await sleepWithAbort(delay(err.retryAfterSeconds), signal);
