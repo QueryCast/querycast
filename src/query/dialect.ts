@@ -284,7 +284,7 @@ export const bigqueryDialect: SqlDialect = {
       : `(${exprs.map((e, i) => (i === exprs.length - 1 ? `GROUPING(${e})` : `GROUPING(${e}) * ${2 ** (exprs.length - 1 - i)}`)).join(" + ")})`,
   // BigQuery cannot PARTITION BY FLOAT64: serialize the tuple so any dimension type groups NULL-safely.
   windowPartition: (exprs) => `TO_JSON_STRING(STRUCT(${exprs.join(", ")}))`,
-  // BigQuery computes continuous percentiles only as window functions and disallows FLOAT64 in PARTITION BY / GROUP BY,
+  // BigQuery computes continuous percentiles only as window functions and disallows FLOAT64 in PARTITION BY,
   // so partition and collapse on TO_JSON_STRING(category) while keeping the typed category via ANY_VALUE.
   quartilesCte(name, { table, where, categoryExpr, valueExpr }) {
     const win = `${name}_w`;

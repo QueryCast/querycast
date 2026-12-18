@@ -83,7 +83,7 @@ describe("buildBoxplotQuery", () => {
       duckdbSource,
       [savedFilterPredicate(saved)],
     )!;
-    expect(q).toContain(`WHERE "region" IN ('West', 'East') AND COALESCE(("revenue" > 0), FALSE) AND "revenue" IS NOT NULL`);
+    expect(q).toContain(`WHERE "region" IN ('West', 'East') AND COALESCE(("revenue" > 0), FALSE) AND CAST("revenue" AS DOUBLE) - CAST("revenue" AS DOUBLE) = 0`);
   });
 
   it("compiles window PERCENTILE_CONT for BigQuery (including FLOAT64 categories) and WITHIN GROUP for PostgreSQL", () => {

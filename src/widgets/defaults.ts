@@ -263,7 +263,7 @@ export function defaultSpecFor(type: ChartType, fields: Field[], variant = 0, ca
           ...empty,
           dimensions,
           sort: cat?.type === "date" ? [{ column: "d0", dir: "asc" }] : [],
-          ...(cat?.type === "date" ? {} : { limit: CHART_META.boxplot.rowLimit.defaultValue }),
+          limit: CHART_META.boxplot.rowLimit.defaultValue,
         },
         style,
       };

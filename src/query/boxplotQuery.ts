@@ -37,7 +37,9 @@ export function buildBoxplotQuery(
   const valExpr = `CAST(${rawV} AS ${dbl})`;
   const table = dialect.tableRef(source.table);
   const baseWhere = buildWhereClause([...spec.filters, ...extraFilters], source);
-  const nonNullWhere = baseWhere ? ` ${baseWhere} AND ${rawV} IS NOT NULL` : ` WHERE ${rawV} IS NOT NULL`;
+  // x - x = 0 is false for NULL, NaN and ±Infinity in every dialect, none of which has a place on the axis.
+  const finite = `${valExpr} - ${valExpr} = 0`;
+  const nonNullWhere = baseWhere ? ` ${baseWhere} AND ${finite}` : ` WHERE ${finite}`;
 
   const d0Sort = spec.sort.find((s) => s.column === "d0" && (s.dir === "asc" || s.dir === "desc"));
   const orderBy = d0Sort
@@ -69,9 +71,9 @@ export function buildBoxplotQuery(
   ctes.push(
     `bp_whiskers AS (` +
       `SELECT ANY_VALUE(bp_top.__d0) AS __d0, ` +
-      `COALESCE(MIN(CASE WHEN ${valExpr} >= ${lowerFence} THEN ${valExpr} END), ANY_VALUE(bp_top.__min)) AS __low, ` +
+      `LEAST(COALESCE(MIN(CASE WHEN ${valExpr} >= ${lowerFence} THEN ${valExpr} END), ANY_VALUE(bp_top.__min)), ANY_VALUE(bp_top.__q1)) AS __low, ` +
       `ANY_VALUE(bp_top.__q1) AS __q1, ANY_VALUE(bp_top.__med) AS __med, ANY_VALUE(bp_top.__q3) AS __q3, ` +
-      `COALESCE(MAX(CASE WHEN ${valExpr} <= ${upperFence} THEN ${valExpr} END), ANY_VALUE(bp_top.__max)) AS __high, ` +
+      `GREATEST(COALESCE(MAX(CASE WHEN ${valExpr} <= ${upperFence} THEN ${valExpr} END), ANY_VALUE(bp_top.__max)), ANY_VALUE(bp_top.__q3)) AS __high, ` +
       `ANY_VALUE(bp_top.__min) AS __min, ANY_VALUE(bp_top.__max) AS __max, ANY_VALUE(bp_top.__n) AS __n, bp_top.__pos AS __pos ` +
       `FROM ${table} JOIN bp_top ON ${catExpr} IS NOT DISTINCT FROM bp_top.__d0${nonNullWhere} ` +
       `GROUP BY bp_top.__pos` +
