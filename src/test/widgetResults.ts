@@ -9,6 +9,8 @@ import { parameterBindings } from "../query/parameters";
 import { appliedFilters, savedFilterPredicates } from "../query/savedFilters";
 import { planWidget, type WidgetQueryInteraction } from "../query/widgetData";
 import { openCatalog } from "./duckdbNode";
+import type { QueryResult } from "../query/result";
+import type { SqlSource } from "../query/sql";
 import { runChartQueryBundle, type SparklineMeta, type WidgetQueryResults } from "../query/widgetQueryBundle";
 
 type InlineRow = Readonly<Record<string, ScalarValue>>;
@@ -53,31 +55,38 @@ export async function createWidgetQuerySession(ds: Report["dataSources"][number]
     throw error;
   }
 
-  const { query } = catalog;
   return {
-    async run({ report, widgetId, interaction }) {
-      const page = report.pages.find((p) => p.widgets.some((w) => w.id === widgetId));
-      const widget = page?.widgets.find((w) => w.id === widgetId);
-      if (widget && !isDataWidget(widget)) throw new Error(`Widget ${widgetId} is a decoration and has no data`);
-      if (!widget || !page) throw new Error(`Unknown widget: ${widgetId}`);
-      if (widget.dataSourceId !== ds.id) throw new Error(`Widget ${widgetId} targets ${widget.dataSourceId}, not ${ds.id}`);
-      const opened = interaction.opened ? { ...interaction, filters: { ...filtersFromDefaults(report, interaction.today), ...interaction.filters } } : interaction;
-      const savedFilters = savedFilterPredicates(appliedFilters(report, page.id, widget));
-      const reportDs = report.dataSources.find((d) => d.id === ds.id) ?? ds;
-      const bindings = parameterBindings(reportDs, interaction.parameters);
-      const runSource = bindings.length > 0 ? { ...source, fields: reportDs.fields, parameters: bindings } : { ...source, fields: reportDs.fields };
-      const plan = planWidget({ widget, source: runSource, calendar: resolveCalendar(report), interaction: opened, today: opened.today, savedFilters, namedPeriods: report.namedPeriods });
-      const resolved = plan.kind === "anchor" ? plan.resolve((await query(plan.anchorQuery)).rows[0]) : plan;
-      if (resolved.kind === "error") throw new Error(resolved.message);
-      if (resolved.kind === "none") throw new Error(`Widget ${widgetId} has no queryable fields`);
-      if (resolved.kind === "options") return { options: await query(resolved.sql) };
-      return {
-        ...(await runChartQueryBundle(resolved.queries, query)),
-        comparisonStatus: resolved.comparisonStatus,
-        ...(resolved.sparklineMeta && { sparklineMeta: resolved.sparklineMeta }),
-      };
-    },
+    run: (input) => runPlannedWidget(input, ds, source, catalog.query),
     dispose: catalog.close,
+  };
+}
+
+/** Plans a widget as the app does and runs its queries through `query`, so a live source's engine can stand in for DuckDB. */
+export async function runPlannedWidget(
+  { report, widgetId, interaction }: Omit<WidgetQuery, "rows">,
+  ds: Report["dataSources"][number],
+  source: SqlSource,
+  query: (sql: string) => Promise<QueryResult>,
+) {
+  const page = report.pages.find((p) => p.widgets.some((w) => w.id === widgetId));
+  const widget = page?.widgets.find((w) => w.id === widgetId);
+  if (widget && !isDataWidget(widget)) throw new Error(`Widget ${widgetId} is a decoration and has no data`);
+  if (!widget || !page) throw new Error(`Unknown widget: ${widgetId}`);
+  if (widget.dataSourceId !== ds.id) throw new Error(`Widget ${widgetId} targets ${widget.dataSourceId}, not ${ds.id}`);
+  const opened = interaction.opened ? { ...interaction, filters: { ...filtersFromDefaults(report, interaction.today), ...interaction.filters } } : interaction;
+  const savedFilters = savedFilterPredicates(appliedFilters(report, page.id, widget));
+  const reportDs = report.dataSources.find((d) => d.id === ds.id) ?? ds;
+  const bindings = parameterBindings(reportDs, interaction.parameters);
+  const runSource = bindings.length > 0 ? { ...source, fields: reportDs.fields, parameters: bindings } : { ...source, fields: reportDs.fields };
+  const plan = planWidget({ widget, source: runSource, calendar: resolveCalendar(report), interaction: opened, today: opened.today, savedFilters, namedPeriods: report.namedPeriods });
+  const resolved = plan.kind === "anchor" ? plan.resolve((await query(plan.anchorQuery)).rows[0]) : plan;
+  if (resolved.kind === "error") throw new Error(resolved.message);
+  if (resolved.kind === "none") throw new Error(`Widget ${widgetId} has no queryable fields`);
+  if (resolved.kind === "options") return { options: await query(resolved.sql) };
+  return {
+    ...(await runChartQueryBundle(resolved.queries, query)),
+    comparisonStatus: resolved.comparisonStatus,
+    ...(resolved.sparklineMeta && { sparklineMeta: resolved.sparklineMeta }),
   };
 }
 
