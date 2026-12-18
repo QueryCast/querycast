@@ -143,6 +143,8 @@ export function liveRoutes(
   const service = createLiveService({ db, backends, rateLimiter, log, now: nowFn, editAccess });
   const guard = createGuard(deps);
 
+  const limiterHandles = new WeakMap<object, { takeRelease: () => () => void; credential: string | undefined }>();
+
   app.use(PREFIX, async (c, next) => {
     const principal = c.get("principal");
     if (!principal) return c.json({ error: "Unauthorized" }, 401);
@@ -155,10 +157,20 @@ export function liveRoutes(
         c.header("retry-after", String(acquired.retryAfterSeconds));
         return c.json(QUERY_RATE_LIMITED, 429);
       }
+      let ownedByStream = false;
+      // Keyed by Hono Context because `bodyLimit` replaces `c.req.raw` downstream.
+      limiterHandles.set(c, {
+        credential,
+        takeRelease: () => {
+          ownedByStream = true;
+          return acquired.release;
+        },
+      });
       try {
         return await next();
       } finally {
-        acquired.release();
+        limiterHandles.delete(c);
+        if (!ownedByStream) acquired.release();
       }
     }
     return next();
@@ -202,13 +214,24 @@ export function liveRoutes(
       items.push({ id: entry.id, request: entry.request });
     }
 
-    const caller = callerOf(c.get("principal")!, allows(scope.access, "edit"), reportId);
+    const principal = c.get("principal")!;
+    const limiterHandle = limiterHandles.get(c);
+    if (principal.kind !== "implicit" && items.length > 1) {
+      const charged = requestLimiter.consume(callerKeyOf(principal), items.length - 1, limiterHandle?.credential);
+      if (!charged.ok) {
+        c.header("retry-after", String(charged.retryAfterSeconds));
+        return c.json(QUERY_RATE_LIMITED, 429);
+      }
+    }
+
+    const caller = callerOf(principal, allows(scope.access, "edit"), reportId);
     const encoder = new TextEncoder();
     const ac = new AbortController();
     const onReqAbort = () => ac.abort();
     if (c.req.raw.signal.aborted) ac.abort();
     else c.req.raw.signal.addEventListener("abort", onReqAbort, { once: true });
 
+    const releaseLimiter = limiterHandle?.takeRelease() ?? (() => undefined);
     let closed = false;
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
@@ -233,6 +256,7 @@ export function liveRoutes(
           })
           .finally(() => {
             c.req.raw.signal.removeEventListener("abort", onReqAbort);
+            releaseLimiter();
             if (!closed) {
               closed = true;
               try {

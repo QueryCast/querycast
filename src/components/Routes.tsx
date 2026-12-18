@@ -71,6 +71,7 @@ async function resolveRoute(): Promise<Page | "leaving"> {
   const shareToken = parseShareRouteToken(window.location.pathname);
   // Share links can resolve their report in parallel with /api/config to save a full network round trip.
   const sharePromise = shareToken !== null ? resolveShareLink(shareToken) : null;
+  sharePromise?.catch(() => undefined);
   await initLibrary();
   if (window.location.pathname === "/set-password" && serverConfig()?.auth === "accounts") return { kind: "set-password" };
   if (shareToken === null) {

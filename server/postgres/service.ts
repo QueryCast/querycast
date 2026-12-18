@@ -65,7 +65,7 @@ export function postgresBackend(deps: { db: Db; cipher: Cipher; pools: PostgresP
   const { db, cipher, pools } = deps;
   return {
     dialect: postgresDialect,
-    coalesce: true,
+    coalesce: { backslashEscapes: false },
     ownerCannotEditMessage: POSTGRES_OWNER_CANNOT_EDIT_MESSAGE,
     serves: (source) => source.kind === "postgres",
 

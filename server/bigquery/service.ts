@@ -20,7 +20,7 @@ export function bigqueryBackend(deps: { db: Db; bq: BigQueryApi; minter: TokenMi
 
   return {
     dialect: bigqueryDialect,
-    coalesce: true,
+    coalesce: { backslashEscapes: true },
     ownerCannotEditMessage: OWNER_CANNOT_EDIT_MESSAGE,
     serves: (source) => source.kind === "bigquery",
 

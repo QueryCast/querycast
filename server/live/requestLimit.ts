@@ -28,8 +28,14 @@ export type QueryRequestAcquireResult =
   | { ok: true; release: () => void }
   | { ok: false; retryAfterSeconds: number };
 
+export type QueryRequestConsumeResult =
+  | { ok: true }
+  | { ok: false; retryAfterSeconds: number };
+
 export type QueryRequestLimiter = {
   acquire(callerKey: string, credential?: string): QueryRequestAcquireResult;
+  /** Charges additional tokens for a multi-item batch after its initial acquire. */
+  consume(callerKey: string, count: number, credential?: string): QueryRequestConsumeResult;
   /** True when at least one caller credential is currently in a short post-429 cool-down. */
   hasBlocked(): boolean;
   /** Returns retry-after seconds if `credential` is currently in a short post-429 cool-down, else null. */
@@ -93,6 +99,19 @@ export function createQueryRequestLimiter(
     blocked.set(hashCredential(credential), { untilMs: nowMs + ms, ...(inFlightBucket && { inFlightBucket }) });
   }
 
+  function getBucket(callerKey: string, nowMs: number): Bucket {
+    let bucket = buckets.get(callerKey);
+    if (!bucket) {
+      sweep(nowMs);
+      bucket = { tokens: cfg.capacity, updatedAtMs: nowMs, inFlight: 0 };
+      buckets.set(callerKey, bucket);
+    } else {
+      bucket.tokens = refilled(bucket, nowMs);
+      bucket.updatedAtMs = nowMs;
+    }
+    return bucket;
+  }
+
   return {
     hasBlocked: () => blocked.size > 0,
 
@@ -113,15 +132,7 @@ export function createQueryRequestLimiter(
 
     acquire(callerKey, credential) {
       const nowMs = now();
-      let bucket = buckets.get(callerKey);
-      if (!bucket) {
-        sweep(nowMs);
-        bucket = { tokens: cfg.capacity, updatedAtMs: nowMs, inFlight: 0 };
-        buckets.set(callerKey, bucket);
-      } else {
-        bucket.tokens = refilled(bucket, nowMs);
-        bucket.updatedAtMs = nowMs;
-      }
+      const bucket = getBucket(callerKey, nowMs);
 
       if (bucket.tokens < 1) {
         const waitSec = Math.max(1, Math.ceil((1 - bucket.tokens) / cfg.refillPerSecond));
@@ -147,6 +158,19 @@ export function createQueryRequestLimiter(
           }
         },
       };
+    },
+
+    consume(callerKey, count, credential) {
+      if (count <= 0) return { ok: true };
+      const nowMs = now();
+      const bucket = getBucket(callerKey, nowMs);
+      if (bucket.tokens < count) {
+        const waitSec = Math.max(1, Math.ceil((count - bucket.tokens) / cfg.refillPerSecond));
+        blockCredential(credential, nowMs, waitSec);
+        return { ok: false, retryAfterSeconds: waitSec };
+      }
+      bucket.tokens -= count;
+      return { ok: true };
     },
   };
 }

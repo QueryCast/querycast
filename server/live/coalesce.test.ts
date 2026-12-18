@@ -187,4 +187,32 @@ describe("coalesceLiveSql", () => {
     const calcSql = buildChartQueryBundle(calcTbl, bqSource, emptyInteraction, { today: "2026-12-16" }).queries!.main;
     expect(rewriteComparisonTable(calcSql)).toBeNull();
   });
+
+  it("handles PostgreSQL standard_conforming_strings (ESCAPE '\\') without splitting inside single-quoted literals", () => {
+    const q1 = `SELECT SUM("revenue") AS m0 FROM "public"."events" WHERE "name" ILIKE '%a%' ESCAPE '\\' AND "dept" = 'R AND D'`;
+    const q2 = `SELECT COUNT("revenue") AS m0 FROM "public"."events" WHERE "name" ILIKE '%a%' ESCAPE '\\' AND "dept" = 'S AND T'`;
+    const plans = coalesceLiveSql([q1, q2], { backslashEscapes: false });
+    expect(plans).toHaveLength(1);
+    const merged = plans[0]!.sql;
+    // The common ILIKE ... ESCAPE '\' predicate is factored cleanly, and neither 'R AND D' nor 'S AND T' is split.
+    expect(merged).toContain(`"name" ILIKE '%a%' ESCAPE '\\'`);
+    expect(merged).toContain(`"dept" = 'R AND D'`);
+    expect(merged).toContain(`"dept" = 'S AND T'`);
+  });
+
+  it("refuses to rewrite compound aggregate expressions or unexpected comparison totals columns", () => {
+    const compound1 = "SELECT SUM(`revenue`) + (1) AS m0 FROM `p.d.t` WHERE `region` = 'North'";
+    const compound2 = "SELECT SUM(`revenue`) + (1) AS m0 FROM `p.d.t` WHERE `region` = 'South'";
+    const plans = coalesceLiveSql([compound1, compound2], { backslashEscapes: true });
+    expect(plans).toHaveLength(2);
+    expect(plans.map((p) => p.sql)).toEqual([compound1, compound2]);
+
+    const bogusTotals =
+      "SELECT _cur_0 AS m0, _prv_0 AS m0_prev, _cur_0 - _prv_0 AS m0_delta, 999 AS m0_pct " +
+      "FROM (SELECT SUM(`revenue`) AS _cur_0 FROM `p.d.t` WHERE `d` >= '2026-01-01') __c " +
+      "CROSS JOIN (SELECT SUM(`revenue`) AS _prv_0 FROM `p.d.t` WHERE `d` < '2026-01-01') __p";
+    const totalsPlans = coalesceLiveSql([bogusTotals], { backslashEscapes: true });
+    expect(totalsPlans).toHaveLength(1);
+    expect(totalsPlans[0]!.sql).toBe(bogusTotals);
+  });
 });

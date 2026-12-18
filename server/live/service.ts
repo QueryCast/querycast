@@ -57,7 +57,7 @@ import { DEFAULT_IN_FLIGHT_WAIT_MS, type BigQueryRateLimiter } from "../bigquery
 import type { Db } from "../db/schema";
 import type { Logger } from "../log";
 import { hashLiveSql, LIVE_MAX_CACHE_BYTES, type CachedLiveEntry } from "./cache";
-import { coalesceLiveSql, type CoalescedPlan } from "./coalesce";
+import { coalesceLiveSql, type CoalescedPlan, type CoalesceOptions } from "./coalesce";
 
 const JOB_TTL_MS = 15 * 60_000;
 /** Well above the client's 500 ms poll, even when a background tab throttles its timers to once a minute. */
@@ -144,7 +144,7 @@ export type SourceDraft = { fields?: Field[]; snapshot?: string };
 export type LiveBackend = {
   readonly dialect: SqlDialect;
   /** Folds compatible simple aggregate statements within one request or batch into fewer warehouse scans. */
-  readonly coalesce?: boolean;
+  readonly coalesce?: CoalesceOptions;
   /** Replaces the shared limits for a source whose queries cost nothing per statement. */
   readonly rateLimiter?: BigQueryRateLimiter;
   /** `draft` is `null` for a viewer. */
@@ -197,6 +197,7 @@ type Execution = {
   handle: LiveHandle;
   cacheTarget: { reportId: string; dataSourceId: string; bindingRevision: number; freshnessSeconds: number };
   refs: number;
+  starterRefs: number;
   release: () => void;
   /** Called when the starter drops its hold while others still share the job. */
   releaseStarterViewer: () => void;
@@ -1014,7 +1015,10 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
     if (slot.dropped) return Promise.resolve();
     slot.dropped = true;
     const exec = slot.exec;
-    if (slot.starter) exec.releaseStarterViewer();
+    if (slot.starter) {
+      exec.starterRefs -= 1;
+      if (exec.starterRefs <= 0) exec.releaseStarterViewer();
+    }
     exec.refs -= 1;
     if (exec.refs > 0 || exec.outcome) return Promise.resolve();
     settleExecution(exec, { ok: false, error: new SpecError("Query cancelled.", 404, "job_not_found") });
@@ -1027,9 +1031,10 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
     await Promise.all(drops);
   }
 
-  function holdExecution(exec: Execution): PendingSlot {
+  function holdExecution(exec: Execution, starter = false): PendingSlot {
     exec.refs += 1;
-    return { status: "pending", exec, dropped: false };
+    if (starter) exec.starterRefs += 1;
+    return { status: "pending", exec, dropped: false, ...(starter && { starter: true }) };
   }
 
   /** Concurrent callers share one poll. */
@@ -1080,7 +1085,18 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
     | { kind: "pending"; exec: Execution }
     | { kind: "rate_limited"; retryAfterSeconds: number };
 
-  async function startExecution(sql: string, sqlHash: string, key: string, ctx: ExecCtx): Promise<StartOutcome> {
+  type StartOpts = {
+    initialRefs?: number;
+    onReady?: (result: QueryResult, bytesProcessed: number | null) => Promise<void>;
+  };
+
+  async function startExecution(
+    sql: string,
+    sqlHash: string,
+    key: string,
+    ctx: ExecCtx,
+    opts?: StartOpts,
+  ): Promise<StartOutcome> {
     const { binding } = ctx.target;
     const acquired = await (ctx.backend.rateLimiter ?? rateLimiter).acquireWaiting(
       { bindingKey: `${binding.reportId}:${binding.dataSourceId}`, ...(ctx.viewLinkKey && { viewLinkKey: ctx.viewLinkKey }) },
@@ -1097,9 +1113,14 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
       const started = await ctx.target.run(sql, ctx.signal);
       if (started.status === "ready") {
         acquired.release();
-        await cacheResult(ctx.backend, cacheTarget, sqlHash, started.result, started.bytesProcessed);
+        if (opts?.onReady) {
+          await opts.onReady(started.result, started.bytesProcessed);
+        } else {
+          await cacheResult(ctx.backend, cacheTarget, sqlHash, started.result, started.bytesProcessed);
+        }
         return { kind: "ready", result: started.result };
       }
+      const initialRefs = opts?.initialRefs ?? 1;
       const exec: Execution = {
         key,
         sqlHash,
@@ -1107,10 +1128,12 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
         handle: started.handle,
         cacheTarget,
         // Counted from the start, so nobody can cancel it before the starter's continuation runs.
-        refs: 1,
+        refs: initialRefs,
+        starterRefs: initialRefs,
         release: acquired.release,
         releaseStarterViewer: acquired.releaseViewer,
         polling: null,
+        ...(opts?.onReady && { onReady: opts.onReady }),
       };
       executions.set(key, exec);
       return { kind: "pending", exec };
@@ -1121,7 +1144,13 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
   }
 
   /** `led`: this caller owns the new execution's first hold. A joiner takes its own hold when the start settles. */
-  async function startOrJoin(sql: string, sqlHash: string, key: string, ctx: ExecCtx): Promise<{ outcome: StartOutcome; led: boolean }> {
+  async function startOrJoin(
+    sql: string,
+    sqlHash: string,
+    key: string,
+    ctx: ExecCtx,
+    opts?: StartOpts,
+  ): Promise<{ outcome: StartOutcome; led: boolean }> {
     const existing = starting.get(key);
     if (existing) {
       const joined = await existing.outcome.catch((error: unknown) => {
@@ -1130,9 +1159,9 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
         throw error;
       });
       if (joined) return { outcome: joined, led: false };
-      return startOrJoin(sql, sqlHash, key, ctx);
+      return startOrJoin(sql, sqlHash, key, ctx, opts);
     }
-    const start = { outcome: startExecution(sql, sqlHash, key, ctx), signal: ctx.signal };
+    const start = { outcome: startExecution(sql, sqlHash, key, ctx, opts), signal: ctx.signal };
     starting.set(key, start);
     const done = () => {
       if (starting.get(key) === start) starting.delete(key);
@@ -1229,18 +1258,42 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
       bindingRevision: binding.revision,
       freshnessSeconds: binding.freshnessSeconds,
     };
-    const acquired = await (ctx.backend.rateLimiter ?? rateLimiter).acquireWaiting(
-      { bindingKey: `${binding.reportId}:${binding.dataSourceId}`, ...(ctx.viewLinkKey && { viewLinkKey: ctx.viewLinkKey }) },
-      inFlightWaitMs,
-    );
-    if (!acquired.ok) {
-      for (const orig of plan.originals) onSettled(orig, { ok: false, rateLimited: { retryAfterSeconds: acquired.retryAfterSeconds } });
+    const mergedHash = hashLiveSql(plan.sql);
+    const mergedKey = [binding.reportId, binding.dataSourceId, binding.revision, ctx.target.runKey, mergedHash].join("\u0000");
+
+    let splitCache: Map<string, QueryResult> | null = null;
+    const getSplit = (res: QueryResult) => (splitCache ??= plan.split(res));
+
+    const emitReady = (mergedResult: QueryResult) => {
+      const split = getSplit(mergedResult);
+      for (const orig of plan.originals) {
+        const res = split.get(orig);
+        if (res) onSettled(orig, { ok: true, slot: { status: "ready", result: res, cached: false } });
+        else onSettled(orig, { ok: false, error: new Error("Coalesced query omitted expected slice.") });
+      }
+    };
+
+    const emitPending = (exec: Execution, led: boolean) => {
+      for (const orig of plan.originals) {
+        const extract = (mergedRes: QueryResult) => getSplit(mergedRes).get(orig) ?? { columns: [], rows: [] };
+        const slot: PendingSlot = led
+          ? { status: "pending", exec, dropped: false, starter: true, extract }
+          : { ...holdExecution(exec), extract };
+        onSettled(orig, { ok: true, slot });
+      }
+    };
+
+    const running = executions.get(mergedKey);
+    if (running && !running.outcome) {
+      emitPending(running, false);
       return;
     }
 
-    const cacheOriginals = async (mergedResult: QueryResult, bytesProcessed: number | null) => {
-      const split = plan.split(mergedResult);
-      if (cacheTarget.freshnessSeconds > 0) {
+    const startOpts: StartOpts = {
+      initialRefs: plan.originals.length,
+      onReady: async (mergedResult, bytesProcessed) => {
+        const split = getSplit(mergedResult);
+        if (cacheTarget.freshnessSeconds <= 0) return;
         let first = true;
         await Promise.all(
           [...split.entries()].map(([origSql, res]) => {
@@ -1249,56 +1302,36 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
             return cacheResult(ctx.backend, cacheTarget, hashLiveSql(origSql), res, bytes);
           }),
         );
-      }
-      return split;
+      },
     };
 
     try {
-      const started = await ctx.target.run(plan.sql, ctx.signal);
-      if (started.status === "ready") {
-        acquired.release();
-        const split = await cacheOriginals(started.result, started.bytesProcessed);
-        for (const orig of plan.originals) {
-          const res = split.get(orig);
-          if (res) onSettled(orig, { ok: true, slot: { status: "ready", result: res, cached: false } });
-          else onSettled(orig, { ok: false, error: new Error("Coalesced query omitted expected slice.") });
-        }
-        return;
-      }
+      let { outcome, led } = await startOrJoin(plan.sql, mergedHash, mergedKey, ctx, startOpts);
+      const lostJoin =
+        outcome.kind === "rate_limited" || (outcome.kind === "pending" && outcome.exec.outcome !== undefined && !outcome.exec.outcome.ok);
+      if (!led && lostJoin) ({ outcome, led } = await startOrJoin(plan.sql, mergedHash, mergedKey, ctx, startOpts));
 
-      const mergedHash = hashLiveSql(plan.sql);
-      const mergedKey = [binding.reportId, binding.dataSourceId, binding.revision, ctx.target.runKey, mergedHash].join("\u0000");
-      let splitCache: Map<string, QueryResult> | null = null;
-      const getSplit = (res: QueryResult) => (splitCache ??= plan.split(res));
-      const exec: Execution = {
-        key: mergedKey,
-        sqlHash: mergedHash,
-        backend: ctx.backend,
-        handle: started.handle,
-        cacheTarget,
-        refs: plan.originals.length,
-        release: acquired.release,
-        releaseStarterViewer: acquired.releaseViewer,
-        polling: null,
-        onReady: async (res, bytes) => {
-          await cacheOriginals(res, bytes);
-        },
-      };
-      executions.set(mergedKey, exec);
-      plan.originals.forEach((orig, idx) => {
-        onSettled(orig, {
-          ok: true,
-          slot: {
-            status: "pending",
-            exec,
-            dropped: false,
-            ...(idx === 0 && { starter: true }),
-            extract: (mergedRes) => getSplit(mergedRes).get(orig) ?? { columns: [], rows: [] },
-          },
-        });
-      });
+      switch (outcome.kind) {
+        case "ready":
+          emitReady(outcome.result);
+          return;
+        case "rate_limited":
+          for (const orig of plan.originals) onSettled(orig, { ok: false, rateLimited: { retryAfterSeconds: outcome.retryAfterSeconds } });
+          return;
+        case "pending":
+          if (led) {
+            emitPending(outcome.exec, true);
+            return;
+          }
+          if (outcome.exec.outcome?.ok) {
+            emitReady(outcome.exec.outcome.result);
+            return;
+          }
+          if (outcome.exec.outcome) throw outcome.exec.outcome.error;
+          emitPending(outcome.exec, false);
+          return;
+      }
     } catch (err) {
-      acquired.release();
       // If combining queries tripped a scan limit or dialect quirk, transparently retry each original SQL on its own.
       if (isCoalesceFallbackError(ctx.backend, err)) {
         await Promise.all(
@@ -1412,7 +1445,7 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
 
     const plans: CoalescedPlan[] =
       ctx.backend.coalesce && newMisses.length > 0
-        ? coalesceLiveSql(newMisses)
+        ? coalesceLiveSql([...newMisses].sort(), ctx.backend.coalesce)
         : newMisses.map((sql) => ({ sql, originals: [sql], split: (r) => new Map([[sql, r]]) }));
 
     const tasks: Promise<void>[] = [
@@ -1537,253 +1570,13 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
     return readySingle(job);
   }
 
-  return {
-    async executeQuery(reportId, request, caller, signal) {
-      sweepExpiredJobs();
-      if (!request || typeof request !== "object" || typeof request.dataSourceId !== "string" || !request.dataSourceId) {
-        return { status: 400, body: { status: "error", error: "Invalid query request.", code: "invalid_spec" } };
-      }
-
-      const reportRow = await db.selectFrom("reports").select(["json", "workspace_id"]).where("id", "=", reportId).executeTakeFirst();
-      if (!reportRow) {
-        return { status: 404, body: { status: "error", error: "Report not found.", code: "invalid_spec" } };
-      }
-      const versionId = caller.isEditor && typeof request.versionId === "string" ? request.versionId : undefined;
-      const versionRow = versionId !== undefined
-        ? await db.selectFrom("report_versions").select("json").where("id", "=", versionId).where("report_id", "=", reportId).executeTakeFirst()
-        : undefined;
-      if (versionId !== undefined && !versionRow) {
-        return { status: 404, body: { status: "error", error: "This version no longer exists.", code: "invalid_spec" } };
-      }
-      const parsedReport = parseReport((versionRow ?? reportRow).json);
-      if (!parsedReport.ok) {
-        return { status: 500, body: { status: "error", error: "Saved report could not be read.", code: "invalid_spec" } };
-      }
-
-      let draft: SourceDraft | null = null;
-      if (caller.isEditor) {
-        const fields = checkedFields(request.fields);
-        if (fields === null) return { status: 400, body: { status: "error", error: "Invalid fields.", code: "invalid_spec" } };
-        draft = { ...(fields && { fields }), ...(typeof request.snapshot === "string" && { snapshot: request.snapshot }) };
-      }
-      let found: { backend: LiveBackend; target: LiveTarget } | null = null;
-      const saved = parsedReport.report.dataSources.find((source) => source.id === request.dataSourceId);
-      for (const backend of deps.backends) {
-        // A binding can outlive the kind of source it was made for, and a viewer gets only what the report shows now.
-        if (!caller.isEditor && saved && !backend.serves(saved)) continue;
-        const target = await backend.find(reportId, request.dataSourceId, { report: parsedReport.report, workspaceId: reportRow.workspace_id }, draft);
-        if (target) {
-          found = { backend, target };
-          break;
-        }
-      }
-      if (!found) {
-        return {
-          status: 404,
-          body: {
-            status: "error",
-            error: caller.isEditor
-              ? "This data source isn't connected on the server. Reconnect it to run queries."
-              : "This data source is currently unavailable.",
-            code: "no_access",
-          },
-        };
-      }
-      const { backend, target } = found;
-      const { binding } = target;
-      const refused = backend.refuse?.(binding, caller.isEditor);
-      if (refused) return refused;
-
-      const now = nowFn();
-      let plan: CompiledPlan;
-      try {
-        plan = compileRequest(request, target, backend.dialect, parsedReport.report, caller.isEditor, { now });
-      } catch (err) {
-        return errorResponse(err, backend, caller.isEditor, log, "compile");
-      }
-
-      if (plan.kind === "single" && plan.sql === null) {
-        return { status: 200, body: { status: "ready", result: { columns: [], rows: [] }, cached: true } };
-      }
-
-      const bypassCache = caller.isEditor && request.bypassCache === true;
-      let ownerEditCheck: Promise<boolean> | null = null;
-      const execCtx: ExecCtx = {
-        backend,
-        target,
-        bypassCache,
-        viewLinkKey: caller.viewLinkKey,
-        signal,
-        ownerStillEdits: () =>
-          (ownerEditCheck ??= ownerStillEdits(binding, reportRow.workspace_id)),
-      };
-
-      let anchorReachedSource = false;
-      if (
-        !caller.isEditor &&
-        request.kind === "widget" &&
-        request.anchors &&
-        typeof request.anchors === "object" &&
-        plan.kind === "widget" &&
-        plan.anchorSql
-      ) {
-        let anchorResult: Awaited<ReturnType<typeof startOneSql>>;
-        const anchorKey = boundsKeyOf(target, plan.anchorSql);
-        const recalled = recalledBounds(anchorKey);
-        try {
-          anchorResult = recalled
-            ? { ok: true, slot: { status: "ready", result: recalled, cached: true } }
-            : await startOneSql(plan.anchorSql, execCtx);
-        } catch (err) {
-          await maybeRecordBindingError(backend, binding, err);
-          return errorResponse(err, backend, caller.isEditor, log, "query");
-        }
-        if (!anchorResult.ok) return rateLimitedResponse(anchorResult.rateLimited.retryAfterSeconds);
-        if (anchorResult.slot.status === "ready") {
-          anchorReachedSource = !anchorResult.slot.cached;
-          if (!recalled) rememberBounds(anchorKey, anchorResult.slot.result);
-          const row = anchorResult.slot.result.rows[0];
-          const resolvedAnchors = {
-            earliestDate: toIsoDate(row?.[0]),
-            latestDate: toIsoDate(row?.[1]),
-          };
-          try {
-            plan = compileRequest(request, target, backend.dialect, parsedReport.report, caller.isEditor, { now, resolvedAnchors });
-          } catch (err) {
-            return errorResponse(err, backend, caller.isEditor, log, "compile");
-          }
-        } else {
-          await dropSlot(anchorResult.slot);
-        }
-      }
-
-      if (plan.kind === "widget" && Object.keys(plan.queries).length === 0) {
-        if (anchorReachedSource && clearableError(binding)) {
-          await backend.clearError(reportId, binding.dataSourceId, nowFn()).catch(() => undefined);
-        }
-        return {
-          status: 200,
-          body: {
-            status: "ready",
-            results: {},
-            comparisonStatus: plan.comparisonStatus,
-            ...(plan.sparklineMeta && { sparklineMeta: plan.sparklineMeta }),
-            cached: !anchorReachedSource,
-          },
-        };
-      }
-
-      const boundsKey =
-        !caller.isEditor && request.kind === "range" && plan.kind === "single" && plan.sql
-          ? boundsKeyOf(target, plan.sql)
-          : undefined;
-      const entries: [string, string][] =
-        plan.kind === "single"
-          ? [["single", plan.sql!]]
-          : Object.entries(plan.queries).filter((e): e is [string, string] => typeof e[1] === "string");
-
-      const slots = new Map<string, JobSlot>();
-      try {
-        const outcomeBySql = new Map<string, SqlOutcome>();
-        await runSqlSet(
-          entries.map(([, sql]) => sql),
-          execCtx,
-          (sql, outcome) => {
-            outcomeBySql.set(sql, outcome);
-          },
-        );
-        let rateLimited: { retryAfterSeconds: number } | null = null;
-        let failure: { error: unknown } | null = null;
-        for (const [key, sql] of entries) {
-          const outcome = outcomeBySql.get(sql);
-          if (!outcome) {
-            failure ??= { error: new Error("Query execution returned no outcome.") };
-          } else if (!outcome.ok) {
-            if ("rateLimited" in outcome) rateLimited ??= outcome.rateLimited;
-            else failure ??= { error: outcome.error };
-          } else {
-            // If two entries in the same widget shared one pending execution, hold a ref per entry.
-            const origSlot = outcome.slot;
-            const slot: JobSlot =
-              origSlot.status === "pending" && [...slots.values()].some((s) => s === origSlot)
-                ? { ...holdExecution(origSlot.exec), ...(origSlot.extract && { extract: origSlot.extract }) }
-                : origSlot;
-            slots.set(key, slot);
-          }
-        }
-        if (failure) throw (failure as { error: unknown }).error;
-        if (rateLimited) {
-          await cancelSlotsBestEffort(slots.values());
-          return rateLimitedResponse((rateLimited as { retryAfterSeconds: number }).retryAfterSeconds);
-        }
-
-        if (plan.kind === "widget" && plan.rowCountSql && !slots.has("rowCount")) {
-          const mainSlot = slots.get("main");
-          if (mainSlot?.status === "ready") {
-            const split = splitRowCount(mainSlot.result);
-            if (!split.rowCount) {
-              const rc = await startOneSql(plan.rowCountSql, execCtx);
-              if (!rc.ok) {
-                await cancelSlotsBestEffort(slots.values());
-                return rateLimitedResponse(rc.rateLimited.retryAfterSeconds);
-              }
-              slots.set("rowCount", rc.slot);
-            }
-          }
-        }
-      } catch (err) {
-        await cancelSlotsBestEffort(slots.values());
-        await maybeRecordBindingError(backend, binding, err);
-        return errorResponse(err, backend, caller.isEditor, log, "query");
-      }
-
-      const reachedSource = anchorReachedSource || [...slots.values()].some((slot) => slot.status === "pending" || !slot.cached);
-      if (reachedSource && clearableError(binding)) {
-        await backend.clearError(reportId, binding.dataSourceId, nowFn()).catch(() => undefined);
-      }
-
-      const hasPending = [...slots.values()].some((slot) => slot.status === "pending");
-      if (!hasPending) {
-        return readySingle({
-          kind: plan.kind,
-          comparisonStatus: plan.kind === "widget" ? plan.comparisonStatus : undefined,
-          sparklineMeta: plan.kind === "widget" ? plan.sparklineMeta : undefined,
-          hasRowCountColumn: plan.kind === "widget" ? plan.hasRowCountColumn : false,
-          slots,
-          ...(boundsKey && { boundsKey }),
-        });
-      }
-
-      const jobId = randomBytes(16).toString("hex");
-      addJob({
-        jobId,
-        reportId,
-        dataSourceId: binding.dataSourceId,
-        backend,
-        target,
-        callerKey: caller.callerKey,
-        isEditor: caller.isEditor,
-        viewLinkKey: caller.viewLinkKey,
-        kind: plan.kind,
-        comparisonStatus: plan.kind === "widget" ? plan.comparisonStatus : undefined,
-        sparklineMeta: plan.kind === "widget" ? plan.sparklineMeta : undefined,
-        rowCountSql: plan.kind === "widget" ? plan.rowCountSql : undefined,
-        ...(boundsKey && { boundsKey }),
-        workspaceId: reportRow.workspace_id,
-        hasRowCountColumn: plan.kind === "widget" ? plan.hasRowCountColumn : false,
-        expiresAtMs: nowFn().getTime() + JOB_TTL_MS,
-        lastPolledAtMs: nowFn().getTime(),
-        busy: false,
-        slots,
-      });
-
-      return {
-        status: 202,
-        body: { status: "pending", jobId, pollAfterMs: DEFAULT_POLL_AFTER_MS },
-      };
-    },
-
-    async executeBatch(reportId, items, caller, onItem, signal) {
+  async function executeBatch(
+    reportId: string,
+    items: readonly LiveBatchItemRequest[],
+    caller: LiveCaller,
+    onItem: (id: string, response: LiveServiceResponse) => void,
+    signal?: AbortSignal,
+  ): Promise<void> {
       sweepExpiredJobs();
       if (items.length === 0) return;
 
@@ -1793,27 +1586,38 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
         for (const item of items) onItem(item.id, missing);
         return;
       }
-      const parsedBase = parseReport(reportRow.json);
-      if (!parsedBase.ok) {
-        const bad: LiveServiceResponse = { status: 500, body: { status: "error", error: "Saved report could not be read.", code: "invalid_spec" } };
-        for (const item of items) onItem(item.id, bad);
-        return;
-      }
 
       const now = nowFn();
-      const versionReports = new Map<string, Report | null>();
-      const resolveReport = async (versionId: string | undefined): Promise<Report | null> => {
-        if (versionId === undefined) return parsedBase.report;
-        if (versionReports.has(versionId)) return versionReports.get(versionId)!;
+      type ReportResolution = { ok: true; report: Report } | { ok: false; response: LiveServiceResponse };
+      const corruptReport: ReportResolution = {
+        ok: false,
+        response: { status: 500, body: { status: "error", error: "Saved report could not be read.", code: "invalid_spec" } },
+      };
+      let baseResolution: ReportResolution | null = null;
+      const versionReports = new Map<string, ReportResolution>();
+      const resolveReport = async (versionId: string | undefined): Promise<ReportResolution> => {
+        if (versionId === undefined) {
+          if (!baseResolution) {
+            const parsed = parseReport(reportRow.json);
+            baseResolution = parsed.ok ? { ok: true, report: parsed.report } : corruptReport;
+          }
+          return baseResolution;
+        }
+        const cached = versionReports.get(versionId);
+        if (cached) return cached;
         const row = await db.selectFrom("report_versions").select("json").where("id", "=", versionId).where("report_id", "=", reportId).executeTakeFirst();
         if (!row) {
-          versionReports.set(versionId, null);
-          return null;
+          const res: ReportResolution = {
+            ok: false,
+            response: { status: 404, body: { status: "error", error: "This version no longer exists.", code: "invalid_spec" } },
+          };
+          versionReports.set(versionId, res);
+          return res;
         }
         const parsed = parseReport(row.json);
-        const rep = parsed.ok ? parsed.report : null;
-        versionReports.set(versionId, rep);
-        return rep;
+        const res: ReportResolution = parsed.ok ? { ok: true, report: parsed.report } : corruptReport;
+        versionReports.set(versionId, res);
+        return res;
       };
 
       const targetCache = new Map<string, Promise<{ backend: LiveBackend; target: LiveTarget } | null>>();
@@ -1875,11 +1679,12 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
           continue;
         }
         const versionId = caller.isEditor && typeof request.versionId === "string" ? request.versionId : undefined;
-        const report = await resolveReport(versionId);
-        if (!report) {
-          onItem(item.id, { status: 404, body: { status: "error", error: "This version no longer exists.", code: "invalid_spec" } });
+        const resolved = await resolveReport(versionId);
+        if (!resolved.ok) {
+          onItem(item.id, resolved.response);
           continue;
         }
+        const report = resolved.report;
 
         let draft: SourceDraft | null = null;
         let draftKey = "";
@@ -2173,7 +1978,7 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
                   usedOriginalPending = true;
                   state.slots.set(slotKey, outcome.slot);
                 } else {
-                  const extra = holdExecution(outcome.slot.exec);
+                  const extra = holdExecution(outcome.slot.exec, outcome.slot.starter === true);
                   state.slots.set(slotKey, outcome.slot.extract ? { ...extra, extract: outcome.slot.extract } : extra);
                 }
               } else {
@@ -2189,7 +1994,28 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
       );
 
       await Promise.all(finalizePromises);
+  }
+
+  return {
+    async executeQuery(reportId, request, caller, signal) {
+      sweepExpiredJobs();
+      if (!request || typeof request !== "object" || typeof request.dataSourceId !== "string" || !request.dataSourceId) {
+        return { status: 400, body: { status: "error", error: "Invalid query request.", code: "invalid_spec" } };
+      }
+      let response: LiveServiceResponse | null = null;
+      await executeBatch(
+        reportId,
+        [{ id: "single", request }],
+        caller,
+        (_id, res) => {
+          response = res;
+        },
+        signal,
+      );
+      return response ?? { status: 500, body: { status: "error", error: "The query failed unexpectedly.", code: "invalid_spec" } };
     },
+
+    executeBatch,
 
     async pollJob(reportId, jobId, caller) {
       sweepExpiredJobs();

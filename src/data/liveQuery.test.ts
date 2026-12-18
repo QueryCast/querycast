@@ -643,6 +643,43 @@ describe("liveQuery runner, cache, polling, cancellation, and HTTP transport", (
     expect(solo.result.rows).toEqual([[1]]);
     expect(startCalls).toEqual(["optionsSearch"]);
   });
+
+  it("cancels a server-side 202 job when a batched widget aborted before its pending line streamed", async () => {
+    const cancelled: string[] = [];
+    let releasePending!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releasePending = resolve;
+    });
+    const transport: LiveQueryTransport = {
+      async start() {
+        return { status: "ready", result: { columns: ["v"], rows: [[1]] } };
+      },
+      async startBatch(_rid, items, onItem) {
+        onItem({ id: items[1]!.id, status: 200, body: { status: "ready", result: { columns: ["v"], rows: [["ok"]] } } });
+        await gate;
+        onItem({ id: items[0]!.id, status: 202, body: { status: "pending", jobId: "orphan_job_42", pollAfterMs: 0 } });
+      },
+      async poll() {
+        return { status: "pending" };
+      },
+      async cancel(_rid, jobId) {
+        cancelled.push(jobId);
+      },
+    };
+    setLiveQueryTransport(transport);
+
+    const ac = new AbortController();
+    const p1 = runLiveQuery({ ...optionsSearchReq, search: "aborted-slow" }, { signal: ac.signal });
+    const p2 = runLiveQuery({ ...optionsSearchReq, search: "fast-sibling" });
+
+    expect((await p2).result.rows).toEqual([["ok"]]);
+    ac.abort();
+    await expect(p1).rejects.toThrow("aborted");
+    releasePending();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(cancelled).toEqual(["orphan_job_42"]);
+  });
 });
 
 describe("live-source scan guards", () => {

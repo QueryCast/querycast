@@ -370,7 +370,20 @@ function flushBatch(key: string, bucket: BatchBucket): void {
       payload,
       (item) => {
         const w = byId.get(item.id);
-        if (!w || w.settled) return;
+        if (!w || w.settled) {
+          // If this widget aborted mid-batch and the server already turned it into a 202 job, cancel it so it doesn't strand a slot.
+          if (
+            item.status === 202 &&
+            item.body &&
+            typeof item.body === "object" &&
+            item.body.status === "pending" &&
+            typeof item.body.jobId === "string" &&
+            bucket.transport.cancel
+          ) {
+            void bucket.transport.cancel(bucket.reportId, item.body.jobId).catch(() => undefined);
+          }
+          return;
+        }
         w.settled = true;
         remainingActive -= 1;
         if ((item.status === 200 || item.status === 202) && item.body && typeof item.body === "object" && item.body.status !== "error") {
