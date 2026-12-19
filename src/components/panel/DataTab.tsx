@@ -49,8 +49,9 @@ export function DataTab({ widget }: { widget: DataWidget }) {
     );
   // A numeric-only slot can't swap with a category slot, so those charts don't offer reordering.
   const dimSortable = !isChartType(widget.type) || chartMeta(widget.type).numericDimension === undefined;
+  const fixed = breakdown || !dimSortable;
   const dimSort = useSortable(dimSortable ? Math.min(widget.query.dimensions.length, breakdown ? 1 : (meta?.maxDimensions ?? 0)) : 0, (from, to) =>
-    update((w) => moveSlot(w.query, "d", from, to, { breakdown })),
+    update((w) => moveSlot(w.query, "d", from, to, { fixed })),
   );
   const metricSort = useSortable(widget.query.metrics.length, (from, to) =>
     update((w) => {
@@ -136,7 +137,7 @@ export function DataTab({ widget }: { widget: DataWidget }) {
                 label={slotLabels?.[i]}
                 handle={dimSort.handle(i, `Reorder dimension ${i + 1}`)}
                 onChange={(next) => update((w) => void (w.query.dimensions[i] = next))}
-                onRemove={() => update((w) => removeSlot(w.query, "d", i, { breakdown }))}
+                onRemove={() => update((w) => removeSlot(w.query, "d", i, { fixed }))}
               />
             </div>
           ))}
@@ -177,7 +178,7 @@ export function DataTab({ widget }: { widget: DataWidget }) {
               label={breakdownLabel}
               ds={ds}
               onChange={(next) => update((w) => void (w.query.dimensions[1] = next))}
-              onRemove={() => update((w) => removeSlot(w.query, "d", 1, { breakdown: true }))}
+              onRemove={() => update((w) => removeSlot(w.query, "d", 1, { fixed }))}
             />
           )}
           {!q.dimensions[1] && (

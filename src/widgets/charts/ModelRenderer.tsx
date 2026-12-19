@@ -77,7 +77,7 @@ export function createModelRenderer(build: ChartModelBuilder, displayName: strin
       onElementClick: onElementClick ? NOOP : undefined,
       onElementRangeClick: onElementRangeClick ? NOOP : undefined,
       onElementContextMenu: onElementContextMenu ? NOOP : undefined,
-      onElementRangeContextMenu: onElementRangeContextMenu ? NOOP : undefined,
+      onElementRangeContextMenu: onElementRangeContextMenu ? () => false : undefined,
     };
     const draft = build(buildProps);
     const model = Boolean(draft.note) && height > NOTE_HEIGHT * 3 ? build({ ...buildProps, height: height - NOTE_HEIGHT }) : draft;
@@ -98,8 +98,7 @@ export function createModelRenderer(build: ChartModelBuilder, displayName: strin
       if (!hit) return false;
       if (hit.range) {
         if (!onElementRangeContextMenu) return false;
-        onElementRangeContextMenu(hit.range, ev.clientX, ev.clientY, hit.breakdown);
-        return true;
+        return onElementRangeContextMenu(hit.range, ev.clientX, ev.clientY, hit.breakdown);
       }
       if (!onElementContextMenu) return false;
       onElementContextMenu(hit.category, ev.clientX, ev.clientY, hit.breakdown ?? hit.second);

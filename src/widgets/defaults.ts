@@ -255,9 +255,8 @@ export function defaultSpecFor(type: ChartType, fields: Field[], variant = 0, ca
     case "boxplot": {
       const cat = pickBarDimension(fields, card, variant);
       const num = rotate(numericValueCandidates(fields), variant);
-      const dimensions = [cat ? dimensionFor(cat) : undefined, num ? { fieldId: num.id } : undefined].filter(
-        (d): d is DimensionRef => d !== undefined,
-      );
+      // Slots are positional: with no category, the value would land in the category slot.
+      const dimensions = cat ? [dimensionFor(cat), ...(num ? [{ fieldId: num.id }] : [])] : [];
       return {
         query: {
           ...empty,

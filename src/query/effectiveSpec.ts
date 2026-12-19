@@ -14,6 +14,7 @@ import type {
   TableSortState,
   DataWidget,
 } from "../document/types";
+import { chartMeta, isChartType } from "../widgets/meta";
 import { defaultMetricKeys, pruneMetricChoice, remapSortForMetricChoice, sameMetricKeys, shownMetrics } from "./optionalMetrics";
 
 export type EffectiveSpec = { spec: QuerySpec; extraFilters: FilterClause[] };
@@ -58,13 +59,15 @@ function canonicalClause(c: FilterClause): FilterClause | null {
   return c;
 }
 
-export function drillLevels(widget: Pick<DataWidget, "drill">): DimensionRef[] | null {
+/** A saved report can hold a drill on a chart type that offers none; following it would filter by a histogram's raw values. */
+export function drillLevels(widget: Pick<DataWidget, "type" | "drill">): DimensionRef[] | null {
+  if (isChartType(widget.type) && chartMeta(widget.type).drill === false) return null;
   const h = widget.drill?.hierarchy;
   return h && h.length >= 2 ? h : null;
 }
 
 /** A stale path longer than the hierarchy is cut off. */
-export function drillDepth(widget: Pick<DataWidget, "drill">, path: ScalarValue[] | undefined): number {
+export function drillDepth(widget: Pick<DataWidget, "type" | "drill">, path: ScalarValue[] | undefined): number {
   const levels = drillLevels(widget);
   if (!levels) return 0;
   return Math.min(path?.length ?? 0, levels.length - 1);

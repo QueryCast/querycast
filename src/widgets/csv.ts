@@ -1,9 +1,9 @@
-import type { Field, QuerySpec, WidgetType } from "../document/types";
+import type { DimensionRef, Field, QuerySpec, WidgetType } from "../document/types";
 import { BOXPLOT_KIND_COLUMN } from "../query/boxplotQuery";
-import { HISTOGRAM_END_COLUMN, HISTOGRAM_START_COLUMN } from "../query/histogramQuery";
 import { pivotColumnCount, PIVOT_KIND_COLUMN, PIVOT_ROW_LEVEL_COLUMN, type PivotRowKind } from "../query/pivotQuery";
 import type { QueryResult } from "../query/result";
 import { PIE_OTHER_COLUMN } from "../query/sql";
+import { histogramBars, type HistogramSeries } from "./charts/histogram";
 import { dimensionLabel, formatDimensionValue, metricLabel } from "./format";
 
 type Column = { index: number; header: string; cell: (value: unknown, other: boolean) => string };
@@ -53,38 +53,25 @@ export function widgetCsv(input: {
   const byId = new Map(input.fields.map((f) => [f.id, f]));
 
   if (type === "histogram") {
-    const startIdx = result.columns.indexOf(HISTOGRAM_START_COLUMN);
-    const endIdx = result.columns.indexOf(HISTOGRAM_END_COLUMN);
-    const d1Idx = result.columns.indexOf("d1");
-    const m0Idx = result.columns.indexOf("m0");
-    const otherIdx = result.columns.indexOf(PIE_OTHER_COLUMN);
-    const valRef = spec.dimensions[0];
-    const valLabel = valRef ? dimensionLabel(valRef, byId.get(valRef.fieldId) ?? null) : "Value";
-    const cols: Column[] = [];
-    if (startIdx >= 0) cols.push({ index: startIdx, header: `${valLabel} (from)`, cell: plain });
-    if (endIdx >= 0) cols.push({ index: endIdx, header: `${valLabel} (to)`, cell: plain });
-    if (d1Idx >= 0 && spec.dimensions[1]) {
-      const ref = spec.dimensions[1];
-      const field = byId.get(ref.fieldId) ?? null;
-      const bucketed = ref.granularity !== undefined && ref.granularity !== "day";
-      cols.push({
-        index: d1Idx,
-        header: dimensionLabel(ref, field),
-        cell: (value, other) =>
-          other ? "Other"
-            : value === null || value === undefined ? ""
-              : bucketed ? formatDimensionValue(value, field, ref.granularity, fiscalYearStartMonth)
-                : field?.type === "text" ? text(value) : plain(value),
-      });
-    }
-    if (m0Idx >= 0) cols.push({ index: m0Idx, header: "Count", cell: plain });
-    const lines = [cols.map((c) => quote(text(c.header))).join(",")];
-    for (const row of result.rows) {
-      if (m0Idx >= 0 && (row[m0Idx] === null || row[m0Idx] === undefined)) continue;
-      const other = otherIdx >= 0 && row[otherIdx] === true;
-      lines.push(cols.map((c) => quote(c.cell(row[c.index], other))).join(","));
-    }
-    return { csv: `${lines.join("\r\n")}\r\n`, rows: lines.length - 1 };
+    const [valueRef, breakdownRef] = spec.dimensions;
+    const fieldOf = (ref: DimensionRef | undefined) => (ref && byId.get(ref.fieldId)) ?? null;
+    const breakdownField = fieldOf(breakdownRef);
+    const bars = histogramBars({ widget: { query: spec, style: {} }, result, dimensionFields: spec.dimensions.map(fieldOf), calendar: undefined });
+    const label = valueRef ? dimensionLabel(valueRef, fieldOf(valueRef)) : "Value";
+    const header = [`${label} (from)`, `${label} (to)`, ...(breakdownRef ? [dimensionLabel(breakdownRef, breakdownField)] : []), "Count"];
+    const bucketed = breakdownRef?.granularity !== undefined && breakdownRef.granularity !== "day";
+    const breakdownCell = ({ other, breakdown: value }: HistogramSeries) =>
+      other ? "Other"
+        : value === null || value === undefined ? ""
+          : bucketed ? formatDimensionValue(value, breakdownField, breakdownRef.granularity, fiscalYearStartMonth)
+            : breakdownField?.type === "text" ? text(value) : plain(value);
+    const rows = bars.empty
+      ? []
+      : bars.bins.flatMap((bin) =>
+          bars.series.map((s) => [plain(bin.start), plain(bin.end), ...(breakdownRef ? [breakdownCell(s)] : []), plain(s.counts[bin.index])]),
+        );
+    const lines = [header.map(text), ...rows].map((cells) => cells.map(quote).join(","));
+    return { csv: `${lines.join("\r\n")}\r\n`, rows: rows.length };
   }
 
   if (type === "boxplot") {

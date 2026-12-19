@@ -1,5 +1,5 @@
 import type { BarSeriesOption } from "echarts/charts";
-import type { NumericRange, ScalarValue } from "../../document/types";
+import type { DataWidget, NumericRange, ScalarValue } from "../../document/types";
 import {
   HISTOGRAM_BIN_COLUMN,
   HISTOGRAM_COUNT_COLUMN,
@@ -15,7 +15,7 @@ import {
   MAX_HISTOGRAM_COMPUTED_BINS,
 } from "../../query/histogramQuery";
 import { PIE_OTHER_COLUMN } from "../../query/sql";
-import { formatAxisValue, formatDimensionValue, formatMetricValue, resolveMetricFormat } from "../format";
+import { formatAxisValue, formatDimensionValue, formatMetricValue, formatRangeText, resolveMetricFormat } from "../format";
 import type { ChartRendererProps } from "../types";
 import { placeLegend } from "./chartOptions";
 import { gridLineColor, isDarkColor, resolvePalette, withAlpha } from "./color";
@@ -39,6 +39,9 @@ const COUNT_FORMAT = { numberFormat: "integer" } as const;
 export type HistogramBin = {
   index: number;
   range: NumericRange;
+  /** The bin's computed edges; `range` can differ from them at the ends of the data. */
+  start: number;
+  end: number;
   axisLabel: string;
   fullAxisLabel: string;
   fullLabel: string;
@@ -60,13 +63,15 @@ function labelBound(v: number, step: number): number {
   return Number(v.toPrecision(12));
 }
 
-/** The bounds a bin's label shows. On whole-number data a bin holds the integers from its first whole value up to, not
- *  including, its end; the last bin also holds the maximum. */
+/**
+ * The bounds a bin's label shows, and whether the bin holds both. On whole-number data a bin holds the integers from its
+ * first whole value up to, not including, its end; the last bin also holds the maximum.
+ */
 export function binLabelBounds(bin: { start: number; end: number; step: number; whole: boolean; lastMax: number | null }) {
   const wholeFrom = Math.ceil(bin.start);
   const wholeTo = bin.lastMax !== null ? Math.floor(bin.lastMax) : Math.ceil(bin.end) - 1;
-  if (bin.whole && wholeTo >= wholeFrom) return { from: wholeFrom, to: wholeTo };
-  return { from: labelBound(bin.start, bin.step), to: labelBound(bin.end, bin.step) };
+  if (bin.whole && wholeTo >= wholeFrom) return { from: wholeFrom, to: wholeTo, holdsBoth: true };
+  return { from: labelBound(bin.start, bin.step), to: labelBound(bin.end, bin.step), holdsBoth: bin.lastMax !== null };
 }
 
 // Auto and count bins move when other filters change while the cross-filter keeps its edges, so only a bin with exactly
@@ -79,8 +84,10 @@ export type HistogramBars =
   | { empty: true; note: string | null }
   | { empty: false; bins: HistogramBin[]; series: HistogramSeries[]; breakdown: boolean; totalBins: number; nullCount: number };
 
-/** The bins and series a histogram draws: the chart and its View data table both read them. */
-export function histogramBars(props: Pick<ChartRendererProps, "widget" | "result" | "dimensionFields" | "calendar">): HistogramBars {
+export type HistogramBarsInput = Pick<ChartRendererProps, "result" | "dimensionFields" | "calendar"> & { widget: Pick<DataWidget, "query" | "style"> };
+
+/** The bins and series a histogram draws: the chart, its View data table and its CSV download all read them. */
+export function histogramBars(props: HistogramBarsInput): HistogramBars {
   const { widget, result, dimensionFields } = props;
   const { query, style } = widget;
   const binCol = result.columns.indexOf(HISTOGRAM_BIN_COLUMN);
@@ -159,7 +166,7 @@ export function histogramBars(props: Pick<ChartRendererProps, "widget" | "result
     const to = isLast && binMax !== null ? (whole ? binMax : Math.max(rawEnd, binMax)) : rawEnd;
     const toExclusive = binStep > 0 && !isLast && from !== to;
     const range: NumericRange = { from, to, ...(toExclusive && { toExclusive: true }) };
-    const { from: dispFrom, to: dispTo } = binLabelBounds({ start: rawStart, end: rawEnd, step: binStep, whole, lastMax: isLast ? binMax : null });
+    const { from: dispFrom, to: dispTo, holdsBoth } = binLabelBounds({ start: rawStart, end: rawEnd, step: binStep, whole, lastMax: isLast ? binMax : null });
     const single = dispFrom === dispTo;
     const axisFrom = fmtAxis(dispFrom);
     const axisTo = fmtAxis(dispTo);
@@ -169,9 +176,11 @@ export function histogramBars(props: Pick<ChartRendererProps, "widget" | "result
     return {
       index: i,
       range,
+      start: rawStart,
+      end: rawEnd,
       axisLabel: single ? axisFrom : `${axisFrom}–${axisTo}`,
       fullAxisLabel: single ? fullFrom : `${fullFrom}–${fullTo}`,
-      fullLabel: single ? fullFrom : `${fullFrom} – ${fullTo}`,
+      fullLabel: single ? fullFrom : formatRangeText(fullFrom, fullTo, toExclusive && !holdsBoth),
     };
   });
   // Compact axis values can round neighbouring bins (or both ends of one bin) to the same text, as near 1e15.
