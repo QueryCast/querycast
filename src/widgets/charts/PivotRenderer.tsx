@@ -1,4 +1,4 @@
-import { useId, useState, type CSSProperties, type MouseEvent, type ReactNode, type UIEvent } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type UIEvent } from "react";
 import type { CellPaint } from "./conditionalFormatting";
 import { compilePivotFormatting } from "./pivotFormatting";
 import type { Field, NumberFormatSettings, ScalarValue, SortSpec } from "../../document/types";
@@ -8,7 +8,8 @@ import { gridLineColor, isDarkColor, withAlpha } from "./color";
 import { EmptyState } from "./EmptyState";
 import { measureTextWidth } from "./measure";
 import { isValueSelected, labelMetrics } from "./options";
-import { openPivotRows, pivotGroupKey, pivotTable, type PivotTable, type PivotValues } from "./pivot";
+import { openPivotRows, pivotGroupKey, pivotTable, stickyRowTotalsLayout, type PivotTable, type PivotValues } from "./pivot";
+import { useElementSize } from "../../hooks/useElementSize";
 import { pivotColumnCount } from "../../query/pivotQuery";
 
 const ROW_H = 30;
@@ -151,7 +152,11 @@ function pivotLayout({ table, fontFamily, r, c, metricLabels, metricFields, form
     data = data.map((w) => Math.floor(w + extra));
   }
   const lefts = rowHeaderWidths.map((_, k) => rowHeaderWidths.slice(0, k).reduce((a, b) => a + b, 0));
-  return { compact, rowHeaderWidths, data, lefts, total: fixed + data.reduce((a, b) => a + b, 0) };
+  const valueCols = data.slice(0, dataWidths.length);
+  const totalCols = showRowTotals ? data.slice(dataWidths.length) : [];
+  const { sticky: stickyRowTotals, rights: totalRights } = stickyRowTotalsLayout(available, fixed, valueCols, totalCols);
+  const total = fixed + data.reduce((a, b) => a + b, 0);
+  return { compact, rowHeaderWidths, data, lefts, totalRights, stickyRowTotals, overflowsX: total > available, total };
 }
 
 const compactHeader = (r: number, dimName: (i: number) => string) => Array.from({ length: r }, (_, k) => dimName(k)).join(" › ");
@@ -258,16 +263,6 @@ function usePivotModel(
         );
       }
     });
-    if (showRowTotals) {
-      for (let m = 0; m < metricCount; m++) {
-        const text = value(table.rowTotals![i], m);
-        cells.push(
-          <td key={`t:${m}`} className={m === 0 ? "qc-pv-num qc-pv-total qc-pv-group" : "qc-pv-num qc-pv-total"} title={text || undefined}>
-            {text}
-          </td>,
-        );
-      }
-    }
     return cells;
   });
   // An open group heading when Subtotals is off carries no values; a closed group still shows its values.
@@ -278,11 +273,6 @@ function usePivotModel(
         blankGroupCells.push(<td key={`${j}:${m}`} className={`qc-pv-num${m === 0 && j > 0 && c > 0 ? " qc-pv-group" : ""}`} />);
       }
     });
-    if (showRowTotals) {
-      for (let m = 0; m < metricCount; m++) {
-        blankGroupCells.push(<td key={`t:${m}`} className={m === 0 ? "qc-pv-num qc-pv-total qc-pv-group" : "qc-pv-num qc-pv-total"} />);
-      }
-    }
   }
 
   // Merged header cells, for the layout that shows no subtotal rows.
@@ -325,7 +315,9 @@ function usePivotLayout(model: PivotModel, metricFields: P["metricFields"], font
 export function PivotRenderer(props: ChartRendererProps) {
   const { widget, result, dimensionFields, metricFields, metricLabels: propMetricLabels, theme, calendar, selectedValues, onElementClick, onElementContextMenu, sort, onHeaderSort, pivotToggled, onPivotToggle, width, height } = props;
   const scopeId = `qc-pivot-${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
-  const [scrolled, setScrolled] = useState(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [scrollSizeRef, scrollBox] = useElementSize<HTMLDivElement>();
+  const [scrollEdge, setScrollEdge] = useState<"start" | "mid" | "end">("start");
 
   const model = usePivotModel(widget.query, widget.style, result, dimensionFields, metricFields, propMetricLabels, theme, calendar);
   const { table, c, r, metricCount, metricLabels, dimLabel, dimName, showRowTotals, showColumnTotals, showGrand, showMetricRow, note, value, formatting, valueCells, blankGroupCells, levelSpans, subtotals, levels, hasGroups, hasAllGroupLevels, minLevel } =
@@ -344,7 +336,9 @@ export function PivotRenderer(props: ChartRendererProps) {
 
   const canSort = Boolean(onHeaderSort) && r > 0;
   const layout = usePivotLayout(model, metricFields, theme.fontFamily, available, compactAvailable, canSort);
-  const { compact } = layout;
+  const { compact, stickyRowTotals } = layout;
+  const scrolled = layout.overflowsX && scrollEdge !== "start";
+  const scrolledRight = layout.overflowsX && scrollEdge !== "end";
   const rowHeaderCols = layout.rowHeaderWidths.length;
   // Outline rows need a group row per parent level; repeated adjacent dimensions omit those, so fall back to merged headers.
   const showGroups = compact ? hasGroups : subtotals && hasAllGroupLevels;
@@ -357,13 +351,22 @@ export function PivotRenderer(props: ChartRendererProps) {
   const hoverBg = withAlpha(theme.accent, dark ? 0.14 : 0.06);
   const selectedBg = withAlpha(theme.accent, dark ? 0.28 : 0.15);
   const stickyShadow = dark ? "4px 0 8px -2px rgba(0, 0, 0, 0.45)" : "4px 0 8px -2px rgba(15, 23, 42, 0.12)";
+  const rightStickyShadow = dark ? "-4px 0 8px -2px rgba(0, 0, 0, 0.45)" : "-4px 0 8px -2px rgba(15, 23, 42, 0.12)";
+  const totalTint = withAlpha(theme.mutedText, dark ? 0.08 : 0.04);
   const hasSelection = selectedValues.length > 0;
   const clickable = Boolean(onElementClick) && r > 0;
 
-  const onScroll = (e: UIEvent<HTMLDivElement>) => {
-    const next = e.currentTarget.scrollLeft > 0;
-    setScrolled((prev) => (prev === next ? prev : next));
+  const syncScrollEdge = (el: HTMLElement) => {
+    const next = el.scrollLeft <= 0 ? "start" : el.scrollLeft + el.clientWidth >= el.scrollWidth - 1 ? "end" : "mid";
+    setScrollEdge((prev) => (prev === next ? prev : next));
   };
+  const onScroll = (e: UIEvent<HTMLDivElement>) => syncScrollEdge(e.currentTarget);
+
+  const empty = table.rowHeaders.length === 0 || table.columnHeaders.length === 0 || metricCount === 0;
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el) syncScrollEdge(el);
+  }, [scrollBox.width, scrollBox.height, width, bodyHeight, layout.total, empty]);
 
   const body = shownRows.map((i) => {
     const tuple = table.rowHeaders[i]!;
@@ -476,6 +479,29 @@ export function PivotRenderer(props: ChartRendererProps) {
         </th>,
       );
     }
+    const showValues = !group || subtotals || closed;
+    const rowTotalCells = showRowTotals
+      ? Array.from({ length: metricCount }, (_, m) => {
+          const text = showValues ? value(table.rowTotals![i], m) : "";
+          return (
+            <td
+              key={`t:${m}`}
+              className={`${m === 0 ? "qc-pv-num qc-pv-total qc-pv-group" : "qc-pv-num qc-pv-total"}${stickyRowTotals ? " qc-pv-rt" : ""}`}
+              title={text || undefined}
+              style={
+                stickyRowTotals
+                  ? {
+                      right: layout.totalRights[m] ?? 0,
+                      boxShadow: m === 0 && scrolledRight ? rightStickyShadow : undefined,
+                    }
+                  : undefined
+              }
+            >
+              {text}
+            </td>
+          );
+        })
+      : null;
     return (
       <tr
         key={i}
@@ -485,12 +511,13 @@ export function PivotRenderer(props: ChartRendererProps) {
         style={{ opacity: dimmed ? 0.4 : 1, fontWeight: selected ? 600 : undefined, backgroundColor: selected ? selectedBg : undefined }}
       >
         {headers}
-        {!group || subtotals || closed ? valueCells[i] : blankGroupCells}
+        {showValues ? valueCells[i] : blankGroupCells}
+        {rowTotalCells}
       </tr>
     );
   });
 
-  if (table.rowHeaders.length === 0 || table.columnHeaders.length === 0 || metricCount === 0) {
+  if (empty) {
     return <EmptyState width={width} height={height} theme={theme} />;
   }
 
@@ -532,6 +559,12 @@ export function PivotRenderer(props: ChartRendererProps) {
       </button>
     );
   };
+
+  const stickyTotalStyle = (right: number, first: boolean, zIndex: number): CSSProperties => ({
+    right,
+    zIndex,
+    boxShadow: first && scrolledRight ? rightStickyShadow : undefined,
+  });
 
   const stickyCorner = (k: number, last: boolean) => ({
     left: layout.lefts[k] ?? 0,
@@ -600,8 +633,12 @@ export function PivotRenderer(props: ChartRendererProps) {
           aria-sort={totalSortable ? ariaSortOf("m0") : undefined}
           colSpan={metricCount}
           rowSpan={c}
-          className={`qc-pv-ch qc-pv-group${totalSortable ? " qc-pv-sort-th" : ""}`}
-          style={{ textAlign: metricCount === 1 ? "right" : "left", verticalAlign: c > 1 ? "bottom" : "middle" }}
+          className={`qc-pv-ch qc-pv-group${totalSortable ? " qc-pv-sort-th" : ""}${stickyRowTotals ? " qc-pv-rt" : ""}`}
+          style={{
+            textAlign: metricCount === 1 ? "right" : "left",
+            verticalAlign: c > 1 ? "bottom" : "middle",
+            ...(stickyRowTotals ? stickyTotalStyle(0, true, 2) : {}),
+          }}
         >
           {totalSortable ? sortButton("m0", "Total", "right", metricLabels[0] ?? "Total") : "Total"}
         </th>
@@ -629,9 +666,13 @@ export function PivotRenderer(props: ChartRendererProps) {
             key={`${j}:${m}`}
             scope="col"
             aria-sort={metricSortable ? ariaSortOf(col) : undefined}
-            className={`${m === 0 && j > 0 ? "qc-pv-ch qc-pv-group" : "qc-pv-ch"}${metricSortable ? " qc-pv-sort-th" : ""}`}
+            className={`${m === 0 && j > 0 ? "qc-pv-ch qc-pv-group" : "qc-pv-ch"}${metricSortable ? " qc-pv-sort-th" : ""}${isTotalGroup && stickyRowTotals ? " qc-pv-rt" : ""}`}
             title={metricSortable ? undefined : metricLabels[m]}
-            style={{ textAlign: "right", ...paintStyle(paint, theme.surface, true) }}
+            style={{
+              textAlign: "right",
+              ...paintStyle(paint, theme.surface, true),
+              ...(isTotalGroup && stickyRowTotals ? stickyTotalStyle(layout.totalRights[m] ?? 0, m === 0, 2) : {}),
+            }}
           >
             {metricSortable ? sortButton(col, metricLabels[m] ?? "", "right") : <span className="qc-pv-txt">{metricLabels[m]}</span>}
           </th>,
@@ -661,7 +702,12 @@ export function PivotRenderer(props: ChartRendererProps) {
           Array.from({ length: metricCount }, (_, m) => {
             const text = showGrand ? value(table.grandTotal, m) : "";
             return (
-              <td key={`g:${m}`} className={m === 0 ? "qc-pv-num qc-pv-foot qc-pv-group" : "qc-pv-num qc-pv-foot"} title={text || undefined}>
+              <td
+                key={`g:${m}`}
+                className={`${m === 0 ? "qc-pv-num qc-pv-foot qc-pv-group" : "qc-pv-num qc-pv-foot"}${stickyRowTotals ? " qc-pv-rt" : ""}`}
+                title={text || undefined}
+                style={stickyRowTotals ? stickyTotalStyle(layout.totalRights[m] ?? 0, m === 0, 2) : undefined}
+              >
                 {text}
               </td>
             );
@@ -682,6 +728,7 @@ ${s} .qc-pv-hbtn{all:unset;box-sizing:border-box;display:flex;align-items:center
 ${s} .qc-pv-hbtn:hover{color:${theme.text}}
 ${s} .qc-pv-hbtn:focus-visible{outline:2px solid ${theme.accent};outline-offset:-2px}
 ${s} .qc-pv-corner{position:sticky}
+${s} .qc-pv-rt{position:sticky}
 ${s} .qc-pv-rh{position:sticky;z-index:1;background-color:${theme.surface};text-align:left;font-weight:400;padding:0}
 ${s} .qc-pv-rh>.qc-pv-txt{display:block;padding:0 ${PAD_X}px;line-height:${ROW_H - 1}px}
 ${s} .qc-pv-btn{all:unset;box-sizing:border-box;display:block;width:100%;min-height:${ROW_H - 1}px;line-height:${ROW_H - 1}px;padding:0 ${PAD_X}px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
@@ -694,10 +741,14 @@ ${s} .qc-pv-tog:hover{color:${theme.text}}
 ${s} .qc-pv-tog:focus-visible{outline:2px solid ${theme.accent};outline-offset:-2px}
 ${s} .qc-pv-num{text-align:right;font-variant-numeric:tabular-nums}
 ${s} .qc-pv-group{border-left:1px solid ${line}}
-${s} tbody .qc-pv-total{background-color:${withAlpha(theme.mutedText, dark ? 0.08 : 0.04)};font-weight:600}
-${s} tbody .qc-pv-sub>th{background-image:linear-gradient(${withAlpha(theme.mutedText, dark ? 0.08 : 0.04)},${withAlpha(theme.mutedText, dark ? 0.08 : 0.04)})}
+${s} tbody .qc-pv-total{background-color:${totalTint};font-weight:600}
+${s} tbody .qc-pv-rt{z-index:1;background-color:${theme.surface};background-image:linear-gradient(${totalTint},${totalTint})}
+${s} tbody .qc-pv-sub>th{background-image:linear-gradient(${totalTint},${totalTint})}
 ${s} tbody tr:hover>td{background-image:linear-gradient(${hoverBg},${hoverBg})}
 ${s} tbody tr:hover>th{background-image:linear-gradient(${hoverBg},${hoverBg})}
+${s} tbody tr:hover>td.qc-pv-rt{background-image:linear-gradient(${hoverBg},${hoverBg}),linear-gradient(${totalTint},${totalTint})}
+${s} tbody tr[aria-selected="true"]>td.qc-pv-rt{background-image:linear-gradient(${totalTint},${totalTint}),linear-gradient(${selectedBg},${selectedBg})}
+${s} tbody tr[aria-selected="true"]:hover>td.qc-pv-rt{background-image:linear-gradient(${hoverBg},${hoverBg}),linear-gradient(${totalTint},${totalTint}),linear-gradient(${selectedBg},${selectedBg})}
 ${s} tfoot{position:sticky;bottom:0;z-index:4}
 ${s} tfoot th,${s} tfoot td{font-weight:600;background-color:${theme.surface};background-image:linear-gradient(${headerBg},${headerBg});border-top:1px solid ${theme.border};border-bottom:none}
 ${s} tfoot .qc-pv-rh{padding:0}
@@ -707,6 +758,14 @@ ${s} tfoot .qc-pv-rh{padding:0}
     <div className={scopeId} style={{ width: Math.max(0, width), height: Math.max(0, height), display: "flex", flexDirection: "column", fontFamily: theme.fontFamily }}>
       <style>{css}</style>
       <div
+        ref={(el) => {
+          scrollRef.current = el;
+          const cleanup = scrollSizeRef(el);
+          return () => {
+            scrollRef.current = null;
+            if (typeof cleanup === "function") cleanup();
+          };
+        }}
         onScroll={onScroll}
         data-pivot-scroll="true"
         style={{ width: Math.max(0, width), height: bodyHeight, overflow: "auto", position: "relative" }}

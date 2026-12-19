@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { QuerySpec } from "../../document/types";
-import { openPivotRows, pivotGroupKey, pivotTable } from "./pivot";
+import { openPivotRows, pivotGroupKey, pivotTable, stickyRowTotalsLayout } from "./pivot";
 
 const TAIL = ["__kind", "__rn", "__cn", "__total_rows", "__total_cols"];
 const m = (n: number) => Array.from({ length: n }, (_, i) => ({ fieldId: "v", agg: "sum" as const, ...(i > 0 && { agg: "avg" as const }) }));
@@ -214,5 +214,19 @@ describe("openPivotRows", () => {
     expect(open(3, [pivotGroupKey(["EMEA", "France"], 2)]).rows).toEqual([0, 1, 4, 5, 6, 7, 8]);
     // A group inside a closed group stays hidden whatever its own state.
     expect(open(3, [pivotGroupKey(["EMEA"], 1), pivotGroupKey(["EMEA", "France"], 2)]).rows).toEqual([0, 6, 7, 8]);
+  });
+});
+
+describe("stickyRowTotalsLayout", () => {
+  it("pins row totals with stacked right offsets when overflowing with room for values, and unpins when narrow", () => {
+    // Wide overflowing pivot with 2 metrics: both total columns pin on the right.
+    expect(stickyRowTotalsLayout(600, 180, [100, 100, 100, 100], [95, 70])).toEqual({ sticky: true, rights: [70, 0] });
+    // Fits without horizontal scroll: nothing needs to pin.
+    expect(stickyRowTotalsLayout(600, 180, [100, 100], [95])).toEqual({ sticky: false, rights: [0] });
+    // Phone-width pivot with 1 row dim and room for a value column: Total still pins.
+    expect(stickyRowTotalsLayout(306, 80, [100, 100, 100], [105])).toEqual({ sticky: true, rights: [0] });
+    // Phone-width pivot where compact row headers + totals would hide values: unpins so values stay readable.
+    expect(stickyRowTotalsLayout(306, 138, [100, 100, 100], [105])).toEqual({ sticky: false, rights: [0] });
+    expect(stickyRowTotalsLayout(306, 138, [100, 100, 100], [95, 70])).toEqual({ sticky: false, rights: [70, 0] });
   });
 });
