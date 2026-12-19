@@ -260,15 +260,15 @@ function usePivotModel(
   // Merged header cells, for the layout that shows no subtotal rows.
   const leafTuples = leafRows.map((i) => table.rowHeaders[i]!);
   const levelSpans = Array.from({ length: r }, (_, k) => new Map(spans(leafTuples, k, (n) => leafRows[n]!).map((s) => [s.start, s])));
-  return { table, c, r, metricCount, metricLabels, formats, dimLabel, dimName, showRowTotals, showColumnTotals, showGrand, showMetricRow, note, value, formatting, valueCells, blankGroupCells, levelSpans, subtotals, isGroup, leafRows, levels, hasGroups, hasAllGroupLevels, minLevel };
+  return { table, c, r, metricCount, metricLabels, formats, dimLabel, dimName, showRowTotals, showColumnTotals, showGrand, showMetricRow, note, value, formatting, valueCells, blankGroupCells, levelSpans, subtotals, leafRows, levels, hasGroups, hasAllGroupLevels, minLevel };
 }
 
 type PivotModel = ReturnType<typeof usePivotModel>;
 
-function usePivotLayout(model: PivotModel, metricFields: P["metricFields"], fontFamily: string, available: number) {
+function usePivotLayout(model: PivotModel, metricFields: P["metricFields"], fontFamily: string, available: number, compactAvailable: number) {
   "use memo";
   const { table, r, c, metricLabels, formats, showMetricRow, showRowTotals, showColumnTotals, showGrand, dimName, dimLabel, leafRows } = model;
-  return pivotLayout({
+  const input = {
     table,
     fontFamily,
     r,
@@ -284,7 +284,13 @@ function usePivotLayout(model: PivotModel, metricFields: P["metricFields"], font
     leafRows,
     dimName,
     dimLabel,
-  });
+  };
+  const first = pivotLayout(input);
+  if (first.compact && compactAvailable !== available) {
+    const second = pivotLayout({ ...input, available: compactAvailable });
+    if (second.compact) return second;
+  }
+  return first;
 }
 
 export function PivotRenderer(props: ChartRendererProps) {
@@ -293,22 +299,27 @@ export function PivotRenderer(props: ChartRendererProps) {
   const [scrolled, setScrolled] = useState(false);
 
   const model = usePivotModel(widget.query, widget.style, result, dimensionFields, metricFields, propMetricLabels, theme, calendar);
-  const { table, c, r, metricCount, metricLabels, dimLabel, dimName, showRowTotals, showColumnTotals, showGrand, showMetricRow, note, value, formatting, valueCells, blankGroupCells, levelSpans, subtotals, isGroup, levels, hasGroups, hasAllGroupLevels, minLevel } =
+  const { table, c, r, metricCount, metricLabels, dimLabel, dimName, showRowTotals, showColumnTotals, showGrand, showMetricRow, note, value, formatting, valueCells, blankGroupCells, levelSpans, subtotals, levels, hasGroups, hasAllGroupLevels, minLevel } =
     model;
 
   const headerRowCount = c + (showMetricRow ? 1 : 0);
+  const footerRowCount = showColumnTotals ? 1 : 0;
   const bodyHeight = Math.max(0, height - (note ? NOTE_H : 0));
-  const tableHeight = (headerRowCount + table.rowHeaders.length + (showColumnTotals ? 1 : 0)) * ROW_H;
+  const openAll = hasGroups ? openPivotRows(table, r, widget.style.pivotExpandLevels ?? r, new Set(pivotToggled)) : null;
+  const openCount = openAll ? openAll.rows.length : model.leafRows.length;
+  const availableFor = (rows: number) =>
+    Math.max(0, width - ((headerRowCount + rows + footerRowCount) * ROW_H > bodyHeight ? VSCROLL_RESERVE : 0));
   // Room for a classic vertical scrollbar when the rows overflow, so stretching never forces a horizontal one.
-  const available = Math.max(0, width - (tableHeight > bodyHeight ? VSCROLL_RESERVE : 0));
+  const available = availableFor(subtotals && hasAllGroupLevels ? openCount : model.leafRows.length);
+  const compactAvailable = availableFor(openCount);
 
-  const layout = usePivotLayout(model, metricFields, theme.fontFamily, available);
+  const layout = usePivotLayout(model, metricFields, theme.fontFamily, available, compactAvailable);
   const { compact } = layout;
   const rowHeaderCols = layout.rowHeaderWidths.length;
   // Outline rows need a group row per parent level; repeated adjacent dimensions omit those, so fall back to merged headers.
   const showGroups = compact ? hasGroups : subtotals && hasAllGroupLevels;
-  const open = showGroups ? openPivotRows(table, r, widget.style.pivotExpandLevels ?? r, new Set(pivotToggled)) : null;
-  const shownRows = open ? open.rows : table.rowHeaders.flatMap((_, i) => (isGroup(i) ? [] : [i]));
+  const open = showGroups ? openAll : null;
+  const shownRows = open ? open.rows : model.leafRows;
 
   const dark = isDarkColor(theme.surface);
   const line = gridLineColor(theme);
@@ -413,6 +424,7 @@ export function PivotRenderer(props: ChartRendererProps) {
             <div className="qc-pv-cell" style={{ paddingLeft: indent + PAD_X - 4 }}>
               <button
                 type="button"
+                data-no-shortcuts
                 className="qc-pv-tog qc-nodrag"
                 aria-expanded={!closed}
                 aria-label={`${closed ? "Expand" : "Collapse"} ${label}`}

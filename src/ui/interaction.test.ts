@@ -439,3 +439,51 @@ describe("optional metrics choice (unsaved UI state)", () => {
     expect(choice()).toEqual({});
   });
 });
+
+describe("pivot expand/collapse toggles (unsaved UI state)", () => {
+  const toggled = () => useUiStore.getState().pivotToggled;
+  const pivot = (): DataWidget => ({
+    id: "pv",
+    type: "pivot",
+    dataSourceId: "ds",
+    layout: { x: 0, y: 0, w: 12, h: 6 },
+    query: {
+      dimensions: [{ fieldId: "region" }, { fieldId: "country" }, { fieldId: "year" }],
+      pivotColumns: 1,
+      metrics: [{ fieldId: "rev", agg: "sum" }],
+      filters: [],
+      sort: [],
+    },
+    style: {},
+  });
+
+  it("clears when row dimensions reorder or Open down to changes (including undo), but keeps toggles on unrelated edits", () => {
+    load([pivot()]);
+    useUiStore.getState().togglePivotGroup("pv", '["North"]');
+    expect(toggled()).toEqual({ pv: ['["North"]'] });
+
+    // Unrelated style/metric edits keep toggles intact.
+    useDocumentStore.getState().updateWidget("pv", (w) => {
+      w.style.title = "Sales";
+      w.style.pivotSubtotals = false;
+    });
+    expect(toggled()).toEqual({ pv: ['["North"]'] });
+
+    // Reordering row dimensions clears toggles so keys can't match a different dimension.
+    useDocumentStore.getState().updateWidget("pv", (w) => {
+      w.query.dimensions = [{ fieldId: "country" }, { fieldId: "region" }, { fieldId: "year" }];
+    });
+    expect(toggled()).toEqual({});
+
+    // Changing Open down to and undoing it both clear toggles.
+    useUiStore.getState().togglePivotGroup("pv", '["France"]');
+    useDocumentStore.getState().updateWidget("pv", (w) => {
+      w.style.pivotExpandLevels = 1;
+    });
+    expect(toggled()).toEqual({});
+
+    useUiStore.getState().togglePivotGroup("pv", '["Germany"]');
+    useDocumentStore.getState().undo();
+    expect(toggled()).toEqual({});
+  });
+});
