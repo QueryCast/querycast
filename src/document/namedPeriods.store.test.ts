@@ -141,4 +141,51 @@ describe("named periods store actions and undo", () => {
     expect("namedPeriods" in doc().report).toBe(false);
     expect(parseReport(serializeReport(doc().report)).ok).toBe(true);
   });
+
+  it("removeNamedPeriod strips deleted ids from widget periodAnnotations in one undo step", () => {
+    doc().addNamedPeriod(promo);
+    doc().addNamedPeriod(winter);
+    doc().updateWidget("card1", (w) => {
+      w.style.periodAnnotations = [promo.id, winter.id];
+    });
+    const beforeDelete = structuredClone(doc().report);
+    const stepsBefore = doc().history.past.length;
+
+    doc().removeNamedPeriod(promo.id);
+    expect(doc().history.past).toHaveLength(stepsBefore + 1);
+    expect(dataWidgetsOf(doc().report.pages[0]!)[0]?.style.periodAnnotations).toEqual([winter.id]);
+    expect(parseReport(serializeReport(doc().report)).ok).toBe(true);
+
+    doc().removeNamedPeriod(winter.id);
+    expect(dataWidgetsOf(doc().report.pages[0]!)[0]?.style.periodAnnotations).toBeUndefined();
+    expect(parseReport(serializeReport(doc().report)).ok).toBe(true);
+
+    doc().undo();
+    doc().undo();
+    expect(doc().report).toStrictEqual(beforeDelete);
+  });
+
+  it("pasteWidgets prunes deleted named period references from dateRange, defaultDateRange, and periodAnnotations", () => {
+    doc().addNamedPeriod(promo);
+    doc().updateWidget("card1", (w) => {
+      w.dateRange = { kind: "named", periodId: promo.id };
+      w.style.periodAnnotations = [promo.id];
+    });
+    doc().updateWidget("ctl1", (w) => {
+      w.defaultDateRange = { kind: "named", periodId: promo.id };
+    });
+    const clipboard = structuredClone(dataWidgetsOf(doc().report.pages[0]!));
+
+    doc().removeNamedPeriod(promo.id);
+    const pastedIds = doc().pasteWidgets(doc().report.pages[0]!.id, clipboard);
+    expect(pastedIds).toHaveLength(2);
+
+    const pastedWidgets = dataWidgetsOf(doc().report.pages[0]!).filter((w) => pastedIds.includes(w.id));
+    const pastedCard = pastedWidgets.find((w) => w.type === "scorecard");
+    const pastedCtl = pastedWidgets.find((w) => w.type === "daterange");
+    expect(pastedCard?.dateRange).toBeUndefined();
+    expect(pastedCard?.style.periodAnnotations).toBeUndefined();
+    expect(pastedCtl?.defaultDateRange).toBeUndefined();
+    expect(parseReport(serializeReport(doc().report)).ok).toBe(true);
+  });
 });

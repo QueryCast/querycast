@@ -1,4 +1,4 @@
-import type { CalendarSettings, Field, ScalarValue, SortSpec, Theme, DataWidget } from "../document/types";
+import type { CalendarSettings, Field, NamedPeriod, ScalarValue, SortSpec, Theme, DataWidget } from "../document/types";
 import type { QueryResult } from "../query/result";
 import type { ComparisonStatus } from "../query/comparisonSpec";
 import type { ChartQueryBundle, SparklineMeta } from "../query/widgetQueryBundle";
@@ -16,6 +16,7 @@ export type ChartRendererProps = Omit<ChartQueryBundle<QueryResult>, "main"> & {
   metricLabels: string[];
   theme: Theme;
   calendar?: Partial<CalendarSettings>;
+  namedPeriods?: readonly NamedPeriod[];
   selectedValues: ScalarValue[];
   // `value` is the d0 value exactly as in result.rows (do not reformat it). Charts with `CHART_META[type].cellFilter`
   // pass the clicked element's d1 value as `second`, which filters by both dimensions as one entry.

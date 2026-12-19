@@ -25,6 +25,7 @@ import { alignComparison, comparisonDateAlignment } from "./comparison";
 import { measureTextWidth } from "./measure";
 import { fillDateGaps, missingDataPolicy, valuesOnFilled } from "./missingData";
 import { addTrendLines, applyAxisRange, applyLogScale, canUseLogScale, legendColumnWidth, placeLegend } from "./chartOptions";
+import { addPeriodAnnotations } from "./periodAnnotations";
 import { addReferenceLines } from "./referenceLines";
 import { isChartStacked, isPercentStacked } from "./stacking";
 
@@ -161,7 +162,7 @@ export function shouldShowLegend(
 
 export type CartesianModelProps = Pick<ChartRendererProps,
   "widget" | "result" | "comparison" | "comparisonStatus" | "dimensionFields" |
-  "metricFields" | "metricLabels" | "theme" | "calendar" | "selectedValues" | "width" | "height"
+  "metricFields" | "metricLabels" | "theme" | "calendar" | "namedPeriods" | "selectedValues" | "width" | "height"
 > & {
   clickable: boolean;
   contextMenuEnabled: boolean;
@@ -185,13 +186,14 @@ export const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" :
 export function applyChartOptions(
   option: ChartOption,
   props: CartesianModelProps,
-  { stacked, valueAxis, currentDefs, seriesNames, breakdown, categoryLabels, percent = false, axisOf = () => 0, secondAxis = false }: {
+  { stacked, valueAxis, currentDefs, seriesNames, breakdown, categoryLabels, rawCategories, percent = false, axisOf = () => 0, secondAxis = false }: {
     stacked: boolean;
     valueAxis: "xAxis" | "yAxis";
     currentDefs: readonly BreakdownSeriesDef[];
     seriesNames: readonly string[];
     breakdown: boolean;
     categoryLabels: readonly string[];
+    rawCategories: readonly ScalarValue[];
     percent?: boolean;
     axisOf?: (mIdx: number) => number;
     secondAxis?: boolean;
@@ -241,6 +243,20 @@ export function applyChartOptions(
       constant: percent ? (v: number) => v / 100 : undefined,
     };
   }, { logScale: log });
+  addPeriodAnnotations({
+    option,
+    setting: style.periodAnnotations,
+    namedPeriods: props.namedPeriods,
+    rawCategories,
+    isDateDimension: props.dimensionFields[0]?.type === "date",
+    granularity: query.dimensions[0]?.granularity,
+    calendar: props.calendar,
+    categoryAxis: valueAxis === "xAxis" ? "yAxis" : "xAxis",
+    hasOuterDataLabels: Boolean(style.showLabels) && !(props.widget.type === "bar" && stacked),
+    theme: props.theme,
+    width: props.width,
+    height: props.height,
+  });
   return notes.length > 0 ? notes.join(" · ") : null;
 }
 
@@ -1049,6 +1065,7 @@ export function buildBarModel(props: CartesianModelProps): CartesianChartModel {
     seriesNames: seriesDefs.map((d) => d.name),
     breakdown: pivot !== null,
     categoryLabels: fullCategoryLabels,
+    rawCategories,
   });
   return cartesianModel({ option, categoryAxis: horizontal ? "y" : "x", rawCategories, hasDimension: dimCount > 0, currentDefs, note });
 }
@@ -1374,6 +1391,7 @@ export function buildLineModel(props: CartesianModelProps): CartesianChartModel 
     seriesNames: seriesDefs.map((d) => d.name),
     breakdown: pivot !== null,
     categoryLabels: fullCategoryLabels,
+    rawCategories,
   });
   return cartesianModel({ option, categoryAxis: "x", rawCategories, hasDimension: dimCount > 0, currentDefs, note });
 }
