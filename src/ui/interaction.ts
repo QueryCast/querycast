@@ -1,8 +1,9 @@
 import { findDataWidget, findWidget } from "../document/selectors";
 import { useDocumentStore } from "../document/store";
-import type { DataWidget, FilterClause, ScalarValue } from "../document/types";
+import type { DataWidget, FilterClause, Report, ScalarValue } from "../document/types";
 import { crossFilterKey, effectiveSpec } from "../query/effectiveSpec";
 import { canDrillDown, clickAction, initializeInteraction, nextTableSort, reconcileInteraction } from "../query/interaction";
+import { pivotColumnCount } from "../query/pivotQuery";
 import { applyInteraction, useUiStore } from "./store";
 
 const doc = () => useDocumentStore.getState();
@@ -80,6 +81,28 @@ export function initInteractionState(): void {
   useUiStore.setState((state) => initializeInteraction(state, doc().report));
 }
 
+function pivotExpandSig(w: DataWidget): string {
+  const r = w.query.dimensions.length - pivotColumnCount(w.query);
+  const rowDims = w.query.dimensions.slice(0, r).map((d) => [d.fieldId, d.granularity ?? null]);
+  const depth = Math.min(w.style.pivotExpandLevels ?? r, r);
+  return JSON.stringify([w.dataSourceId, rowDims, depth]);
+}
+
+function reconcilePivotToggled(pivotToggled: Record<string, string[]>, before: Report, after: Report): Record<string, string[]> {
+  const ids = Object.keys(pivotToggled);
+  if (ids.length === 0) return pivotToggled;
+  let next: Record<string, string[]> | null = null;
+  for (const id of ids) {
+    const prev = findDataWidget(before, id);
+    const cur = findDataWidget(after, id);
+    if (!cur || cur.type !== "pivot" || !prev || prev.type !== "pivot" || (prev !== cur && pivotExpandSig(prev) !== pivotExpandSig(cur))) {
+      next ??= { ...pivotToggled };
+      delete next[id];
+    }
+  }
+  return next ?? pivotToggled;
+}
+
 /** Reconcile runtime interactions synchronously, before the canvas renders the edited report. */
 export function startInteractionSync(): () => void {
   if (Object.keys(ui().filters).length === 0) initInteractionState();
@@ -94,6 +117,7 @@ export function startInteractionSync(): () => void {
       if (loaded) {
         return {
           ...interaction,
+          pivotToggled: {},
           selectedWidgetId: null,
           selectedWidgetIds: [],
           clipboardWidgets: [],
@@ -102,9 +126,11 @@ export function startInteractionSync(): () => void {
           viewDataWidgetId: null,
         };
       }
+      const pivotToggled = reconcilePivotToggled(state.pivotToggled, prev.report, s.report);
+      const withPivot = pivotToggled === state.pivotToggled ? interaction : { ...interaction, pivotToggled };
       // An undo can remove the source whose editor is open; a stale id would keep canvas shortcuts off.
       const editorGone = state.activeDataSourceId !== null && !s.report.dataSources.some((d) => d.id === state.activeDataSourceId);
-      const next = editorGone ? { ...interaction, activeDataSourceId: null, activeDataSourceSection: "fields" as const } : interaction;
+      const next = editorGone ? { ...withPivot, activeDataSourceId: null, activeDataSourceSection: "fields" as const } : withPivot;
       if (state.selectedWidgetIds.length === 0) return next;
       const kept = state.selectedWidgetIds.filter((id) => findWidget(s.report, id) !== undefined);
       if (kept.length === state.selectedWidgetIds.length) return next;

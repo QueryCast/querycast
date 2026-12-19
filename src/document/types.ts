@@ -238,6 +238,8 @@ export type WidgetStyle = NumberFormatSettings & {
   pivotColumnTotals?: boolean;
   /** A subtotal row for each group of row dimension values. Absent = on. */
   pivotSubtotals?: boolean;
+  /** How many row dimensions' groups are open when the report opens. Absent = all of them. */
+  pivotExpandLevels?: number;
   legendPosition?: LegendPosition;
   logScale?: boolean;
   missingData?: MissingDataPolicy;

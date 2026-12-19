@@ -164,6 +164,7 @@ export function WidgetContent({ widget, ds, theme, title }: Props) {
   );
   const { filters, drill, tablePage } = current;
   const drillMode = useUiStore((s) => s.drillMode.has(widget.id));
+  const pivotToggled = useUiStore((s) => (widget.type === "pivot" ? s.pivotToggled[widget.id] : undefined));
   // What the chart asks about. It falls behind `current` while an answer is on its way, so dragging a slider draws each
   // answer instead of dropping them all until the drag ends.
   const [asking, setAsking] = useState(current);
@@ -445,6 +446,8 @@ export function WidgetContent({ widget, ds, theme, title }: Props) {
         onHeaderSort={widget.type === "table" ? onHeaderSort : undefined}
         page={tablePage}
         onPageChange={widget.type === "table" ? onPageChange : undefined}
+        pivotToggled={pivotToggled}
+        onPivotToggle={widget.type === "pivot" ? (key) => useUiStore.getState().togglePivotGroup(widget.id, key) : undefined}
         width={size.width}
         height={size.height}
       />

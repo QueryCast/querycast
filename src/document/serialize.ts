@@ -843,6 +843,11 @@ function validateWidgetStyle(raw: unknown, path: string): WidgetStyle {
   if (obj.pivotRowTotals !== undefined) style.pivotRowTotals = expectBoolean(obj.pivotRowTotals, `${path}.pivotRowTotals`);
   if (obj.pivotColumnTotals !== undefined) style.pivotColumnTotals = expectBoolean(obj.pivotColumnTotals, `${path}.pivotColumnTotals`);
   if (obj.pivotSubtotals !== undefined) style.pivotSubtotals = expectBoolean(obj.pivotSubtotals, `${path}.pivotSubtotals`);
+  if (obj.pivotExpandLevels !== undefined) {
+    const n = expectFiniteNumber(obj.pivotExpandLevels, `${path}.pivotExpandLevels`);
+    if (!Number.isInteger(n) || n < 1) fail(`${path}.pivotExpandLevels`, "expected a whole number of at least 1");
+    style.pivotExpandLevels = n;
+  }
   if (obj.legendPosition !== undefined) {
     style.legendPosition = expectEnum<LegendPosition>(obj.legendPosition, LEGEND_POSITIONS, `${path}.legendPosition`);
   }

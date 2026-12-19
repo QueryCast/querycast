@@ -89,7 +89,6 @@ export function buildChartQueryBundle(
         ? buildPivotQuery(spec, source, filters, {
             rowTotals: widget.style.pivotRowTotals !== false,
             columnTotals: widget.style.pivotColumnTotals !== false,
-            subtotals: widget.style.pivotSubtotals !== false,
             detailOnly: download,
           })
         : widget.type === "pie"
