@@ -156,7 +156,8 @@ on a local source and 2.68 on PostgreSQL. With digits, `round` works on x × 10^
 x × 10^digits passes about 10^308, the result is empty, or stops the chart on PostgreSQL tables.
 
 On PostgreSQL tables, a negative `substring` start that comes from a field is a position before the first character.
-With a fixed negative start, a length calculated at runtime in an aggregate formula stops the chart if it is negative.
+When the start is a negative number written in the formula and the length comes from an aggregate such as `count()`,
+a negative length stops the chart with an error.
 On BigQuery tables, a start of 0, or one that counts back past the first character, starts at the first character, so
 `substring("EMEA", 0, 2)` is `EM` where other sources give `E`.
 
