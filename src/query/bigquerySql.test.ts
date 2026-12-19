@@ -159,7 +159,7 @@ describe("chart and control queries", () => {
       filters: { ctl_channel: { dataSourceId: "ds_bq", sourceWidgetId: "ctl_channel", clause: { kind: "in", dimension: { fieldId: "channel" }, values: [null, "app", "Retail", "web"] } } },
       drill: {},
     }).queries?.main;
-    expect(forward).toMatchInlineSnapshot(`"SELECT \`region\` AS d0, SUM(\`revenue\`) AS m0 FROM \`my-project.sales.orders\` WHERE (\`channel\` IN ('Retail', 'app', 'web') OR \`channel\` IS NULL) GROUP BY \`region\` ORDER BY m0 DESC NULLS LAST LIMIT 10"`);
+    expect(forward).toMatchInlineSnapshot(`"SELECT \`region\` AS d0, SUM(\`revenue\`) AS m0 FROM \`my-project.sales.orders\` WHERE (\`channel\` IN ('Retail', 'app', 'web') OR \`channel\` IS NULL) GROUP BY \`region\` ORDER BY m0 DESC NULLS LAST, d0 ASC NULLS LAST LIMIT 10"`);
     expect(reversed).toBe(forward);
   });
 
@@ -192,7 +192,7 @@ describe("chart and control queries", () => {
     const { queries } = buildChartQueryBundle(table, source, { ...NO_INTERACTION, tablePage: 2 });
     expect(queries?.main).toMatchInlineSnapshot(`"SELECT \`region\` AS d0, \`channel\` AS d1, SUM(\`revenue\`) AS m0, COUNT(DISTINCT \`units\`) AS m1, COUNT(*) OVER () AS __rows FROM \`my-project.sales.orders\` GROUP BY \`region\`, \`channel\` ORDER BY m0 DESC NULLS LAST, d0 ASC NULLS LAST, d1 ASC NULLS LAST LIMIT 25 OFFSET 50"`);
     expect(queries?.totals).toMatchInlineSnapshot(`"SELECT SUM(\`revenue\`) AS m0, COUNT(DISTINCT \`units\`) AS m1 FROM \`my-project.sales.orders\`"`);
-    expect(queries?.rowCount).toMatchInlineSnapshot(`"SELECT COUNT(*) AS n FROM (SELECT \`region\` AS d0, \`channel\` AS d1 FROM \`my-project.sales.orders\` GROUP BY \`region\`, \`channel\` ORDER BY d0 ASC NULLS LAST)"`);
+    expect(queries?.rowCount).toMatchInlineSnapshot(`"SELECT COUNT(*) AS n FROM (SELECT \`region\` AS d0, \`channel\` AS d1 FROM \`my-project.sales.orders\` GROUP BY \`region\`, \`channel\` ORDER BY d0 ASC NULLS LAST, d1 ASC NULLS LAST)"`);
   });
 
   it("table compared with the previous period: a LEFT JOIN aligned on DATE_ADD", () => {
@@ -205,7 +205,7 @@ describe("chart and control queries", () => {
   it("pie: top slices and one Other row", () => {
     const pie = widget("pie", { dimensions: [{ fieldId: "region" }], metrics: [{ fieldId: "revenue", agg: "sum" }], limit: 6 });
     expect(buildChartQueryBundle(pie, source, NO_INTERACTION).queries?.main).toMatchInlineSnapshot(
-      `"WITH pie_g AS (SELECT \`region\` AS d0, SUM(\`revenue\`) AS m0 FROM \`my-project.sales.orders\` GROUP BY \`region\` ORDER BY m0 DESC NULLS LAST), pie_r AS (SELECT d0 AS __d0, m0 AS __m0, ROW_NUMBER() OVER (ORDER BY m0 DESC, d0 ASC NULLS LAST) AS __rk FROM pie_g WHERE m0 > 0) SELECT CASE WHEN __rk <= 6 THEN __d0 END AS d0, SUM(__m0) AS m0, __rk > 6 AS other FROM pie_r GROUP BY 1, 3 ORDER BY other ASC, m0 DESC NULLS LAST"`,
+      `"WITH pie_g AS (SELECT \`region\` AS d0, SUM(\`revenue\`) AS m0 FROM \`my-project.sales.orders\` GROUP BY \`region\` ORDER BY m0 DESC NULLS LAST, d0 ASC NULLS LAST), pie_r AS (SELECT d0 AS __d0, m0 AS __m0, ROW_NUMBER() OVER (ORDER BY m0 DESC, d0 ASC NULLS LAST) AS __rk FROM pie_g WHERE m0 > 0) SELECT CASE WHEN __rk <= 6 THEN __d0 END AS d0, SUM(__m0) AS m0, __rk > 6 AS other FROM pie_r GROUP BY 1, 3 ORDER BY other ASC, m0 DESC NULLS LAST, d0 ASC NULLS LAST"`,
     );
   });
 
@@ -260,13 +260,25 @@ describe("formulas", () => {
   });
 
   it("turns DATE and DATETIME columns into TIMESTAMPs inside formulas, and casts with GoogleSQL types", () => {
+    // NULL where DuckDB gives NaN or Infinity, which results show as empty, instead of failing the query.
+    expect(compile("power([revenue], 0.5)")).toBe("SAFE.POWER(`revenue`, CAST(0.5 AS FLOAT64))");
     expect(compile("dateDiff([order_date], [created_at], \"day\")")).toMatchInlineSnapshot(`"DATETIME_DIFF(DATETIME(\`created_at\`), DATETIME(TIMESTAMP(\`order_date\`)), DAY)"`);
     expect(compile("dateDiff([created_at], [shipped_at], \"hour\")")).toMatchInlineSnapshot(`"DATETIME_DIFF(DATETIME(TIMESTAMP(\`shipped_at\`)), DATETIME(\`created_at\`), HOUR)"`);
     expect(compile("concat([region], \" - \", [channel])")).toMatchInlineSnapshot(`"CONCAT(COALESCE(CAST(\`region\` AS STRING), ''), COALESCE(' - ', ''), COALESCE(CAST(\`channel\` AS STRING), ''))"`);
     expect(compile("dateAdd([order_date], 2, \"week\")")).toMatchInlineSnapshot(`"TIMESTAMP_ADD(TIMESTAMP(\`order_date\`), INTERVAL ((CAST(TRUNC(CAST(CAST(2 AS FLOAT64) AS FLOAT64)) AS INT64)) * 7) DAY)"`);
     expect(compile("dateAdd([created_at], 1, \"month\")")).toMatchInlineSnapshot(`"TIMESTAMP(DATETIME_ADD(DATETIME(\`created_at\`), INTERVAL CAST(TRUNC(CAST(CAST(1 AS FLOAT64) AS FLOAT64)) AS INT64) MONTH))"`);
-    expect(compile("number(text([units]))")).toMatchInlineSnapshot(`"SAFE_CAST(CAST(\`units\` AS STRING) AS FLOAT64)"`);
+    expect(compile("number(text([units]))")).toMatchInlineSnapshot(
+      `"SAFE_CAST(NULLIF(REGEXP_REPLACE(CAST(\`units\` + 0 AS STRING), r'\\.0$|^[-+]?(?i:inf|nan)$', ''), '') AS FLOAT64)"`,
+    );
+    expect(compile("text([created_at])")).toBe("CAST(DATETIME(`created_at`) AS STRING)");
+    expect(compile("number([units] > 2)")).toBe("CAST(CAST((`units` > CAST(2 AS FLOAT64)) AS INT64) AS FLOAT64)");
+    expect(compile("trim([region])")).toBe("TRIM(CAST(`region` AS STRING), ' ')");
     expect(compile("left([region], 3)")).toMatchInlineSnapshot(`"LEFT(CAST(\`region\` AS STRING), CAST(TRUNC(CAST(CAST(3 AS FLOAT64) AS FLOAT64)) AS INT64))"`);
+  });
+
+  it("rounds x * 10^digits for digits known while compiling, as local sources do, and with BigQuery's own ROUND for digits from a field", () => {
+    expect(compile("round([revenue], 2)")).toBe("(round(`revenue` * CAST(1e2 AS FLOAT64)) / CAST(1e2 AS FLOAT64))");
+    expect(compile("round([revenue], [units])")).toMatchInlineSnapshot(`"round(\`revenue\`, CAST(CAST(TRUNC(CAST(\`units\` AS FLOAT64)) AS INT64) AS INT64))"`);
   });
 
   it("fails at compile time, with a message, for what BigQuery can't run yet", () => {

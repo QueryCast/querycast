@@ -83,6 +83,6 @@ describe("pie query", () => {
     const sql = buildPieQuery(spec(), { ...source, table: "p.d.sales", dialect: bigqueryDialect }, [], 10)!;
     expect(sql).toContain("FROM `p.d.sales`");
     expect(sql).toMatch(/ROW_NUMBER\(\) OVER \(ORDER BY m0 DESC, d0 ASC NULLS LAST\)/);
-    expect(sql).toMatch(/GROUP BY 1, 3 ORDER BY other ASC, m0 DESC NULLS LAST$/);
+    expect(sql).toMatch(/GROUP BY 1, 3 ORDER BY other ASC, m0 DESC NULLS LAST, d0 ASC NULLS LAST$/);
   });
 });

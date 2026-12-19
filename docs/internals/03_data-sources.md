@@ -43,6 +43,20 @@ only the pieces that differ (quoting, date functions, casts). There is no second
   running total through a filled bucket and a change compares with the last row that has data. A previous period's
   categories need not be on the current axis, so its running total is read through its own dates. A totals row has no
   groups of its own: its share sums the table's groups, which its builder must be given.
+- The same rows give the same numbers on every engine. Where engines disagree (half rounding, a negative `substring`
+  start, week boundaries in `dateDiff`), the user docs decide, then Data Studio's behaviour, and the odd dialect is
+  fixed if the fix writes each argument into the SQL once: calculated fields are written out where they are used, so an
+  argument written twice doubles a chain of them at every step until it passes `MAX_SQL_LENGTH`. Where a fix would need
+  an argument twice, the engine keeps its own behaviour and the user docs say so, as for `power()` on PostgreSQL,
+  `round` digits that come from a field, and a negative `substring` start from a field on PostgreSQL. A number known
+  while compiling (a written number, a parameter, or arithmetic on them) is folded, so `round` digits and a
+  `substring` start given that way get the fixed behaviour. `formula.test.ts` checks that a chain of each function
+  the rule touches grows in step with its length on every dialect.
+  `server/postgres/dialectParity.test.ts` runs every formula and chart shape on DuckDB and a real PostgreSQL; BigQuery
+  is checked by its SQL. Every `ORDER BY` ends with the dimensions it doesn't already sort on, so a limit keeps the
+  same rows on every engine unless rows tie on text: PostgreSQL sorts text by its collation, DuckDB and BigQuery by
+  code point. Results carry no NaN, Infinity or -0: results travel as JSON, which can't hold them, so every engine's
+  decoder turns them into null and 0, and the server reads what the browser gets.
 
 ## Local sources
 

@@ -429,6 +429,7 @@ it("recovers from empty values and zero denominators in a calculated metric", as
   const formula = `if(isNull(nullIf([region], "South")) OR isEmpty(""),
     coalesce(safeDivide([revenue], 0), round(abs(-1.26), 1)), 0)`;
   expect(await queryFormula(formula, "number")).toEqual([[1.3, 125]]);
+  expect(await queryFormula("power(0, -1)", "number")).toEqual([[null, 125]]);
 });
 
 it("normalizes and extracts text from an ENUM field in a calculated dimension", async () => {
@@ -451,6 +452,11 @@ it("calculates a bounded numeric result from mathematical functions", async () =
   const formula = `least(40, greatest(0, ceil(sqrt(power([revenue], 2))) +
     floor(ln(1)) + log10(100) + number(text(1))))`;
   expect(await queryFormula(formula, "number")).toEqual([[40, 80], [33, 30], [18, 15]]);
+});
+
+it("treats nonfinite powers as empty inside a formula", async () => {
+  const formula = "if(isNull(power(-[revenue], 0.5)) AND isNull(power(0, -1)), 1, 0)";
+  expect(await queryFormula(formula, "number")).toEqual([[1, 125]]);
 });
 
 it("reports the formula position when a calculated field has an incompatible function argument", async () => {
