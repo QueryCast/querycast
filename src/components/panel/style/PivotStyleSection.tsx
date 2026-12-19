@@ -1,7 +1,6 @@
 import { useDocumentStore } from "../../../document/store";
 import type { DataWidget } from "../../../document/types";
 import { DEFAULT_PIVOT_COLUMN_LIMIT, pivotColumnCount } from "../../../query/pivotQuery";
-import { useUiStore } from "../../../ui/store";
 import { dimensionLabel } from "../../../widgets/format";
 import { Select } from "../../ui/Select";
 import { Row, Section, ToggleRow } from "../controls";
@@ -30,13 +29,12 @@ export function PivotStyleSection({ widget }: { widget: DataWidget }) {
           <Select
             ariaLabel="Open down to"
             value={String(Math.min(widget.style.pivotExpandLevels ?? rows, rows))}
-            onChange={(next) => {
-              useUiStore.getState().clearPivotToggled(widget.id);
+            onChange={(next) =>
               updateWidget(widget.id, (w) => {
                 if (Number(next) >= rows) delete w.style.pivotExpandLevels;
                 else w.style.pivotExpandLevels = Number(next);
-              });
-            }}
+              })
+            }
             options={widget.query.dimensions.slice(0, rows).map((d, k) => ({
               value: String(k + 1),
               label: dimensionLabel(d, fields?.find((f) => f.id === d.fieldId) ?? null),

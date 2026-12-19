@@ -18,7 +18,6 @@ type UiState = InteractionState & {
   /** Per pivot widget, the groups a viewer opened or closed against the widget's default (`pivotGroupKey`). */
   pivotToggled: Record<string, string[]>;
   togglePivotGroup: (widgetId: string, key: string) => void;
-  clearPivotToggled: (widgetId: string) => void;
   setSparklineTooSmall: (widgetId: string, tooSmall: boolean) => void;
   selectedWidgetId: string | null;
   selectedWidgetIds: string[];
@@ -153,13 +152,6 @@ export const useUiStore = create<UiState>()((set) => ({
     set((s) => {
       const keys = s.pivotToggled[widgetId] ?? [];
       return { pivotToggled: { ...s.pivotToggled, [widgetId]: keys.includes(key) ? keys.filter((k) => k !== key) : [...keys, key] } };
-    }),
-  clearPivotToggled: (widgetId) =>
-    set((s) => {
-      if (!(widgetId in s.pivotToggled)) return s;
-      const next = { ...s.pivotToggled };
-      delete next[widgetId];
-      return { pivotToggled: next };
     }),
   setSparklineTooSmall: (widgetId, tooSmall) =>
     set((s) => {
