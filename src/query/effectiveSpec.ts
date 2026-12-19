@@ -59,9 +59,14 @@ function canonicalClause(c: FilterClause): FilterClause | null {
   return c;
 }
 
-/** A saved report can hold a drill on a chart type that offers none; following it would filter by a histogram's raw values. */
+/**
+ * A saved report can hold a drill on a widget that offers none, such as a scorecard, a control or a histogram. Its
+ * levels would let a view link filter by fields no widget shows, so only charts the editor offers drill on follow one.
+ */
 export function drillLevels(widget: Pick<DataWidget, "type" | "drill">): DimensionRef[] | null {
-  if (isChartType(widget.type) && chartMeta(widget.type).drill === false) return null;
+  if (!isChartType(widget.type)) return null;
+  const meta = chartMeta(widget.type);
+  if (meta.maxDimensions === 0 || meta.drill === false) return null;
   const h = widget.drill?.hierarchy;
   return h && h.length >= 2 ? h : null;
 }
