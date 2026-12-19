@@ -384,20 +384,17 @@ function sortKeys(spec: QuerySpec, fields: readonly Field[], validAliases: Reado
   return validSorts;
 }
 
-function buildOrderByClause(
-  spec: QuerySpec,
-  source: SqlSource,
-  validAliases: ReadonlySet<string>,
-  stable = false,
-  basePrefix = "",
-): string {
+/**
+ * Every dimension the sort leaves out breaks ties, so the rows a limit, a page or a row calculation sees, and their
+ * order, are the same on every engine and every run.
+ */
+function buildOrderByClause(spec: QuerySpec, source: SqlSource, validAliases: ReadonlySet<string>, basePrefix = ""): string {
   const validSorts = sortKeys(spec, source.fields, validAliases);
-  // Pages and row calculations need the same deterministic order when sort keys tie.
-  if (stable) {
-    spec.dimensions.forEach((_, i) => {
-      if (!validSorts.some((s) => s.column === `d${i}`)) validSorts.push({ column: `d${i}`, dir: "asc" });
-    });
-  }
+  const exprs = spec.dimensions.map((dim) => dimensionExpr(dim, source));
+  exprs.forEach((expr, i) => {
+    // A repeated dimension breaks no ties, and merged live queries select it under its first alias only.
+    if (exprs.indexOf(expr) === i && !validSorts.some((s) => s.column === `d${i}`)) validSorts.push({ column: `d${i}`, dir: "asc" });
+  });
   const terms = validSorts.map(({ column, dir }) => {
     const prefix = isBaseColumn(column) ? basePrefix : "";
     return `${prefix}${column} ${dir.toUpperCase()} NULLS LAST`;
@@ -526,7 +523,7 @@ export function buildQuery(
   }
 
   const calculate = spec.metrics.some((m) => m.showAs);
-  const order = buildOrderByClause(spec, source, validAliases, calculate || !!page, calculate ? "__base." : "");
+  const order = buildOrderByClause(spec, source, validAliases, calculate ? "__base." : "");
   let sql = parts.join(" ");
   if (calculate) {
     const totals = totalsShares(spec, source, `${tableRef(source)}${whereClause ? ` ${whereClause}` : ""}`, totalsOf);
@@ -664,7 +661,7 @@ export function buildTableComparisonQuery(
   const groupBy = groupByExprs.length > 0 ? ` GROUP BY ${groupByExprs.join(", ")}` : "";
   // Comparison columns only exist after the join. Each period first computes its own windows over all its groups.
   const baseAliases = new Set([...validAliases].filter(isBaseColumn));
-  const windowOrder = buildOrderByClause(spec, source, baseAliases, true);
+  const windowOrder = buildOrderByClause(spec, source, baseAliases);
   const calculate = spec.metrics.some((m) => m.showAs);
   const buildCte = (extra: readonly FilterPredicate[], countRows = false) => {
     const where = buildWhereClause(extra.length > 0 ? [...spec.filters, ...extra] : spec.filters, source);
@@ -692,7 +689,7 @@ export function buildTableComparisonQuery(
       : `FROM __cur LEFT JOIN __prev ON ${joinConditions.join(" AND ")}`,
   ];
 
-  const order = buildOrderByClause(spec, source, validAliases, calculate || !!page, calculate ? "__cur." : "");
+  const order = buildOrderByClause(spec, source, validAliases, calculate ? "__cur." : "");
   parts.push(...orderAndWindowParts(spec, order, page));
 
   return parts.join(" ");

@@ -1,7 +1,7 @@
 import type { Field, FieldType, Parameter } from "../../document/types";
 import { parameterBindings, type ParameterBinding } from "../parameters";
 import { duckdbDialect, fieldDateKind, type SqlDialect } from "../dialect";
-import { compileScalarCall, isAggregateFunctionName, MAX_SQL_LENGTH, requireType, type CompiledExpression } from "./functions";
+import { compileScalarCall, isAggregateFunctionName, MAX_SQL_LENGTH, postgresNumber, requireType, type CompiledExpression } from "./functions";
 import {
   FormulaError,
   mapFormulaReferences,
@@ -103,13 +103,15 @@ export function compileFormula(
       case "literal": {
         const sql = dialect.literal(node.value);
         if (node.value === null) return { sql, type: "null" };
-        if (typeof node.value === "number") return { sql: `CAST(${sql} AS ${dialect.types.double})`, type: "number" };
+        if (typeof node.value === "number") return { sql: `CAST(${sql} AS ${dialect.types.double})`, type: "number", constant: node.value };
         return { sql, type: typeof node.value === "string" ? "text" : "boolean" };
       }
       case "parameter": {
         const param = resolveParameter(node, parameters, allowDisplayNames);
         const sql = dialect.literal(param.value);
-        if (param.type === "number") return { sql: `CAST(${sql} AS ${dialect.types.double})`, type: "number" };
+        if (param.type === "number") {
+          return { sql: `CAST(${sql} AS ${dialect.types.double})`, type: "number", ...(typeof param.value === "number" && { constant: param.value }) };
+        }
         return { sql, type: param.type };
       }
       case "reference": {
@@ -129,7 +131,13 @@ export function compileFormula(
         }
         const column = dialect.quoteIdent(field.id);
         // Formula dates are one type in each dialect, so dates in a formula compare whatever the column's own type.
-        const sql = field.type === "text" ? dialect.castText(column) : field.type === "date" ? dialect.asTimestamp(column, fieldDateKind(field)) : column;
+        // A Postgres real is read through its text, as a local source reads the same value into a double: widening it
+        // directly would turn 0.1 into 0.10000000149011612.
+        const sql =
+          field.type === "text" ? dialect.castText(column)
+          : field.type === "date" ? dialect.asTimestamp(column, fieldDateKind(field))
+          : dialect.id === "postgres" && field.nativeType === "real" ? `CAST(CAST(${column} AS TEXT) AS DOUBLE PRECISION)`
+          : column;
         return {
           sql,
           type: field.type,
@@ -143,7 +151,9 @@ export function compileFormula(
           return { sql: `(NOT (${operand.sql}))`, type: "boolean" };
         }
         requireType(operand.type, "number", node.operand.position);
-        return { sql: `(${node.operator}(${operand.sql}))`, type: "number" };
+        const sql = dialect.id === "postgres" ? postgresNumber(operand.sql) : operand.sql;
+        const constant = operand.constant === undefined ? undefined : node.operator === "-" ? -operand.constant : operand.constant;
+        return { sql: `(${node.operator}(${sql}))`, type: "number", ...(constant !== undefined && { constant }) };
       }
       case "binary": {
         const left = compileChild(node.left);
@@ -154,13 +164,19 @@ export function compileFormula(
           if (node.operator === "%" && dialect.id === "bigquery") {
             throw new FormulaError("% isn't available on BigQuery sources yet: BigQuery's MOD takes whole numbers only.", node.position);
           }
-          if (dialect.id === "postgres" && (node.operator === "/" || node.operator === "%")) {
-            // Postgres divides integers as integers, and has `%` for whole and NUMERIC values only.
-            const [l, r] = node.operator === "/" ? [`CAST(${left.sql} AS DOUBLE PRECISION)`, right.sql] : [`CAST(${left.sql} AS NUMERIC)`, `CAST(${right.sql} AS NUMERIC)`];
-            return { sql: `(${l} ${node.operator} NULLIF(${r}, 0))`, type: "number" };
+          if (dialect.id === "postgres" && node.operator === "%") {
+            // Postgres has `%` for whole and NUMERIC values only.
+            return { sql: `CAST((CAST(${left.sql} AS NUMERIC) % NULLIF(CAST(${right.sql} AS NUMERIC), 0)) AS DOUBLE PRECISION)`, type: "number" };
           }
-          const rhs = node.operator === "/" ? `NULLIF(${right.sql}, 0)` : right.sql;
-          return { sql: `(${left.sql} ${node.operator} ${rhs})`, type: "number" };
+          // Postgres works integers out as integers: a division truncates and a SMALLINT product fails past 32,767.
+          // Widening the operator, not the column, keeps a column's own type for aggregates and index use.
+          const lhs = dialect.id === "postgres" ? `CAST(${left.sql} AS DOUBLE PRECISION)` : left.sql;
+          const rhs = node.operator === "/" || node.operator === "%" ? `NULLIF(${right.sql}, 0)` : right.sql;
+          const [a, b] = [left.constant, right.constant];
+          const constant = a === undefined || b === undefined ? undefined
+            : node.operator === "+" ? a + b : node.operator === "-" ? a - b : node.operator === "*" ? a * b
+            : node.operator === "/" && b !== 0 ? a / b : undefined;
+          return { sql: `(${lhs} ${node.operator} ${rhs})`, type: "number", ...(constant !== undefined && Number.isFinite(constant) && { constant }) };
         }
         if (node.operator === "and" || node.operator === "or") {
           requireType(left.type, "boolean", node.left.position);

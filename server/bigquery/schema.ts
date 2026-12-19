@@ -1,6 +1,6 @@
 /** Values are decoded to match DuckDB's conventions, so chart renderers cannot tell the engines apart. */
 import type { Field, FieldType } from "../../src/document/types";
-import type { QueryResult } from "../../src/query/result";
+import { finiteOrNull, type QueryResult } from "../../src/query/result";
 
 export type BigQuerySchemaField = {
   name: string;
@@ -96,14 +96,8 @@ export function decodeBigQueryValue(v: unknown, field: BigQuerySchemaField): unk
     case "FLOAT":
     case "FLOAT64":
     case "NUMERIC":
-    case "BIGNUMERIC": {
-      if (typeof v === "number") return v;
-      if (typeof v !== "string") return Number(v);
-      if (v === "NaN") return NaN;
-      if (v === "Infinity") return Infinity;
-      if (v === "-Infinity") return -Infinity;
-      return Number(v);
-    }
+    case "BIGNUMERIC":
+      return finiteOrNull(Number(v));
     case "BOOLEAN":
     case "BOOL": {
       if (typeof v === "boolean") return v;

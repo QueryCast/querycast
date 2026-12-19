@@ -12,6 +12,8 @@ export type CompiledExpression = {
   aggregate?: boolean;
   /** Position of the first row-level field reference outside any aggregate function. */
   row?: number;
+  /** The value of a number known while compiling: a written number, a parameter, or arithmetic on them. */
+  constant?: number;
 };
 type Call = Extract<FormulaExpression, { kind: "call" }>;
 type CompileExpression = (node: FormulaExpression) => CompiledExpression;
@@ -74,28 +76,33 @@ function checkArity(node: Call, min: number, max = min): void {
   }
 }
 
+/** `whole` holds the value of each integer argument known while compiling. */
 function scalar(
   type: FieldType,
   required: readonly Parameter[],
-  sql: (args: string[], node: Call, dialect: SqlDialect) => string,
+  sql: (args: string[], node: Call, dialect: SqlDialect, whole: readonly (number | undefined)[], aggregated: boolean) => string,
   optional: readonly Parameter[] = [],
 ): CompileCall {
   const params = [...required, ...optional];
   return (node, compile, dialect) => {
     checkArity(node, required.length, params.length);
+    let aggregated = false;
+    const whole: (number | undefined)[] = [];
     const args = params.flatMap((expected, i) => {
       const expression = node.args[i];
       if (!expression) return [];
       const value = compile(expression);
+      aggregated ||= value.aggregate === true;
       if (expected === "any") return value.sql;
       if (expected === "integer") {
         requireType(value.type, "number", expression.position);
+        whole[i] = value.constant === undefined ? undefined : Math.trunc(value.constant);
         return `CAST(TRUNC(CAST(${value.sql} AS ${dialect.types.double})) AS ${dialect.types.bigint})`;
       }
       requireType(value.type, expected, expression.position);
       return value.type === "null" ? `CAST(${value.sql} AS ${sqlType(expected, dialect)})` : value.sql;
     });
-    return { sql: sql(args, node, dialect), type };
+    return { sql: sql(args, node, dialect, whole, aggregated), type };
   };
 }
 
@@ -119,6 +126,21 @@ function sameType(name: string, min: number, max = Infinity): CompileCall {
 
 const DATE_UNITS = new Set(["year", "quarter", "month", "week", "day", "hour", "minute", "second", "millisecond", "microsecond"]);
 
+/**
+ * Rounds half away from zero. Positive digits known while compiling round x * 10^digits, as DuckDB 1 did: 2.675 gives
+ * 2.68, where DuckDB 2's own round gives 2.67. Past 22 digits 10^digits isn't exact, so they count as 22. Other digits
+ * keep each engine's own rounding, which agrees for known digits of 0 or less. x is written once, as the SQL nests.
+ */
+function roundHalfAway(halfAway: (value: string, places?: string) => string): CompileCall {
+  return scalar("number", ["number"], ([value, digits], _node, dialect, [, places]) => {
+    if (places !== undefined && places > 0) {
+      const scale = `CAST(1e${Math.min(places, 22)} AS ${dialect.types.double})`;
+      return `(${halfAway(`${value} * ${scale}`)} / ${scale})`;
+    }
+    return halfAway(value!, digits && `CAST(${digits} AS ${dialect.types.integer})`);
+  }, ["integer"]);
+}
+
 function dateUnit(node: Call, index: number): string {
   const argument = node.args[index];
   if (argument?.kind === "literal" && typeof argument.value === "string") {
@@ -126,6 +148,14 @@ function dateUnit(node: Call, index: number): string {
     if (DATE_UNITS.has(unit)) return unit;
   }
   throw new FormulaError(`Expected a quoted date unit (${[...DATE_UNITS].join(", ")})`, argument?.position ?? node.position);
+}
+
+function textOf(from: Partial<Record<ExpressionType, (value: string) => string>> = {}): CompileCall {
+  return (node, compile, dialect) => {
+    checkArity(node, 1);
+    const value = compile(node.args[0]!);
+    return { sql: from[value.type]?.(value.sql) ?? dialect.castText(value.sql), type: "text" };
+  };
 }
 
 const scalarFunctions: Record<string, CompileCall> = {
@@ -136,11 +166,12 @@ const scalarFunctions: Record<string, CompileCall> = {
   nullIf: sameType("NULLIF", 2, 2),
   coalesce: sameType("COALESCE", 1),
   abs: builtin("abs", "number", ["number"]),
-  round: scalar("number", ["number"], ([value, precision], _node, dialect) =>
-    precision === undefined ? `round(${value})` : `round(${value}, CAST(${precision} AS ${dialect.types.integer}))`, ["integer"]),
+  round: roundHalfAway((value, places) => `round(${value}${places === undefined ? "" : `, ${places}`})`),
   floor: builtin("floor", "number", ["number"]),
   ceil: builtin("ceil", "number", ["number"]),
-  power: builtin("power", "number", ["number", "number"]),
+  // Nested NULLIFs would write the argument once, but DuckDB evaluates each input twice, so execution time grows exponentially.
+  power: scalar("number", ["number", "number"], ([base, exponent]) =>
+    `list_filter([power(${base}, ${exponent})], lambda x: isfinite(x))[1]`),
   sqrt: builtin("sqrt", "number", ["number"]),
   ln: builtin("ln", "number", ["number"]),
   log10: builtin("log10", "number", ["number"]),
@@ -168,10 +199,10 @@ const scalarFunctions: Record<string, CompileCall> = {
   startsWith: builtin("starts_with", "boolean", ["text", "text"]),
   endsWith: builtin("ends_with", "boolean", ["text", "text"]),
   regexMatch: builtin("regexp_matches", "boolean", ["text", "text"]),
+  // Nothing extracted gives an empty value, as in Data Studio. DuckDB's regexp_extract gives "" for no match, an empty
+  // match and a group that takes no part; Postgres's regexp_substr gives NULL for the first and last.
   regexExtract: scalar("text", ["text", "text"], ([value, pattern, group], _node, dialect) =>
-    group === undefined
-      ? `regexp_extract(${value}, ${pattern})`
-      : `regexp_extract(${value}, ${pattern}, CAST(${group} AS ${dialect.types.integer}))`, ["integer"]),
+    `NULLIF(regexp_extract(${[value, pattern, group && `CAST(${group} AS ${dialect.types.integer})`].filter(Boolean).join(", ")}), '')`, ["integer"]),
   year: builtin("year", "number", ["date"]),
   quarter: builtin("quarter", "number", ["date"]),
   month: builtin("month", "number", ["date"]),
@@ -182,12 +213,18 @@ const scalarFunctions: Record<string, CompileCall> = {
     `CAST(date_trunc('${dateUnit(node, 1)}', ${value}) AS TIMESTAMP)`),
   dateAdd: scalar("date", ["date", "integer", "text"], ([value, amount], node) =>
     `date_add(${value}, ${amount} * INTERVAL '1 ${dateUnit(node, 2)}')`),
-  dateDiff: scalar("number", ["date", "date", "text"], ([start, end], node) =>
-    `date_diff('${dateUnit(node, 2)}', ${start}, ${end})`),
+  dateDiff: scalar("number", ["date", "date", "text"], ([start, end], node) => {
+    const unit = dateUnit(node, 2);
+    // DuckDB counts whole weeks elapsed, but unit boundaries crossed for every other unit, as PostgreSQL and BigQuery do.
+    if (unit === "week") return `(date_diff('day', date_trunc('week', ${start}), date_trunc('week', ${end})) // 7)`;
+    return `date_diff('${unit}', ${start}, ${end})`;
+  }),
   today: scalar("date", [], () => "CAST(CURRENT_DATE AS TIMESTAMP)"),
   now: scalar("date", [], () => "LOCALTIMESTAMP"),
   number: scalar("number", ["any"], ([value], _node, dialect) => `TRY_CAST(${value} AS ${dialect.types.double})`),
-  text: scalar("text", ["any"], ([value], _node, dialect) => dialect.castText(value!)),
+  // DuckDB writes a whole DOUBLE as "300.0"; PostgreSQL and BigQuery write "300". Adding 0 turns negative zero into
+  // zero, as results show it. A number that isn't finite has no text, as it has no value in results.
+  text: textOf({ number: (value) => `NULLIF(regexp_replace(CAST(${value} + 0 AS VARCHAR), '\\.0$|^-?(inf|nan)$', ''), '')` }),
   date: scalar("date", ["any"], ([value]) => `TRY_CAST(${value} AS TIMESTAMP)`),
 };
 
@@ -301,12 +338,29 @@ function bigqueryExtremum(name: "GREATEST" | "LEAST"): CompileCall {
   };
 }
 
+/** number() of true or false gives 1 or 0, as DuckDB's TRY_CAST does. */
+function numberFrom(tryCast: (value: string) => string): CompileCall {
+  return (node, compile, dialect) => {
+    checkArity(node, 1);
+    const value = compile(node.args[0]!);
+    const sql = value.type === "boolean" ? `CAST(CAST(${value.sql} AS ${dialect.types.integer}) AS ${dialect.types.double})` : tryCast(value.sql);
+    return { sql, type: "number" };
+  };
+}
+
+/**
+ * A Postgres number in a type that holds its negation: integers as NUMERIC, which stays exact and has no minimum to
+ * overflow at; doubles and NUMERIC as they are.
+ */
+export const postgresNumber = (value: string) => `(${value} * CAST(1 AS NUMERIC))`;
+
 /**
  * A string is a function BigQuery sources can't use yet, with the reason. Formula dates are TIMESTAMPs in both dialects
  * (the compiler turns DATE and DATETIME columns into TIMESTAMPs).
  */
 const bigqueryOverrides = new Map<string, CompileCall | string>(
   Object.entries<CompileCall | string>({
+    power: builtin("SAFE.POWER", "number", ["number", "number"]),
     greatest: bigqueryExtremum("GREATEST"),
     least: bigqueryExtremum("LEAST"),
     concat: (node, compile) => {
@@ -318,6 +372,8 @@ const bigqueryOverrides = new Map<string, CompileCall | string>(
       });
       return { sql: `CONCAT(${args.join(", ")})`, type: "text" };
     },
+    // BigQuery's TRIM also removes tabs, line breaks and other whitespace; DuckDB's and PostgreSQL's, spaces only.
+    trim: scalar("text", ["text"], ([value]) => `TRIM(${value}, ' ')`),
     left: builtin("LEFT", "text", ["text", "integer"]),
     right: builtin("RIGHT", "text", ["text", "integer"]),
     substring: builtin("SUBSTR", "text", ["text", "integer"], ["integer"]),
@@ -344,7 +400,13 @@ const bigqueryOverrides = new Map<string, CompileCall | string>(
       `DATETIME_DIFF(DATETIME(${end}), DATETIME(${start}), ${BIGQUERY_DATE_UNITS[dateUnit(node, 2)]})`),
     today: "the date would change the query text every day; resolving it to a fixed date is not built yet.",
     now: "the time would change the query text on every run, so BigQuery's result cache could never serve it.",
-    number: scalar("number", ["any"], ([value]) => `SAFE_CAST(${value} AS FLOAT64)`),
+    number: numberFrom((value) => `SAFE_CAST(${value} AS FLOAT64)`),
+    // A TIMESTAMP's text ends in "+00"; a DATETIME's doesn't, as in DuckDB and PostgreSQL. A whole FLOAT64 loses any
+    // trailing ".0", as on DuckDB.
+    text: textOf({
+      number: (value) => `NULLIF(REGEXP_REPLACE(CAST(${value} + 0 AS STRING), r'\\.0$|^[-+]?(?i:inf|nan)$', ''), '')`,
+      date: (value) => `CAST(DATETIME(${value}) AS STRING)`,
+    }),
     date: scalar("date", ["any"], ([value]) => `SAFE_CAST(${value} AS TIMESTAMP)`),
   }).map(([name, compile]) => [name.toLowerCase(), compile]),
 );
@@ -373,27 +435,47 @@ function postgresDateDiff(unit: string, start: string, end: string): string {
   return `ROUND(EXTRACT(EPOCH FROM date_trunc('${unit}', ${end}) - date_trunc('${unit}', ${start})) / ${UNIT_SECONDS[unit]})`;
 }
 
-/** A cast that gives NULL for a value the type can't read, like DuckDB's TRY_CAST. */
+/**
+ * A cast that gives NULL for a value the type can't read, like DuckDB's TRY_CAST. It casts the CASE, not the value:
+ * Postgres casts a constant while planning, even in a branch that never runs, and a bad one fails the query.
+ */
 function postgresTryCast(value: string, type: "DOUBLE PRECISION" | "TIMESTAMP"): string {
   const text = `CAST(${value} AS TEXT)`;
-  return `(CASE WHEN pg_input_is_valid(${text}, '${type.toLowerCase()}') THEN CAST(${text} AS ${type}) END)`;
+  return `CAST((CASE WHEN pg_input_is_valid(${text}, '${type.toLowerCase()}') THEN ${text} END) AS ${type})`;
 }
 
 /** Formula dates are `timestamp` (UTC civil time: every Postgres query runs with the UTC time zone). */
 const postgresOverrides = new Map<string, CompileCall | string>(
   Object.entries<CompileCall | string>({
-    round: scalar("number", ["number"], ([value, precision]) =>
-      precision === undefined ? `round(${value})` : `round(CAST(${value} AS NUMERIC), ${int4(precision)})`, ["integer"]),
+    power: builtin("power", "number", ["number", "number"]),
+    // Postgres rounds a double half to even. A double's shortest text, read as a NUMERIC, is a tie exactly where the double
+    // is one, so NUMERIC rounds it half away from zero.
+    round: roundHalfAway((value, places) =>
+      `CAST(round(CAST(CAST(${value} AS TEXT) AS NUMERIC)${places === undefined ? "" : `, ${places}`}) AS DOUBLE PRECISION)`),
+    abs: scalar("number", ["number"], ([value]) => `abs(${postgresNumber(value!)})`),
     safeDivide: scalar("number", ["number", "number"], ([left, right]) => `(CAST(${left} AS DOUBLE PRECISION) / NULLIF(${right}, 0))`),
-    substring: scalar("text", ["text", "integer"], ([value, start, length]) =>
-      `substring(${[value, int4(start), int4(length)].filter((a) => a !== undefined).join(", ")})`, ["integer"]),
+    // A negative start known while compiling counts from the end, as in DuckDB and BigQuery; Postgres's own is a position
+    // before the first. Each form writes the text once; a length from a field needs the slower reversed text. Postgres's
+    // text functions take an int4, and no text is longer than the clamp.
+    substring: scalar("text", ["text", "integer"], ([value, start, length], _node, _dialect, [, first, count], aggregated) => {
+      if (first === undefined || first >= 0) return `substring(${[value, int4(start), int4(length)].filter((a) => a !== undefined).join(", ")})`;
+      const k = Math.min(-first, 2_147_483_646);
+      if (length === undefined || (count !== undefined && count >= k)) return `"right"(${value}, ${k})`;
+      if (count !== undefined && count >= 0) return `"right"("left"(${value}, ${count - k}), ${count})`;
+      if (count !== undefined) return `"right"("left"(${value}, ${-k}), ${Math.min(-count, 2_147_483_647)})`;
+      // VALUES would capture count(*) in its own scope. A closed numeric range preserves zero and rejects
+      // negative lengths, which would otherwise silently give empty text when slicing the reversed suffix.
+      if (aggregated) return `reverse(substring("left"(reverse(${value}), ${k}), ${k + 1} - CAST(upper(numrange(0, ${int4(length)}, '[]')) AS INTEGER)))`;
+      // In reversed text the slice ends at k for positive lengths and starts just after k for negative ones.
+      return `(SELECT reverse(substring(reverse(v), ${k + 1} - greatest(n, 0), abs(n))) FROM (VALUES (${value}, ${int4(length)})) AS slice(v, n))`;
+    }, ["integer"]),
     left: scalar("text", ["text", "integer"], ([value, n]) => `"left"(${value}, ${int4(n)})`),
     right: scalar("text", ["text", "integer"], ([value, n]) => `"right"(${value}, ${int4(n)})`),
     contains: scalar("boolean", ["text", "text"], ([value, part]) => `(strpos(${value}, ${part}) > 0)`),
     endsWith: scalar("boolean", ["text", "text"], ([value, suffix]) => `("right"(${value}, length(${suffix})) = ${suffix})`),
     regexMatch: scalar("boolean", ["text", "text"], ([value, pattern]) => `(${value} ~ ${pattern})`),
     regexExtract: scalar("text", ["text", "text"], ([value, pattern, group]) =>
-      group === undefined ? `regexp_substr(${value}, ${pattern})` : `regexp_substr(${value}, ${pattern}, 1, 1, '', ${int4(group)})`, ["integer"]),
+      `NULLIF(${group === undefined ? `regexp_substr(${value}, ${pattern})` : `regexp_substr(${value}, ${pattern}, 1, 1, '', ${int4(group)})`}, '')`, ["integer"]),
     year: extract("YEAR"),
     quarter: extract("QUARTER"),
     month: extract("MONTH"),
@@ -406,7 +488,12 @@ const postgresOverrides = new Map<string, CompileCall | string>(
       return `(${value} + ${n} * INTERVAL '1 ${step}')`;
     }),
     dateDiff: scalar("number", ["date", "date", "text"], ([start, end], node) => postgresDateDiff(dateUnit(node, 2), start!, end!)),
-    number: scalar("number", ["any"], ([value]) => postgresTryCast(value!, "DOUBLE PRECISION")),
+    number: numberFrom((value) => postgresTryCast(value, "DOUBLE PRECISION")),
+    // Whole numbers and NUMERIC stay exact, without a NUMERIC's trailing zeros ("2.50"). A double is written as DuckDB
+    // writes it, except that Postgres switches to an exponent from 1e15 where DuckDB waits until 1e16.
+    text: textOf({
+      number: (value) => `NULLIF(regexp_replace(CAST(${value} + 0 AS TEXT), '(\\.[0-9]*[1-9])0+$|\\.0+$|^-?(Infinity|NaN)$', '\\1'), '')`,
+    }),
     date: scalar("date", ["any"], ([value]) => postgresTryCast(value!, "TIMESTAMP")),
   }).map(([name, compile]) => [name.toLowerCase(), compile]),
 );

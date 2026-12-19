@@ -125,6 +125,20 @@ describe("coalesceLiveSql", () => {
     expect(out.get(q2)).toEqual({ columns: ["m0"], rows: [[4.5]] });
   });
 
+  it("orders merged statements only by columns they select when a widget uses a dimension twice", () => {
+    const month = { fieldId: "event_ts", granularity: "month" as const };
+    const sqls = ["revenue", "units"].map((fieldId, i) =>
+      buildChartQueryBundle(
+        makeWidget(`t${i}`, "table", { dimensions: [month, month], metrics: [{ fieldId, agg: "sum" }], filters: [], sort: [] }),
+        pgSource,
+        emptyInteraction,
+      ).queries!.main,
+    );
+    const plans = coalesceLiveSql(sqls);
+    expect(plans.length).toBe(1);
+    expect(plans[0]!.sql).toMatch(/ AS d0, SUM\("revenue"\) AS __c0, SUM\("units"\) AS __c1 .* ORDER BY d0 ASC NULLS LAST$/);
+  });
+
   it("leaves complex queries (LIMIT, HAVING, OVER, CTEs, subqueries, metric ORDER BY) untouched", () => {
     expect(parseSimpleAggregate("SELECT `region` AS d0, SUM(`revenue`) AS m0 FROM `p.d.t` GROUP BY `region` ORDER BY m0 DESC LIMIT 10")).toBeNull();
     expect(parseSimpleAggregate("SELECT `region` AS d0, SUM(`revenue`) AS m0, COUNT(*) OVER () AS __rows FROM `p.d.t` GROUP BY `region`")).toBeNull();
