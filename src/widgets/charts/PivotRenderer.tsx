@@ -101,10 +101,11 @@ function pivotLayout({ table, fontFamily, r, c, metricLabels, metricFields, form
   });
   const compact = r > 0 && rowHeaderWidths.reduce((a, b) => a + b, 0) > available * COMPACT_AT;
   if (compact) {
+    const levels = new Set(table.rowLevels);
     let w = Math.max(text(compactHeader(r, dimName), headerFont), showColumnTotals ? text("Total", boldFont) : 0);
     table.rowHeaders.forEach((tuple, i) => {
       const level = table.rowLevels[i] ?? r;
-      w = Math.max(w, (level - 1) * INDENT + text(dimLabel(tuple[level - 1] ?? null, level - 1), level < r ? boldFont : cellFont));
+      w = Math.max(w, (level - 1) * INDENT + text(compactRowLabel(tuple, level, levels, dimLabel), level < r ? boldFont : cellFont));
     });
     rowHeaderWidths = [Math.ceil(Math.max(MIN_COL_W, Math.min(w, available * COMPACT_MAX_SHARE)))];
   }
@@ -146,6 +147,15 @@ function pivotLayout({ table, fontFamily, r, c, metricLabels, metricFields, form
 }
 
 const compactHeader = (r: number, dimName: (i: number) => string) => Array.from({ length: r }, (_, k) => dimName(k)).join(" › ");
+
+function compactRowDims(level: number, levels: ReadonlySet<number>): number[] {
+  let start = level - 1;
+  while (start > 0 && !levels.has(start)) start--;
+  return Array.from({ length: level - start }, (_, off) => start + off);
+}
+
+const compactRowLabel = (tuple: ScalarValue[], level: number, levels: ReadonlySet<number>, dimLabel: (value: ScalarValue, dimIndex: number) => string) =>
+  compactRowDims(level, levels).map((d) => dimLabel(tuple[d] ?? null, d)).join(" › ");
 
 type P = ChartRendererProps;
 
@@ -236,7 +246,7 @@ function usePivotModel(
   // Merged header cells, for the layout that shows no subtotal rows.
   const leafTuples = leafRows.map((i) => table.rowHeaders[i]!);
   const levelSpans = Array.from({ length: r }, (_, k) => new Map(spans(leafTuples, k, (n) => leafRows[n]!).map((s) => [s.start, s])));
-  return { table, c, r, metricCount, metricLabels, formats, dimLabel, dimName, showRowTotals, showColumnTotals, showGrand, showMetricRow, note, value, formatting, valueCells, levelSpans, subtotals, isGroup, leafRows, hasGroups, hasAllGroupLevels, minLevel };
+  return { table, c, r, metricCount, metricLabels, formats, dimLabel, dimName, showRowTotals, showColumnTotals, showGrand, showMetricRow, note, value, formatting, valueCells, levelSpans, subtotals, isGroup, leafRows, levels, hasGroups, hasAllGroupLevels, minLevel };
 }
 
 type PivotModel = ReturnType<typeof usePivotModel>;
@@ -269,7 +279,7 @@ export function PivotRenderer(props: ChartRendererProps) {
   const [scrolled, setScrolled] = useState(false);
 
   const model = usePivotModel(widget.query, widget.style, result, dimensionFields, metricFields, propMetricLabels, theme, calendar);
-  const { table, c, r, metricCount, metricLabels, dimLabel, dimName, showRowTotals, showColumnTotals, showGrand, showMetricRow, note, value, formatting, valueCells, levelSpans, subtotals, isGroup, hasGroups, hasAllGroupLevels, minLevel } =
+  const { table, c, r, metricCount, metricLabels, dimLabel, dimName, showRowTotals, showColumnTotals, showGrand, showMetricRow, note, value, formatting, valueCells, levelSpans, subtotals, isGroup, levels, hasGroups, hasAllGroupLevels, minLevel } =
     model;
 
   const headerRowCount = c + (showMetricRow ? 1 : 0);
@@ -334,12 +344,13 @@ export function PivotRenderer(props: ChartRendererProps) {
     for (const { col: k, dim, rows } of r > 0 ? cells : []) {
       const span = rows.length;
       const last = k === rowHeaderCols - 1;
+      const compactDims = compact && dim !== null ? compactRowDims(level, levels) : null;
       const raw = dim === null ? null : (tuple[dim] ?? null);
       const headerPaint = dim === null ? undefined : formatting?.rowHeader(i, dim, rows);
       // A muted blank label, unless a rule sets the text colour (muted grey on a rule's background can be unreadable).
-      const isNull = dim !== null && raw === null;
+      const isNull = compactDims ? compactDims.every((d) => (tuple[d] ?? null) === null) : dim !== null && raw === null;
       const nullColor = isNull && !headerPaint?.color ? theme.mutedText : undefined;
-      const label = dim === null ? "" : dimLabel(raw, dim);
+      const label = dim === null ? "" : compactDims ? compactDims.map((d) => dimLabel(tuple[d] ?? null, d)).join(" › ") : dimLabel(raw, dim);
       const boxShadow = [selected && k === 0 ? `inset 3px 0 0 ${theme.accent}` : "", last && scrolled ? stickyShadow : ""].filter(Boolean).join(", ");
       const indent = compact ? (level - minLevel) * INDENT : 0;
       const textStyle = { color: nullColor ?? "inherit", fontStyle: isNull ? "italic" : undefined, paddingLeft: PAD_X + indent };

@@ -26,6 +26,8 @@ export type PivotQueryOptions = {
   columnTotals?: boolean;
   /** Each group's cells under the column dimensions (style.pivotSubtotals). Default true. */
   subtotals?: boolean;
+  /** Return only the body's most detailed rows, leaving out subtotals and totals (for CSV export). */
+  detailOnly?: boolean;
 };
 
 export function pivotColumnCount(spec: Pick<QuerySpec, "dimensions" | "pivotColumns">): number {
@@ -52,6 +54,7 @@ export function buildPivotQuery(
   const rowTotals = options.rowTotals !== false;
   const columnTotals = options.columnTotals !== false;
   const subtotals = options.subtotals !== false;
+  const detailOnly = options.detailOnly === true;
 
   const rowExprs = spec.dimensions.slice(0, r).map((d) => dimensionExpr(d, source));
   const colExprs = spec.dimensions.slice(r).map((d) => dimensionExpr(d, source));
@@ -69,7 +72,7 @@ export function buildPivotQuery(
 
   // A row standing for every row exists when column totals are on (or there are no row dimensions); likewise a column
   // standing for every column. The grand total is where they meet.
-  const wantsAll = metricCount > 0 && (r === 0 || columnTotals) && (c === 0 || rowTotals);
+  const wantsAll = metricCount > 0 && (detailOnly ? r === 0 && c === 0 : (r === 0 || columnTotals) && (c === 0 || rowTotals));
 
   const distinct = [...new Set([...rowExprs, ...colExprs])];
   // GROUPING(e1, ..., en): bit (n - 1 - i) is 1 when the set does not group by e_i.
@@ -78,7 +81,7 @@ export function buildPivotQuery(
   // Group levels: row dimension prefixes shorter than all of them, skipping one that groups like the next (a repeated field).
   const groupLevels = Array.from({ length: Math.max(0, r - 1) }, (_, k) => k).filter((k) => gidOf(rowSet(k)) !== gidOf(rowSet(k + 1)));
   const rowLevels = r > 0 ? [r - 1, ...groupLevels] : [];
-  const cellLevels = r > 0 && c > 0 ? [r - 1, ...(subtotals ? groupLevels : [])] : [];
+  const cellLevels = r > 0 && c > 0 ? [r - 1, ...(!detailOnly && subtotals ? groupLevels : [])] : [];
   const sets = [
     ...cellLevels.map((k) => [...rowSet(k), ...colExprs]),
     ...Array.from({ length: r }, (_, k) => rowSet(k)),
@@ -215,10 +218,11 @@ export function buildPivotQuery(
   }
   // The `row` and `col` parts come straight from the ranking CTEs, so they are always returned: they name every shown
   // row and column even where no cell has data.
-  if (r > 0) {
-    parts.push(`${select("row", [...rowDims, ...nulls(c)], metricsFrom("pv_rows"), ["pv_rows.__rn", "NULL", "pv_rows.__nrows", "NULL", "pv_rows.__lvl"])} FROM pv_rows`);
+  if (r > 0 && (!detailOnly || c === 0)) {
+    const where = detailOnly ? ` WHERE __lvl = ${r}` : "";
+    parts.push(`${select("row", [...rowDims, ...nulls(c)], metricsFrom("pv_rows"), ["pv_rows.__rn", "NULL", "pv_rows.__nrows", "NULL", "pv_rows.__lvl"])} FROM pv_rows${where}`);
   }
-  if (c > 0) {
+  if (c > 0 && (!detailOnly || r === 0)) {
     parts.push(`${select("col", [...nulls(r), ...colAliases.map((a) => `pv_cols.${a}`)], metricsFrom("pv_cols"), ["NULL", "pv_cols.__cn", "NULL", "pv_cols.__ncols", "NULL"])} FROM pv_cols`);
   }
   if (wantsAll) {

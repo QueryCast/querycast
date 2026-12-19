@@ -43,15 +43,16 @@ export function SubOptions({ label, children, note }: { label: string; children:
   );
 }
 
-export function Switch({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label: string }) {
+export function Switch({ checked, onChange, label, disabled }: { checked: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean }) {
   return (
     <button
       type="button"
       role="switch"
       aria-checked={checked}
       aria-label={label}
+      disabled={disabled}
       onClick={() => onChange(!checked)}
-      className={`relative h-[18px] w-8 shrink-0 rounded-full transition-colors ${checked ? "bg-indigo-600" : "bg-zinc-300 hover:bg-zinc-400"}`}
+      className={`relative h-[18px] w-8 shrink-0 rounded-full transition-colors disabled:cursor-not-allowed ${checked ? "bg-indigo-600" : "bg-zinc-300 enabled:hover:bg-zinc-400"}`}
     >
       <span
         className={`absolute left-0.5 top-0.5 size-[14px] rounded-full bg-white shadow-sm transition-transform ${checked ? "translate-x-[14px]" : ""}`}
@@ -64,9 +65,7 @@ export function ToggleRow({ label, checked, onChange, disabled }: { label: strin
   return (
     <div className={`flex min-h-7 items-center justify-between gap-3 ${disabled ? "opacity-40" : ""}`}>
       <span className="text-[13px] text-zinc-600">{label}</span>
-      <div className={disabled ? "pointer-events-none" : ""}>
-        <Switch checked={checked} onChange={onChange} label={label} />
-      </div>
+      <Switch checked={checked} onChange={onChange} label={label} disabled={disabled} />
     </div>
   );
 }

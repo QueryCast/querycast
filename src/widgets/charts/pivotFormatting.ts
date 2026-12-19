@@ -82,6 +82,7 @@ export function compilePivotFormatting(
       return scale ? paintOverHeat(scale, paint) : paint;
     },
     rowHeader(i, k, rows = [i]) {
+      if (isSubtotal(i)) return undefined;
       const own = compiled.find((x) => x.on === "row" && x.dim === k && x.rule.target === "cell" && ruleMatches(x.rule, table.rowHeaders[i]?.[k] ?? null));
       if (own) return own.paint;
       return sharedHit(rows.map((n) => rowHit[n]));

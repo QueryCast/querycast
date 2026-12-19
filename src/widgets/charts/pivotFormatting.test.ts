@@ -64,10 +64,16 @@ describe("pivot conditional formatting", () => {
     expect(f.cell(1, 0, 0)).toBeUndefined();
   });
 
-  it("a row-dimension rule paints its header cell, or the whole row", () => {
+  it("a row-dimension rule paints its header cell, or the whole row, but never subtotal headers", () => {
     expect(compile([dimRule("region", "West")]).rowHeader(1, 0)?.background).toBe("#00ff00");
     expect(compile([dimRule("region", "West")]).cell(1, 0, 0)).toBeUndefined();
     expect(compile([dimRule("region", "West", "row")]).cell(1, 0, 0)?.background).toBe("#00ff00");
+
+    const q2: QuerySpec = { ...query, dimensions: [{ fieldId: "region" }, { fieldId: "country" }, { fieldId: "date", granularity: "year" }] };
+    const t2: PivotTable = { ...table, rowHeaders: [["West", null], ["West", "US"]], rowLevels: [1, 2] };
+    const f2 = compilePivotFormatting([dimRule("region", "West")], [], q2, t2, defaultTheme)!;
+    expect(f2.rowHeader(0, 0)).toBeUndefined();
+    expect(f2.rowHeader(1, 0)?.background).toBe("#00ff00");
   });
 
   it("a column-dimension rule paints that column's cells", () => {

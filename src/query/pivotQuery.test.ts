@@ -173,6 +173,23 @@ describe("buildPivotQuery", () => {
     expect(() => buildPivotQuery(spec({ columnLimit: 2.5 }), source)).toThrow(/Column limit/);
   });
 
+  it("emits only detail body rows when detailOnly is set, keeping group ranking and limits", () => {
+    const multi = spec({
+      dimensions: [{ fieldId: "region" }, { fieldId: "category" }, { fieldId: "order_date", granularity: "year" }],
+      pivotColumns: 1,
+    });
+    const matrixSql = buildPivotQuery(multi, source, [], { detailOnly: true })!;
+    expect(kinds(matrixSql)).toEqual(["cell"]);
+    expect(matrixSql).toContain("pv_rows.__lvl = 2");
+    expect(matrixSql).not.toContain("pv_rows.__lvl = pv_c.__lvl");
+
+    const rowOnly = spec({ dimensions: [{ fieldId: "region" }, { fieldId: "category" }], pivotColumns: undefined });
+    const rowSql = buildPivotQuery(rowOnly, source, [], { detailOnly: true })!;
+    expect(kinds(rowSql)).toEqual(["row"]);
+    expect(rowSql).toContain("FROM pv_rows WHERE __lvl = 2");
+    expect(rowSql).toContain("MAX(__s0) OVER (PARTITION BY __r0)");
+  });
+
   it("clamps pivotColumns to the dimensions there are", () => {
     expect(pivotColumnCount({ dimensions: [{ fieldId: "a" }], pivotColumns: 3 })).toBe(1);
     expect(pivotColumnCount({ dimensions: [{ fieldId: "a" }] })).toBe(0);

@@ -68,7 +68,7 @@ function chartResult({ spec, queries, comparisonStatus, sparklineMeta }: ReturnT
   return queries ? { kind: "ready", queries, spec, comparisonStatus, sparklineMeta } : { kind: "none", spec };
 }
 
-export function planWidget({ widget, source, calendar, interaction, today, now, savedFilters = [], namedPeriods }: {
+export function planWidget({ widget, source, calendar, interaction, today, now, savedFilters = [], namedPeriods, download = false }: {
   widget: DataWidget;
   source: SqlSource;
   calendar: CalendarSettings;
@@ -77,6 +77,7 @@ export function planWidget({ widget, source, calendar, interaction, today, now, 
   now?: () => Date;
   savedFilters?: readonly SavedFilterPredicate[];
   namedPeriods?: readonly NamedPeriod[];
+  download?: boolean;
 }): WidgetPlan {
   return tryPlan((): WidgetPlan => {
     if (isControlType(widget.type)) {
@@ -89,7 +90,7 @@ export function planWidget({ widget, source, calendar, interaction, today, now, 
       today: today ?? todayIso(now?.(), calendar.timeZone),
       ...(namedPeriods !== undefined && { namedPeriods }),
     };
-    const build = (dates: DateRangeAnchors) => buildChartQueryBundle(widget, source, interaction, dates, savedFilters);
+    const build = (dates: DateRangeAnchors) => buildChartQueryBundle(widget, source, interaction, dates, savedFilters, download);
     const initial = build(anchors);
     if (!initial.anchorQuery || !initial.anchorFieldId) return chartResult(initial);
 

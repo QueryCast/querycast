@@ -710,7 +710,7 @@ function compileRequest(
       ...(dateAnchors?.latestDate !== undefined && { latestDate: dateAnchors.latestDate }),
     };
 
-    const bundle = buildChartQueryBundle(widget, source, interaction, anchors, savedFilterPreds);
+    const bundle = buildChartQueryBundle(widget, source, interaction, anchors, savedFilterPreds, download);
     if (!bundle.queries) {
       return {
         kind: "widget",

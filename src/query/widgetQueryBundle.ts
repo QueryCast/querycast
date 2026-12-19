@@ -59,6 +59,7 @@ export function buildChartQueryBundle(
   interaction: { filters: FilterState; drill: DrillState; tableSort?: TableSortState; tablePage?: number; metricChoice?: MetricChoiceState },
   anchors: DateRangeAnchors = {},
   savedFilters: readonly SavedFilterPredicate[] = [],
+  download = false,
 ): {
   spec: QuerySpec;
   queries: ChartQueryBundle<string> | null;
@@ -89,6 +90,7 @@ export function buildChartQueryBundle(
             rowTotals: widget.style.pivotRowTotals !== false,
             columnTotals: widget.style.pivotColumnTotals !== false,
             subtotals: widget.style.pivotSubtotals !== false,
+            detailOnly: download,
           })
         : widget.type === "pie"
           ? buildPieQuery(spec, source, filters, pieMaxSlices(spec.limit))
