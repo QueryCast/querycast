@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { QuerySpec } from "../../document/types";
-import { buildPivotRowSpans, clippedPivotRowSpan, openPivotRows, pivotGroupKey, pivotTable, stickyRowTotalsLayout, type PivotTable } from "./pivot";
+import { buildPivotRowSpans, clippedPivotRowSpan, openPivotRows, pivotGroupKey, pivotTable, pivotVirtualSegments, stickyRowTotalsLayout, type PivotTable } from "./pivot";
 import { pivotLayout } from "./PivotRenderer";
 
 const TAIL = ["__kind", "__rn", "__cn", "__total_rows", "__total_cols"];
@@ -393,5 +393,12 @@ describe("buildPivotRowSpans / clippedPivotRowSpan", () => {
     expect(clippedPivotRowSpan(spans[1]!, 1, 1, 3)).toEqual({ rowSpan: 1, rows: [1, 2] });
     expect(clippedPivotRowSpan(spans[1]!, 2, 1, 3)).toEqual({ rowSpan: 1, rows: [4] });
     expect(clippedPivotRowSpan(spans[1]!, 3, 1, 3)).toEqual({ rowSpan: 1, rows: [6, 7] });
+  });
+
+  it("mounts previous and next group tab stops outside the virtual window alongside any focused row", () => {
+    expect(pivotVirtualSegments(0, 20, 0, true, [50])).toEqual([[0, 20], [50, 50]]);
+    expect(pivotVirtualSegments(50, 70, 50, true, [0, 100])).toEqual([[0, 0], [50, 70], [100, 100]]);
+    expect(pivotVirtualSegments(35, 65, 50, true, [100])).toEqual([[35, 49], [50, 65], [100, 100]]);
+    expect(pivotVirtualSegments(20, 40, 19, true, [0, 50])).toEqual([[0, 0], [19, 40], [50, 50]]);
   });
 });

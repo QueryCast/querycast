@@ -245,3 +245,32 @@ export function clippedPivotRowSpan(
   if (pos > startPos && levelSpans[pos - 1] === span) return null;
   return { rowSpan: Math.min(span.lastPos, endPos) - pos + 1, rows: span.rows };
 }
+
+/**
+ * Row segments `[startPos, endPos]` to mount for a virtualized pivot body: the visible window, any focused row (so
+ * focus never drops across scroll jumps), and optional previous/next tab-stop rows outside the window (so Tab/Shift+Tab
+ * reaches the neighbouring group even when the current group spans past the mounted window).
+ */
+export function pivotVirtualSegments(
+  visStart: number,
+  visEnd: number,
+  focusedPos: number,
+  splitAtFocus: boolean,
+  extraStops: readonly number[] = [],
+): [number, number][] {
+  if (visEnd < visStart) return [];
+  const before = [...new Set([focusedPos, ...extraStops].filter((p) => p >= 0 && p < visStart))].sort((a, b) => a - b);
+  const after = [...new Set([focusedPos, ...extraStops].filter((p) => p > visEnd))].sort((a, b) => a - b);
+  let winStart = visStart;
+  if (before.length > 0 && before[before.length - 1] === visStart - 1) {
+    winStart = before.pop()!;
+  }
+  const segments: [number, number][] = before.map((p) => [p, p]);
+  if (splitAtFocus && focusedPos > winStart && focusedPos <= visEnd) {
+    segments.push([winStart, focusedPos - 1], [focusedPos, visEnd]);
+  } else {
+    segments.push([winStart, visEnd]);
+  }
+  for (const p of after) segments.push([p, p]);
+  return segments;
+}

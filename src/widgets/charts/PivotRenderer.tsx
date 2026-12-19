@@ -9,7 +9,7 @@ import { gridLineColor, isDarkColor, withAlpha } from "./color";
 import { EmptyState } from "./EmptyState";
 import { measureTextWidth } from "./measure";
 import { isValueSelected, labelMetrics } from "./options";
-import { buildPivotRowSpans, clippedPivotRowSpan, openPivotRows, pivotGroupKey, pivotTable, stickyRowTotalsLayout, type PivotTable, type PivotValues } from "./pivot";
+import { buildPivotRowSpans, clippedPivotRowSpan, openPivotRows, pivotGroupKey, pivotTable, pivotVirtualSegments, stickyRowTotalsLayout, type PivotTable, type PivotValues } from "./pivot";
 import { useElementSize } from "../../hooks/useElementSize";
 import { pivotColumnCount } from "../../query/pivotQuery";
 
@@ -675,28 +675,44 @@ export function PivotRenderer(props: ChartRendererProps) {
       </tr>
     );
   };
-  // Keep a focused row mounted across scroll jumps so keyboard focus never drops to <body>.
-  // In the merged-header layout, start a segment at the focused row so its merged <th> stays on that row.
-  const segments: [number, number][] = [];
-  if (visEnd >= visStart) {
-    if (focusedPos < 0 || focusedPos === visStart) {
-      segments.push([visStart, visEnd]);
-    } else if (focusedPos > visStart && focusedPos <= visEnd) {
-      if (!showGroups) segments.push([visStart, focusedPos - 1], [focusedPos, visEnd]);
-      else segments.push([visStart, visEnd]);
-    } else if (focusedPos < visStart) {
-      if (focusedPos === visStart - 1) segments.push([focusedPos, visEnd]);
-      else segments.push([focusedPos, focusedPos], [visStart, visEnd]);
+  // Keep the focused row and neighbouring group tab stops mounted across virtual scroll so keyboard navigation stays inside the table.
+  const extraStops: number[] = [];
+  if (visEnd >= visStart && r > 0) {
+    if (!showGroups) {
+      if (clickable) {
+        const startSpan = levelSpans[0]?.[visStart];
+        const prev = startSpan && startSpan.firstPos > 0 ? levelSpans[0]![startSpan.firstPos - 1]!.firstPos : -1;
+        const endSpan = levelSpans[0]?.[visEnd];
+        const next = endSpan && endSpan.lastPos + 1 < shownRows.length ? endSpan.lastPos + 1 : -1;
+        if (prev >= 0) extraStops.push(prev);
+        if (next >= 0) extraStops.push(next);
+      }
     } else {
-      segments.push([visStart, visEnd], [focusedPos, focusedPos]);
+      const hasTabStop = (pos: number) => {
+        const level = table.rowLevels[shownRows[pos]!] ?? r;
+        return (level < r && onPivotToggle !== undefined) || (clickable && level === (compact ? minLevel : 1));
+      };
+      for (let pos = visStart - 1; pos >= 0; pos--) {
+        if (hasTabStop(pos)) {
+          extraStops.push(pos);
+          break;
+        }
+      }
+      for (let pos = visEnd + 1; pos < shownRows.length; pos++) {
+        if (hasTabStop(pos)) {
+          extraStops.push(pos);
+          break;
+        }
+      }
     }
   }
+  const segments = pivotVirtualSegments(visStart, visEnd, focusedPos, !showGroups, extraStops);
   const body: ReactNode[] = [];
   let cursor = 0;
   for (const [segStart, segEnd] of segments) {
     if (segStart > cursor) {
       body.push(
-        <tr key={cursor === 0 ? "spacer-top" : "spacer-mid"} aria-hidden="true" className="qc-pv-spacer">
+        <tr key={`spacer-${cursor}`} aria-hidden="true" className="qc-pv-spacer">
           <td colSpan={totalCols} style={{ height: (segStart - cursor) * ROW_H }} />
         </tr>,
       );
@@ -828,7 +844,7 @@ export function PivotRenderer(props: ChartRendererProps) {
         </th>
       ) : null;
     return (
-      <tr key={`level-${level}`}>
+      <tr key={`level-${level}`} aria-rowindex={level + 1}>
         {cornerCells}
         {spanCells}
         {totalCell}
@@ -863,12 +879,12 @@ export function PivotRenderer(props: ChartRendererProps) {
         );
       }
     }
-    head.push(<tr key="metrics">{cells}</tr>);
+    head.push(<tr key="metrics" aria-rowindex={c + 1}>{cells}</tr>);
   }
 
   const footer = showColumnTotals ? (
     <tfoot>
-      <tr data-pivot-totals="true">
+      <tr data-pivot-totals="true" aria-rowindex={headerRowCount + shownRows.length + 1}>
         <th scope="row" colSpan={rowHeaderCols} className="qc-pv-rh qc-pv-foot" style={{ left: 0, zIndex: 3, borderRight: `1px solid ${line}`, boxShadow: scrolled ? stickyShadow : undefined }}>
           <span className="qc-pv-txt">Total</span>
         </th>
