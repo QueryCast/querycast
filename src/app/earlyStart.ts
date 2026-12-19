@@ -78,9 +78,9 @@ export function prefetchInitialQueries(
   const page = report.pages[0];
   if (!page) return;
   const presets = typeof window !== "undefined" ? presetParamsFromLocation(window.location) : new URLSearchParams();
-  const filters = presets.size > 0 ? filtersFromUrlPresets(report, presets) : {};
   const calendar = resolveCalendar({ calendar: report.calendar });
   const today = todayIso(undefined, calendar.timeZone);
+  const filters = filtersFromUrlPresets(report, presets, { today });
   const namedPeriods = report.namedPeriods;
   const viewing = { shareViewOnly: opts.shareViewOnly, versionPreview: opts.versionPreview, parameters: {} };
   const sendsDrafts = sendsDraftQueries(viewing);

@@ -6,6 +6,7 @@ import type { DataSource, DataWidget } from "../document/types";
 import { takeEarlyFetch } from "../persistence/earlyFetch";
 import type { StoredReport } from "../persistence/repositories";
 import { resolveCalendar, todayIso } from "../query/calendar";
+import { filtersFromDefaults } from "../query/interaction";
 import { projectWidgetForQuery, scopeWidgetInteraction } from "../query/liveProtocol";
 import {
   loadInitialReport,
@@ -192,7 +193,7 @@ describe("takeEarlyFetch & prefetchInitialQueries", () => {
     expect(takeEarlyFetch("missing")).toBeNull();
   });
 
-  it("prefetches page-one live charts under the exact cache key WidgetContent queries", async () => {
+  it("prefetches page-one live charts with their default filters, under the cache key WidgetContent asks for", async () => {
     const ds: DataSource = {
       id: "ds_bq",
       name: "Events",
@@ -214,7 +215,14 @@ describe("takeEarlyFetch & prefetchInitialQueries", () => {
       style: {},
     };
     const report = { ...createEmptyReport("Sales"), id: "rep_1", dataSources: [ds] };
-    report.pages[0]!.widgets.push(bar);
+    const region: DataWidget = {
+      ...bar,
+      id: "w_region",
+      type: "dropdown",
+      query: { dimensions: [{ fieldId: "region" }], metrics: [], filters: [], sort: [] },
+      defaultFilter: { kind: "in", dimension: { fieldId: "region" }, values: ["APAC"] },
+    };
+    report.pages[0]!.widgets.push(bar, region);
 
     const start = vi.fn(async () => ({
       status: "ready" as const,
@@ -234,7 +242,7 @@ describe("takeEarlyFetch & prefetchInitialQueries", () => {
         widgetId: bar.id,
         widget: projectWidgetForQuery(bar),
         calendar,
-        interaction: scopeWidgetInteraction(bar, { filters: {}, drill: {}, tablePage: 0 }),
+        interaction: scopeWidgetInteraction(bar, { filters: filtersFromDefaults(report), drill: {}, tablePage: 0 }),
         today: todayIso(undefined, calendar.timeZone),
       },
     );
