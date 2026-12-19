@@ -67,7 +67,7 @@ export type ChartQueryKey = keyof ChartQueryBundle<unknown>;
 
 export type LiveRequestBase = {
   dataSourceId: string;
-  /** `liveQuerySchemaSignature(ds)`, so the server can detect stale schema definitions. */
+  /** `liveQuerySchemaSignature(ds)`, an opaque token that changes when the schema does. */
   sourceRevision: string;
   calendar?: CalendarSettings;
   savedFilters?: SavedFilter[];
@@ -205,52 +205,21 @@ export const MAX_LIVE_BATCH_EXPANDED_BYTES = 10 * 1024 * 1024;
 
 const utf8Encoder = new TextEncoder();
 
-const SHARED_VALUE_KEYS = [
-  "sourceRevision",
-  "calendar",
-  "savedFilters",
-  "parameters",
-  "sourceParameters",
-  "namedPeriods",
-  "anchors",
-  "snapshot",
-  "versionId",
-  "filters",
-] as const;
-
-type SharedValueKey = (typeof SHARED_VALUE_KEYS)[number];
-const SHARED_VALUE_KEY_SET: ReadonlySet<string> = new Set(SHARED_VALUE_KEYS);
-const ALLOWED_SHARED_KEYS: ReadonlySet<string> = new Set(["fields", "values"]);
-const MIN_SHARED_VALUE_BYTES = 24;
-
 export type LiveBatchItemRequest = {
   id: string;
   request: LiveQueryRequest;
 };
 
-export type LiveBatchItemRefs = Partial<Record<SharedValueKey, number>> & {
-  fields?: number[];
-  interactionFilters?: number;
-};
-
-export type LiveBatchShared = {
-  fields?: Field[];
-  values?: unknown[];
-};
-
+/** `fieldRefs` are indexes into the batch's `sharedFields`, standing in for `request.fields`. */
 export type LiveBatchWireItem = {
   id: string;
-  request: Record<string, unknown>;
-  refs?: LiveBatchItemRefs;
-};
-
-export type LiveBatchRequest = {
-  requests: LiveBatchItemRequest[];
+  request: object;
+  fieldRefs?: number[];
 };
 
 export type LiveBatchWireRequest = {
   requests: LiveBatchWireItem[];
-  shared?: LiveBatchShared;
+  sharedFields?: Field[];
 };
 
 export type LiveBatchItemResponse = {
@@ -264,257 +233,65 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function isValidIndex(value: unknown, length: number): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value < length;
-}
-
-/** Deduplicates repeated fields and shared request values once per batch at the HTTP transport boundary. */
+/**
+ * Sends each field once per batch: a wide table's fields repeated for every chart make a slow upload. Pooled one by one
+ * because charts on a source leave out different calculated fields.
+ */
 export function encodeLiveBatch(items: readonly LiveBatchItemRequest[]): LiveBatchWireRequest {
-  if (items.length <= 1) {
-    return {
-      requests: items.map((item) => ({
-        id: item.id,
-        request: item.request as unknown as Record<string, unknown>,
-      })),
-    };
-  }
-
-  const fieldCounts = new Map<string, number>();
-  const itemFieldKeys: (string[] | null)[] = items.map((item) => {
-    const fields = item.request.fields;
-    if (!Array.isArray(fields) || fields.length === 0) return null;
-    const keys: string[] = [];
-    const seen = new Set<string>();
-    for (const field of fields) {
-      const key = JSON.stringify(field);
-      if (seen.has(key)) return null;
-      seen.add(key);
-      keys.push(key);
-    }
-    for (const key of keys) fieldCounts.set(key, (fieldCounts.get(key) ?? 0) + 1);
-    return keys;
-  });
-
-  const valueCounts = new Map<string, number>();
-  const countValue = (val: unknown): string | null => {
-    if (val === undefined) return null;
-    const key = JSON.stringify(val);
-    if (typeof key !== "string" || key.length < MIN_SHARED_VALUE_BYTES) return null;
-    valueCounts.set(key, (valueCounts.get(key) ?? 0) + 1);
-    return key;
-  };
-
-  const itemValueKeys: (Partial<Record<SharedValueKey | "interactionFilters", string>>)[] = items.map((item) => {
-    const rec = item.request as unknown as Record<string, unknown>;
-    const keys: Partial<Record<SharedValueKey | "interactionFilters", string>> = {};
-    for (const prop of SHARED_VALUE_KEYS) {
-      const key = countValue(rec[prop]);
-      if (key !== null) keys[prop] = key;
-    }
-    if (item.request.kind === "widget" && isPlainObject(item.request.interaction)) {
-      const key = countValue(item.request.interaction.filters);
-      if (key !== null) keys.interactionFilters = key;
-    }
-    return keys;
-  });
-
   const sharedFields: Field[] = [];
-  const fieldIndexByKey = new Map<string, number>();
-  const sharedValues: unknown[] = [];
-  const valueIndexByKey = new Map<string, number>();
-
-  const internValue = (key: string, value: unknown): number => {
-    let idx = valueIndexByKey.get(key);
-    if (idx === undefined) {
-      idx = sharedValues.length;
-      valueIndexByKey.set(key, idx);
-      sharedValues.push(value);
-    }
-    return idx;
-  };
-
-  const wireItems: LiveBatchWireItem[] = items.map((item, i) => {
-    const req = item.request as unknown as Record<string, unknown>;
-    let wireReq: Record<string, unknown> | null = null;
-    const ensureClone = () => (wireReq ??= { ...req });
-    const refs: LiveBatchItemRefs = {};
-    let hasRefs = false;
-
-    const fKeys = itemFieldKeys[i];
-    if (fKeys && fKeys.some((k) => (fieldCounts.get(k) ?? 0) >= 2)) {
-      const fields = item.request.fields!;
-      const indices: number[] = [];
-      for (let j = 0; j < fields.length; j++) {
-        const key = fKeys[j]!;
-        let idx = fieldIndexByKey.get(key);
-        if (idx === undefined) {
-          idx = sharedFields.length;
-          fieldIndexByKey.set(key, idx);
-          sharedFields.push(fields[j]!);
-        }
-        indices.push(idx);
+  const indexes = new Map<string, number>();
+  const requests = items.map(({ id, request }): LiveBatchWireItem => {
+    if (!request.fields) return { id, request };
+    const { fields, ...rest } = request;
+    const fieldRefs = fields.map((field) => {
+      const key = JSON.stringify(field);
+      let index = indexes.get(key);
+      if (index === undefined) {
+        index = sharedFields.push(field) - 1;
+        indexes.set(key, index);
       }
-      delete ensureClone().fields;
-      refs.fields = indices;
-      hasRefs = true;
-    }
-
-    const vKeys = itemValueKeys[i]!;
-    for (const prop of SHARED_VALUE_KEYS) {
-      const key = vKeys[prop];
-      if (key !== undefined && (valueCounts.get(key) ?? 0) >= 2) {
-        refs[prop] = internValue(key, req[prop]);
-        delete ensureClone()[prop];
-        hasRefs = true;
-      }
-    }
-
-    const filterKey = vKeys.interactionFilters;
-    if (filterKey !== undefined && (valueCounts.get(filterKey) ?? 0) >= 2 && item.request.kind === "widget") {
-      const { filters, ...restInteraction } = item.request.interaction;
-      refs.interactionFilters = internValue(filterKey, filters);
-      ensureClone().interaction = restInteraction;
-      hasRefs = true;
-    }
-
-    return hasRefs
-      ? { id: item.id, request: wireReq ?? req, refs }
-      : { id: item.id, request: wireReq ?? req };
+      return index;
+    });
+    return { id, request: rest, fieldRefs };
   });
-
-  if (sharedFields.length === 0 && sharedValues.length === 0) {
-    return { requests: wireItems };
-  }
-  const shared: LiveBatchShared = {
-    ...(sharedFields.length > 0 && { fields: sharedFields }),
-    ...(sharedValues.length > 0 && { values: sharedValues }),
-  };
-  return { shared, requests: wireItems };
+  return { requests, ...(sharedFields.length > 0 && { sharedFields }) };
 }
 
-export type DecodedLiveBatch =
-  | { ok: true; items: LiveBatchItemRequest[] }
-  | { ok: false; error: string };
+export type DecodedLiveBatch = { ok: true; items: LiveBatchItemRequest[] } | { ok: false; error: string };
 
-/** Validates and expands a compact (or legacy inline) batch body back into full `LiveBatchItemRequest` items. */
+/** Rebuilds full items. Those with their `fields` inline, as older browser tabs send them, pass through. */
 export function decodeLiveBatch(raw: unknown): DecodedLiveBatch {
   if (!isPlainObject(raw) || !Array.isArray(raw.requests) || raw.requests.length === 0 || raw.requests.length > MAX_LIVE_BATCH_ITEMS) {
     return { ok: false, error: "Expected a non-empty batch of query specs." };
   }
-
-  let sharedFields: Field[] | undefined;
-  let sharedValues: unknown[] | undefined;
-  if (raw.shared !== undefined) {
-    if (!isPlainObject(raw.shared)) {
-      return { ok: false, error: "Invalid shared batch data." };
-    }
-    for (const key of Object.keys(raw.shared)) {
-      if (!ALLOWED_SHARED_KEYS.has(key)) {
-        return { ok: false, error: "Invalid shared batch data." };
-      }
-    }
-    if (raw.shared.fields !== undefined) {
-      if (!Array.isArray(raw.shared.fields) || !raw.shared.fields.every(isPlainObject)) {
-        return { ok: false, error: "Invalid shared batch fields." };
-      }
-      sharedFields = raw.shared.fields as Field[];
-    }
-    if (raw.shared.values !== undefined) {
-      if (!Array.isArray(raw.shared.values)) {
-        return { ok: false, error: "Invalid shared batch values." };
-      }
-      sharedValues = raw.shared.values;
-    }
-  }
-
-  const fieldSizes = sharedFields ? new Array<number | undefined>(sharedFields.length) : [];
-  const valueSizes = sharedValues ? new Array<number | undefined>(sharedValues.length) : [];
-  let expandedBytes = 0;
-
-  const chargeSize = (cache: (number | undefined)[], list: readonly unknown[], idx: number): boolean => {
-    let size = cache[idx];
-    if (size === undefined) {
-      const json = JSON.stringify(list[idx]);
-      size = json === undefined ? 0 : utf8Encoder.encode(json).byteLength;
-      cache[idx] = size;
-    }
-    expandedBytes += size;
-    return expandedBytes <= MAX_LIVE_BATCH_EXPANDED_BYTES;
-  };
+  const invalidFields = { ok: false, error: "Invalid batch fields." } as const;
+  const shared = raw.sharedFields ?? [];
+  if (!Array.isArray(shared) || !shared.every(isPlainObject)) return invalidFields;
+  const sizes = shared.map((field) => utf8Encoder.encode(JSON.stringify(field)).byteLength);
 
   const items: LiveBatchItemRequest[] = [];
   const seenIds = new Set<string>();
-  for (const entry of raw.requests) {
+  let expandedBytes = 0;
+  for (const entry of raw.requests as unknown[]) {
     if (!isPlainObject(entry) || typeof entry.id !== "string" || !entry.id || seenIds.has(entry.id)) {
       return { ok: false, error: "Each batch item requires a unique id." };
     }
     seenIds.add(entry.id);
-
-    if (entry.refs === undefined) {
-      items.push({ id: entry.id, request: entry.request as LiveQueryRequest });
+    const { id, request, fieldRefs } = entry;
+    if (fieldRefs === undefined) {
+      items.push({ id, request: request as LiveQueryRequest });
       continue;
     }
-
-    if (!isPlainObject(entry.refs) || !isPlainObject(entry.request)) {
-      return { ok: false, error: "Invalid batch item references." };
+    if (!isPlainObject(request) || !Array.isArray(fieldRefs) || fieldRefs.length > shared.length) return invalidFields;
+    const fields: unknown[] = [];
+    for (const index of fieldRefs as unknown[]) {
+      if (typeof index !== "number" || !Object.hasOwn(shared, index)) return invalidFields;
+      expandedBytes += sizes[index]!;
+      if (expandedBytes > MAX_LIVE_BATCH_EXPANDED_BYTES) return { ok: false, error: "The batch is too large." };
+      fields.push(shared[index]);
     }
-
-    const rebuilt: Record<string, unknown> = { ...entry.request };
-    for (const refKey of Object.keys(entry.refs)) {
-      const refVal = entry.refs[refKey];
-      if (refKey === "fields") {
-        if (!sharedFields || Object.hasOwn(entry.request, "fields") || !Array.isArray(refVal)) {
-          return { ok: false, error: "Invalid batch field reference." };
-        }
-        const seenIdx = new Set<number>();
-        const fields: Field[] = [];
-        for (const idx of refVal) {
-          if (!isValidIndex(idx, sharedFields.length) || seenIdx.has(idx)) {
-            return { ok: false, error: "Invalid batch field reference." };
-          }
-          seenIdx.add(idx);
-          if (!chargeSize(fieldSizes, sharedFields, idx)) {
-            return { ok: false, error: "Batch payload exceeds size limit." };
-          }
-          fields.push(sharedFields[idx]!);
-        }
-        rebuilt.fields = fields;
-      } else if (refKey === "interactionFilters") {
-        if (
-          !sharedValues ||
-          entry.request.kind !== "widget" ||
-          !isPlainObject(entry.request.interaction) ||
-          Object.hasOwn(entry.request.interaction, "filters") ||
-          !isValidIndex(refVal, sharedValues.length) ||
-          sharedValues[refVal] === undefined
-        ) {
-          return { ok: false, error: "Invalid batch filter reference." };
-        }
-        if (!chargeSize(valueSizes, sharedValues, refVal)) {
-          return { ok: false, error: "Batch payload exceeds size limit." };
-        }
-        rebuilt.interaction = { ...entry.request.interaction, filters: sharedValues[refVal] };
-      } else if (SHARED_VALUE_KEY_SET.has(refKey)) {
-        if (
-          !sharedValues ||
-          Object.hasOwn(entry.request, refKey) ||
-          !isValidIndex(refVal, sharedValues.length) ||
-          sharedValues[refVal] === undefined
-        ) {
-          return { ok: false, error: "Invalid batch value reference." };
-        }
-        if (!chargeSize(valueSizes, sharedValues, refVal)) {
-          return { ok: false, error: "Batch payload exceeds size limit." };
-        }
-        rebuilt[refKey] = sharedValues[refVal];
-      } else {
-        return { ok: false, error: "Invalid batch item references." };
-      }
-    }
-
-    items.push({ id: entry.id, request: rebuilt as LiveQueryRequest });
+    items.push({ id, request: { ...request, fields } as LiveQueryRequest });
   }
-
   return { ok: true, items };
 }
 

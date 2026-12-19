@@ -1931,7 +1931,7 @@ describe("BigQuery live queries: viewer scope, sharing, job races, cache upkeep"
     expect(callerOf({ kind: "user", userId: "u1", email: "u@example.com" }, true, "r1")).toEqual({ callerKey: "user:u1", isEditor: true });
   });
 
-  it("decodes compacted /live/batch requests for editors and viewers while ignoring viewer shared fields and rejecting bad refs", async () => {
+  it("runs /live/batch requests with shared fields for editors, ignores the ones a viewer sends, and rejects bad references", async () => {
     const ctx = await setupServer({ accounts: true });
     await bind(ctx, { freshnessSeconds: 0 });
     const baseFields = projectFieldsForQuery(ctx.report.dataSources[0]!.fields);
@@ -1947,8 +1947,7 @@ describe("BigQuery live queries: viewer scope, sharing, job races, cache upkeep"
       { id: "e2", request: { kind: "widget", dataSourceId: "ds_bq", sourceRevision: "r2", widget: sc2, fields: [...baseFields, halved], interaction: { filters, drill: {} }, today: "2026-03-01" } },
     ];
     const encoded = encodeLiveBatch(editorItems);
-    expect(encoded.shared?.fields).toHaveLength(baseFields.length + 2);
-    expect(encoded.shared?.values?.length).toBeGreaterThan(0);
+    expect(encoded.sharedFields).toHaveLength(baseFields.length + 2);
 
     const editorRes = await ctx.server.request(`/api/reports/${ctx.reportId}/live/batch`, {
       method: "POST",
@@ -1988,12 +1987,10 @@ describe("BigQuery live queries: viewer scope, sharing, job races, cache upkeep"
     );
     expect(viewerLines.get("v1")!.body.results?.main?.rows).toEqual([[650]]);
 
-    // Malformed shared references return 400 invalid_spec, never 500.
+    const badRequest = { kind: "widget", dataSourceId: "ds_bq", widget: sc1, interaction: { filters: {}, drill: {} }, today: "2026-03-01" };
     for (const badBody of [
-      { shared: { fields: baseFields }, requests: [{ id: "bad1", request: { kind: "widget", dataSourceId: "ds_bq", widget: sc1, interaction: { filters: {}, drill: {} }, today: "2026-03-01" }, refs: { fields: [999] } }] },
-      { shared: { fields: baseFields }, requests: [{ id: "bad2", request: { kind: "widget", dataSourceId: "ds_bq", widget: sc1, interaction: { filters: {}, drill: {} }, today: "2026-03-01" }, refs: { fields: [0, 0] } }] },
-      { shared: { values: [filters] }, requests: [{ id: "bad3", request: { kind: "widget", dataSourceId: "ds_bq", widget: sc1, interaction: { filters: {}, drill: {} }, today: "2026-03-01" }, refs: { unknownKey: 0 } }] },
-      { shared: "not-an-object", requests: [{ id: "bad4", request: { kind: "widget", dataSourceId: "ds_bq", widget: sc1, interaction: { filters: {}, drill: {} }, today: "2026-03-01" } }] },
+      { sharedFields: baseFields, requests: [{ id: "bad1", request: badRequest, fieldRefs: [999] }] },
+      { sharedFields: "not-an-array", requests: [{ id: "bad2", request: badRequest, fieldRefs: [0] }] },
     ]) {
       const badRes = await ctx.server.request(`/api/reports/${ctx.reportId}/live/batch`, {
         method: "POST",

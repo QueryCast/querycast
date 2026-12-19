@@ -714,7 +714,7 @@ describe("liveQuery runner, cache, polling, cancellation, and HTTP transport", (
     expect(r2.result.rows).toEqual([["two"]]);
   });
 
-  it("compacts repeated fields (even with differing calculated fields) and shared values on /live/batch and round-trips losslessly", async () => {
+  it("sends each field once per /live/batch, even when charts differ in calculated fields, and round-trips losslessly", async () => {
     const baseFields = projectFieldsForQuery(bqSource.fields);
     const calcA = projectFieldsForQuery([
       { id: "calc_a", sourceName: "", name: "Calc A", type: "number", role: "metric", formula: "[revenue] * 2" },
@@ -790,26 +790,21 @@ describe("liveQuery runner, cache, polling, cancellation, and HTTP transport", (
     await transport.startBatch!("rep_test", items, () => {});
 
     const wire = JSON.parse(sentBody) as ReturnType<typeof encodeLiveBatch>;
-    expect(wire.shared?.fields).toHaveLength(baseFields.length + 2);
+    expect(wire.sharedFields).toEqual([calcA, ...baseFields, calcB, ...otherFields]);
     expect(sentBody.length).toBeLessThan(JSON.stringify({ requests: items }).length);
     const decoded = decodeLiveBatch(wire);
     expect(decoded).toEqual({ ok: true, items });
 
-    // Legacy v0.4.0 inline batch still decodes identically.
-    expect(decodeLiveBatch(JSON.parse(JSON.stringify({ requests: items })))).toEqual({ ok: true, items });
+    // Older browser tabs send their fields inline.
+    expect(decodeLiveBatch({ requests: items })).toEqual({ ok: true, items });
 
-    // Rejects bad references, duplicate field indices, conflicting inline+ref keys, and oversized expansion.
-    expect(decodeLiveBatch({ shared: { fields: baseFields }, requests: [{ id: "a", request: { kind: "range", dataSourceId: "ds_bq" }, refs: { fields: [99] } }] }).ok).toBe(false);
-    expect(decodeLiveBatch({ shared: { fields: baseFields }, requests: [{ id: "a", request: { kind: "range", dataSourceId: "ds_bq" }, refs: { fields: [0, 0] } }] }).ok).toBe(false);
-    expect(decodeLiveBatch({ shared: { values: [calendar] }, requests: [{ id: "a", request: { kind: "range", dataSourceId: "ds_bq", calendar }, refs: { calendar: 0 } }] }).ok).toBe(false);
-    expect(decodeLiveBatch({ shared: { values: [calendar] }, requests: [{ id: "a", request: { kind: "range", dataSourceId: "ds_bq" }, refs: { widget: 0 } }] }).ok).toBe(false);
-    expect(decodeLiveBatch({ shared: { values: [sharedFilters] }, requests: [{ id: "a", request: { kind: "range", dataSourceId: "ds_bq" }, refs: { interactionFilters: 0 } }] }).ok).toBe(false);
-    const huge = "x".repeat(Math.ceil(MAX_LIVE_BATCH_EXPANDED_BYTES / 3));
-    const amp = {
-      shared: { values: [huge] },
-      requests: Array.from({ length: 4 }, (_, i) => ({ id: `a${i}`, request: { kind: "range", dataSourceId: "ds_bq" }, refs: { sourceRevision: 0 } })),
-    };
-    expect(decodeLiveBatch(amp).ok).toBe(false);
+    const request = { kind: "range", dataSourceId: "ds_bq" };
+    for (const fieldRefs of [[99], [-1], [0.5], ["0"], "0"]) {
+      expect(decodeLiveBatch({ sharedFields: baseFields, requests: [{ id: "a", request, fieldRefs }] })).toEqual({ ok: false, error: "Invalid batch fields." });
+    }
+    const huge = { ...baseFields[0]!, name: "x".repeat(Math.ceil(MAX_LIVE_BATCH_EXPANDED_BYTES / 3)) };
+    const amplified = { sharedFields: [huge], requests: ["a", "b", "c", "d"].map((id) => ({ id, request, fieldRefs: [0] })) };
+    expect(decodeLiveBatch(amplified)).toEqual({ ok: false, error: "The batch is too large." });
   });
 });
 

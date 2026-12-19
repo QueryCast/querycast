@@ -48,10 +48,10 @@ Live queries wait on the warehouse, so speed and cost both depend on caching, sh
   strips layout and visual style from requests, so they never reach the warehouse or invalidate a cache.
 - **Batched streaming and server-side coalescing.** Sibling widget queries that mount or filter together batch in one
   microtask over `/live/batch` (`liveQuery.ts`), streaming NDJSON results as each widget finishes so cache hits paint at
-  once and slow jobs never hold up fast charts. The batch transport sends repeated fields and shared request values once
-  per batch and hashes `liveQuerySchemaSignature`, because repeating a wide table's schema per widget inflates the
-  upload body and delays query start on high-latency links. On live sources, the server folds compatible simple aggregate statements
-  and non-date-aligned comparison tables into fewer warehouse scans (`server/live/coalesce.ts`), caching every original
+  once and slow jobs never hold up fast charts. A batch sends each field once and `liveQuerySchemaSignature` is a hash,
+  because repeating a wide table's schema for every widget makes an upload big enough to delay every query in it. On
+  live sources, the server folds compatible simple aggregate statements and non-date-aligned comparison tables into
+  fewer warehouse scans (`server/live/coalesce.ts`), caching every original
   statement individually (and falling back to separate statements if a combined scan hits a byte cap). Aborts wait one
   microtask, so a StrictMode remount reuses the running query instead of starting another.
 - **A freshness change applies at once.** The server keeps a small in-memory LRU cache ahead of the database cache
