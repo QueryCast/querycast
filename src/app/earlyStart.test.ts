@@ -1,10 +1,18 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { clearLiveQueryCache, runLiveQuery, setLiveQueryReportIdResolver, setLiveQueryTransport } from "../data/liveQuery";
+import { withSource } from "../data/sourceRequest";
 import { createEmptyReport } from "../document/factory";
+import type { DataSource, DataWidget } from "../document/types";
+import { takeEarlyFetch } from "../persistence/earlyFetch";
 import type { StoredReport } from "../persistence/repositories";
+import { resolveCalendar, todayIso } from "../query/calendar";
+import { filtersFromDefaults } from "../query/interaction";
+import { projectWidgetForQuery, scopeWidgetInteraction } from "../query/liveProtocol";
 import {
   loadInitialReport,
   parseReportRouteId,
   parseShareRouteToken,
+  prefetchInitialQueries,
   reportHasECharts,
   resolveBootReport,
 } from "./earlyStart";
@@ -163,5 +171,83 @@ describe("reportHasECharts", () => {
       style: {},
     });
     expect(reportHasECharts(withBar)).toBe(true);
+  });
+});
+
+describe("takeEarlyFetch & prefetchInitialQueries", () => {
+  afterEach(() => {
+    clearLiveQueryCache();
+    setLiveQueryTransport(null);
+    setLiveQueryReportIdResolver(null);
+    delete (globalThis as Record<string, unknown>).__qcEarlyFetch;
+  });
+
+  it("consumes an early fetch at most once so retries always issue fresh requests", () => {
+    const map = new Map<string, Promise<Response>>();
+    const pending = Promise.resolve(new Response("{}"));
+    map.set("config", pending);
+    (globalThis as Record<string, unknown>).__qcEarlyFetch = map;
+
+    expect(takeEarlyFetch("config")).toBe(pending);
+    expect(takeEarlyFetch("config")).toBeNull();
+    expect(takeEarlyFetch("missing")).toBeNull();
+  });
+
+  it("prefetches page-one live charts with their default filters, under the cache key WidgetContent asks for", async () => {
+    const ds: DataSource = {
+      id: "ds_bq",
+      name: "Events",
+      kind: "bigquery",
+      fileName: "p.d.t",
+      fields: [
+        { id: "event_ts", sourceName: "event_ts", name: "Date", type: "date", role: "dimension", nativeType: "DATE" },
+        { id: "region", sourceName: "region", name: "Region", type: "text", role: "dimension", nativeType: "STRING" },
+        { id: "revenue", sourceName: "revenue", name: "Revenue", type: "number", role: "metric", nativeType: "FLOAT64" },
+      ],
+      bigquery: { projectId: "p", datasetId: "d", tableId: "t" },
+    };
+    const bar: DataWidget = {
+      id: "w_bar",
+      type: "bar",
+      dataSourceId: "ds_bq",
+      layout: { x: 0, y: 0, w: 12, h: 6 },
+      query: { dimensions: [{ fieldId: "region" }], metrics: [{ fieldId: "revenue", agg: "sum" }], filters: [], sort: [] },
+      style: {},
+    };
+    const report = { ...createEmptyReport("Sales"), id: "rep_1", dataSources: [ds] };
+    const region: DataWidget = {
+      ...bar,
+      id: "w_region",
+      type: "dropdown",
+      query: { dimensions: [{ fieldId: "region" }], metrics: [], filters: [], sort: [] },
+      defaultFilter: { kind: "in", dimension: { fieldId: "region" }, values: ["APAC"] },
+    };
+    report.pages[0]!.widgets.push(bar, region);
+
+    const start = vi.fn(async () => ({
+      status: "ready" as const,
+      results: { main: { columns: ["d0", "m0"], rows: [["APAC", 42]] } },
+      cached: false,
+    }));
+    setLiveQueryTransport({ start, poll: vi.fn() });
+    setLiveQueryReportIdResolver(() => "rep_1");
+
+    prefetchInitialQueries(report, "rep_1", { shareViewOnly: false, versionPreview: null });
+    const calendar = resolveCalendar({ calendar: report.calendar });
+    const widgetReq = withSource(
+      ds,
+      { shareViewOnly: false, versionPreview: null, parameters: {} },
+      {
+        kind: "widget" as const,
+        widgetId: bar.id,
+        widget: projectWidgetForQuery(bar),
+        calendar,
+        interaction: scopeWidgetInteraction(bar, { filters: filtersFromDefaults(report), drill: {}, tablePage: 0 }),
+        today: todayIso(undefined, calendar.timeZone),
+      },
+    );
+    const res = await runLiveQuery(widgetReq, { reportId: "rep_1" });
+    expect(res.results.main?.rows).toEqual([["APAC", 42]]);
+    expect(start).toHaveBeenCalledTimes(1);
   });
 });

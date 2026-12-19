@@ -1,5 +1,6 @@
 // Share-link tokens travel in the URL path (/s/<token>) and X-QueryCast-Share-Token header, never a cookie.
 import { SHARE_TOKEN_HEADER, toStored, type FetchLike } from "../persistence/httpRepositories";
+import { takeEarlyFetch } from "../persistence/earlyFetch";
 import type { ReportSummary, StoredReport } from "../persistence/repositories";
 import { parseShareRouteToken } from "./earlyStart";
 
@@ -177,9 +178,10 @@ export async function revokeShareLink(reportId: string, linkId: string, opts?: S
 
 export async function resolveShareLink(token: string, opts?: ShareClientOptions): Promise<ShareResolveResult> {
   const doFetch = opts?.fetch ?? globalThis.fetch.bind(globalThis);
-  const res = await doFetch(`${opts?.baseUrl ?? ""}/api/share`, {
+  const early = !opts?.fetch && !opts?.baseUrl ? takeEarlyFetch(`share:${token}`) : null;
+  const res = await (early ?? doFetch(`${opts?.baseUrl ?? ""}/api/share`, {
     headers: { [SHARE_TOKEN_HEADER]: token },
-  });
+  }));
   if (res.status === 410) return { kind: await goneKind(res) };
   if (res.status === 404) return { kind: "inactive" };
   if (!res.ok) throw new Error(await readErrorMessage(res, "Could not open share link"));

@@ -1051,7 +1051,8 @@ export function startSchemaSync(): void {
     if (state.report === prev.report) return;
     if (state.loadEpoch !== prev.loadEpoch) {
       reportSession++;
-      clearLiveQueryCache();
+      // Preserve page-one queries prefetched before the first report loads into this tab.
+      if (prev.loadEpoch > 0) clearLiveQueryCache();
       return;
     }
     if (state.report.dataSources === prev.report.dataSources) return;

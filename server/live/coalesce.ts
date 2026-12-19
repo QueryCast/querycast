@@ -32,17 +32,9 @@ type SimpleAggregate = {
   orderBy: string | null;
 };
 
-type ComparisonTotals = {
-  sql: string;
-  cur: SimpleAggregate;
-  prev: SimpleAggregate;
-  metricCount: number;
-};
-
 const AGG_HEAD_RE = /^(SUM|AVG|MIN|MAX|COUNT|COUNTIF)\s*\(/i;
 const DISTINCT_PREFIX_RE = /^DISTINCT\s+([\s\S]+)$/i;
 const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const MAX_MULTI_WHERE_GROUPS = 4;
 
 /** Advances from an opening quote at `start` to the index of its closing quote (respecting dialect escape rules). */
 function skipQuoted(sql: string, start: number, backslashEscapes: boolean): number {
@@ -322,72 +314,6 @@ export function parseSimpleAggregate(sql: string, opts: CoalesceOptions = {}): S
   return { sql, items, from, where, groupBy, orderBy };
 }
 
-/** Recognises `buildTableComparisonQuery` scalar totals (`WITH __cur AS (...), __prev AS (...) SELECT ... FROM __cur CROSS JOIN __prev`). */
-function parseComparisonTotals(sql: string, opts: CoalesceOptions): ComparisonTotals | null {
-  const bs = opts.backslashEscapes === true;
-  const trimmed = sql.trim();
-  if (!trimmed.startsWith("WITH __cur AS (")) return null;
-  const curOpen = "WITH __cur AS ".length;
-  const curEnd = findMatchingParen(trimmed, curOpen, bs);
-  if (curEnd < 0) return null;
-  const prevPrefix = ", __prev AS (";
-  if (!trimmed.slice(curEnd + 1).startsWith(prevPrefix)) return null;
-  const prevOpen = curEnd + 1 + prevPrefix.length - 1;
-  const prevEnd = findMatchingParen(trimmed, prevOpen, bs);
-  if (prevEnd < 0) return null;
-
-  const rest = trimmed.slice(prevEnd + 1).trim();
-  const suffix = "FROM __cur CROSS JOIN __prev";
-  if (!rest.startsWith("SELECT ") || !rest.endsWith(suffix) || rest.includes("__shown")) return null;
-
-  const cur = parseSimpleAggregate(trimmed.slice(curOpen + 1, curEnd), opts);
-  const prev = parseSimpleAggregate(trimmed.slice(prevOpen + 1, prevEnd), opts);
-  if (!cur || !prev) return null;
-  if (cur.groupBy.length > 0 || prev.groupBy.length > 0) return null;
-  if (cur.from !== prev.from || cur.items.length !== prev.items.length) return null;
-  for (let i = 0; i < cur.items.length; i++) {
-    if (cur.items[i]!.alias !== `m${i}` || prev.items[i]!.alias !== `m${i}`) return null;
-  }
-
-  // Verify every single outer projection column matches the exact 4-column-per-metric comparison layout.
-  const outerItems = splitTopLevelCommas(rest.slice("SELECT ".length, rest.length - suffix.length).trim(), bs);
-  if (outerItems.length !== cur.items.length * 4) return null;
-  for (let i = 0; i < cur.items.length; i++) {
-    const a0 = parseSelectItem(outerItems[i * 4]!, bs);
-    const a1 = parseSelectItem(outerItems[i * 4 + 1]!, bs);
-    const a2 = parseSelectItem(outerItems[i * 4 + 2]!, bs);
-    const a3 = parseSelectItem(outerItems[i * 4 + 3]!, bs);
-    if (
-      a0?.expr !== `__cur.m${i}` ||
-      a0.alias !== `m${i}` ||
-      a1?.expr !== `__prev.m${i}` ||
-      a1.alias !== `m${i}_prev` ||
-      a2?.alias !== `m${i}_delta` ||
-      a3?.alias !== `m${i}_pct`
-    ) {
-      return null;
-    }
-  }
-
-  return { sql, cur, prev, metricCount: cur.items.length };
-}
-
-function buildComparisonTotalsRow(curRow: readonly unknown[], prevRow: readonly unknown[], metricCount: number): QueryResult {
-  const columns: string[] = [];
-  const row: unknown[] = [];
-  for (let i = 0; i < metricCount; i++) {
-    const rawCur = curRow[i] ?? null;
-    const rawPrev = prevRow[i] ?? null;
-    const c = rawCur === null ? null : Number(rawCur);
-    const p = rawPrev === null ? null : Number(rawPrev);
-    const delta = c === null || p === null ? null : c - p;
-    const pct = c === null || p === null || p === 0 ? null : (c - p) / Math.abs(p);
-    columns.push(`m${i}`, `m${i}_prev`, `m${i}_delta`, `m${i}_pct`);
-    row.push(rawCur, rawPrev, delta, pct);
-  }
-  return { columns, rows: [row] };
-}
-
 type ParsedSimpleAgg =
   | { fn: "SUM" | "AVG" | "MIN" | "MAX" | "COUNT" | "COUNTIF"; distinct: boolean; inner: string };
 
@@ -465,8 +391,8 @@ function buildSameWhereGroup(members: SimpleAggregate[]): SameWhereGroup {
   };
 }
 
-function emitSameWherePlan(group: SameWhereGroup, virtualOriginals?: Set<string>): CoalescedPlan {
-  if (group.members.length === 1 && (!virtualOriginals || !virtualOriginals.has(group.members[0]!.sql))) {
+function emitSameWherePlan(group: SameWhereGroup): CoalescedPlan {
+  if (group.members.length === 1) {
     const only = group.members[0]!;
     return {
       sql: only.sql,
@@ -503,75 +429,6 @@ function emitSameWherePlan(group: SameWhereGroup, virtualOriginals?: Set<string>
         const indices = member.items.map((it) => group.exprIndex.get(it.expr)!);
         const rows = result.rows.map((row) => indices.map((idx) => row[idx]));
         out.set(member.sql, { columns, rows, ...(result.truncated && { truncated: true }) });
-      }
-      return out;
-    },
-  };
-}
-
-/** Merges 2..MAX_MULTI_WHERE_GROUPS filtered scalar groups on the same table into one conditional-aggregation scan. */
-function tryMergeMultiWhereScalar(groups: SameWhereGroup[], backslashEscapes: boolean): CoalescedPlan | null {
-  if (groups.length < 2 || groups.length > MAX_MULTI_WHERE_GROUPS) return null;
-  if (groups.some((g) => g.where === null)) return null;
-
-  const conjunctLists: string[][] = [];
-  for (const g of groups) {
-    const parts = splitTopLevelAnd(g.where!, backslashEscapes);
-    if (!parts || parts.length === 0) return null;
-    conjunctLists.push(parts);
-  }
-
-  const commonSet = new Set(conjunctLists[0]!);
-  for (let i = 1; i < conjunctLists.length; i++) {
-    const next = new Set(conjunctLists[i]!);
-    for (const c of commonSet) {
-      if (!next.has(c)) commonSet.delete(c);
-    }
-  }
-  const common = conjunctLists[0]!.filter((c) => commonSet.has(c));
-  const diffs = conjunctLists.map((list) => list.filter((c) => !commonSet.has(c)));
-  if (diffs.some((d) => d.length === 0)) return null;
-
-  const diffPreds = diffs.map((d) => d.join(" AND "));
-  const selectParts: string[] = [];
-  const memberSlices: { member: SimpleAggregate; indices: number[] }[] = [];
-  const exprKeyToIndex = new Map<string, number>();
-
-  for (let gIdx = 0; gIdx < groups.length; gIdx++) {
-    const group = groups[gIdx]!;
-    const pred = diffPreds[gIdx]!;
-    for (const member of group.members) {
-      const indices: number[] = [];
-      for (const item of member.items) {
-        const condExpr = conditionalizeAggregate(item.expr, pred, backslashEscapes);
-        if (!condExpr) return null;
-        let idx = exprKeyToIndex.get(condExpr);
-        if (idx === undefined) {
-          idx = selectParts.length;
-          exprKeyToIndex.set(condExpr, idx);
-          selectParts.push(`${condExpr} AS __c${idx}`);
-        }
-        indices.push(idx);
-      }
-      memberSlices.push({ member, indices });
-    }
-  }
-
-  const orClause = diffPreds.map((p) => `(${p})`).join(" OR ");
-  const whereSql = common.length > 0 ? `${common.join(" AND ")} AND (${orClause})` : orClause;
-  const mergedSql = `SELECT ${selectParts.join(", ")} FROM ${groups[0]!.from} WHERE ${whereSql}`;
-
-  return {
-    sql: mergedSql,
-    originals: memberSlices.map((m) => m.member.sql),
-    split(result) {
-      const row = result.rows[0] ?? [];
-      const out = new Map<string, QueryResult>();
-      for (const { member, indices } of memberSlices) {
-        out.set(member.sql, {
-          columns: member.items.map((it) => it.alias),
-          rows: [indices.map((idx) => row[idx] ?? null)],
-        });
       }
       return out;
     },
@@ -684,7 +541,6 @@ export function rewriteComparisonTable(sql: string, opts: CoalesceOptions = {}):
 
 /** Returns a minimal list of `CoalescedPlan` executions that reconstruct every original SQL's exact `QueryResult`. */
 export function coalesceLiveSql(statements: readonly string[], opts: CoalesceOptions = {}): CoalescedPlan[] {
-  const bs = opts.backslashEscapes === true;
   const unique = [...new Set(statements)];
   if (unique.length === 0) return [];
   if (unique.length === 1) {
@@ -693,159 +549,24 @@ export function coalesceLiveSql(statements: readonly string[], opts: CoalesceOpt
     return [{ sql: rewritten ?? only, originals: [only], split: (res) => new Map([[only, res]]) }];
   }
 
-  const passthrough: CoalescedPlan[] = [];
-  const simpleBySql = new Map<string, SimpleAggregate>();
-  const totalsList: ComparisonTotals[] = [];
-  const virtualOriginals = new Set<string>();
+  const plans: CoalescedPlan[] = [];
+  const byKey = new Map<string, SimpleAggregate[]>();
 
   for (const sql of unique) {
     const simple = parseSimpleAggregate(sql, opts);
     if (simple) {
-      simpleBySql.set(sql, simple);
-      continue;
-    }
-    const totals = parseComparisonTotals(sql, opts);
-    if (totals) {
-      totalsList.push(totals);
+      const key = [simple.from, simple.where ?? "", simple.groupBy.join("\u0001"), simple.orderBy ?? ""].join("\u0000");
+      const bucket = byKey.get(key);
+      if (bucket) bucket.push(simple);
+      else byKey.set(key, [simple]);
       continue;
     }
     const rewrittenTable = rewriteComparisonTable(sql, opts);
-    passthrough.push({ sql: rewrittenTable ?? sql, originals: [sql], split: (res) => new Map([[sql, res]]) });
+    plans.push({ sql: rewrittenTable ?? sql, originals: [sql], split: (res) => new Map([[sql, res]]) });
   }
 
-  const decomposedTotals: ComparisonTotals[] = [];
-  for (const totals of totalsList) {
-    if (!simpleBySql.has(totals.cur.sql)) {
-      simpleBySql.set(totals.cur.sql, totals.cur);
-      virtualOriginals.add(totals.cur.sql);
-    }
-    if (!simpleBySql.has(totals.prev.sql)) {
-      simpleBySql.set(totals.prev.sql, totals.prev);
-      virtualOriginals.add(totals.prev.sql);
-    }
-    decomposedTotals.push(totals);
-  }
-
-  const byKey = new Map<string, SimpleAggregate[]>();
-  for (const simple of simpleBySql.values()) {
-    const key = [simple.from, simple.where ?? "", simple.groupBy.join("\u0001"), simple.orderBy ?? ""].join("\u0000");
-    const bucket = byKey.get(key);
-    if (bucket) bucket.push(simple);
-    else byKey.set(key, [simple]);
-  }
-
-  const grouped: SameWhereGroup[] = [];
-  const scalarByFrom = new Map<string, SameWhereGroup[]>();
   for (const members of byKey.values()) {
-    const group = buildSameWhereGroup(members);
-    if (group.groupBy.length === 0) {
-      const list = scalarByFrom.get(group.from) ?? [];
-      list.push(group);
-      scalarByFrom.set(group.from, list);
-    } else {
-      grouped.push(group);
-    }
-  }
-
-  const plans: CoalescedPlan[] = [...passthrough];
-  for (const group of grouped) plans.push(emitSameWherePlan(group));
-
-  const hasCountDistinct = (s: SimpleAggregate) =>
-    s.items.some((it) => {
-      const parsed = parseStandaloneAggregate(it.expr, bs);
-      return parsed !== null && parsed.distinct;
-    });
-  const scalarPlans: CoalescedPlan[] = [];
-  for (const groups of scalarByFrom.values()) {
-    const filtered = groups.filter((g) => g.where !== null);
-    const unfiltered = groups.filter((g) => g.where === null);
-    for (const g of unfiltered) scalarPlans.push(emitSameWherePlan(g, virtualOriginals));
-
-    const multiDistinctPeriods = filtered.filter((g) => g.members.some(hasCountDistinct)).length > 1;
-    const mergeableFiltered: SameWhereGroup[] = [];
-    if (multiDistinctPeriods) {
-      for (const g of filtered) {
-        const distinctMembers = g.members.filter(hasCountDistinct);
-        const regularMembers = g.members.filter((m) => !hasCountDistinct(m));
-        if (distinctMembers.length > 0) scalarPlans.push(emitSameWherePlan(buildSameWhereGroup(distinctMembers), virtualOriginals));
-        if (regularMembers.length > 0) mergeableFiltered.push(buildSameWhereGroup(regularMembers));
-      }
-    } else {
-      mergeableFiltered.push(...filtered);
-    }
-
-    for (let i = 0; i < mergeableFiltered.length; i += MAX_MULTI_WHERE_GROUPS) {
-      const chunk = mergeableFiltered.slice(i, i + MAX_MULTI_WHERE_GROUPS);
-      const merged = tryMergeMultiWhereScalar(chunk, bs);
-      if (merged) scalarPlans.push(merged);
-      else for (const g of chunk) scalarPlans.push(emitSameWherePlan(g, virtualOriginals));
-    }
-  }
-
-  if (decomposedTotals.length === 0) return [...plans, ...scalarPlans];
-
-  const planBySql = new Map<string, CoalescedPlan>();
-  for (const p of scalarPlans) {
-    for (const orig of p.originals) planBySql.set(orig, p);
-  }
-
-  const extrasByPlan = new Map<CoalescedPlan, ComparisonTotals[]>();
-  for (const totals of decomposedTotals) {
-    const pCur = planBySql.get(totals.cur.sql);
-    const pPrev = planBySql.get(totals.prev.sql);
-    if (pCur && pCur === pPrev) {
-      const list = extrasByPlan.get(pCur) ?? [];
-      list.push(totals);
-      extrasByPlan.set(pCur, list);
-    } else {
-      plans.push({ sql: totals.sql, originals: [totals.sql], split: (res) => new Map([[totals.sql, res]]) });
-    }
-  }
-
-  for (const p of scalarPlans) {
-    const extras = extrasByPlan.get(p);
-    if (!extras) {
-      const realOriginals = p.originals.filter((s) => !virtualOriginals.has(s));
-      if (realOriginals.length > 0) {
-        plans.push({
-          sql: p.sql,
-          originals: realOriginals,
-          split(res) {
-            const full = p.split(res);
-            const out = new Map<string, QueryResult>();
-            for (const s of realOriginals) {
-              const v = full.get(s);
-              if (v) out.set(s, v);
-            }
-            return out;
-          },
-        });
-      }
-      continue;
-    }
-    const realOriginals = [...p.originals.filter((s) => !virtualOriginals.has(s)), ...extras.map((e) => e.sql)];
-    plans.push({
-      sql: p.sql,
-      originals: realOriginals,
-      split(res) {
-        const full = p.split(res);
-        const out = new Map<string, QueryResult>();
-        for (const s of p.originals) {
-          if (!virtualOriginals.has(s)) {
-            const v = full.get(s);
-            if (v) out.set(s, v);
-          }
-        }
-        for (const e of extras) {
-          const curRes = full.get(e.cur.sql);
-          const prevRes = full.get(e.prev.sql);
-          if (curRes && prevRes) {
-            out.set(e.sql, buildComparisonTotalsRow(curRes.rows[0] ?? [], prevRes.rows[0] ?? [], e.metricCount));
-          }
-        }
-        return out;
-      },
-    });
+    plans.push(emitSameWherePlan(buildSameWhereGroup(members)));
   }
 
   return plans;

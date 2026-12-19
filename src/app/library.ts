@@ -1,6 +1,7 @@
 import { setPickerTokenSource, setRuntimeGoogleConfig } from "../data/googleDrive";
 import type { Report } from "../document/types";
 import { createHttpFileRepository, createHttpReportRepository } from "../persistence/httpRepositories";
+import { takeEarlyFetch } from "../persistence/earlyFetch";
 import { createIdbStore } from "../persistence/kvStore";
 import { UNSAVED_STORE } from "../persistence/idb";
 import type { ReportSummary, SharedReportSummary } from "../persistence/repositories";
@@ -78,7 +79,7 @@ let initialised: Promise<void> | null = null;
 
 /** Rejects while the server can't be reached; the next call asks again. */
 export function initLibrary(): Promise<void> {
-  initialised ??= detectServer().then(
+  initialised ??= detectServer((url) => takeEarlyFetch("config") ?? fetch(url)).then(
     (found) => {
       config = found;
       setRuntimeGoogleConfig(found.google ?? null);
@@ -104,7 +105,7 @@ export async function resolveSignIn(): Promise<SignInState> {
   const state = await checkSignIn({
     auth: config?.auth ?? null,
     search: window.location.search,
-    me: () => fetch("/api/me"),
+    me: () => takeEarlyFetch("me") ?? fetch("/api/me"),
     rewrite: rewriteSearch,
   });
   if (state.kind === "ok") {

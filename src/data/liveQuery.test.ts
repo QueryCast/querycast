@@ -37,6 +37,7 @@ import {
   type LiveQueryEntry,
   type LiveQueryTransport,
 } from "./liveQuery";
+import { withSource } from "./sourceRequest";
 import { fieldCardinalities } from "./profile";
 import { useDataStatus } from "./status";
 
@@ -892,5 +893,39 @@ describe("live-source scan guards", () => {
     expect(calls).toBe(3);
 
     useDocumentStore.getState().loadReport(baseReport);
+  });
+
+  it("prunes unused raw columns for live sources (keeping transitive formula deps and default date) while keeping local schemas intact", () => {
+    const extraCols = Array.from({ length: 60 }, (_, i) => ({
+      id: `unused_${i}`,
+      sourceName: `unused_${i}`,
+      name: `Unused ${i}`,
+      type: "text" as const,
+      role: "dimension" as const,
+    }));
+    const fields = [
+      ...bqSource.fields,
+      { id: "cost", sourceName: "cost", name: "Cost", type: "number" as const, role: "metric" as const },
+      { id: "margin", sourceName: "", name: "Margin", type: "number" as const, role: "metric" as const, formula: "[revenue] - [cost]" },
+      ...extraCols,
+    ];
+    const wideLive: DataSource = { ...bqSource, fields };
+    const wideLocal: DataSource = { id: "ds_csv", name: "Orders", kind: "csv", fileName: "orders.csv", fields };
+    const viewing = { shareViewOnly: false, versionPreview: null, parameters: {} };
+    const query = {
+      kind: "widget" as const,
+      widgetId: "w_margin",
+      widget: {
+        ...barWidget,
+        query: { dimensions: [{ fieldId: "region" }], metrics: [{ fieldId: "margin", agg: "sum" }], filters: [], sort: [] },
+      },
+      interaction: { filters: {}, drill: {} },
+    };
+
+    const liveReq = withSource(wideLive, viewing, query);
+    expect(liveReq.fields?.map((f) => f.id)).toEqual(["cost", "margin", "order_date", "region", "revenue"]);
+
+    const localReq = withSource(wideLocal, viewing, query);
+    expect(localReq.fields).toHaveLength(fields.length);
   });
 });

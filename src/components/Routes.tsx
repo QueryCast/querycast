@@ -4,9 +4,11 @@ import {
   parseReportRouteId,
   parseShareRouteToken,
   parseVersionRoute,
+  prefetchInitialQueries,
   reportHasECharts,
   type InitialReportLoad,
 } from "../app/earlyStart";
+import { openDatabase } from "../persistence/idb";
 import { preloadECharts } from "../widgets/charts/EChart";
 import { createInFlightGuard } from "../app/inFlight";
 import {
@@ -69,6 +71,8 @@ async function joinThroughEditLink(token: string, reportName: string): Promise<P
 
 async function resolveRoute(): Promise<Page | "leaving"> {
   const shareToken = parseShareRouteToken(window.location.pathname);
+  const reportId = parseReportRouteId(window.location.pathname);
+  if (reportId !== null) void openDatabase().catch(() => undefined);
   // Share links can resolve their report in parallel with /api/config to save a full network round trip.
   const sharePromise = shareToken !== null ? resolveShareLink(shareToken) : null;
   sharePromise?.catch(() => undefined);
@@ -78,7 +82,6 @@ async function resolveRoute(): Promise<Page | "leaving"> {
     const signIn = await resolveSignIn();
     if (signIn.kind !== "ok") return signIn;
   }
-  const reportId = parseReportRouteId(window.location.pathname);
   let next: Page;
   if (shareToken !== null) {
     const resolved = await sharePromise!;
@@ -131,6 +134,12 @@ function applyResolvedPage(next: Page) {
     useUiStore.getState().setVersionPreview(next.versionPreview ?? null);
     useUiStore.getState().setDraftLoading(true);
     if (reportHasECharts(next.initialReport.stored.report)) void preloadECharts();
+    if (!next.initialReport.offline) {
+      prefetchInitialQueries(next.initialReport.stored.report, next.initialReport.stored.id, {
+        shareViewOnly: next.shareViewOnly,
+        versionPreview: next.versionPreview ?? null,
+      });
+    }
   }
 }
 
