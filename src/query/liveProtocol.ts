@@ -19,6 +19,7 @@ import type {
   SavedFilter,
 } from "../document/types";
 import { semanticOf } from "../document/fieldSemantics";
+import { sha256HexFallback } from "../persistence/sha256";
 import type { ComparisonStatus } from "./comparisonSpec";
 import { resolveParameterValue } from "./parameters";
 import type { QueryResult } from "./result";
@@ -66,7 +67,7 @@ export type ChartQueryKey = keyof ChartQueryBundle<unknown>;
 
 export type LiveRequestBase = {
   dataSourceId: string;
-  /** `liveQuerySchemaSignature(ds)`, so the server can detect stale schema definitions. */
+  /** `liveQuerySchemaSignature(ds)`, an opaque token that changes when the schema does. */
   sourceRevision: string;
   calendar?: CalendarSettings;
   savedFilters?: SavedFilter[];
@@ -199,14 +200,26 @@ export type LivePollResponse<R extends LiveQueryRequest> = R extends LiveWidgetQ
   : LiveSinglePollResponse;
 
 export const MAX_LIVE_BATCH_ITEMS = 32;
+/** Matches the server's JSON body limit so compact batch references cannot amplify a small payload into unbounded work. */
+export const MAX_LIVE_BATCH_EXPANDED_BYTES = 10 * 1024 * 1024;
+
+const utf8Encoder = new TextEncoder();
 
 export type LiveBatchItemRequest = {
   id: string;
   request: LiveQueryRequest;
 };
 
-export type LiveBatchRequest = {
-  requests: LiveBatchItemRequest[];
+/** `fieldRefs` are indexes into the batch's `sharedFields`, standing in for `request.fields`. */
+export type LiveBatchWireItem = {
+  id: string;
+  request: object;
+  fieldRefs?: number[];
+};
+
+export type LiveBatchWireRequest = {
+  requests: LiveBatchWireItem[];
+  sharedFields?: Field[];
 };
 
 export type LiveBatchItemResponse = {
@@ -215,6 +228,72 @@ export type LiveBatchItemResponse = {
   body: LiveAnyStartResponse | LiveErrorResponse;
   retryAfterSeconds?: number;
 };
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * Sends each field once per batch: a wide table's fields repeated for every chart make a slow upload. Pooled one by one
+ * because charts on a source leave out different calculated fields.
+ */
+export function encodeLiveBatch(items: readonly LiveBatchItemRequest[]): LiveBatchWireRequest {
+  const sharedFields: Field[] = [];
+  const indexes = new Map<string, number>();
+  const requests = items.map(({ id, request }): LiveBatchWireItem => {
+    if (!request.fields) return { id, request };
+    const { fields, ...rest } = request;
+    const fieldRefs = fields.map((field) => {
+      const key = JSON.stringify(field);
+      let index = indexes.get(key);
+      if (index === undefined) {
+        index = sharedFields.push(field) - 1;
+        indexes.set(key, index);
+      }
+      return index;
+    });
+    return { id, request: rest, fieldRefs };
+  });
+  return { requests, ...(sharedFields.length > 0 && { sharedFields }) };
+}
+
+export type DecodedLiveBatch = { ok: true; items: LiveBatchItemRequest[] } | { ok: false; error: string };
+
+/** Rebuilds full items. Those with their `fields` inline, as older browser tabs send them, pass through. */
+export function decodeLiveBatch(raw: unknown): DecodedLiveBatch {
+  if (!isPlainObject(raw) || !Array.isArray(raw.requests) || raw.requests.length === 0 || raw.requests.length > MAX_LIVE_BATCH_ITEMS) {
+    return { ok: false, error: "Expected a non-empty batch of query specs." };
+  }
+  const invalidFields = { ok: false, error: "Invalid batch fields." } as const;
+  const shared = raw.sharedFields ?? [];
+  if (!Array.isArray(shared) || !shared.every(isPlainObject)) return invalidFields;
+  const sizes = shared.map((field) => utf8Encoder.encode(JSON.stringify(field)).byteLength);
+
+  const items: LiveBatchItemRequest[] = [];
+  const seenIds = new Set<string>();
+  let expandedBytes = 0;
+  for (const entry of raw.requests as unknown[]) {
+    if (!isPlainObject(entry) || typeof entry.id !== "string" || !entry.id || seenIds.has(entry.id)) {
+      return { ok: false, error: "Each batch item requires a unique id." };
+    }
+    seenIds.add(entry.id);
+    const { id, request, fieldRefs } = entry;
+    if (fieldRefs === undefined) {
+      items.push({ id, request: request as LiveQueryRequest });
+      continue;
+    }
+    if (!isPlainObject(request) || !Array.isArray(fieldRefs) || fieldRefs.length > shared.length) return invalidFields;
+    const fields: unknown[] = [];
+    for (const index of fieldRefs as unknown[]) {
+      if (typeof index !== "number" || !Object.hasOwn(shared, index)) return invalidFields;
+      expandedBytes += sizes[index]!;
+      if (expandedBytes > MAX_LIVE_BATCH_EXPANDED_BYTES) return { ok: false, error: "The batch is too large." };
+      fields.push(shared[index]);
+    }
+    items.push({ id, request: { ...request, fields } as LiveQueryRequest });
+  }
+  return { ok: true, items };
+}
 
 export function canonicalJson(value: unknown): string {
   if (value === null || typeof value !== "object") {
@@ -278,7 +357,8 @@ export function liveQuerySchemaSignature(
   const postgres = ds.postgres ? { schema: ds.postgres.schema, table: ds.postgres.table } : undefined;
   // A refreshed data snapshot is new data under the same schema, so its answers must not be reused.
   const snapshot = ds.snapshot?.hash;
-  return canonicalJson({ fields, ...(parameters && { parameters }), ...(bigquery && { bigquery }), ...(postgres && { postgres }), ...(snapshot && { snapshot }) });
+  const canonical = canonicalJson({ fields, ...(parameters && { parameters }), ...(bigquery && { bigquery }), ...(postgres && { postgres }), ...(snapshot && { snapshot }) });
+  return sha256HexFallback(utf8Encoder.encode(canonical));
 }
 
 export function projectFieldsForQuery(fields: readonly Field[]): Field[] {

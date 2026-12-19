@@ -5,9 +5,14 @@ import { useDocumentStore } from "../document/store";
 import type { DataSource, DataWidget, Report } from "../document/types";
 import { SHARE_TOKEN_HEADER } from "../persistence/httpRepositories";
 import {
+  decodeLiveBatch,
+  encodeLiveBatch,
   liveQueryCacheKey,
   liveQuerySchemaSignature,
+  MAX_LIVE_BATCH_EXPANDED_BYTES,
+  projectFieldsForQuery,
   type LiveAnyStartResponse,
+  type LiveBatchItemRequest,
   type LiveControlOptionsRequest,
   type LiveDistinctValuesRequest,
   type LiveOptionsSearchRequest,
@@ -707,6 +712,99 @@ describe("liveQuery runner, cache, polling, cancellation, and HTTP transport", (
     expect(singleSearches.sort()).toEqual(["one", "two"]);
     expect(r1.result.rows).toEqual([["one"]]);
     expect(r2.result.rows).toEqual([["two"]]);
+  });
+
+  it("sends each field once per /live/batch, even when charts differ in calculated fields, and round-trips losslessly", async () => {
+    const baseFields = projectFieldsForQuery(bqSource.fields);
+    const calcA = projectFieldsForQuery([
+      { id: "calc_a", sourceName: "", name: "Calc A", type: "number", role: "metric", formula: "[revenue] * 2" },
+    ])[0]!;
+    const calcB = projectFieldsForQuery([
+      { id: "calc_b", sourceName: "", name: "Calc B", type: "number", role: "metric", formula: "[revenue] * 3" },
+    ])[0]!;
+    const otherFields = projectFieldsForQuery([
+      { id: "other_col", sourceName: "other_col", name: "Other", type: "text", role: "dimension" },
+    ]);
+    const calendar = { fiscalYearStartMonth: 1, weekStart: "monday" as const, timeZone: "UTC" };
+    const sharedFilters = {
+      ctl_region: {
+        dataSourceId: "ds_bq",
+        sourceWidgetId: "ctl_region",
+        clause: { kind: "in" as const, dimension: { fieldId: "region" }, values: ["APAC", "EMEA"] },
+      },
+    };
+    const items: LiveBatchItemRequest[] = [
+      {
+        id: "b1",
+        request: {
+          ...widgetReq,
+          widgetId: "w1",
+          calendar,
+          fields: [calcA, ...baseFields],
+          interaction: { filters: sharedFilters, drill: {} },
+        },
+      },
+      {
+        id: "b2",
+        request: {
+          ...widgetReq,
+          widgetId: "w2",
+          sourceRevision: liveQuerySchemaSignature({ ...bqSource, fields: [...bqSource.fields, calcB] }),
+          calendar,
+          fields: [...baseFields, calcB],
+          interaction: { filters: sharedFilters, drill: {} },
+        },
+      },
+      {
+        id: "b3",
+        request: {
+          ...controlOptionsReq,
+          calendar,
+          filters: sharedFilters,
+          fields: baseFields,
+        },
+      },
+      {
+        id: "b4",
+        request: {
+          ...rangeReq,
+          dataSourceId: "ds_other",
+          sourceRevision: "other-rev",
+          calendar,
+          fields: otherFields,
+        },
+      },
+    ];
+
+    let sentBody = "";
+    const transport = createHttpLiveQueryTransport({
+      baseUrl: "https://example.test",
+      fetch: async (_url, init) => {
+        sentBody = String(init?.body ?? "");
+        return new Response(
+          `${items.map((it) => JSON.stringify({ id: it.id, status: 200, body: { status: "ready", results: {} } })).join("\n")}\n`,
+          { status: 200, headers: { "content-type": "application/x-ndjson" } },
+        );
+      },
+    });
+    await transport.startBatch!("rep_test", items, () => {});
+
+    const wire = JSON.parse(sentBody) as ReturnType<typeof encodeLiveBatch>;
+    expect(wire.sharedFields).toEqual([calcA, ...baseFields, calcB, ...otherFields]);
+    expect(sentBody.length).toBeLessThan(JSON.stringify({ requests: items }).length);
+    const decoded = decodeLiveBatch(wire);
+    expect(decoded).toEqual({ ok: true, items });
+
+    // Older browser tabs send their fields inline.
+    expect(decodeLiveBatch({ requests: items })).toEqual({ ok: true, items });
+
+    const request = { kind: "range", dataSourceId: "ds_bq" };
+    for (const fieldRefs of [[99], [-1], [0.5], ["0"], "0"]) {
+      expect(decodeLiveBatch({ sharedFields: baseFields, requests: [{ id: "a", request, fieldRefs }] })).toEqual({ ok: false, error: "Invalid batch fields." });
+    }
+    const huge = { ...baseFields[0]!, name: "x".repeat(Math.ceil(MAX_LIVE_BATCH_EXPANDED_BYTES / 3)) };
+    const amplified = { sharedFields: [huge], requests: ["a", "b", "c", "d"].map((id) => ({ id, request, fieldRefs: [0] })) };
+    expect(decodeLiveBatch(amplified)).toEqual({ ok: false, error: "The batch is too large." });
   });
 });
 
