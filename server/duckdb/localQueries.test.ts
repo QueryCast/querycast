@@ -164,6 +164,8 @@ describe("a view link on a local source", () => {
         widget("pay_spread", "histogram", { dimensions: [{ fieldId: "salary" }, { fieldId: "region" }] }),
         // The editor offers no drill on these charts, but an imported report can hold one.
         { ...widget("pay_box", "boxplot", { dimensions: [{ fieldId: "region" }, { fieldId: "salary" }] }), drill: { hierarchy: [{ fieldId: "salary" }, { fieldId: "region" }] } },
+        { ...widget("pay_total", "scorecard", { metrics: [{ fieldId: "salary", agg: "sum" }] }), drill: { hierarchy: [{ fieldId: "region" }, { fieldId: "salary" }] } },
+        { ...widget("pay_pick", "dropdown", { dimensions: [{ fieldId: "region" }] }), drill: { hierarchy: [{ fieldId: "region" }, { fieldId: "salary" }] } },
       );
       return report;
     });
