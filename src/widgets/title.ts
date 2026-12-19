@@ -54,6 +54,13 @@ export function autoTitle(widget: DataWidget, fields: Field[]): string {
     return [field.type === "date" && granularity ? (GRANULARITY_WORDS[granularity] ?? granularity) : lowercaseWords(field.name)];
   });
   if (!metrics.length && !dims.length) return widgetTypeLabel(widget.type);
+  if (widget.type === "histogram" && dims.length > 0) {
+    const base = `Distribution of ${dims[0]}`;
+    return dims.length > 1 ? `${base} by ${dims[1]}` : base;
+  }
+  if (widget.type === "boxplot" && dims.length >= 2) {
+    return `Distribution of ${dims[1]} by ${dims[0]}`;
+  }
   const title = [joinLabels(metrics), joinLabels(dims)].filter(Boolean).join(" by ");
   return title.replace(/^\p{L}/u, (letter) => letter.toUpperCase());
 }

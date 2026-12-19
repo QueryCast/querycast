@@ -1,4 +1,4 @@
-import type { CalendarSettings, Field, ScalarValue, SortSpec, Theme, DataWidget } from "../document/types";
+import type { CalendarSettings, Field, NumericRange, ScalarValue, SortSpec, Theme, DataWidget } from "../document/types";
 import type { QueryResult } from "../query/result";
 import type { ComparisonStatus } from "../query/comparisonSpec";
 import type { ChartQueryBundle, SparklineMeta } from "../query/widgetQueryBundle";
@@ -17,12 +17,16 @@ export type ChartRendererProps = Omit<ChartQueryBundle<QueryResult>, "main"> & {
   theme: Theme;
   calendar?: Partial<CalendarSettings>;
   selectedValues: ScalarValue[];
+  selectedRange?: NumericRange | null;
   // `value` is the d0 value exactly as in result.rows (do not reformat it). Charts with `CHART_META[type].cellFilter`
   // pass the clicked element's d1 value as `second`, which filters by both dimensions as one entry.
   onElementClick?: (value: ScalarValue, additive: boolean, second?: ScalarValue) => void;
+  onElementRangeClick?: (range: NumericRange) => void;
   // Renderers must preventDefault the native menu only when this is defined. Not called for non-data elements (the pie
   // "Other" slice, empty plot area).
   onElementContextMenu?: (value: ScalarValue, clientX: number, clientY: number, breakdown?: ScalarValue) => void;
+  /** Returns false when it has nothing to offer there, which leaves the browser's own menu. */
+  onElementRangeContextMenu?: (range: NumericRange, clientX: number, clientY: number, breakdown?: ScalarValue) => boolean;
   sort?: SortSpec[];
   onHeaderSort?: (column: string, additive: boolean) => void;
   page?: number;

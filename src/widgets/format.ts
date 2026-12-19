@@ -405,3 +405,8 @@ function baseMetricLabel(m: MetricRef, field: Field | null): string {
       return `Distinct ${base}`;
   }
 }
+
+export function formatRangeText(from: string, to: string, toExclusive?: boolean): string {
+  if (from === to && !toExclusive) return from;
+  return toExclusive ? `${from} to under ${to}` : `${from} – ${to}`;
+}

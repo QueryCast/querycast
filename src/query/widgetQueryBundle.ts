@@ -4,7 +4,9 @@ import { CHART_META, isChartType, pieMaxSlices } from "../widgets/meta";
 import { breakdownComparisonSuppression, calculationComparisonSuppression, planComparison, supportsComparison, type ComparisonSpec, type ComparisonStatus } from "./comparisonSpec";
 import { toIsoDate } from "./calendar";
 import { effectiveSpec } from "./effectiveSpec";
+import { buildBoxplotQuery } from "./boxplotQuery";
 import { buildHeatmapQuery } from "./heatmapQuery";
+import { buildHistogramQuery } from "./histogramQuery";
 import { matchNamedPeriod } from "./namedPeriods";
 import { buildPivotQuery } from "./pivotQuery";
 import type { SavedFilterPredicate } from "./savedFilters";
@@ -81,19 +83,29 @@ export function buildChartQueryBundle(
     savedFilters.length > 0 ? [...savedFilters, ...dynamic] : dynamic;
   const filters = withSaved(dynamicFilters);
   const page = tablePageWindow(widget, spec, interaction.tablePage);
-  const main = hasBreakdown(widget.type, spec)
-    ? buildBreakdownQuery(spec, source, filters)
-    : widget.type === "heatmap"
-      ? buildHeatmapQuery(spec, source, filters)
-      : widget.type === "pivot"
-        ? buildPivotQuery(spec, source, filters, {
-            rowTotals: widget.style.pivotRowTotals !== false,
-            columnTotals: widget.style.pivotColumnTotals !== false,
-            detailOnly: download,
+  const main =
+    widget.type === "histogram"
+      ? buildHistogramQuery(spec, source, filters, {
+          binCount: widget.style.histogramBinCount,
+          binWidth: widget.style.histogramBinWidth,
+        })
+      : widget.type === "boxplot"
+        ? buildBoxplotQuery(spec, source, filters, {
+            outliers: widget.style.boxplotOutliers ?? (source.dialect === undefined || source.dialect.id === "duckdb"),
           })
-        : widget.type === "pie"
-          ? buildPieQuery(spec, source, filters, pieMaxSlices(spec.limit))
-          : buildQuery(sqlSpec, source, filters, page ?? undefined);
+        : hasBreakdown(widget.type, spec)
+          ? buildBreakdownQuery(spec, source, filters)
+          : widget.type === "heatmap"
+            ? buildHeatmapQuery(spec, source, filters)
+            : widget.type === "pivot"
+              ? buildPivotQuery(spec, source, filters, {
+                  rowTotals: widget.style.pivotRowTotals !== false,
+                  columnTotals: widget.style.pivotColumnTotals !== false,
+                  detailOnly: download,
+                })
+              : widget.type === "pie"
+                ? buildPieQuery(spec, source, filters, pieMaxSlices(spec.limit))
+                : buildQuery(sqlSpec, source, filters, page ?? undefined);
   if (main === null) return { spec, queries: null, comparisonStatus: { state: "off" } };
   const currentPeriod = control ?? clause;
   const totals = buildTotalsQuery(widget, spec, source, filters);

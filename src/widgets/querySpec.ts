@@ -24,18 +24,18 @@ function remapSort(sort: SortSpec[], fn: (kind: SlotKind, index: number) => numb
 
 const list = (q: QuerySpec, kind: SlotKind) => (kind === "d" ? q.dimensions : q.metrics);
 
-// With `breakdown`, dimensions[1] is a breakdown and must never become the main dimension.
-type SlotOptions = { breakdown?: boolean };
+// With `fixed`, dimensions[1] (a breakdown, or a box plot's value) must never become the main dimension.
+type SlotOptions = { fixed?: boolean };
 
 function clearBreakdownSettings(q: QuerySpec): void {
   delete q.breakdownLimit;
   delete q.breakdownOthers;
 }
 
-// Removing the main dimension of a chart with a breakdown removes the breakdown too, which would otherwise be promoted
+// Removing the main dimension of a chart with fixed slots removes the second one too, which would otherwise be promoted
 // into the main slot and change what the chart means.
 export function removeSlot(q: QuerySpec, kind: SlotKind, index: number, opts: SlotOptions = {}): void {
-  if (kind === "d" && opts.breakdown && q.dimensions.length > 1) {
+  if (kind === "d" && opts.fixed && q.dimensions.length > 1) {
     clearBreakdownSettings(q);
     if (index === 0) {
       q.dimensions.length = 0;
@@ -48,7 +48,7 @@ export function removeSlot(q: QuerySpec, kind: SlotKind, index: number, opts: Sl
 }
 
 export function moveSlot(q: QuerySpec, kind: SlotKind, from: number, to: number, opts: SlotOptions = {}): void {
-  if (kind === "d" && opts.breakdown) return; // the second dimension is the breakdown; positions are fixed
+  if (kind === "d" && opts.fixed) return;
   const items = list(q, kind);
   if (from === to || from < 0 || to < 0 || from >= items.length || to >= items.length) return;
   const [item] = items.splice(from, 1);

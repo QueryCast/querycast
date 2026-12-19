@@ -29,6 +29,13 @@ Add a chart type through the seams below, not with `switch (widget.type)` branch
   `showTotals` and `pageSize` do), add it to `projectWidgetForQuery` in
   [`liveProtocol.ts`](../../src/query/liveProtocol.ts). Otherwise live queries strip it and ignore unsaved edits to that
   option.
+- **A chart with its own result shape needs its own table.** View data and the screen-reader summary read
+  `chartData()` ([`chartData.ts`](../../src/widgets/chartData.ts)), which assumes `d0…` and `m0…` columns; a chart that
+  returns anything else (histogram bins, box plot quartiles) adds a branch there built from the renderer's own parsing,
+  so the table lists what the chart draws.
+- **A dimension slot of raw values must be named in `rawValueSlot`** ([`histogramQuery.ts`](../../src/query/histogramQuery.ts)).
+  The server lets a view link filter by any chart dimension; a slot no aggregate hides (a histogram's or box plot's
+  value) would let it probe single rows.
 - **Every ECharts chart renders through [`<EChart />`](../../src/widgets/charts/EChart.tsx).** ECharts loads lazily with
   tree-shaken modules, so a new series or component type must also go in the `core.use([...])` list in `loadECharts()`.
   `EChart` marks its container `data-echarts="ready"` when ECharts finishes drawing, and e2e specs wait on that. A chart

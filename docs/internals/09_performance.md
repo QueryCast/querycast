@@ -69,3 +69,10 @@ Live queries wait on the warehouse, so speed and cost both depend on caching, sh
   every live source. Each PostgreSQL connection also runs at most a few statements at once per server instance; the rest
   queue. A caller refused only by the in-flight cap waits briefly before a 429, so a page of widgets doesn't fail at
   once. BigQuery enforces each source's `maximumBytesBilled` itself.
+- **Box plot quartiles stay exact, with outliers off by default on live sources.** `quartilesCte`
+  ([`dialect.ts`](../../src/query/dialect.ts)) computes exact continuous quartiles in every dialect. On BigQuery,
+  `PERCENTILE_CONT` is a window function that sorts each category on one worker, so a very large table with few
+  categories can hit BigQuery's worker-memory limit, and **Show outliers** adds two more scans of the table for the
+  Tukey whiskers and outlier points, all billed by the warehouse. Live sources therefore default `boxplotOutliers` to
+  off (one scan, whiskers at min and max) and authors can opt in per chart. Local sources default it to on: the server's
+  DuckDB reads a data snapshot of bounded size, where the extra scans are cheap.

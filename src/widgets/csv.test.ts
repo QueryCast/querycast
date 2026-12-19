@@ -72,6 +72,20 @@ describe("widget CSV (widget-results seam)", () => {
     ]);
   });
 
+  it("a histogram downloads its empty bins too", async () => {
+    const histogram = widget("histogram", { dimensions: [{ fieldId: "revenue" }], metrics: [] }, { histogramBinWidth: 5 });
+    expect((await csvOf(histogram)).split("\r\n")).toEqual(["Revenue (from),Revenue (to),Count", "0,5,2", "5,10,1", "10,15,1", "15,20,1", ""]);
+    const split = widget("histogram", { dimensions: [{ fieldId: "revenue" }, { fieldId: "order_date", granularity: "month" }], metrics: [] }, { histogramBinWidth: 10 });
+    expect((await csvOf(split)).split("\r\n")).toEqual([
+      "Revenue (from),Revenue (to),Order Date,Count",
+      "0,10,Feb 2024,2",
+      "0,10,Jan 2024,1",
+      "10,20,Feb 2024,1",
+      "10,20,Jan 2024,1",
+      "",
+    ]);
+  });
+
   it("a pie's Other slice is named", async () => {
     const pie = widget("pie", { dimensions: [{ fieldId: "region" }], limit: 2 });
     expect((await csvOf(pie)).split("\r\n")).toEqual(["Region,Revenue", '"North, East",30', "'=HYPERLINK(),5", "Other,3", ""]);

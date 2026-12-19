@@ -3,8 +3,12 @@ import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createEmptyReport } from "../../src/document/factory";
 import { serializeReport } from "../../src/document/serialize";
-import type { DataSource, DataWidget, Report } from "../../src/document/types";
+import type { DataSource, DataWidget, Field, FilterClause, QuerySpec, Report } from "../../src/document/types";
+import { buildBoxplotQuery } from "../../src/query/boxplotQuery";
+import { postgresDialect, postgresTablePath } from "../../src/query/dialect";
+import { buildHistogramQuery } from "../../src/query/histogramQuery";
 import { liveQuerySchemaSignature } from "../../src/query/liveProtocol";
+import type { SqlSource } from "../../src/query/sql";
 import { restoreReport, suspendAccount, takeDownReport } from "../abuseCommands";
 import { createAesGcmCipher } from "../google/credentials";
 import { SHARE_TOKEN_HEADER } from "../links/store";
@@ -291,6 +295,56 @@ describe.skipIf(!sourceUrl)("PostgreSQL as a live source, against a real databas
       expect(count.rows).toEqual([[ROWS.length]]);
     } finally {
       await pools.close();
+    }
+  });
+
+  it("runs histogram and box plot queries, leaving out blanks, NaN and infinities", async () => {
+    const pools = createPostgresPools({ privateNetworks: "allow" });
+    const connection = sourceConnection();
+    const fields: Field[] = [
+      { id: "grp", sourceName: "grp", name: "Group", type: "text", role: "dimension" },
+      { id: "v", sourceName: "v", name: "Value", type: "number", role: "dimension" },
+    ];
+    const source = (table: string): SqlSource => ({ table: postgresTablePath(SOURCE_SCHEMA, table), fields, dialect: postgresDialect });
+    const spec = (dimensions: QuerySpec["dimensions"]): QuerySpec => ({ dimensions, metrics: [], filters: [], sort: [], limit: 12 });
+    const run = async (sql: string) => {
+      const { columns, rows } = await pools.run("k", connection, sql).result;
+      return rows.map((row) => Object.fromEntries(columns.map((c, i) => [c, row[i]])));
+    };
+    await admin(async (client) => {
+      await client.query(`CREATE TABLE ${SOURCE_SCHEMA}.dist (grp text, v double precision)`);
+      await client.query(`CREATE TABLE ${SOURCE_SCHEMA}.dist_empty (grp text, v double precision)`);
+      await client.query(
+        `INSERT INTO ${SOURCE_SCHEMA}.dist SELECT 'a', g::float8 FROM generate_series(1, 10) AS g ` +
+          `UNION ALL VALUES ('b', 5::float8), ('b', NULL), ('b', 'NaN'::float8), ('b', '-Infinity'::float8)`,
+      );
+      await client.query(
+        `INSERT INTO ${SOURCE_SCHEMA}.dist SELECT 'w', 10 + g % 5 FROM generate_series(1, 300) AS g ` +
+          `UNION ALL SELECT 'w', 1300 + g FROM generate_series(0, 99) AS g`,
+      );
+    });
+    try {
+      const empty = await run(buildHistogramQuery(spec([{ fieldId: "v" }]), source("dist_empty"))!);
+      expect(empty).toMatchObject([{ bin: null, bin_count: 0, null_count: 0 }]);
+
+      const bySum = (rows: Record<string, unknown>[], key: string) =>
+        rows.reduce<Record<string, number>>((acc, r) => ({ ...acc, [String(r[key])]: (acc[String(r[key])] ?? 0) + Number(r.m0) }), {});
+      const notW: FilterClause = { kind: "in", dimension: { fieldId: "grp" }, values: ["a", "b"] };
+      const hist = await run(buildHistogramQuery({ ...spec([{ fieldId: "v" }]), filters: [notW] }, source("dist"))!);
+      expect(hist[0]).toMatchObject({ null_count: 3, bin_min: 1, bin_max: 10, bin_whole: 1 });
+      expect(hist.reduce((n, r) => n + Number(r.m0), 0)).toBe(11);
+      const split = await run(buildHistogramQuery({ ...spec([{ fieldId: "v" }, { fieldId: "grp" }]), filters: [notW] }, source("dist"))!);
+      expect(bySum(split, "d1")).toEqual({ a: 10, b: 1 });
+
+      const boxes = await run(buildBoxplotQuery(spec([{ fieldId: "grp" }, { fieldId: "v" }]), source("dist"))!);
+      const w = boxes.find((r) => r.__kind === "box" && r.d0 === "w")!;
+      expect(w).toMatchObject({ q3: 335.5, n: 400 });
+      expect(w.high).toBe(335.5);
+      expect(Number(w.low)).toBeLessThanOrEqual(Number(w.q1));
+      expect(boxes.find((r) => r.__kind === "box" && r.d0 === "b")).toMatchObject({ min: 5, max: 5, n: 1 });
+    } finally {
+      await pools.close();
+      await admin((client) => client.query(`DROP TABLE ${SOURCE_SCHEMA}.dist, ${SOURCE_SCHEMA}.dist_empty`));
     }
   });
 

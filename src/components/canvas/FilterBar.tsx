@@ -2,7 +2,7 @@ import { useDocumentStore } from "../../document/store";
 import type { DataSource, FilterClause, FilterState } from "../../document/types";
 import { toIsoDate } from "../../query/calendar";
 import { useUiStore } from "../../ui/store";
-import { formatDimensionValue } from "../../widgets/format";
+import { formatDimensionValue, formatRangeText } from "../../widgets/format";
 import { ReportColumn } from "../ReportColumn";
 import { Icon } from "../ui/Icon";
 
@@ -30,7 +30,7 @@ function describe(clause: FilterClause, source: DataSource | undefined, fiscalYe
   const from = typeof clause.from === "string" ? (toIsoDate(clause.from) ?? clause.from) : clause.from;
   const to = typeof clause.to === "string" ? (toIsoDate(clause.to) ?? clause.to) : clause.to;
   if (from === undefined && to === undefined) return null;
-  const text = from !== undefined && to !== undefined ? `${fmt(from)} – ${fmt(to)}` : from !== undefined ? `from ${fmt(from)}` : `until ${fmt(to)}`;
+  const text = from !== undefined && to !== undefined ? formatRangeText(fmt(from), fmt(to), clause.toExclusive) : from !== undefined ? `from ${fmt(from)}` : `until ${fmt(to)}`;
   return { field: name, text, full: text };
 }
 

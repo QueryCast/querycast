@@ -121,7 +121,7 @@ describe("breakdown dimension (second dimension of a bar chart)", () => {
 
   it("removing the main dimension drops the breakdown too instead of promoting it", () => {
     const q = withBreakdown();
-    removeSlot(q, "d", 0, { breakdown: true });
+    removeSlot(q, "d", 0, { fixed: true });
     expect(q.dimensions).toEqual([]);
     expect(q.sort).toEqual([]);
     expect(q.breakdownLimit).toBeUndefined();
@@ -130,7 +130,7 @@ describe("breakdown dimension (second dimension of a bar chart)", () => {
 
   it("removing the breakdown keeps the main dimension and clears the breakdown settings", () => {
     const q = withBreakdown();
-    removeSlot(q, "d", 1, { breakdown: true });
+    removeSlot(q, "d", 1, { fixed: true });
     expect(q.dimensions).toEqual([{ fieldId: "month" }]);
     expect(q.sort).toEqual([{ column: "d0", dir: "asc" }]);
     expect(q.breakdownLimit).toBeUndefined();
@@ -139,15 +139,15 @@ describe("breakdown dimension (second dimension of a bar chart)", () => {
 
   it("never swaps the main dimension with the breakdown", () => {
     const q = withBreakdown();
-    moveSlot(q, "d", 0, 1, { breakdown: true });
-    moveSlot(q, "d", 1, 0, { breakdown: true });
+    moveSlot(q, "d", 0, 1, { fixed: true });
+    moveSlot(q, "d", 1, 0, { fixed: true });
     expect(q.dimensions.map((d) => d.fieldId)).toEqual(["month", "region"]);
   });
 
   it("still reorders metrics", () => {
     const q = withBreakdown();
     q.metrics.push({ fieldId: "y", agg: "sum" });
-    moveSlot(q, "m", 0, 1, { breakdown: true });
+    moveSlot(q, "m", 0, 1, { fixed: true });
     expect(q.metrics.map((m) => m.fieldId)).toEqual(["y", "x"]);
   });
 });

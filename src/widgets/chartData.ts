@@ -1,9 +1,12 @@
-import type { ScalarValue } from "../document/types";
+import type { NumericRange, ScalarValue } from "../document/types";
+import { MAX_BOXPLOT_OUTLIERS_PER_CATEGORY } from "../query/boxplotQuery";
 import { COMPARISON_SERIES_SUFFIX } from "../query/comparisonSpec";
 import { hasBreakdown, PIE_OTHER_COLUMN } from "../query/sql";
+import { parseBoxplotRows } from "./charts/boxplot";
 import { alignComparison, comparisonDateAlignment, seriesKey } from "./charts/comparison";
 import { cartesianData, fillMissing, labelMetrics, preparePieSlices, toNumericValue, type CartesianChartType } from "./charts/options";
 import { scatterLogScale, scatterSkip } from "./charts/scatter";
+import { histogramBars } from "./charts/histogram";
 import { drawsTreemapValue } from "./charts/treemap";
 import { dimensionLabel, formatDimensionValue, formatMetricValue, resolveMetricFormat } from "./format";
 import { chartMeta, isChartType } from "./meta";
@@ -13,8 +16,11 @@ export type ChartDataColumn = { label: string; numeric: boolean };
 
 export type ChartDataRow = {
   cells: string[];
-  /** The values the chart's element menu acts on, exactly as in the result. Absent on an "Other" slice, which has none. */
-  element?: { value: ScalarValue; second?: ScalarValue };
+  /**
+   * The values the chart's element menu acts on, exactly as in the result: a value, or a histogram bin's range. Absent
+   * on an "Other" slice, which has none.
+   */
+  element?: { value: ScalarValue; second?: ScalarValue } | { range: NumericRange; second?: ScalarValue };
 };
 
 export type ChartData = { columns: ChartDataColumn[]; rows: ChartDataRow[]; totalRows: number };
@@ -36,6 +42,10 @@ type Point = { dims: unknown[]; other: boolean; values: unknown[]; previous?: un
  * the chart's own labels and formatted as the chart formats them.
  */
 export function chartData(input: ChartDataInput, limit?: number): ChartData {
+  if (input.widget.type === "histogram" || input.widget.type === "boxplot") {
+    const table = input.widget.type === "histogram" ? histogramTable(input) : boxplotTable(input);
+    return limit === undefined ? table : { ...table, rows: table.rows.slice(0, limit) };
+  }
   const { widget, comparison, comparisonStatus, dimensionFields, metricFields, calendar } = input;
   const { dimensions, metrics } = widget.query;
   const formats = metrics.map((m, i) => resolveMetricFormat(m, metricFields[i] ?? null, widget.style));
@@ -163,3 +173,71 @@ function cartesianPoints(input: ChartDataInput, compared: boolean): Point[] {
   });
   return points;
 }
+
+const COUNT_FORMAT = { numberFormat: "integer" } as const;
+
+/** A row per bin, or per bin and breakdown value with a count: the bars a histogram draws. */
+function histogramTable(input: ChartDataInput): ChartData {
+  const [valueDim, breakdownDim] = input.widget.query.dimensions;
+  const bars = histogramBars(input);
+  const breakdown = !bars.empty && bars.breakdown && breakdownDim !== undefined;
+  const columns: ChartDataColumn[] = [
+    { label: valueDim ? dimensionLabel(valueDim, input.dimensionFields[0] ?? null) : "Value", numeric: false },
+    ...(breakdown ? [{ label: dimensionLabel(breakdownDim, input.dimensionFields[1] ?? null), numeric: false }] : []),
+    { label: "Count", numeric: true },
+  ];
+  if (bars.empty) return { columns, rows: [], totalRows: 0 };
+  const count = (n: number) => formatMetricValue(n, null, COUNT_FORMAT);
+  const rows = bars.bins.flatMap((bin, i): ChartDataRow[] => {
+    if (!breakdown) return [{ cells: [bin.fullLabel, count(bars.series[0]?.counts[i] ?? 0)], element: { range: bin.range } }];
+    return bars.series.flatMap((s) => {
+      const n = s.counts[i] ?? 0;
+      if (n === 0) return [];
+      const element = s.other ? { range: bin.range } : { range: bin.range, second: s.breakdown ?? null };
+      return [{ cells: [bin.fullLabel, s.name, count(n)], element }];
+    });
+  });
+  return { columns, rows, totalRows: rows.length };
+}
+
+/** A row per box, with its whiskers and outlier count when any box has outliers. */
+function boxplotTable(input: ChartDataInput): ChartData {
+  const { widget, dimensionFields } = input;
+  const [categoryDim] = widget.query.dimensions;
+  const valueField = dimensionFields[1] ?? null;
+  const format = resolveMetricFormat(undefined, valueField, widget.style);
+  const value = (n: number) => formatMetricValue(n, valueField, format);
+  const { boxes } = parseBoxplotRows(input);
+  const whiskers = boxes.some((b) => b.outlierCount > 0);
+  const numeric = (label: string) => ({ label, numeric: true });
+  const columns: ChartDataColumn[] = [
+    { label: categoryDim ? dimensionLabel(categoryDim, dimensionFields[0] ?? null) : "Category", numeric: false },
+    numeric("Min"),
+    ...(whiskers ? [numeric("Lower whisker")] : []),
+    numeric("Q1"),
+    numeric("Median"),
+    numeric("Q3"),
+    ...(whiskers ? [numeric("Upper whisker")] : []),
+    numeric("Max"),
+    numeric("Count"),
+    ...(whiskers ? [numeric("Outlier values")] : []),
+  ];
+  const rows = boxes.map((b): ChartDataRow => ({
+    cells: [
+      b.label,
+      value(b.min),
+      ...(whiskers ? [value(b.low)] : []),
+      value(b.q1),
+      value(b.median),
+      value(b.q3),
+      ...(whiskers ? [value(b.high)] : []),
+      value(b.max),
+      formatMetricValue(b.n, null, COUNT_FORMAT),
+      ...(whiskers ? [outlierCount(b.outlierCount)] : []),
+    ],
+    element: { value: b.raw },
+  }));
+  return { columns, rows, totalRows: rows.length };
+}
+
+const outlierCount = (n: number) => (n >= MAX_BOXPLOT_OUTLIERS_PER_CATEGORY ? `${MAX_BOXPLOT_OUTLIERS_PER_CATEGORY}+` : formatMetricValue(n, null, COUNT_FORMAT));

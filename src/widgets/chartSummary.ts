@@ -8,9 +8,12 @@ const list = (labels: string[]) => (labels.length < 3 ? labels.join(" and ") : `
 /** The text alternative for a drawn chart: what it plots, then its first rows, formatted as the chart shows them. */
 export function chartSummary(input: ChartDataInput): string {
   const { columns, rows, totalRows } = chartData(input, MAX_ROWS);
-  const dimCount = input.widget.query.dimensions.length;
+  // Label columns come first; a chart without metrics (a histogram or box plot) reads every value column.
+  const firstValue = columns.findIndex((c) => c.numeric);
+  const dimCount = firstValue < 0 ? columns.length : firstValue;
+  const metricCount = input.widget.query.metrics.length || columns.length - dimCount;
   const dimLabels = columns.slice(0, dimCount).map((c) => c.label);
-  const metricLabels = columns.slice(dimCount, dimCount + input.widget.query.metrics.length).map((c) => c.label);
+  const metricLabels = columns.slice(dimCount, dimCount + metricCount).map((c) => c.label);
   const what = `${widgetTypeLabel(input.widget.type)} of ${list(metricLabels)}${dimLabels.length ? ` by ${list(dimLabels)}` : ""}`;
   const shown = rows.map(({ cells }) => {
     const label = cells.slice(0, dimCount).join(", ");

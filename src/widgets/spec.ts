@@ -1,6 +1,7 @@
 import type { Field, GeoSemantic, QuerySpec, WidgetType } from "../document/types";
 import { isGeoSemantic, semanticOf } from "../document/fieldSemantics";
-import { CHART_META, chartMeta, isChartType } from "./meta";
+import { isAggregatedField } from "../query/formula";
+import { chartMeta, isChartType } from "./meta";
 
 const GEO_KIND_LABELS: Record<GeoSemantic, string> = { country: "country", region: "region", city: "city", latlong: "lat/long" };
 
@@ -11,18 +12,28 @@ function geoKinds(kinds: readonly GeoSemantic[]): string {
 
 export function specIssue(type: WidgetType, query: QuerySpec, fields?: Field[]): string | null {
   if (isChartType(type)) {
-    const { requiredSlots } = CHART_META[type];
-    if (requiredSlots === "dimension-and-metric" && query.dimensions.length === 0) return "Choose a dimension";
-    if (query.metrics.length === 0) {
+    const meta = chartMeta(type);
+    const { requiredSlots } = meta;
+    if ((requiredSlots === "dimension-and-metric" || requiredSlots === "dimension") && query.dimensions.length === 0) {
+      return meta.numericDimension === 0 ? "Choose a numeric field" : "Choose a dimension";
+    }
+    if (query.metrics.length === 0 && requiredSlots !== "dimension") {
       if (requiredSlots !== "dimension-or-metric") return "Choose a metric";
       if (query.dimensions.length === 0) return "Add a dimension or metric";
     }
-    const meta = chartMeta(type);
     if (meta.minDimensions && query.dimensions.length < meta.minDimensions) {
-      return `Choose the ${(meta.dimensionSlotLabels?.[query.dimensions.length] ?? "next dimension").toLowerCase()}`;
+      const slotName = (meta.dimensionSlotLabels?.[query.dimensions.length] ?? "next dimension").toLowerCase();
+      return meta.numericDimension === query.dimensions.length ? `Choose a numeric ${slotName} field` : `Choose the ${slotName}`;
     }
     if (meta.minMetrics && query.metrics.length < meta.minMetrics) {
       return `Choose the ${meta.metricSlotLabels?.[query.metrics.length] ?? "next"} metric`;
+    }
+    if (meta.numericDimension !== undefined && fields) {
+      const ref = query.dimensions[meta.numericDimension];
+      const field = ref ? fields.find((f) => f.id === ref.fieldId) : undefined;
+      if (field && (field.type !== "number" || isAggregatedField(field, fields))) {
+        return "Choose a numeric field";
+      }
     }
     if (meta.geoDimension && fields) {
       const field = fields.find((f) => f.id === query.dimensions[0]?.fieldId);

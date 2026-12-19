@@ -1,22 +1,24 @@
 // Dev-only gallery with canned results, for screenshots. `?theme=<id>` after the hash switches theme.
 import { useState } from "react";
 import { themeById } from "../../../document/themes";
-import type { ScalarValue } from "../../../document/types";
+import type { NumericRange, ScalarValue } from "../../../document/types";
 import { metricLabel } from "../../format";
 import { RENDERERS } from "../../registry";
 import { items as basicItems } from "./basic";
+import { items as distributionItems } from "./distribution";
 import { items as firstSliceItems } from "./firstSlices";
 import { items as heatmapItems } from "./heatmap";
 import { items as mapItems } from "./maps";
 import { items as pivotItems } from "./pivot";
 import type { GalleryItem } from "./types";
 
-const ALL: GalleryItem[] = [...basicItems, ...heatmapItems, ...pivotItems, ...mapItems, ...firstSliceItems];
+const ALL: GalleryItem[] = [...basicItems, ...distributionItems, ...heatmapItems, ...pivotItems, ...mapItems, ...firstSliceItems];
 
 function Card({ item, themeId }: { item: GalleryItem; themeId: string }) {
   const theme = themeById(themeId);
   const Renderer = RENDERERS[item.widget.type];
   const [selected, setSelected] = useState<ScalarValue[]>([]);
+  const [selectedRange, setSelectedRange] = useState<NumericRange | null>(null);
   const [last, setLast] = useState("");
   const width = item.width ?? 480;
   const height = item.height ?? 300;
@@ -38,11 +40,20 @@ function Card({ item, themeId }: { item: GalleryItem; themeId: string }) {
           metricLabels={item.widget.query.metrics.map((m, i) => metricLabel(m, item.metricFields[i] ?? null))}
           theme={theme}
           selectedValues={selected}
+          selectedRange={selectedRange}
           onElementClick={(value, _additive, second) => {
             setSelected((s) => (s.length === 1 && s[0] === value ? [] : [value]));
             setLast(`click ${String(value)}${second !== undefined ? ` · ${String(second)}` : ""}`);
           }}
+          onElementRangeClick={(range) => {
+            setSelectedRange((r) => (r && r.from === range.from && r.to === range.to ? null : range));
+            setLast(`range ${range.from}–${range.to}`);
+          }}
           onElementContextMenu={(value, _x, _y, breakdown) => setLast(`menu ${String(value)}${breakdown !== undefined ? ` · ${String(breakdown)}` : ""}`)}
+          onElementRangeContextMenu={(range, _x, _y, breakdown) => {
+            setLast(`menu ${range.from}–${range.to}${breakdown !== undefined ? ` · ${String(breakdown)}` : ""}`);
+            return true;
+          }}
           width={width}
           height={height}
         />
