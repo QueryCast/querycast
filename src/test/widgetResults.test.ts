@@ -454,6 +454,11 @@ it("calculates a bounded numeric result from mathematical functions", async () =
   expect(await queryFormula(formula, "number")).toEqual([[40, 80], [33, 30], [18, 15]]);
 });
 
+it("treats nonfinite powers as empty inside a formula", async () => {
+  const formula = "if(isNull(power(-[revenue], 0.5)) AND isNull(power(0, -1)), 1, 0)";
+  expect(await queryFormula(formula, "number")).toEqual([[1, 125]]);
+});
+
 it("reports the formula position when a calculated field has an incompatible function argument", async () => {
   await expect(queryFormula("1 + ROUND([region])", "number")).rejects.toThrow("Expected number, found text at character 11");
 });

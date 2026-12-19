@@ -167,7 +167,9 @@ const scalarFunctions: Record<string, CompileCall> = {
   round: roundHalfAway((value, places) => `round(${value}${places === undefined ? "" : `, ${places}`})`),
   floor: builtin("floor", "number", ["number"]),
   ceil: builtin("ceil", "number", ["number"]),
-  power: builtin("power", "number", ["number", "number"]),
+  // DuckDB expands NULLIF into a CASE that repeats its input, making nested powers grow exponentially.
+  power: scalar("number", ["number", "number"], ([base, exponent]) =>
+    `list_filter([power(${base}, ${exponent})], lambda x: isfinite(x))[1]`),
   sqrt: builtin("sqrt", "number", ["number"]),
   ln: builtin("ln", "number", ["number"]),
   log10: builtin("log10", "number", ["number"]),
@@ -356,7 +358,6 @@ export const postgresNumber = (value: string) => `(${value} * CAST(1 AS NUMERIC)
  */
 const bigqueryOverrides = new Map<string, CompileCall | string>(
   Object.entries<CompileCall | string>({
-    // NULL where BigQuery's POWER would fail the query and DuckDB's gives Infinity or NaN, which results show as empty.
     power: builtin("SAFE.POWER", "number", ["number", "number"]),
     greatest: bigqueryExtremum("GREATEST"),
     least: bigqueryExtremum("LEAST"),
@@ -444,6 +445,7 @@ function postgresTryCast(value: string, type: "DOUBLE PRECISION" | "TIMESTAMP"):
 /** Formula dates are `timestamp` (UTC civil time: every Postgres query runs with the UTC time zone). */
 const postgresOverrides = new Map<string, CompileCall | string>(
   Object.entries<CompileCall | string>({
+    power: builtin("power", "number", ["number", "number"]),
     // Postgres rounds a double half to even. A double's shortest text, read as a NUMERIC, is a tie exactly where the double
     // is one, so NUMERIC rounds it half away from zero.
     round: roundHalfAway((value, places) =>
@@ -458,7 +460,9 @@ const postgresOverrides = new Map<string, CompileCall | string>(
       const k = Math.min(-first, 2_147_483_646);
       if (length === undefined || (count !== undefined && count >= k)) return `"right"(${value}, ${k})`;
       if (count !== undefined && count >= 0) return `"right"("left"(${value}, ${count - k}), ${count})`;
-      return `reverse(substring("left"(reverse(${value}), ${k}), ${k + 1} - ${int4(length)}))`;
+      if (count !== undefined) return `"right"("left"(${value}, ${-k}), ${Math.min(-count, 2_147_483_647)})`;
+      // In reversed text the slice ends at k for positive lengths and starts just after k for negative ones.
+      return `(SELECT reverse(substring(reverse(v), ${k + 1} - greatest(n, 0), abs(n))) FROM (VALUES (${value}, ${int4(length)})) AS slice(v, n))`;
     }, ["integer"]),
     left: scalar("text", ["text", "integer"], ([value, n]) => `"left"(${value}, ${int4(n)})`),
     right: scalar("text", ["text", "integer"], ([value, n]) => `"right"(${value}, ${int4(n)})`),
