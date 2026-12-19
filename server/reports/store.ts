@@ -30,7 +30,10 @@ export type ReportStoreOptions = {
   guard?: WriteGuard | undefined;
 };
 
-const summaryOf = (row: ReportsTable): ReportSummary => ({
+const SUMMARY_COLUMNS = ["id", "name", "rev", "created_at", "updated_at", "taken_down_at"] as const;
+type SummaryRow = Pick<ReportsTable, (typeof SUMMARY_COLUMNS)[number]>;
+
+const summaryOf = (row: SummaryRow): ReportSummary => ({
   id: row.id,
   name: row.name,
   rev: Number(row.rev),
@@ -83,12 +86,17 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
 
   return {
     async list(): Promise<ReportSummary[]> {
-      const rows = await inWorkspace(db.selectFrom("reports").selectAll())
+      const rows = await inWorkspace(db.selectFrom("reports").select(SUMMARY_COLUMNS))
         .orderBy("updated_at", "desc")
         .orderBy("created_at", "desc")
         .orderBy("id", "asc")
         .execute();
       return rows.map(summaryOf);
+    },
+
+    async summary(id: string): Promise<ReportSummary | null> {
+      const found = await inWorkspace(db.selectFrom("reports").select(SUMMARY_COLUMNS)).where("id", "=", id).executeTakeFirst();
+      return found ? summaryOf(found) : null;
     },
 
     async get(id: string): Promise<StoredReportRow | null> {
@@ -112,6 +120,7 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
      */
     async save(id: string, report: Report, baseRev: number, by: string | null = null, opts: { restore?: boolean } = {}): Promise<SaveResult> {
       const document: Report = { ...report, id };
+      const nextJson = serializeReport(document);
       const at = now().toISOString();
       const updated = await guarded(async (trx) => {
         const previous = await inWorkspace(trx.selectFrom("reports").select("json"))
@@ -119,19 +128,19 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
           .where("rev", "=", baseRev)
           .executeTakeFirst();
         const saved = await inWorkspace(trx.updateTable("reports"))
-          .set({ name: document.name, rev: (eb) => eb("rev", "+", 1), updated_at: at, updated_by: by, json: serializeReport(document) })
+          .set({ name: document.name, rev: (eb) => eb("rev", "+", 1), updated_at: at, updated_by: by, json: nextJson })
           .where("id", "=", id)
           .where("rev", "=", baseRev)
-          .returningAll()
+          .returning(SUMMARY_COLUMNS)
           .executeTakeFirst();
         if (saved) {
-          await writeRefs(trx, workspaceId, id, { kind: "report", id }, saved.json);
-          await dropRemovedSourceBindings(trx, id, previous?.json ?? "{}", saved.json, opts.restore ? at : undefined);
+          await writeRefs(trx, workspaceId, id, { kind: "report", id }, nextJson);
+          await dropRemovedSourceBindings(trx, id, previous?.json ?? "{}", nextJson, opts.restore ? at : undefined);
         }
         return saved;
       });
       if (updated) return { ok: true, summary: summaryOf(updated) };
-      const current = await row(id);
+      const current = await inWorkspace(db.selectFrom("reports").select("rev")).where("id", "=", id).executeTakeFirst();
       if (!current) return { ok: false, reason: "not-found" };
       return { ok: false, reason: "conflict", currentRev: Number(current.rev) };
     },
@@ -141,13 +150,14 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
       return guarded(async (trx) => {
         const current = await inWorkspace(trx.selectFrom("reports").selectAll()).where("id", "=", id).executeTakeFirst();
         if (!current) return null;
+        const nextJson = serializeReport({ ...readReport(current), name });
         const renamed = await inWorkspace(trx.updateTable("reports"))
-          .set({ name, rev: (eb) => eb("rev", "+", 1), updated_at: now().toISOString(), json: serializeReport({ ...readReport(current), name }) })
+          .set({ name, rev: (eb) => eb("rev", "+", 1), updated_at: now().toISOString(), json: nextJson })
           .where("id", "=", id)
           .where("rev", "=", current.rev)
-          .returningAll()
+          .returning(SUMMARY_COLUMNS)
           .executeTakeFirst();
-        if (renamed) await writeRefs(trx, workspaceId, id, { kind: "report", id }, renamed.json);
+        if (renamed) await writeRefs(trx, workspaceId, id, { kind: "report", id }, nextJson);
         return renamed ? summaryOf(renamed) : null;
       });
     },

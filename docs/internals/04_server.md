@@ -6,8 +6,9 @@ in-memory database. `server/start.ts` opens the database and blob store and list
 `QUERYCAST_*` variables (`server/settings.ts`); missing or contradictory settings stop startup with a message naming them.
 
 The hosted service runs the same CLI with `runCli(argv, { extensions })` from a private repo. Its hooks decide each
-workspace's limits, whether view links show the "Made with" badge, and add billing routes. This server only enforces
-what `limitsFor` returns (`server/limits.ts`), so with no extensions a server has no limits beyond `--max-snapshot-mb`.
+workspace's limits, whether view links show the "Made with" badge, can observe or refuse account deletion, and add
+extra routes. This server only enforces what `limitsFor` returns (`server/limits.ts`), so with no extensions a server
+has no limits beyond `--max-snapshot-mb`.
 A hook's answer is trusted as is: keep it fast, since uploads, report creation and sheet refreshes ask it each time.
 
 Storage counts each distinct blob currently held by a workspace's saved reports, uploaded files, bound sheets or
@@ -18,7 +19,7 @@ sheet refresh that doesn't fit stores nothing, keeps the last data and retries l
 uploads count from when the URL is given (`pending_uploads`), and server-side blob writes stage there before writing
 to the blob store so a failed or interrupted write leaves no uncounted bytes.
 
-JSON request bodies are capped at 10 MB, and sign-in bodies at 64 KB, before they are read: Bun accepts a body as large as
+JSON request bodies are capped at 2 MB, and sign-in bodies at 64 KB, before they are read: Bun accepts a body as large as
 a data snapshot, which only file uploads and the signed blob upload need. The page's CSP lets scripts load only from the app's own origin
 and Google sign-in and the Picker, so a feature that loads a script from anywhere else adds its origin there.
 
@@ -35,7 +36,10 @@ portable:
 - SQLite runs with WAL, foreign keys on and a busy timeout.
 
 Reports carry a `rev` for optimistic concurrency: a save names the revision it started from and fails on a mismatch, which
-the editor resolves in a conflict dialog. Saved versions live in `report_versions`. A restore is a save like any other:
+the editor resolves in a conflict dialog. Saved versions live in `report_versions`. Rapid closes inside the edit
+interval replace the recent close version instead of multiplying copies, and each write trims older versions to a
+per-report count and JSON-size cap (always keeping the newest two so restoring can be undone) and a workspace cap on
+bytes pinned exclusively by versions. A restore is a save like any other:
 it records the revision it replaces as a version first, saves the old content under the current name (renaming is the
 owner's), and records itself, so restoring is undone by restoring again. Unlike an edit, it leaves the bindings of
 sources it removes to gc's grace rather than deleting them, so restoring back finds them still bound. The editor

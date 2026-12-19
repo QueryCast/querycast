@@ -1,7 +1,7 @@
 
 import { authSecretFor } from "./accounts";
 import { createAuth } from "./auth";
-import { createApp, type AppEnv } from "./app";
+import { createApp, refresherFor, type AppEnv } from "./app";
 import { createBlobStore } from "./blobs/selectBlobStore";
 import { openDatabase, selectDatabase } from "./db";
 import type { Db } from "./db/schema";
@@ -9,12 +9,14 @@ import type { ExtensionsFactory } from "./extensions";
 import { join } from "node:path";
 import { UNPACKED_PER_SNAPSHOT } from "../src/data/sourceProfile";
 import { createSnapshotEngine } from "./duckdb/engine";
+import { createImporter } from "./duckdb/importer";
 import { collectIfDue } from "./jobs/gc";
 import type { Logger } from "./log";
 import type { AssetSource } from "./routes/assets";
 import { createAesGcmCipher, loadCredentialsKey } from "./google/credentials";
 import { createGoogleApi } from "./google/google";
 import type { SheetFetch } from "./google/publicSheet";
+import { createAccessTokenCache } from "./google/tokenCache";
 import type { GoogleConnectDeps } from "./routes/google";
 import type { PostgresDeps } from "./routes/postgres";
 import { createPostgresPools } from "./postgres/client";
@@ -27,8 +29,31 @@ export type RunningServer = {
   stop(): Promise<void>;
 };
 
-/** `googleConnect`, `postgres` and `sheetFetch` are for tests. `extensions` is how the hosted service adds its own layer; self-hosting sets neither. */
-export type StartOverrides = { googleConnect?: GoogleConnectDeps; postgres?: PostgresDeps; sheetFetch?: SheetFetch; extensions?: ExtensionsFactory };
+/** `googleConnect`, `postgres`, `sheetFetch` and `shutdownGraceMs` are for tests. `extensions` is how the hosted service adds its own layer; self-hosting sets neither. */
+export type StartOverrides = {
+  googleConnect?: GoogleConnectDeps;
+  postgres?: PostgresDeps;
+  sheetFetch?: SheetFetch;
+  extensions?: ExtensionsFactory;
+  shutdownGraceMs?: number;
+};
+
+/** How long shutdown waits for in-flight requests and background refreshes before force-closing. */
+export const SHUTDOWN_GRACE_MS = 10_000;
+
+async function withTimeout(promise: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
+  const timeout = new Promise<void>((resolve) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      resolve();
+    }, ms);
+  });
+  await Promise.race([promise, timeout]);
+  clearTimeout(timer);
+  return timedOut;
+}
 
 /** A key that is set but unusable stops startup, rather than quietly turning the feature off. */
 export function googleConnectFrom(settings: Settings, log: Logger): GoogleConnectDeps | undefined {
@@ -53,7 +78,8 @@ export function postgresFrom(settings: Settings, log: Logger): PostgresDeps | un
 export const SERVER_IDLE_TIMEOUT_SECONDS = 60;
 
 export async function startServer(settings: Settings, log: Logger, assets: AssetSource | null, overrides: StartOverrides = {}): Promise<RunningServer> {
-  const googleConnect = overrides.googleConnect ?? googleConnectFrom(settings, log);
+  const rawGoogle = overrides.googleConnect ?? googleConnectFrom(settings, log);
+  const googleConnect = rawGoogle ? { ...rawGoogle, tokenCache: rawGoogle.tokenCache ?? createAccessTokenCache() } : undefined;
   const postgres = overrides.postgres ?? postgresFrom(settings, log);
   const { store: blobs, description: blobStoreDescription } = createBlobStore(settings);
   const target = selectDatabase(settings);
@@ -83,7 +109,9 @@ export async function startServer(settings: Settings, log: Logger, assets: Asset
     throw err;
   }
   const snapshots = createSnapshotEngine({ dir: join(settings.dataDir, "query-cache"), memoryMb: settings.queryMemoryMb, diskMb: settings.queryCacheMb, log });
-  const app = createApp({ db: database.db, settings, log, assets, auth, blobs, googleConnect, postgres, snapshots, sheetFetch: overrides.sheetFetch, ...(extensions && { extensions }) });
+  const importer = createImporter(snapshots);
+  const refresher = refresherFor({ db: database.db, settings, blobs, log, googleConnect, importer, sheetFetch: overrides.sheetFetch, ...(extensions && { extensions }) });
+  const app = createApp({ db: database.db, settings, log, assets, auth, blobs, googleConnect, postgres, snapshots, importer, refresher, sheetFetch: overrides.sheetFetch, ...(extensions && { extensions }) });
   let server;
   try {
     // Bun refuses request bodies over 128 MB by default, which is too little for an uploaded file.
@@ -100,18 +128,26 @@ export async function startServer(settings: Settings, log: Logger, assets: Asset
   const host = settings.host.includes(":") ? `[${settings.host}]` : settings.host;
   const url = `http://${host}:${server.port}`;
   log.info(`QueryCast listening on ${url}`);
+  const graceMs = overrides.shutdownGraceMs ?? SHUTDOWN_GRACE_MS;
+  let stopping: Promise<void> | null = null;
   return {
     url,
     port: server.port ?? settings.port,
     db: database.db,
-    async stop() {
-      clearInterval(timer);
-      gcController.abort();
-      await server.stop(true);
-      await postgres?.pools.close();
-      await snapshots.close();
-      await gc;
-      await database.close();
+    stop() {
+      stopping ??= (async () => {
+        clearInterval(timer);
+        gcController.abort();
+        const deadline = Date.now() + graceMs;
+        if (await withTimeout(server.stop(false), graceMs)) {
+          await server.stop(true);
+        }
+        const remaining = Math.max(0, deadline - Date.now());
+        if (refresher) await withTimeout(refresher.idle(), remaining);
+        await Promise.allSettled([postgres?.pools.close(), snapshots.close(), gc]);
+        await database.close();
+      })();
+      return stopping;
     },
   };
 }

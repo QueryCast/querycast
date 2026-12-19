@@ -10,7 +10,7 @@ import { sql } from "kysely";
 import type { Authorise } from "../access";
 import { createImporter } from "../duckdb/importer";
 import type { SheetFetch } from "../google/publicSheet";
-import { createApp, refresherFor, type AppDeps, type AppEnv } from "../app";
+import { createApp, refresherFor, type AppEnv } from "../app";
 import type { PostgresDeps } from "../routes/postgres";
 import { createAccessTokenCache } from "../google/tokenCache";
 import type { ServerExtensions } from "../extensions";
@@ -222,12 +222,9 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
       log,
       googleConnect,
       ...(options.refreshLimits && { refreshLimits: options.refreshLimits }),
-      ...(options.queryRequestLimits && { queryRequestLimits: options.queryRequestLimits }),
       now,
-      assets: options.assets ?? null,
-      authorise: (() => { throw new Error("unreachable"); }) as unknown as Authorise,
       ...(options.extensions && { extensions: options.extensions }),
-    } satisfies AppDeps);
+    });
     app = createApp({
       db: database.db,
       settings,

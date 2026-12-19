@@ -10,7 +10,7 @@ export type SaveStatus = "saved" | "saving" | "offline" | "error";
 
 export type SessionSaveResult =
   | { ok: true }
-  | { ok: false; error: string; reason?: Extract<SaveResult, { ok: false }>["reason"]; currentRev?: number };
+  | { ok: false; error: string; reason?: Extract<SaveResult, { ok: false }>["reason"]; retryable?: boolean; currentRev?: number };
 
 export type SaveConflict = { currentRev: number };
 
@@ -67,6 +67,7 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
   const retryDelayMs = deps.retryDelayMs ?? defaultRetryDelay;
   let id: string | null = null;
   let rev = 0;
+  let canManage = true;
   let epoch = 0;
   let pending = 0;
   let tail: Promise<unknown> = Promise.resolve();
@@ -141,17 +142,19 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
         return { ok: true };
       }
       if (started !== epoch) return { ok: false, error: saveError(result), reason: result.reason };
-      if (result.reason === "error") {
+      if (result.reason === "error" && result.retryable !== false) {
         setStatus("offline");
         scheduleRetry();
         return { ok: false, error: result.error, reason: "error" };
       }
       cancelRetry();
       setStatus("error");
-      if (result.reason === "conflict") setConflict({ currentRev: result.currentRev });
-      return result.reason === "conflict"
-        ? { ok: false, error: saveError(result), reason: "conflict", currentRev: result.currentRev }
-        : { ok: false, error: saveError(result), reason: "not-found" };
+      if (result.reason === "conflict") {
+        setConflict({ currentRev: result.currentRev });
+        return { ok: false, error: saveError(result), reason: "conflict", currentRev: result.currentRev };
+      }
+      if (result.reason === "not-found") return { ok: false, error: saveError(result), reason: "not-found" };
+      return { ok: false, error: result.error, reason: "error", retryable: false };
     } catch (err) {
       if (started === epoch) setStatus("error");
       return { ok: false, error: formatSaveError(err) };
@@ -197,6 +200,7 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
     epoch++;
     cancelRetry();
     rev = current.rev;
+    if (current.access !== undefined) canManage = current.access.manage;
     confirmedFileIds = referencedFileIds(current.report);
     setConflict(null);
     setStatus("saved");
@@ -221,6 +225,7 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
       cancelRetry();
       id = stored?.id ?? null;
       rev = stored?.rev ?? 0;
+      canManage = stored?.access?.manage ?? true;
       confirmedFileIds = stored ? referencedFileIds(stored.report) : new Set();
       setConflict(null);
       setStatus("saved");
@@ -310,9 +315,10 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
         if (id === null) return { ok: false, error: "This report is not in the library." };
         const original = id;
         try {
-          const copy = await reports.duplicate(original);
+          const copy = canManage ? await reports.duplicate(original) : await reports.saveCopy(original);
           if (!copy) return { ok: false, error: MISSING_MESSAGE };
-          const saved = await reports.save(copy.id, { ...report, name: `${report.name} (copy)` }, copy.rev);
+          const copyName = canManage ? `${report.name} (copy)` : copy.name;
+          const saved = await reports.save(copy.id, { ...report, name: copyName }, copy.rev);
           if (!saved.ok) {
             await reports.delete(copy.id).catch(() => undefined);
             return { ok: false, error: saved.reason === "error" ? saved.error : saveError(saved) };
@@ -353,7 +359,7 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
 
     pruneFiles(getReport) {
       return enqueue(async () => {
-        if (id === null || conflict !== null || status === "offline") return;
+        if (id === null || conflict !== null || status === "offline" || status === "error") return;
         const reportId = id;
         const referenced = referencedFileIds(getReport());
         const buffered = await buffer.get(reportId).catch(() => undefined);

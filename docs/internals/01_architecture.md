@@ -20,9 +20,12 @@ Rules that keep it one server:
 
 - No host-specific code or environment variables. Settings are `QUERYCAST_*` (`server/settings.ts`), with `PORT` and
   `DATABASE_URL` accepted as fallbacks; `GET /healthz` is the health check.
-- No state on the host: the database and the blob store hold everything, so several instances can run behind a load
-  balancer. The query cache in the data directory can be deleted at any time the server is stopped. Set `QUERYCAST_AUTH_SECRET` when running several: without it, each instance generates its own session
-  secret in its data directory.
+- Persistent state lives in the database and the blob store; the data directory holds only disposable caches
+  (`query-cache`, which can be deleted whenever the server is stopped) and, unless `QUERYCAST_AUTH_SECRET` is set, the
+  generated session secret. Runtime state — in-flight slow-query jobs (`server/live/service.ts`), query/report/warehouse
+  rate limits and concurrency caps, and the in-memory live-cache layer — lives in one process, so a deployment runs as
+  one server instance rather than several behind a load balancer. Set `QUERYCAST_AUTH_SECRET` if instances overlap
+  during deploys or move to a fresh data directory so existing sessions stay valid.
 - Servers share a daily garbage collection schedule through the database. `querycast job gc` runs independently.
 - Long work never leaves an HTTP request silent: a slow query becomes a job the browser checks on, and an upload's
   answer streams progress lines while the file is read, so proxies don't time it out.

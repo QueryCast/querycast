@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createEmptyReport } from "../document/factory";
+import { createHttpReportRepository } from "../persistence/httpRepositories";
 import { createMemoryStore } from "../persistence/kvStore";
 import { createMemoryRepositories } from "../test/memoryRepositories";
 import type { ReportRepository, SaveResult } from "../persistence/repositories";
@@ -210,6 +211,66 @@ describe("conflicts are reported, never swallowed or overwritten", () => {
     expect(env.session.status()).toBe("saved");
     expect(await env.buffer.get(stored.id)).toBeUndefined();
     expect(await env.session.save({ ...edited, name: "next" })).toEqual({ ok: true });
+  });
+
+  it("shows permanent HTTP refusals (403, 413, 401) without retrying, while 429/408/5xx stay offline and retry", async () => {
+    let nextStatus = 413;
+    let nextBody: Record<string, unknown> = { ok: false, reason: "error", error: "This is larger than the server accepts." };
+    let calls = 0;
+    const reports = createHttpReportRepository({
+      fetch: async () => {
+        calls++;
+        if (nextStatus === 200) {
+          return new Response(
+            JSON.stringify({ ok: true, summary: { id: "r1", name: "Fixed", rev: 2, createdAt: "", updatedAt: "" } }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(JSON.stringify(nextBody), { status: nextStatus, headers: { "content-type": "application/json" } });
+      },
+    });
+    const { files } = createMemoryRepositories();
+    const buffer = createUnsavedBuffer(createMemoryStore<UnsavedRecord>());
+    const session = createReportSession({ reports, files, buffer, retryDelayMs: () => 500 });
+    const base = { ...createEmptyReport("Draft"), id: "r1" };
+    session.activate({ id: "r1", name: "Draft", rev: 1, createdAt: "", updatedAt: "", report: base });
+
+    // Permanent 413 refusal: status is "error", message is preserved, no retry loop, edit stays buffered.
+    const r413 = await session.save({ ...base, name: "Too big" });
+    expect(r413).toEqual({ ok: false, reason: "error", retryable: false, error: "This is larger than the server accepts." });
+    expect(session.status()).toBe("error");
+    expect((await buffer.get("r1"))?.report.name).toBe("Too big");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(calls).toBe(1);
+
+    // Permanent 403 refusal: no retry loop.
+    nextStatus = 403;
+    nextBody = { ok: false, reason: "error", error: "Only the report's owner can rename it" };
+    const r403 = await session.save({ ...base, name: "Renamed" });
+    expect(r403).toEqual({ ok: false, reason: "error", retryable: false, error: "Only the report's owner can rename it" });
+    expect(session.status()).toBe("error");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(calls).toBe(2);
+
+    // Permanent 401 refusal: clear sign-in message, no retry loop, edit stays buffered.
+    nextStatus = 401;
+    nextBody = { error: "Unauthorized" };
+    const r401 = await session.save({ ...base, name: "Signed out" });
+    expect(r401).toMatchObject({ ok: false, reason: "error", retryable: false, error: expect.stringMatching(/session expired/i) });
+    expect(session.status()).toBe("error");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(calls).toBe(3);
+
+    // Transient 429 stays offline and retries until the cause clears.
+    nextStatus = 429;
+    nextBody = { ok: false, reason: "error", error: "Too many requests" };
+    const r429 = await session.save({ ...base, name: "Fixed" });
+    expect(r429).toEqual({ ok: false, reason: "error", error: "Too many requests" });
+    expect(session.status()).toBe("offline");
+    nextStatus = 200;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(session.status()).toBe("saved");
+    expect(await buffer.get("r1")).toBeUndefined();
   });
 });
 

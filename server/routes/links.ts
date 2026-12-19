@@ -6,12 +6,14 @@
 import { Hono, type Context } from "hono";
 import { isRemoved } from "../abuse";
 import { allows } from "../access";
-import type { AppBindings, AppDeps } from "../app";
+import { DEFAULT_SHARE_REQUEST_LIMITS, type AppBindings, type AppDeps } from "../app";
+import { clientKey } from "../auth";
 import { addGrant, membersByLink, removeGrant } from "../links/grants";
 import { createShareLinkStore, DEFAULT_MAX_SHARE_LINKS, principalFromShareToken, SHARE_JOIN_PATH, SHARE_TOKEN_HEADER } from "../links/store";
+import { createQueryRequestLimiter, type QueryRequestLimiter } from "../live/requestLimit";
+import { createReportReadCache, type ReportReadCache } from "../reports/readCache";
 import { createReportStore } from "../reports/store";
 import { FORBIDDEN, createGuard, type Scope } from "./guard";
-import { forViewer } from "../reports/forViewer";
 import { bindingsView } from "./bindings";
 
 const NOT_FOUND = { error: "Report not found" } as const;
@@ -22,11 +24,17 @@ const REMOVED = { status: "removed", error: "This report has been removed" } as 
 const MAX_LABEL_LENGTH = 120;
 const shareUrl = (token: string) => `/s/${token}`;
 
-export function linkRoutes(deps: AppDeps): Hono<AppBindings> {
+export function linkRoutes(
+  deps: AppDeps,
+  shareRequestLimiter?: QueryRequestLimiter,
+  readCache: ReportReadCache = createReportReadCache(),
+): Hono<AppBindings> {
   const { db, blobs, settings, authorise, now } = deps;
   const guard = createGuard(deps);
   const maxLinks = settings.maxShareLinksPerReport ?? DEFAULT_MAX_SHARE_LINKS;
   const nowFn = now ?? (() => new Date());
+  const proxyHeader = settings.baseUrl ? (settings.clientIpHeader ?? "x-forwarded-for") : null;
+  const shareLimiter = shareRequestLimiter ?? createQueryRequestLimiter(DEFAULT_SHARE_REQUEST_LIMITS, () => nowFn().getTime());
   const linksIn = (workspaceId: string) => createShareLinkStore(db, { workspaceId, now: nowFn });
   const app = new Hono<AppBindings>();
 
@@ -142,16 +150,35 @@ export function linkRoutes(deps: AppDeps): Hono<AppBindings> {
     }
     const access = await authorise(principal, { kind: "report", workspaceId: principal.workspaceId, reportId: principal.reportId });
     if (!allows(access, "view")) return c.json(INACTIVE, 404);
-    const report = await createReportStore(db, { blobs, workspaceId: principal.workspaceId }).get(principal.reportId);
-    if (!report) return c.json(INACTIVE, 404);
-    const madeWithBadge = (await deps.extensions?.showBadge?.(principal.workspaceId)) === true;
-    return c.json({
-      role: principal.role,
-      report: forViewer(report),
-      bindings: await bindingsView(deps, report.id, principal),
-      ...(madeWithBadge && { madeWithBadge }),
-      ...(settings.abuseEmail && { abuseEmail: settings.abuseEmail }),
-    });
+    const slot = shareLimiter.acquire(`share:${principal.linkId}:${clientKey(c, proxyHeader)}`);
+    if (!slot.ok) {
+      c.header("retry-after", String(slot.retryAfterSeconds));
+      return c.json({ error: "Too many requests right now. Please wait a moment and try again." }, 429);
+    }
+    try {
+      const loaded = await readCache.load(
+        principal.workspaceId,
+        principal.reportId,
+        true,
+        createReportStore(db, { blobs, workspaceId: principal.workspaceId }),
+      );
+      if (!loaded) return c.json(INACTIVE, 404);
+      const [madeWithBadge, bindings] = await Promise.all([
+        deps.extensions?.showBadge?.(principal.workspaceId).then((v) => v === true) ?? Promise.resolve(false),
+        bindingsView(deps, loaded.summary.id, principal),
+      ]);
+      const reportEnvelope = JSON.stringify(loaded.summary);
+      const reportJson = `${reportEnvelope.slice(0, -1)},"report":${loaded.reportJson}}`;
+      const outer = JSON.stringify({
+        role: principal.role,
+        bindings,
+        ...(madeWithBadge && { madeWithBadge }),
+        ...(settings.abuseEmail && { abuseEmail: settings.abuseEmail }),
+      });
+      return c.body(`${outer.slice(0, -1)},"report":${reportJson}}`, 200, { "content-type": "application/json; charset=UTF-8" });
+    } finally {
+      slot.release();
+    }
   });
 
   // Someone outside the allow-list is let in for this request only; the grant is what lets them back.

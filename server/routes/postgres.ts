@@ -405,6 +405,7 @@ export function postgresRoutes(deps: AppDeps): Hono<AppBindings> {
         const columns = fields.map((f) => postgresDialect.quoteIdent(f.sourceName)).join(", ");
         return session.query(`SELECT ${columns} FROM ${postgresTablePath(schema, table)} LIMIT ${PREVIEW_ROWS}`);
       });
+      if (preview instanceof Response) return preview;
       return c.json(preview);
     } catch (error) {
       return failure(c, error, "preview");

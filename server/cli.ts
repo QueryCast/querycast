@@ -95,7 +95,7 @@ export async function runCli(rawArgs: readonly string[], options: { extensions?:
 
   if (accounts && userCommand) {
     try {
-      console.log(await accounts.runUserCommand(settings, userCommand));
+      console.log(await accounts.runUserCommand(settings, userCommand, { ...(options.extensions && { extensions: options.extensions }), log }));
       process.exit(0);
     } catch (err) {
       if (err instanceof accounts.AccountError || err instanceof abuse!.AbuseCommandError) console.error(err.message);
@@ -133,12 +133,18 @@ export async function runCli(rawArgs: readonly string[], options: { extensions?:
   try {
     const { startServer } = await import("./start");
     const running = await startServer(settings, log, assets, { ...(options.extensions && { extensions: options.extensions }) });
-    const shutdown = () => {
+    let stopping = false;
+    const shutdown = (signal: NodeJS.Signals) => {
+      if (stopping) {
+        log.warn(`Received ${signal} again, exiting immediately`);
+        process.exit(128 + (signal === "SIGINT" ? 2 : 15));
+      }
+      stopping = true;
       log.info("Shutting down");
       void running.stop().finally(() => process.exit(0));
     };
-    process.on("SIGINT", shutdown);
-    process.on("SIGTERM", shutdown);
+    process.on("SIGINT", () => shutdown("SIGINT"));
+    process.on("SIGTERM", () => shutdown("SIGTERM"));
   } catch (err) {
     log.error(err instanceof Error ? err.message : String(err));
     process.exit(1);

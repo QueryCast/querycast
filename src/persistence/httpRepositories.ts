@@ -81,6 +81,26 @@ export function toStored(body: ReportSummary & { report: unknown; bindings?: unk
 const JSON_HEADERS = { "content-type": "application/json" };
 /** Browsers reject `fetch(..., { keepalive: true })` above 64 KiB; leave headroom for headers. */
 const KEEPALIVE_MAX_BYTES = 60_000;
+const SESSION_EXPIRED_MESSAGE = "Your session expired. Sign in again to save your changes.";
+
+const isTransientStatus = (status: number) => status === 408 || status === 429 || status >= 500;
+
+async function parseSaveResponse(res: Response): Promise<SaveResult> {
+  const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+  if (body && typeof body === "object" && "ok" in body) {
+    if (body.ok === true || body.reason === "conflict" || body.reason === "not-found") return body as SaveResult;
+    if (body.reason === "error" && typeof body.error === "string") {
+      return isTransientStatus(res.status)
+        ? { ok: false, reason: "error", error: body.error }
+        : { ok: false, reason: "error", error: body.error, retryable: false };
+    }
+  }
+  if (res.status === 401) return { ok: false, reason: "error", error: SESSION_EXPIRED_MESSAGE, retryable: false };
+  const message = typeof body?.error === "string" ? body.error : `The server answered ${res.status}.`;
+  return isTransientStatus(res.status)
+    ? { ok: false, reason: "error", error: message }
+    : { ok: false, reason: "error", error: message, retryable: false };
+}
 
 export function createHttpReportRepository(options: HttpRepositoryOptions = {}): ReportRepository {
   const request = requester(options);
@@ -114,9 +134,7 @@ export function createHttpReportRepository(options: HttpRepositoryOptions = {}):
           body: serialized,
           ...(keepalive ? { keepalive: true } : {}),
         });
-        const body = (await res.json().catch(() => null)) as SaveResult | null;
-        if (body && typeof body === "object" && "ok" in body) return body;
-        return { ok: false, reason: "error", error: `The server answered ${res.status}.` };
+        return await parseSaveResponse(res);
       } catch (err) {
         return { ok: false, reason: "error", error: formatSaveError(err) };
       }
@@ -170,9 +188,7 @@ export function createHttpReportRepository(options: HttpRepositoryOptions = {}):
     async restoreVersion(id, versionId, baseRev): Promise<SaveResult> {
       try {
         const res = await request(`/api/reports/${enc(id)}/versions/${enc(versionId)}/restore?baseRev=${baseRev}`, { method: "POST" });
-        const body = (await res.json().catch(() => null)) as SaveResult | null;
-        if (body && typeof body === "object" && "ok" in body) return body;
-        return { ok: false, reason: "error", error: `The server answered ${res.status}.` };
+        return await parseSaveResponse(res);
       } catch (err) {
         return { ok: false, reason: "error", error: formatSaveError(err) };
       }

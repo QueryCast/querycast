@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
+import { AccountError, removeAccount } from "./accounts";
 import { createEmptyReport } from "../src/document/factory";
 import { serializeReport } from "../src/document/serialize";
 import { restoreReport, suspendAccount, takeDownReport, unsuspendAccount } from "./abuseCommands";
@@ -596,6 +597,38 @@ describe("deleting an account", () => {
     await createReport(server, ada, "Gone");
     expect((await server.request("/api/me", { method: "DELETE", headers: ada })).status).toBe(204);
     expect(await names(server, await server.signIn("ada@example.com"))).toEqual([]);
+  });
+
+  it("lets an extension observe or refuse account deletion before anything is revoked or removed", async () => {
+    let block = true;
+    const seen: { userId: string; email: string }[] = [];
+    const server = await startHosted({
+      extensions: {
+        beforeDeleteAccount: async (account) => {
+          seen.push(account);
+          return block ? { error: "Finish pending account actions before deleting." } : null;
+        },
+      },
+    });
+    const ada = await server.signIn("ada@example.com");
+    await createReport(server, ada, "Kept");
+
+    const refused = await server.request("/api/me", { method: "DELETE", headers: ada });
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({ error: "Finish pending account actions before deleting." });
+    expect(await names(server, ada)).toEqual(["Kept"]);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.email).toBe("ada@example.com");
+
+    // CLI `user remove` honours the same hook.
+    await expect(
+      removeAccount(server.database.db, { workspaces: "personal" }, "ada@example.com", async () => ({ error: "Blocked from CLI." })),
+    ).rejects.toThrow(AccountError);
+    expect(await names(server, ada)).toEqual(["Kept"]);
+
+    block = false;
+    expect((await server.request("/api/me", { method: "DELETE", headers: ada })).status).toBe(204);
+    expect(await server.database.db.selectFrom("users").select("email").execute()).toEqual([]);
   });
 });
 

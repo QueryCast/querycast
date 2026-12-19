@@ -29,10 +29,8 @@ import {
 import type { BigQueryApi } from "../bigquery/client";
 import type { BigQueryRateLimiter } from "../bigquery/rateLimit";
 import { createTokenMinter, type AccessTokenCache } from "../google/tokenCache";
-import { readSheetTarget } from "../google/sheetTarget";
 import { isCredentialReason, reasonMessage, reasonStatus, type RefreshReason } from "../../src/data/refreshRules";
 import type { Logger } from "../log";
-import { sheetValuesToTable } from "../../src/data/sheetValues";
 
 export type GoogleConnectDeps = {
   api: GoogleApi;
@@ -310,31 +308,8 @@ export function googleRoutes(deps: AppDeps): Hono<AppBindings> {
     }
   });
 
-  app.post("/api/google/fetch", async (c) => {
-    const owner = credentialOwner(c.get("principal"))!;
-    const target = readSheetTarget(await c.req.json().catch(() => null), "grid");
-    if (typeof target === "string") return c.json(BAD_FETCH, 400);
-    c.header("cache-control", "no-store");
-    try {
-      const values = await minter.withAccessToken(
-        owner,
-        ({ accessToken }) => api.fetchValues(accessToken, target.fileId, target.range),
-        { requiredScope: DRIVE_FILE_SCOPE, scope: DRIVE_FILE_SCOPE },
-      );
-      const table = sheetValuesToTable(values);
-      log.info(`Google fetch for ${owner}: ${table.rows.length} rows`);
-      return c.json(table);
-    } catch (error) {
-      return credentialFailure(c, error, log, "fetch");
-    }
-  });
-
   return app;
 }
-
-const BAD_FETCH = {
-  error: "Send a file id, sheet id and, optionally, a grid range of zero-based, end-exclusive row and column indices",
-} as const;
 
 export type MintAccessTokenOptions = { cache?: AccessTokenCache; requiredScope?: string; scope?: string };
 

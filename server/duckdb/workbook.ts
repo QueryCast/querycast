@@ -5,7 +5,7 @@
 import { createWriteStream } from "node:fs";
 import { once } from "node:events";
 import { join } from "node:path";
-import { WorkbookError, workbookSheetToCsv } from "../../src/data/xlsx";
+import { WorkbookError, writeWorkbookSheetToCsv } from "../../src/data/xlsx";
 
 export const READ_WORKBOOK_COMMAND = "read-workbook";
 const TIMEOUT_MS = 60_000;
@@ -15,9 +15,11 @@ const UNREADABLE = 3;
 /** The command the child runs. `args`: the workbook, where its CSV goes, the file's own name, and the sheet if one was picked. */
 export async function runReadWorkbook([from, to, name, sheet]: readonly string[]): Promise<void> {
   try {
-    const { csv } = await workbookSheetToCsv(new File([await Bun.file(from!).arrayBuffer()], name!), sheet);
+    const file = new File([await Bun.file(from!).arrayBuffer()], name!);
     const out = createWriteStream(to!);
-    for (const line of csv) if (!out.write(line)) await once(out, "drain");
+    await writeWorkbookSheetToCsv(file, async (line) => {
+      if (!out.write(line)) await once(out, "drain");
+    }, sheet);
     out.end();
     await once(out, "finish");
   } catch (error) {

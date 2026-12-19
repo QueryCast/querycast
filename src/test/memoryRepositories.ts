@@ -73,7 +73,13 @@ export function createMemoryRepositories() {
       for (const fileId of await files.list(id)) await files.delete(id, fileId);
     },
     listShared: missing("listShared"),
-    saveCopy: missing("saveCopy"),
+    async saveCopy(id) {
+      const record = reportStore.get(id);
+      if (!record) throw new Error("Report not found");
+      const { report: _report, ...copy } = await reports.create({ ...createEmptyReport(), ...read(record), id: newReportId(), name: `Copy of ${record.name}` });
+      for (const fileId of await files.list(id)) await files.put(copy.id, fileId, (await files.get(id, fileId))!);
+      return copy;
+    },
     listVersions: missing("listVersions"),
     getVersion: missing("getVersion"),
     restoreVersion: missing("restoreVersion"),

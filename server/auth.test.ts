@@ -166,7 +166,7 @@ describe("rate limits", () => {
     const server = await start();
     expect((await server.request("/api/auth/sign-in/email", json({ email: "ada@example.com", password: "x".repeat(100_000) }))).status).toBe(413);
     const ada = await server.signIn("ada@example.com");
-    const huge = await server.request("/api/reports", { method: "POST", headers: { ...ada, origin: ORIGIN }, body: "x".repeat(11 * 1024 * 1024) });
+    const huge = await server.request("/api/reports", { method: "POST", headers: { ...ada, origin: ORIGIN }, body: "x".repeat(3 * 1024 * 1024) });
     expect(huge.status).toBe(413);
   });
 });

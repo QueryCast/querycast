@@ -10,6 +10,8 @@ import { suspendAccount, unsuspendAccount } from "./abuseCommands";
 import { admitsEmail, createAuth, signInMethods, type Auth } from "./auth";
 import { openDatabase, selectDatabase } from "./db";
 import type { Db } from "./db/schema";
+import type { ExtensionsFactory, ServerExtensions } from "./extensions";
+import type { Logger } from "./log";
 import type { Settings } from "./settings";
 import { deleteAccount } from "./users";
 
@@ -81,10 +83,15 @@ export async function removeAccount(
   db: Db,
   settings: Pick<Settings, "workspaces"> & Partial<Pick<Settings, "allowedEmails" | "allowedDomains" | "googleSignIn" | "microsoftClientId" | "oidcIssuer">>,
   email: string,
+  beforeDeleteAccount?: ServerExtensions["beforeDeleteAccount"],
 ): Promise<string> {
   const address = email.trim().toLowerCase();
   const user = await db.selectFrom("users").select("id").where("email", "=", address).executeTakeFirst();
   if (!user) throw new AccountError(`There is no account for ${email}.`);
+  if (beforeDeleteAccount) {
+    const refused = await beforeDeleteAccount({ userId: user.id, email: address });
+    if (refused) throw new AccountError(refused.error);
+  }
   await deleteAccount(db, user.id);
   const removed =
     settings.workspaces === "personal"
@@ -123,14 +130,21 @@ export function parseUserCommand(args: readonly string[]): { command: UserComman
   return { command, rest };
 }
 
-export async function runUserCommand(settings: Settings, command: UserCommand): Promise<string> {
+export async function runUserCommand(
+  settings: Settings,
+  command: UserCommand,
+  options: { extensions?: ExtensionsFactory; log?: Logger } = {},
+): Promise<string> {
   if (settings.auth !== "accounts") throw new AccountError("Accounts need --auth accounts: set QUERYCAST_AUTH=accounts.");
   if ((command.action === "add" || command.action === "reset-password") && !settings.passwordSignIn) {
     throw new AccountError("Password sign-in is off on this server (QUERYCAST_PASSWORD_SIGN_IN=false).");
   }
   const database = await openDatabase(selectDatabase(settings), { migrate: "new-only" });
   try {
-    if (command.action === "remove") return await removeAccount(database.db, settings, command.email);
+    if (command.action === "remove") {
+      const ext = options.extensions && options.log ? await options.extensions({ db: database.db, settings, log: options.log }) : undefined;
+      return await removeAccount(database.db, settings, command.email, ext?.beforeDeleteAccount);
+    }
     if (command.action === "suspend") return await suspendAccount(database.db, command.email, new Date());
     if (command.action === "unsuspend") return await unsuspendAccount(database.db, command.email);
     const auth = createAuth(database.db, settings, authSecretFor(settings));

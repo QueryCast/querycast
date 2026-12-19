@@ -85,6 +85,26 @@ describe("resolving a conflict", () => {
     expect(session.conflict()).toBeNull();
     expect((await reports.list()).map((r) => r.name).sort()).toEqual(["Mine, edited (copy)", "Theirs"]);
   });
+
+  it("Save as copy uses saveCopy instead of duplicate for an edit-link collaborator", async () => {
+    const env = setup();
+    const created = await env.reports.create(createEmptyReport("Shared"));
+    env.session.activate({ ...created, access: { role: "edit", manage: false } });
+    await env.reports.save(created.id, { ...created.report, name: "Theirs" }, created.rev);
+    const mine = { ...created.report, pages: [...created.report.pages, { id: "p_mine", name: "Mine", widgets: [] }] };
+    await env.session.save(mine);
+
+    const dupSpy = vi.spyOn(env.reports, "duplicate");
+    const copySpy = vi.spyOn(env.reports, "saveCopy");
+    const copy = await env.session.saveAsCopy(mine);
+    expect(copy.ok).toBe(true);
+    expect(dupSpy).not.toHaveBeenCalled();
+    expect(copySpy).toHaveBeenCalledWith(created.id);
+    if (!copy.ok) return;
+    expect((await env.reports.get(copy.id))?.report.pages.map((p) => p.name)).toContain("Mine");
+    expect(env.session.conflict()).toBeNull();
+    expect(await env.buffer.get(created.id)).toBeUndefined();
+  });
 });
 
 describe("a conflicting report whose copy cannot be made", () => {

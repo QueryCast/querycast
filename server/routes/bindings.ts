@@ -297,7 +297,7 @@ export function bindingRoutes(deps: AppDeps, refresher: Refresher | null): Hono<
   app.put("/api/reports/:id/bindings/:dataSourceId", async (c) => {
     const body = await c.req.json<{ public?: unknown; sheetId?: unknown } | null>().catch(() => null);
     const isPublic = body?.public === true;
-    const target = isPublic ? readPublicSheetTarget(body) : readSheetTarget(body, "a1");
+    const target = isPublic ? readPublicSheetTarget(body) : readSheetTarget(body);
     if (typeof target === "string") return c.json({ error: target }, 400);
     const id = c.req.param("id");
     const dataSourceId = c.req.param("dataSourceId");
