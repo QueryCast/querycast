@@ -1049,7 +1049,26 @@ describe("BigQuery live queries: viewer scope, sharing, job races, cache upkeep"
     expect((await withClause(janOnly)).status).toBe(400);
     expect(ctx.bq.queries).toHaveLength(0);
     expect((await withClause({ kind: "in", dimension: { fieldId: "region" }, values: ["APAC"] })).status).toBe(200);
-    await saveWidgets(ctx, [ctx.barWidget, ctx.scorecardWidget, ctx.dropdownWidget, dateRangeControl]);
+    // Distribution value slots (histogram d0, boxplot d1) must not open raw numeric range probing to view links.
+    const histWidget: DataWidget = {
+      id: "w_hist",
+      type: "histogram",
+      dataSourceId: "ds_bq",
+      layout: { x: 0, y: 12, w: 24, h: 12 },
+      query: { dimensions: [{ fieldId: "revenue" }, { fieldId: "region" }], metrics: [], filters: [], sort: [] },
+      style: {},
+    };
+    const boxWidget: DataWidget = {
+      id: "w_box",
+      type: "boxplot",
+      dataSourceId: "ds_bq",
+      layout: { x: 24, y: 12, w: 24, h: 12 },
+      query: { dimensions: [{ fieldId: "region" }, { fieldId: "secret_margin" }], metrics: [], filters: [], sort: [] },
+      style: {},
+    };
+    await saveWidgets(ctx, [ctx.barWidget, ctx.scorecardWidget, ctx.dropdownWidget, dateRangeControl, histWidget, boxWidget]);
+    expect((await withClause({ kind: "range", dimension: { fieldId: "revenue" }, from: 100, to: 101 })).status).toBe(400);
+    expect((await withClause({ kind: "range", dimension: { fieldId: "secret_margin" }, from: 0, to: 1 })).status).toBe(400);
     expect((await withClause(janOnly)).status).toBe(200);
   });
 

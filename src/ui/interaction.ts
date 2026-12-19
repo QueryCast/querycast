@@ -1,6 +1,6 @@
 import { findDataWidget, findWidget } from "../document/selectors";
 import { useDocumentStore } from "../document/store";
-import type { DataWidget, FilterClause, QuerySpec, Report, ScalarValue } from "../document/types";
+import type { DataWidget, FilterClause, NumericRange, QuerySpec, Report, ScalarValue } from "../document/types";
 import { crossFilterKey, effectiveSpec } from "../query/effectiveSpec";
 import { canDrillDown, clickAction, initializeInteraction, nextTableSort, reconcileInteraction } from "../query/interaction";
 import { pivotColumnCount } from "../query/pivotQuery";
@@ -29,12 +29,37 @@ export function handleElementClick(widgetId: string, value: ScalarValue, additiv
   else if (action === "filter") filterByElement(widgetId, value, additive);
 }
 
+export function handleRangeClick(widgetId: string, range: NumericRange): void {
+  const { mode, drill, drillMode } = ui();
+  if (mode === "edit" && !(press.widgetId === widgetId && press.wasSelected)) return;
+  const widget = findDataWidget(doc().report, widgetId);
+  if (!widget) return;
+
+  if (clickAction(widget, drill[widgetId], drillMode.has(widgetId)) === "filter") {
+    filterByRange(widgetId, range);
+  }
+}
+
 export function filterByElement(widgetId: string, value: ScalarValue, additive = false): void {
   applyInteraction({ kind: "filterByElement", widgetId, value, additive });
 }
 
-export function filterByBreakdown({ widgetId, breakdown, category }: { widgetId: string; breakdown: ScalarValue; category?: ScalarValue }): void {
-  applyInteraction({ kind: "filterByBreakdown", widgetId, breakdown, category });
+export function filterByRange(widgetId: string, range: NumericRange): void {
+  applyInteraction({ kind: "filterByRange", widgetId, range });
+}
+
+export function filterByBreakdown({
+  widgetId,
+  breakdown,
+  category,
+  range,
+}: {
+  widgetId: string;
+  breakdown: ScalarValue;
+  category?: ScalarValue;
+  range?: NumericRange;
+}): void {
+  applyInteraction({ kind: "filterByBreakdown", widgetId, breakdown, category, range });
 }
 
 export function drillIntoElement(widgetId: string, value: ScalarValue): void {

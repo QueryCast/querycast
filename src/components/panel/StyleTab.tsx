@@ -1,6 +1,6 @@
 import { useDocumentStore } from "../../document/store";
 import { TABLE_PAGE_SIZES } from "../../document/tablePaging";
-import type { DataWidget, TablePageSize, WidgetStyle } from "../../document/types";
+import { isLiveSource, type DataWidget, type TablePageSize, type WidgetStyle } from "../../document/types";
 import { hasBreakdown } from "../../query/sql";
 import { useUiStore } from "../../ui/store";
 import { canStack, isBarStacked } from "../../widgets/charts/breakdown";
@@ -16,8 +16,10 @@ import { ConditionalFormattingSection } from "./ConditionalFormattingSection";
 import { HeatmapSection } from "./HeatmapSection";
 import { NUMBER_FORMAT_OPTIONS } from "../ui/NumberFormatSelect";
 import { chartOptionEdits, ChartOptionsSection, LEGEND_OPTIONS } from "./style/ChartOptionsSection";
+import { BoxplotStyleSection } from "./style/BoxplotStyleSection";
 import { GaugeStyleSection } from "./style/GaugeStyleSection";
 import { HeatmapStyleSection } from "./style/HeatmapStyleSection";
+import { HistogramStyleSection } from "./style/HistogramStyleSection";
 import { MapStyleSection } from "./style/MapStyleSection";
 import { PivotStyleSection } from "./style/PivotStyleSection";
 import { WaterfallStyleSection } from "./style/WaterfallStyleSection";
@@ -202,6 +204,8 @@ export function StyleTab({ widget }: { widget: DataWidget }) {
       {type === "waterfall" && <WaterfallStyleSection widget={widget} />}
       {type === "gauge" && <GaugeStyleSection widget={widget} />}
       {type === "heatmap" && <HeatmapStyleSection widget={widget} />}
+      {type === "histogram" && <HistogramStyleSection widget={widget} />}
+      {type === "boxplot" && <BoxplotStyleSection widget={widget} live={ds ? isLiveSource(ds) : false} />}
       {type === "pivot" && <PivotStyleSection widget={widget} />}
       {(type === "filledMap" || type === "bubbleMap") && (
         <MapStyleSection widget={widget} location={fields.find((f) => f.id === widget.query.dimensions[0]?.fieldId)} />

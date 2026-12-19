@@ -48,6 +48,8 @@ const PATHS = {
       <path d="M7 12.5h.01M9.5 9.5h.01M12.5 11h.01M14.5 6.5h.01M11.5 6.5h.01" strokeWidth={2.6} />
     </g>
   ),
+  histogram: <path d="M3 16.5h14M4 16.5v-4.5h3v4.5M7 16.5V8h3v8.5M10 16.5V4.5h3v12M13 16.5v-7h3v7" />,
+  boxplot: <path d="M6.5 4v3M5 4h3M4.5 7h4v5.5h-4zM4.5 9.8h4M6.5 12.5V16M5 16h3M13.5 5.5v3M12 5.5h3M11.5 8.5h4V14h-4zM11.5 11.2h4M13.5 14v2.5M12 16.5h3" />,
   pie: <path d="M10 3.5v6.5h6.5A6.5 6.5 0 1 1 10 3.5zM12.5 3.9a6.5 6.5 0 0 1 3.6 3.6h-3.6z" />,
   scorecard: <path d="M3.5 5h13v10h-13zM6.5 9h4M6.5 12h7" />,
   sliders: <path d="M4 6h6M14 6h2M4 14h2M10 14h6M12 4v4M8 12v4" />,

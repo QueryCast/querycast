@@ -236,4 +236,55 @@ describe("chartData", () => {
     expect(data.totalRows).toBe(2);
     expect(data.rows).toEqual([{ cells: ["Paris", "EMEA", "$10.00", "2"], element: { value: "Paris" } }]);
   });
+
+  it("lists a histogram's bins as the chart labels them, each filtering by its exact range", () => {
+    const units: Field = { id: "units", sourceName: "units", name: "Units", type: "number", role: "metric" };
+    const cols = ["bin", "bin_start", "bin_end", "d1", "m0", "bin_step", "bin_origin", "bin_count", "null_count", "bin_min", "bin_max", "bin_whole"];
+    const meta = [1, 1, 3, 0, 1, 3, 1];
+    const data = chartData(
+      input(
+        { type: "histogram", query: { dimensions: [{ fieldId: "units" }, { fieldId: "region" }], metrics: [], filters: [], sort: [] } },
+        {
+          result: {
+            columns: cols,
+            rows: [
+              [0, 1, 2, "EMEA", 4, ...meta],
+              [0, 1, 2, "APAC", 1, ...meta],
+              [2, 3, 4, "EMEA", 2, ...meta],
+            ],
+          },
+          dimensionFields: [units, region],
+          metricFields: [],
+          metricLabels: [],
+        },
+      ),
+    );
+    expect(data.columns.map((c) => c.label)).toEqual(["Units", "Region", "Count"]);
+    // The empty middle bin draws no bar; the last bin holds the maximum, 3, and filters to it alone.
+    expect(data.rows).toEqual([
+      { cells: ["1", "EMEA", "4"], element: { range: { from: 1, to: 2, toExclusive: true }, second: "EMEA" } },
+      { cells: ["1", "APAC", "1"], element: { range: { from: 1, to: 2, toExclusive: true }, second: "APAC" } },
+      { cells: ["3", "EMEA", "2"], element: { range: { from: 3, to: 3 }, second: "EMEA" } },
+    ]);
+  });
+
+  it("lists a box plot's five numbers, adding whiskers and outliers only when a box has outliers", () => {
+    const cols = ["__kind", "d0", "low", "q1", "median", "q3", "high", "min", "max", "n", "outlier", "__pos"];
+    const box = (rows: unknown[][]) =>
+      chartData(
+        input(
+          { type: "boxplot", query: { dimensions: [{ fieldId: "region" }, { fieldId: "revenue" }], metrics: [], filters: [], sort: [] } },
+          { result: { columns: cols, rows }, dimensionFields: [region, revenue], metricFields: [], metricLabels: [] },
+        ),
+      );
+    const plain = box([["box", "East", 10, 30, 55, 75, 130, 10, 130, 25, null, 1]]);
+    expect(plain.columns.map((c) => c.label)).toEqual(["Region", "Min", "Q1", "Median", "Q3", "Max", "Count"]);
+    expect(plain.rows).toEqual([{ cells: ["East", "$10.00", "$30.00", "$55.00", "$75.00", "$130.00", "25"], element: { value: "East" } }]);
+    const withOutlier = box([
+      ["box", "West", 20, 50, 80, 110, 180, 20, 310, 40, null, 1],
+      ["outlier", "West", null, null, null, null, null, null, null, null, 310, 1],
+    ]);
+    expect(withOutlier.columns.map((c) => c.label)).toEqual(["Region", "Min", "Lower whisker", "Q1", "Median", "Q3", "Upper whisker", "Max", "Count", "Outlier values"]);
+    expect(withOutlier.rows[0]!.cells).toEqual(["West", "$20.00", "$20.00", "$50.00", "$80.00", "$110.00", "$180.00", "$310.00", "40", "1"]);
+  });
 });

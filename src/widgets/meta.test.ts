@@ -201,6 +201,30 @@ const expected: Record<ChartType, Capabilities> = {
     autoLegend: false,
     usesCardinality: false,
   },
+  histogram: {
+    breakdown: true,
+    requiredSlots: "dimension",
+    crossFilterTarget: "a bin",
+    comparison: false,
+    echarts: true,
+    responsive: { kind: "block", medium: [12, 27], narrow: [13, 21] },
+    rowLimit: null,
+    defaultStyle: { showTitle: true, showLegend: false },
+    autoLegend: true,
+    usesCardinality: false,
+  },
+  boxplot: {
+    breakdown: false,
+    requiredSlots: "dimension",
+    crossFilterTarget: "a box",
+    comparison: false,
+    echarts: true,
+    responsive: { kind: "block", medium: [12, 27], narrow: [13, 21] },
+    rowLimit: { label: "Category limit", appliedBy: "query", defaultValue: 12 },
+    defaultStyle: { showTitle: true, showLegend: false },
+    autoLegend: false,
+    usesCardinality: true,
+  },
 };
 
 describe("slot labels and click facts", () => {
@@ -219,16 +243,16 @@ describe("slot labels and click facts", () => {
     const withSort = CHART_TYPES.filter((type) => chartMeta(type).rowLimit !== null);
     expect(withSort.filter((type) => chartMeta(type).maxSorts === undefined)).toEqual(["table", "pivot"]);
     expect(withSort.filter((type) => chartMeta(type).maxSorts === 2)).toEqual(["bar", "line", "area", "combo", "pie", "scatter", "funnel", "treemap", "heatmap"]);
-    expect(withSort.filter((type) => chartMeta(type).maxSorts === 1)).toEqual(["waterfall", "filledMap", "bubbleMap"]);
+    expect(withSort.filter((type) => chartMeta(type).maxSorts === 1)).toEqual(["waterfall", "filledMap", "bubbleMap", "boxplot"]);
     const withoutSort = CHART_TYPES.filter((type) => chartMeta(type).rowLimit === null);
-    expect(withoutSort).toEqual(["scorecard", "gauge"]);
+    expect(withoutSort).toEqual(["scorecard", "gauge", "histogram"]);
     expect(withoutSort.every((type) => chartMeta(type).maxSorts === undefined)).toBe(true);
   });
 
   it("names the charts with no Legend or Data labels switch", () => {
     const without = (key: "legend" | "dataLabels") => CHART_TYPES.filter((t) => chartMeta(t)[key] === false).sort();
-    expect(without("legend")).toEqual(["bubbleMap", "filledMap", "funnel", "gauge", "heatmap", "treemap", "waterfall"]);
-    expect(without("dataLabels")).toEqual(["bubbleMap", "filledMap", "gauge"]);
+    expect(without("legend")).toEqual(["boxplot", "bubbleMap", "filledMap", "funnel", "gauge", "heatmap", "treemap", "waterfall"]);
+    expect(without("dataLabels")).toEqual(["boxplot", "bubbleMap", "filledMap", "gauge"]);
   });
 
   it("phase D: scatter slots and minimums, combo limits, area breakdown", () => {
@@ -250,7 +274,7 @@ describe("slot labels and click facts", () => {
 describe("Style tab facts", () => {
   it("lists the charts with chart options, value axes and category series", () => {
     const having = (key: "chartOptions" | "valueAxes" | "categorySeries") => CHART_TYPES.filter((t) => chartMeta(t)[key] === true);
-    expect(having("chartOptions")).toEqual(["bar", "line", "area", "combo", "pie", "scatter"]);
+    expect(having("chartOptions")).toEqual(["bar", "line", "area", "combo", "pie", "scatter", "histogram"]);
     expect(having("valueAxes")).toEqual(["bar", "line", "area", "combo", "scatter"]);
     expect(having("categorySeries")).toEqual(["bar", "line", "area", "combo"]);
     expect(CHART_TYPES.filter(hasCategorySeries)).toEqual(having("categorySeries"));

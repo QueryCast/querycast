@@ -1,5 +1,5 @@
 import type { ComponentType } from "react";
-import type { ScalarValue } from "../../document/types";
+import type { NumericRange, ScalarValue } from "../../document/types";
 import type { ChartRendererProps } from "../types";
 import { EChart, type ChartOption, type EChartClickEvent, type EChartContextMenuEvent } from "./EChart";
 import { EmptyState } from "./EmptyState";
@@ -8,6 +8,7 @@ export type ChartHit = {
   category: ScalarValue;
   second?: ScalarValue;
   breakdown?: ScalarValue;
+  range?: NumericRange;
 };
 
 export type ChartModel = {
@@ -40,15 +41,18 @@ export function createModelRenderer(build: ChartModelBuilder, displayName: strin
       theme,
       calendar,
       selectedValues,
+      selectedRange,
       sort,
       page,
       width,
       height,
       onElementClick,
+      onElementRangeClick,
       onElementContextMenu,
+      onElementRangeContextMenu,
     } = props;
-    const clickable = Boolean(onElementClick);
-    const menu = Boolean(onElementContextMenu);
+    const clickable = Boolean(onElementClick || onElementRangeClick);
+    const menu = Boolean(onElementContextMenu || onElementRangeContextMenu);
     // Measure the note first, so the chart gets the height that is left.
     const buildProps: ChartRendererProps = {
       widget,
@@ -65,12 +69,15 @@ export function createModelRenderer(build: ChartModelBuilder, displayName: strin
       theme,
       calendar,
       selectedValues,
+      selectedRange,
       sort,
       page,
       width,
       height,
-      onElementClick: clickable ? NOOP : undefined,
-      onElementContextMenu: menu ? NOOP : undefined,
+      onElementClick: onElementClick ? NOOP : undefined,
+      onElementRangeClick: onElementRangeClick ? NOOP : undefined,
+      onElementContextMenu: onElementContextMenu ? NOOP : undefined,
+      onElementRangeContextMenu: onElementRangeContextMenu ? () => false : undefined,
     };
     const draft = build(buildProps);
     const model = Boolean(draft.note) && height > NOTE_HEIGHT * 3 ? build({ ...buildProps, height: height - NOTE_HEIGHT }) : draft;
@@ -79,12 +86,21 @@ export function createModelRenderer(build: ChartModelBuilder, displayName: strin
 
     const handleClick = (ev: EChartClickEvent) => {
       const hit = model.hitTest?.(ev);
-      if (!hit || !onElementClick) return;
-      onElementClick(hit.category, ev.additive, hit.second);
+      if (!hit) return;
+      if (hit.range) {
+        onElementRangeClick?.(hit.range);
+        return;
+      }
+      if (onElementClick) onElementClick(hit.category, ev.additive, hit.second);
     };
     const handleContextMenu = (ev: EChartContextMenuEvent): boolean => {
       const hit = model.hitTest?.({ dataIndex: ev.dataIndex, seriesIndex: ev.seriesIndex ?? 0, data: ev.data });
-      if (!hit || !onElementContextMenu) return false;
+      if (!hit) return false;
+      if (hit.range) {
+        if (!onElementRangeContextMenu) return false;
+        return onElementRangeContextMenu(hit.range, ev.clientX, ev.clientY, hit.breakdown);
+      }
+      if (!onElementContextMenu) return false;
       onElementContextMenu(hit.category, ev.clientX, ev.clientY, hit.breakdown ?? hit.second);
       return true;
     };

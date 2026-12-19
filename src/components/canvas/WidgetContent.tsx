@@ -2,7 +2,7 @@ import { use, useEffect, useEffectEvent, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useLiveQuery } from "../../data/liveQuery";
 import { useDataStatus } from "../../data/status";
-import { isLiveSource, type ActiveFilter, type DataSource, type DataWidget, type DimensionRef, type Field, type ParameterState, type QuerySpec, type ScalarValue, type Theme } from "../../document/types";
+import { isLiveSource, type ActiveFilter, type DataSource, type DataWidget, type DimensionRef, type Field, type NumericRange, type ParameterState, type QuerySpec, type ScalarValue, type Theme } from "../../document/types";
 import { useElementSize } from "../../hooks/useElementSize";
 import { useDocumentStore } from "../../document/store";
 import { useSavedFilters } from "../../hooks/useSavedFilters";
@@ -26,10 +26,10 @@ import type { QueryResult } from "../../query/result";
 import { planWidget } from "../../query/widgetData";
 import type { DateRangeAnchors } from "../../query/widgetDateRange";
 import type { ChartQueryBundle, SparklineMeta } from "../../query/widgetQueryBundle";
-import { drillIntoElement, filterByBreakdown, filterByElement, handleElementClick, handleTableSort } from "../../ui/interaction";
+import { drillIntoElement, filterByBreakdown, filterByElement, filterByRange, handleElementClick, handleRangeClick, handleTableSort } from "../../ui/interaction";
 import { PrintTheme } from "../../ui/print";
 import { sendsDraftQueries, useUiStore } from "../../ui/store";
-import { formatDimensionValue, isCount, metricLabel } from "../../widgets/format";
+import { formatDimensionValue, formatMetricValue, formatRangeText, isCount, metricLabel, resolveMetricFormat } from "../../widgets/format";
 import { canShowSparkline } from "../../widgets/charts/sparkline";
 import { chartData, type ChartDataInput } from "../../widgets/chartData";
 import { chartSummary } from "../../widgets/chartSummary";
@@ -88,6 +88,20 @@ function crossFilterSelection(entry: ActiveFilter | undefined, d0: DimensionRef 
   if (c) return c.kind === "in" ? c.values : EMPTY;
   const own = entry?.clauses?.find((k) => k.kind === "in" && d0 && k.dimension.fieldId === d0.fieldId && k.dimension.granularity === d0.granularity);
   return own?.kind === "in" ? own.values : EMPTY;
+}
+
+function crossFilterRange(entry: ActiveFilter | undefined, d0: DimensionRef | undefined): NumericRange | null {
+  if (!d0) return null;
+  const match = (k: ActiveFilter["clause"] | undefined) =>
+    k?.kind === "range" && k.dimension.fieldId === d0.fieldId && typeof k.from === "number" && typeof k.to === "number"
+      ? { from: k.from, to: k.to, ...(k.toExclusive && { toExclusive: true }) }
+      : null;
+  if (entry?.clause) return match(entry.clause);
+  for (const k of entry?.clauses ?? EMPTY) {
+    const found = match(k);
+    if (found) return found;
+  }
+  return null;
 }
 
 type PlanInput = Parameters<typeof planWidget>[0];
@@ -342,9 +356,11 @@ export function WidgetContent({ widget, ds, theme, title }: Props) {
 
   const Renderer = RENDERERS[widget.type];
   const selectedValues = crossFilterSelection(filters[crossFilterKey(widget.id)], effSpec.dimensions[0]);
+  const selectedRange = crossFilterRange(filters[crossFilterKey(widget.id)], effSpec.dimensions[0]);
   const action = clickAction(widget, drill[widget.id], drillMode);
   const widgetId = widget.id;
   const onElementClick = (value: ScalarValue, additive: boolean, second?: ScalarValue) => handleElementClick(widgetId, value, additive, second);
+  const onElementRangeClick = (range: NumericRange) => handleRangeClick(widgetId, range);
   const onPageChange = (page: number) => useUiStore.getState().setTablePage(widgetId, page);
 
   // Not offered when the widget can neither filter nor drill, so the native menu stays available there.
@@ -377,6 +393,28 @@ export function WidgetContent({ widget, ds, theme, title }: Props) {
   const onElementContextMenu = (value: ScalarValue, x: number, y: number, breakdown?: ScalarValue) => {
     const items = elementMenuItems(value, breakdown);
     if (items.length) setMenu({ x, y, items });
+  };
+  // A view link can't filter by a raw value range (the server refuses it), only by a bin's breakdown value.
+  const rangeMenuItems = (range: NumericRange, breakdown?: ScalarValue): ElementMenuItem[] => {
+    if (!menuActions.filter) return [];
+    const fmt = (v: number) => formatMetricValue(v, dimensionField, resolveMetricFormat(undefined, dimensionField, widget.style));
+    const text = formatRangeText(fmt(range.from), fmt(range.to), range.toExclusive);
+    const current = useUiStore.getState().filters[crossFilterKey(widgetId)]?.clause;
+    const sole =
+      current?.kind === "range" && current.from === range.from && current.to === range.to && Boolean(current.toExclusive) === Boolean(range.toExclusive);
+    const items: ElementMenuItem[] = [];
+    if (sendsDrafts) items.push({ id: "filter", label: sole ? `Clear filter on ${text}` : `Filter by ${text}`, icon: "filter", onSelect: () => filterByRange(widgetId, range) });
+    if (breakdown !== undefined && breakdownDimension) {
+      const breakdownText = breakdown === null ? "(blank)" : formatDimensionValue(breakdown, breakdownField, breakdownDimension.granularity, calendar.fiscalYearStartMonth);
+      if (sendsDrafts) items.push({ id: "filter-segment", label: `Filter by ${text} · ${breakdownText}`, icon: "filter", onSelect: () => filterByBreakdown({ widgetId, breakdown, range }) });
+      items.push({ id: "filter-breakdown", label: `Filter by ${breakdownText}`, icon: "filter", onSelect: () => filterByBreakdown({ widgetId, breakdown }) });
+    }
+    return items;
+  };
+  const onElementRangeContextMenu = (range: NumericRange, x: number, y: number, breakdown?: ScalarValue) => {
+    const items = rangeMenuItems(range, breakdown);
+    if (items.length) setMenu({ x, y, items });
+    return items.length > 0;
   };
   const viewingData = useUiStore((s) => s.viewDataWidgetId === widgetId) && !printing;
   // A menu belongs to the data it was opened on: drop it when the widget changes underneath it.
@@ -440,8 +478,11 @@ export function WidgetContent({ widget, ds, theme, title }: Props) {
         calendar={calendar}
         namedPeriods={namedPeriods}
         selectedValues={selectedValues}
+        selectedRange={selectedRange}
         onElementClick={action !== "none" ? onElementClick : undefined}
+        onElementRangeClick={action !== "none" && sendsDrafts ? onElementRangeClick : undefined}
         onElementContextMenu={canMenu && snapshot.widget.query === effSpec && asking.drill[widget.id] === drill[widget.id] ? onElementContextMenu : undefined}
+        onElementRangeContextMenu={canMenu && snapshot.widget.query === effSpec ? onElementRangeContextMenu : undefined}
         sort={effSpec.sort}
         onHeaderSort={
           widget.type === "table" || widget.type === "pivot"
@@ -477,7 +518,7 @@ export function WidgetContent({ widget, ds, theme, title }: Props) {
       status={status}
       truncated={shownData?.result.truncated === true}
       suppression={widget.comparison !== undefined && shownData?.comparisonStatus?.state === "suppressed" ? shownData.comparisonStatus : null}
-      rowMenu={canMenu && shownData?.widget.query === effSpec && asking.drill[widget.id] === drill[widget.id] ? (element) => elementMenuItems(element.value, element.second) : undefined}
+      rowMenu={canMenu && shownData?.widget.query === effSpec && asking.drill[widget.id] === drill[widget.id] ? (element) => ("range" in element ? rangeMenuItems(element.range, element.second) : elementMenuItems(element.value, element.second)) : undefined}
       onClose={() => useUiStore.getState().setViewDataWidget(null)}
     />
   );

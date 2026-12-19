@@ -13,7 +13,7 @@ import type {
   SortSpec,
 } from "../document/types";
 
-import { supportsBreakdown } from "../widgets/meta";
+import { CHART_META, isChartType, supportsBreakdown } from "../widgets/meta";
 import type { PeriodOffset } from "./calendar";
 import { duckdbDialect, fieldDateKind, type DateComparison, type DateKind, type SqlDialect } from "./dialect";
 import { compileFormula, isCalculatedField } from "./formula";
@@ -320,7 +320,7 @@ export function filterExpr(clause: FilterPredicate, source: SqlSource): string {
         parts.push(`${expr} >= ${dialect.literal(clause.from)}`);
       }
       if (clause.to !== undefined) {
-        parts.push(`${expr} <= ${dialect.literal(clause.to)}`);
+        parts.push(`${expr} ${clause.toExclusive ? "<" : "<="} ${dialect.literal(clause.to)}`);
       }
     }
 
@@ -725,7 +725,11 @@ export function buildPieQuery(
 export const DEFAULT_BREAKDOWN_LIMIT = 10;
 
 export function hasBreakdown(widgetType: string, spec: QuerySpec): boolean {
-  return supportsBreakdown(widgetType) && spec.dimensions.length >= 2 && spec.metrics.length > 0;
+  return (
+    supportsBreakdown(widgetType) &&
+    spec.dimensions.length >= 2 &&
+    (spec.metrics.length > 0 || (isChartType(widgetType) && CHART_META[widgetType].maxMetrics === 0))
+  );
 }
 
 /**

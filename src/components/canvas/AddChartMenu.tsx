@@ -23,13 +23,14 @@ const PRESET_ICON: Record<DecorationPreset, IconName> = {
 
 const isPreset = (v: AddChoice): v is DecorationPreset => (DECORATION_PRESETS as readonly string[]).includes(v);
 
-type SectionId = "numbers" | "compare" | "time" | "share" | "relate" | "maps" | "more" | "controls" | "decor";
+type SectionId = "numbers" | "compare" | "time" | "share" | "distribute" | "relate" | "maps" | "more" | "controls" | "decor";
 
 const SECTIONS: { id: SectionId; label: string }[] = [
   { id: "numbers", label: "Numbers & tables" },
   { id: "compare", label: "Compare" },
   { id: "time", label: "Over time" },
   { id: "share", label: "Part of a whole" },
+  { id: "distribute", label: "Distribution" },
   { id: "relate", label: "Relationships" },
   { id: "maps", label: "Maps" },
   { id: "more", label: "More charts" },
@@ -53,6 +54,8 @@ const CHART_SECTION: Partial<Record<ChartType, SectionId>> = {
   funnel: "share",
   scatter: "relate",
   heatmap: "relate",
+  histogram: "distribute",
+  boxplot: "distribute",
   filledMap: "maps",
   bubbleMap: "maps",
 };

@@ -622,6 +622,50 @@ describe("serializeReport and parseReport", () => {
     expect(bad({ axisMin: 5 })).toMatchObject({ ok: true });
   });
 
+  it("round-trips histogram and boxplot charts with bin settings, display mode, outliers and exclusive range filters", () => {
+    const original = makeRichReport();
+    const base = dataWidgetsOf(original.pages[0]!)[0]!;
+    const make = (id: string, patch: Partial<typeof base>) => ({ ...structuredClone(base), id, ...patch });
+    original.pages[0]!.widgets.push(
+      make("w_hist", {
+        type: "histogram",
+        query: {
+          dimensions: [{ fieldId: "revenue" }, { fieldId: "region" }],
+          metrics: [],
+          filters: [{ kind: "range", dimension: { fieldId: "revenue" }, from: 0, to: 100, toExclusive: true }],
+          sort: [],
+        },
+        style: { histogramBinCount: 15, histogramDisplay: "overlaid" },
+      }),
+      make("w_box", {
+        type: "boxplot",
+        query: { dimensions: [{ fieldId: "region" }, { fieldId: "revenue" }], metrics: [], filters: [], sort: [], limit: 12 },
+        style: { horizontal: true, boxplotOutliers: false },
+      }),
+    );
+    const json = serializeReport(original);
+    const parsed = parseReport(json);
+    expect(parsed).toStrictEqual({ ok: true, report: original });
+    if (!parsed.ok) throw new Error("expected valid report");
+    expect(serializeReport(parsed.report)).toBe(json);
+  });
+
+  it("rejects malformed histogram and boxplot style options", () => {
+    const bad = (patch: Record<string, unknown>) => {
+      const report = makeRichReport();
+      Object.assign(dataWidgetsOf(report.pages[0]!)[0]!.style, patch);
+      return parseReport(serializeReport(report));
+    };
+    expect(bad({ histogramBinCount: 1 })).toMatchObject({ ok: false, error: expect.stringContaining("histogramBinCount") });
+    expect(bad({ histogramBinCount: 101 })).toMatchObject({ ok: false, error: expect.stringContaining("histogramBinCount") });
+    expect(bad({ histogramBinCount: 5.5 })).toMatchObject({ ok: false, error: expect.stringContaining("histogramBinCount") });
+    expect(bad({ histogramBinWidth: 0 })).toMatchObject({ ok: false, error: expect.stringContaining("histogramBinWidth") });
+    expect(bad({ histogramBinWidth: -5 })).toMatchObject({ ok: false, error: expect.stringContaining("histogramBinWidth") });
+    expect(bad({ histogramDisplay: "grouped" })).toMatchObject({ ok: false, error: expect.stringContaining("histogramDisplay") });
+    expect(bad({ boxplotOutliers: "yes" })).toMatchObject({ ok: false, error: expect.stringContaining("boxplotOutliers") });
+    expect(bad({ histogramBinWidth: 25 })).toMatchObject({ ok: true });
+  });
+
   it("opens a report saved before semantic types existed, unchanged", () => {
     const original = makeRichReport();
     const json = serializeReport(original);

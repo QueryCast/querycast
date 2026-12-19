@@ -2,6 +2,7 @@ import { use, useEffect, useEffectEvent, useRef, useState } from "react";
 import type { ComposeOption, ECElementEvent, ECharts, ElementEvent } from "echarts/core";
 import type {
   BarSeriesOption,
+  BoxplotSeriesOption,
   FunnelSeriesOption,
   GaugeSeriesOption,
   HeatmapSeriesOption,
@@ -38,6 +39,7 @@ import {
 
 export type ChartOption = ComposeOption<
   | BarSeriesOption
+  | BoxplotSeriesOption
   | LineSeriesOption
   | PieSeriesOption
   | FunnelSeriesOption
@@ -88,6 +90,7 @@ function loadECharts(): Promise<EChartsModule> {
     .then(([core, charts, components, renderers]) => {
       core.use([
         charts.BarChart,
+        charts.BoxplotChart,
         charts.LineChart,
         charts.PieChart,
         charts.FunnelChart,
