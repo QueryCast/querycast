@@ -80,17 +80,19 @@ function checkArity(node: Call, min: number, max = min): void {
 function scalar(
   type: FieldType,
   required: readonly Parameter[],
-  sql: (args: string[], node: Call, dialect: SqlDialect, whole: readonly (number | undefined)[]) => string,
+  sql: (args: string[], node: Call, dialect: SqlDialect, whole: readonly (number | undefined)[], aggregated: boolean) => string,
   optional: readonly Parameter[] = [],
 ): CompileCall {
   const params = [...required, ...optional];
   return (node, compile, dialect) => {
     checkArity(node, required.length, params.length);
+    let aggregated = false;
     const whole: (number | undefined)[] = [];
     const args = params.flatMap((expected, i) => {
       const expression = node.args[i];
       if (!expression) return [];
       const value = compile(expression);
+      aggregated ||= value.aggregate === true;
       if (expected === "any") return value.sql;
       if (expected === "integer") {
         requireType(value.type, "number", expression.position);
@@ -100,7 +102,7 @@ function scalar(
       requireType(value.type, expected, expression.position);
       return value.type === "null" ? `CAST(${value.sql} AS ${sqlType(expected, dialect)})` : value.sql;
     });
-    return { sql: sql(args, node, dialect, whole), type };
+    return { sql: sql(args, node, dialect, whole, aggregated), type };
   };
 }
 
@@ -167,7 +169,7 @@ const scalarFunctions: Record<string, CompileCall> = {
   round: roundHalfAway((value, places) => `round(${value}${places === undefined ? "" : `, ${places}`})`),
   floor: builtin("floor", "number", ["number"]),
   ceil: builtin("ceil", "number", ["number"]),
-  // DuckDB expands NULLIF into a CASE that repeats its input, making nested powers grow exponentially.
+  // Nested NULLIFs would write the argument once, but DuckDB evaluates each input twice, so execution time grows exponentially.
   power: scalar("number", ["number", "number"], ([base, exponent]) =>
     `list_filter([power(${base}, ${exponent})], lambda x: isfinite(x))[1]`),
   sqrt: builtin("sqrt", "number", ["number"]),
@@ -455,12 +457,15 @@ const postgresOverrides = new Map<string, CompileCall | string>(
     // A negative start known while compiling counts from the end, as in DuckDB and BigQuery; Postgres's own is a position
     // before the first. Each form writes the text once; a length from a field needs the slower reversed text. Postgres's
     // text functions take an int4, and no text is longer than the clamp.
-    substring: scalar("text", ["text", "integer"], ([value, start, length], _node, _dialect, [, first, count]) => {
+    substring: scalar("text", ["text", "integer"], ([value, start, length], _node, _dialect, [, first, count], aggregated) => {
       if (first === undefined || first >= 0) return `substring(${[value, int4(start), int4(length)].filter((a) => a !== undefined).join(", ")})`;
       const k = Math.min(-first, 2_147_483_646);
       if (length === undefined || (count !== undefined && count >= k)) return `"right"(${value}, ${k})`;
       if (count !== undefined && count >= 0) return `"right"("left"(${value}, ${count - k}), ${count})`;
       if (count !== undefined) return `"right"("left"(${value}, ${-k}), ${Math.min(-count, 2_147_483_647)})`;
+      // VALUES would capture count(*) in its own scope. A closed numeric range preserves zero and rejects
+      // negative lengths, which would otherwise silently give empty text when slicing the reversed suffix.
+      if (aggregated) return `reverse(substring("left"(reverse(${value}), ${k}), ${k + 1} - CAST(upper(numrange(0, ${int4(length)}, '[]')) AS INTEGER)))`;
       // In reversed text the slice ends at k for positive lengths and starts just after k for negative ones.
       return `(SELECT reverse(substring(reverse(v), ${k + 1} - greatest(n, 0), abs(n))) FROM (VALUES (${value}, ${int4(length)})) AS slice(v, n))`;
     }, ["integer"]),

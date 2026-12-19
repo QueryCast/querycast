@@ -130,6 +130,7 @@ it("writes each argument once on every engine, so a chain of calculated fields g
     ["number", "length(text([prev]))"],
     ["text", "substring([prev], -3)"],
     ["text", "substring([prev], -3, 2)"],
+    ["text", "substring([prev], -3, [revenue])"],
     ["text", "substring([prev], [revenue], 2)"],
     ["text", 'substring("abcdef", length([prev]) - 3, 2)'],
     ["text", "trim([prev])"],

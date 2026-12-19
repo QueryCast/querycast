@@ -158,6 +158,7 @@ const FORMULAS: Record<string, string> = {
 };
 
 const AGGREGATES: Record<string, string> = {
+  substringCount: 'length(substring("abcdef", -3, 2 - count() % 2))',
   sum: "sum([qty])",
   avg: "avg([units])",
   minMax: "min([price]) + max([ratio])",
