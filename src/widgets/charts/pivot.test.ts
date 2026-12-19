@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { QuerySpec } from "../../document/types";
-import { openPivotRows, pivotGroupKey, pivotTable, stickyRowTotalsLayout, type PivotTable } from "./pivot";
+import { buildPivotRowSpans, clippedPivotRowSpan, openPivotRows, pivotGroupKey, pivotTable, pivotVirtualSegments, stickyRowTotalsLayout, type PivotTable } from "./pivot";
 import { pivotLayout } from "./PivotRenderer";
 
 const TAIL = ["__kind", "__rn", "__cn", "__total_rows", "__total_cols"];
@@ -346,5 +346,59 @@ describe("pivotLayout", () => {
       { available: 400, multiSort: true },
     );
     expect(multi.data[multi.data.length - 1]!).toBeGreaterThan(single.data[single.data.length - 1]!);
+  });
+
+  it("measures every row on large pivots so unsampled rows do not truncate or shift widths on re-sort", () => {
+    const makeLarge = (wideAt: number): PivotTable => ({
+      rowHeaders: Array.from({ length: 1000 }, (_, i) => [i === wideAt ? "R0001 Northern Territories" : `R${String(i).padStart(4, "0")}`]),
+      rowLevels: Array.from({ length: 1000 }, () => 1),
+      columnHeaders: [["Q1"], ["Q2"]],
+      cells: Array.from({ length: 1000 }, (_, i) => (i === wideAt ? [[123456789012], [10]] : [[10], [20]])),
+      rowTotals: Array.from({ length: 1000 }, (_, i) => (i === wideAt ? [123456789022] : [30])),
+      columnTotals: [[100], [200]],
+      grandTotal: [300],
+      totalRowCount: 1000,
+      totalColumnCount: 2,
+      truncatedRows: false,
+      truncatedColumns: false,
+    });
+    const atOne = layoutFor(makeLarge(1), { available: 400 });
+    const atZero = layoutFor(makeLarge(0), { available: 400 });
+    expect(atOne.rowHeaderWidths).toEqual(atZero.rowHeaderWidths);
+    expect(atOne.data).toEqual(atZero.data);
+  });
+});
+
+describe("buildPivotRowSpans / clippedPivotRowSpan", () => {
+  it("clips merged row spans to a virtualized window while preserving full logical group rows", () => {
+    // Leaf rows: APAC/(A/1, A/2, B/1), EMEA/(C/1, C/2) at table indexes [1, 2, 4, 6, 7]
+    const rowHeaders = [
+      ["APAC", null, null],
+      ["APAC", "A", "1"],
+      ["APAC", "A", "2"],
+      ["APAC", "B", null],
+      ["APAC", "B", "1"],
+      ["EMEA", null, null],
+      ["EMEA", "C", "1"],
+      ["EMEA", "C", "2"],
+    ];
+    const leafRows = [1, 2, 4, 6, 7];
+    const spans = buildPivotRowSpans(rowHeaders, leafRows, 3);
+
+    // Window [1..3] cuts through APAC (leaf pos 0..2) and EMEA (leaf pos 3..4).
+    expect(clippedPivotRowSpan(spans[0]!, 1, 1, 3)).toEqual({ rowSpan: 2, rows: [1, 2, 4] });
+    expect(clippedPivotRowSpan(spans[0]!, 2, 1, 3)).toBeNull();
+    expect(clippedPivotRowSpan(spans[0]!, 3, 1, 3)).toEqual({ rowSpan: 1, rows: [6, 7] });
+    // Level 1 inside window [1..3]: A ends at pos 1 (rowSpan 1), B at pos 2 (rowSpan 1), C starts at pos 3 (clipped to 1).
+    expect(clippedPivotRowSpan(spans[1]!, 1, 1, 3)).toEqual({ rowSpan: 1, rows: [1, 2] });
+    expect(clippedPivotRowSpan(spans[1]!, 2, 1, 3)).toEqual({ rowSpan: 1, rows: [4] });
+    expect(clippedPivotRowSpan(spans[1]!, 3, 1, 3)).toEqual({ rowSpan: 1, rows: [6, 7] });
+  });
+
+  it("mounts previous and next group tab stops outside the virtual window alongside any focused row", () => {
+    expect(pivotVirtualSegments(0, 20, 0, true, [50])).toEqual([[0, 20], [50, 50]]);
+    expect(pivotVirtualSegments(50, 70, 50, true, [0, 100])).toEqual([[0, 0], [50, 70], [100, 100]]);
+    expect(pivotVirtualSegments(35, 65, 50, true, [100])).toEqual([[35, 49], [50, 65], [100, 100]]);
+    expect(pivotVirtualSegments(20, 40, 19, true, [0, 50])).toEqual([[0, 0], [19, 40], [50, 50]]);
   });
 });

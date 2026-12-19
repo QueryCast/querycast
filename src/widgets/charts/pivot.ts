@@ -200,3 +200,77 @@ export function stickyRowTotalsLayout(
   const rights = totalWidths.map((_, m) => totalWidths.slice(m + 1).reduce((a, b) => a + b, 0));
   return { sticky, rights };
 }
+
+export type PivotRowSpan = { firstPos: number; lastPos: number; rows: number[] };
+
+/**
+ * For each row-dimension level `k`, maps each leaf position `pos` to the contiguous group span covering it so a
+ * virtualized row window can clip `rowSpan` cleanly at its edges.
+ */
+export function buildPivotRowSpans(rowHeaders: readonly ScalarValue[][], leafRows: readonly number[], r: number): PivotRowSpan[][] {
+  return Array.from({ length: r }, (_, k) => {
+    const byPos = new Array<PivotRowSpan>(leafRows.length);
+    let current: PivotRowSpan | null = null;
+    let prevTuple: readonly ScalarValue[] | null = null;
+    for (let pos = 0; pos < leafRows.length; pos++) {
+      const rowIndex = leafRows[pos]!;
+      const tuple = rowHeaders[rowIndex]!;
+      let same = current !== null && prevTuple !== null;
+      for (let d = 0; same && d <= k; d++) if (tuple[d] !== prevTuple![d]) same = false;
+      if (same) {
+        current!.lastPos = pos;
+        current!.rows.push(rowIndex);
+      } else {
+        current = { firstPos: pos, lastPos: pos, rows: [rowIndex] };
+        prevTuple = tuple;
+      }
+      byPos[pos] = current!;
+    }
+    return byPos;
+  });
+}
+
+/**
+ * Clipped `rowSpan` and full logical row indexes for column `k` at visible position `pos` inside `[startPos, endPos]`,
+ * or `null` when covered by an earlier row's `rowSpan` in the same window.
+ */
+export function clippedPivotRowSpan(
+  levelSpans: readonly PivotRowSpan[],
+  pos: number,
+  startPos: number,
+  endPos: number,
+): { rowSpan: number; rows: readonly number[] } | null {
+  const span = levelSpans[pos];
+  if (!span) return null;
+  if (pos > startPos && levelSpans[pos - 1] === span) return null;
+  return { rowSpan: Math.min(span.lastPos, endPos) - pos + 1, rows: span.rows };
+}
+
+/**
+ * Row segments `[startPos, endPos]` to mount for a virtualized pivot body: the visible window, any focused row (so
+ * focus never drops across scroll jumps), and optional previous/next tab-stop rows outside the window (so Tab/Shift+Tab
+ * reaches the neighbouring group even when the current group spans past the mounted window).
+ */
+export function pivotVirtualSegments(
+  visStart: number,
+  visEnd: number,
+  focusedPos: number,
+  splitAtFocus: boolean,
+  extraStops: readonly number[] = [],
+): [number, number][] {
+  if (visEnd < visStart) return [];
+  const before = [...new Set([focusedPos, ...extraStops].filter((p) => p >= 0 && p < visStart))].sort((a, b) => a - b);
+  const after = [...new Set([focusedPos, ...extraStops].filter((p) => p > visEnd))].sort((a, b) => a - b);
+  let winStart = visStart;
+  if (before.length > 0 && before[before.length - 1] === visStart - 1) {
+    winStart = before.pop()!;
+  }
+  const segments: [number, number][] = before.map((p) => [p, p]);
+  if (splitAtFocus && focusedPos > winStart && focusedPos <= visEnd) {
+    segments.push([winStart, focusedPos - 1], [focusedPos, visEnd]);
+  } else {
+    segments.push([winStart, visEnd]);
+  }
+  for (const p of after) segments.push([p, p]);
+  return segments;
+}

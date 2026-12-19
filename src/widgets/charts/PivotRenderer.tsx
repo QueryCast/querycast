@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type UIEvent } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type RefObject, type UIEvent } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import type { CellPaint } from "./conditionalFormatting";
 import { compilePivotFormatting } from "./pivotFormatting";
 import type { Field, NumberFormatSettings, ScalarValue, SortSpec } from "../../document/types";
@@ -8,7 +9,7 @@ import { gridLineColor, isDarkColor, withAlpha } from "./color";
 import { EmptyState } from "./EmptyState";
 import { measureTextWidth } from "./measure";
 import { isValueSelected, labelMetrics } from "./options";
-import { openPivotRows, pivotGroupKey, pivotTable, stickyRowTotalsLayout, type PivotTable, type PivotValues } from "./pivot";
+import { buildPivotRowSpans, clippedPivotRowSpan, openPivotRows, pivotGroupKey, pivotTable, pivotVirtualSegments, stickyRowTotalsLayout, type PivotTable, type PivotValues } from "./pivot";
 import { useElementSize } from "../../hooks/useElementSize";
 import { pivotColumnCount } from "../../query/pivotQuery";
 
@@ -27,6 +28,7 @@ const SORT_PRIORITY_W = 10;
 // Past this share of the width, the row headers fold into one indented column so values stay in view.
 const COMPACT_AT = 0.5;
 const COMPACT_MAX_SHARE = 0.45;
+const OVERSCAN = 10;
 
 type Span = { start: number; size: number; rows: number[] };
 
@@ -114,8 +116,16 @@ export function pivotLayout({ table, fontFamily, r, c, metricLabels, metricField
   const headerFont = `600 11px ${fontFamily}`;
   const cellFont = `400 12px ${fontFamily}`;
   const boldFont = `600 12px ${fontFamily}`;
+  const textCache = new Map<string, number>();
   // Headers are bold with letter spacing, which canvas measuring leaves out.
-  const text = (s: string, font: string) => measureTextWidth(s, font, 12, { tabularNums: true }) * (font === headerFont ? 1.08 : 1) + PAD_X * 2 + 4;
+  const text = (s: string, font: string) => {
+    const key = `${font}\0${s}`;
+    const hit = textCache.get(key);
+    if (hit !== undefined) return hit;
+    const w = measureTextWidth(s, font, 12, { tabularNums: true }) * (font === headerFont ? 1.08 : 1) + PAD_X * 2 + 4;
+    textCache.set(key, w);
+    return w;
+  };
   const sortPad = sortable ? SORT_ICON_W + (multiSort ? SORT_PRIORITY_W : 0) : 0;
   let rawRowHeaderWidths = Array.from({ length: Math.max(1, r) }, (_, k) => {
     if (r === 0) return MIN_COL_W;
@@ -149,10 +159,20 @@ export function pivotLayout({ table, fontFamily, r, c, metricLabels, metricField
   if (cornerNeed > cornerHave) rowHeaderWidths[rowHeaderCols - 1] = rowHeaderWidths[rowHeaderCols - 1]! + Math.ceil(cornerNeed - cornerHave);
   const rawCornerHave = rawRowHeaderWidths.reduce((a, b) => a + b, 0);
   if (cornerRawNeed > rawCornerHave) rawRowHeaderWidths[rowHeaderCols - 1] = rawRowHeaderWidths[rowHeaderCols - 1]! + Math.ceil(cornerRawNeed - rawCornerHave);
-  // Measure numeric values at bold (600) weight so selected rows never clip.
+  // Measure numeric values at bold (600) weight so selected rows never clip; digits share width under tabular-nums.
   const valueWidth = (values: (PivotValues | null | undefined)[], m: number) => {
+    const field = metricFields[m] ?? null;
+    const format = formats[m]!;
     let w = 0;
-    for (const v of values) if (v) w = Math.max(w, text(formatMetricValue(v[m], metricFields[m] ?? null, formats[m]!), boldFont));
+    const seen = new Set<string>();
+    for (const v of values) {
+      const n = v?.[m];
+      if (n === null || n === undefined || Number.isNaN(n)) continue;
+      const skeleton = formatMetricValue(n, field, format).replace(/\d/g, "0");
+      if (seen.has(skeleton)) continue;
+      seen.add(skeleton);
+      w = Math.max(w, text(skeleton, boldFont));
+    }
     return w;
   };
   const metricHeaderWidth = (m: number, withSort: boolean) => (showMetricRow ? text(metricLabels[m] ?? "", headerFont) + (withSort ? sortPad : 0) : 0);
@@ -202,7 +222,9 @@ export function pivotLayout({ table, fontFamily, r, c, metricLabels, metricField
     }
   }
   const totalValueWidths = showRowTotals
-    ? Array.from({ length: metricCount }, (_, m) => valueWidth([...(table.rowTotals ?? []), showGrand ? table.grandTotal : null], m))
+    ? Array.from({ length: metricCount }, (_, m) =>
+        valueWidth([...(table.rowTotals ?? []), showGrand ? table.grandTotal : null], m),
+      )
     : [];
   const totalWidths = showRowTotals
     ? totalValueWidths.map((vw, m) =>
@@ -326,41 +348,38 @@ function usePivotModel(
 
   const formatting = compilePivotFormatting(style.conditionalFormatting, style.heatmaps, query, table, theme);
 
-  // Value cells depend on the data and formats only, so a selection change (which restyles every row) reuses them.
-  const valueCells = table.cells.map((rowCells, i) => {
-    const cells: ReactNode[] = [];
-    const group = isGroup(i);
-    rowCells.forEach((cell, j) => {
-      for (let m = 0; m < metricCount; m++) {
-        const text = value(cell, m);
-        cells.push(
-          <td
-            key={`${j}:${m}`}
-            className={`qc-pv-num${m === 0 && j > 0 && c > 0 ? " qc-pv-group" : ""}${group ? " qc-pv-total" : ""}`}
-            title={text || undefined}
-            style={paintStyle(formatting?.cell(i, j, m), theme.surface)}
-          >
-            {text}
-          </td>,
-        );
-      }
-    });
-    return cells;
-  });
-  // An open group heading when Subtotals is off carries no values; a closed group still shows its values.
-  const blankGroupCells: ReactNode[] = [];
-  if (!subtotals) {
-    table.columnHeaders.forEach((_, j) => {
-      for (let m = 0; m < metricCount; m++) {
-        blankGroupCells.push(<td key={`${j}:${m}`} className={`qc-pv-num${m === 0 && j > 0 && c > 0 ? " qc-pv-group" : ""}`} />);
-      }
-    });
-  }
+  // Merged header spans per leaf position, for the outline layout that shows no subtotal rows.
+  const levelSpans = buildPivotRowSpans(table.rowHeaders, leafRows, r);
+  return { table, c, r, metricCount, metricLabels, formats, dimLabel, dimName, showRowTotals, showColumnTotals, showGrand, showMetricRow, note, value, formatting, levelSpans, subtotals, leafRows, levels, hasGroups, hasAllGroupLevels, minLevel };
+}
 
-  // Merged header cells, for the layout that shows no subtotal rows.
-  const leafTuples = leafRows.map((i) => table.rowHeaders[i]!);
-  const levelSpans = Array.from({ length: r }, (_, k) => new Map(spans(leafTuples, k, (n) => leafRows[n]!).map((s) => [s.start, s])));
-  return { table, c, r, metricCount, metricLabels, formats, dimLabel, dimName, showRowTotals, showColumnTotals, showGrand, showMetricRow, note, value, formatting, valueCells, blankGroupCells, levelSpans, subtotals, leafRows, levels, hasGroups, hasAllGroupLevels, minLevel };
+// The virtualizer mutates in place, so memoized reads would go stale. Only this hook opts out of React Compiler.
+function usePivotVirtualizer(
+  count: number,
+  scrollRef: RefObject<HTMLDivElement | null>,
+  width: number,
+  bodyHeight: number,
+  headerHeight: number,
+) {
+  "use no memo";
+  // oxlint-disable-next-line react/incompatible-library -- @tanstack/react-virtual returns unmemoizable functions
+  const virtualizer = useVirtualizer({
+    count,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => ROW_H,
+    overscan: OVERSCAN,
+    scrollMargin: headerHeight,
+    initialRect: { width: Math.max(0, width), height: Math.max(0, bodyHeight) },
+  });
+  if (count === 0) return { start: 0, end: -1 };
+  const items = virtualizer.getVirtualItems();
+  if (items.length === 0) {
+    return { start: 0, end: Math.min(count - 1, Math.ceil(bodyHeight / ROW_H) + OVERSCAN) };
+  }
+  return {
+    start: items[0]!.index,
+    end: Math.min(count - 1, items[items.length - 1]!.index),
+  };
 }
 
 type PivotModel = ReturnType<typeof usePivotModel>;
@@ -400,10 +419,12 @@ export function PivotRenderer(props: ChartRendererProps) {
   const scopeId = `qc-pivot-${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
   const scrollRef = useRef<HTMLDivElement>(null);
   const [scrollSizeRef, scrollBox] = useElementSize<HTMLDivElement>();
+  const tbodyRef = useRef<HTMLTableSectionElement>(null);
   const [scrollEdge, setScrollEdge] = useState<"start" | "mid" | "end">("start");
+  const [focused, setFocused] = useState<{ table: PivotTable; row: number } | null>(null);
 
   const model = usePivotModel(widget.query, widget.style, result, dimensionFields, metricFields, propMetricLabels, theme, calendar);
-  const { table, c, r, metricCount, metricLabels, dimLabel, dimName, showRowTotals, showColumnTotals, showGrand, showMetricRow, note, value, formatting, valueCells, blankGroupCells, levelSpans, subtotals, levels, hasGroups, hasAllGroupLevels, minLevel } =
+  const { table, c, r, metricCount, metricLabels, dimLabel, dimName, showRowTotals, showColumnTotals, showGrand, showMetricRow, note, value, formatting, levelSpans, subtotals, levels, hasGroups, hasAllGroupLevels, minLevel } =
     model;
 
   const activeSort: SortSpec[] = [];
@@ -441,6 +462,28 @@ export function PivotRenderer(props: ChartRendererProps) {
   const showGroups = compact ? hasGroups : subtotals && hasAllGroupLevels;
   const open = showGroups ? openAll : null;
   const shownRows = open ? open.rows : model.leafRows;
+  const { start: visStart, end: visEnd } = usePivotVirtualizer(shownRows.length, scrollRef, width, bodyHeight, headerRowCount * ROW_H);
+  const focusedRow = focused?.table === table ? focused.row : null;
+  const focusedPos = focusedRow !== null ? shownRows.indexOf(focusedRow) : -1;
+
+  // Drop stale focus tracking if a DOM update removes the focused control from <tbody> without firing blur.
+  useEffect(() => {
+    const tbody = tbodyRef.current;
+    if (focusedRow === null || !tbody) return;
+    const syncFocus = () => {
+      const active = document.activeElement;
+      if (!(active instanceof Element) || !tbody.contains(active)) {
+        setFocused(null);
+        return;
+      }
+      const row = Number(active.closest<HTMLTableRowElement>("tr[data-pivot-row]")?.dataset.pivotRow);
+      if (row !== focusedRow) setFocused(Number.isFinite(row) ? { table, row } : null);
+    };
+    const observer = new MutationObserver(syncFocus);
+    observer.observe(tbody, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [focusedRow, table]);
+  const totalCols = rowHeaderCols + layout.data.length;
 
   const dark = isDarkColor(theme.surface);
   const line = gridLineColor(theme);
@@ -465,7 +508,7 @@ export function PivotRenderer(props: ChartRendererProps) {
     if (el) syncScrollEdge(el);
   }, [scrollBox.width, scrollBox.height, width, bodyHeight, layout.total, empty]);
 
-  const body = shownRows.map((i) => {
+  const renderRow = (i: number, pos: number, segStart: number, segEnd: number) => {
     const tuple = table.rowHeaders[i]!;
     const level = table.rowLevels[i] ?? r;
     const group = level < r;
@@ -489,17 +532,16 @@ export function PivotRenderer(props: ChartRendererProps) {
       );
     }
     // One header cell per row dimension, merged down over its group without subtotal rows; one indented cell when compact.
-    const cells: { col: number; dim: number | null; rows: number[] }[] = compact
-      ? [{ col: 0, dim: level - 1, rows: [i] }]
+    const cells: { col: number; dim: number | null; rowSpan: number; rows: readonly number[] }[] = compact
+      ? [{ col: 0, dim: level - 1, rowSpan: 1, rows: [i] }]
       : Array.from({ length: r }, (_, k) => {
           if (!showGroups) {
-            const span = levelSpans[k]!.get(i);
-            return span ? { col: k, dim: k, rows: span.rows } : null;
+            const clipped = clippedPivotRowSpan(levelSpans[k]!, pos, segStart, segEnd);
+            return clipped ? { col: k, dim: k, rowSpan: clipped.rowSpan, rows: clipped.rows } : null;
           }
-          return { col: k, dim: k === level - 1 ? k : null, rows: [i] };
+          return { col: k, dim: k === level - 1 ? k : null, rowSpan: 1, rows: [i] };
         }).filter((cell) => cell !== null);
-    for (const { col: k, dim, rows } of r > 0 ? cells : []) {
-      const span = rows.length;
+    for (const { col: k, dim, rowSpan: span, rows } of r > 0 ? cells : []) {
       const last = k === rowHeaderCols - 1;
       const compactDims = compact && dim !== null ? compactRowDims(level, levels) : null;
       const raw = dim === null ? null : (tuple[dim] ?? null);
@@ -577,6 +619,25 @@ export function PivotRenderer(props: ChartRendererProps) {
       );
     }
     const showValues = !group || subtotals || closed;
+    const rowCells = table.cells[i]!;
+    const valueCells: ReactNode[] = [];
+    for (let j = 0; j < rowCells.length; j++) {
+      const cell = rowCells[j];
+      for (let m = 0; m < metricCount; m++) {
+        // An open group heading when Subtotals is off carries no values; a closed group still shows its values.
+        const text = showValues ? value(cell, m) : "";
+        valueCells.push(
+          <td
+            key={`${j}:${m}`}
+            className={`qc-pv-num${m === 0 && j > 0 && c > 0 ? " qc-pv-group" : ""}${group && showValues ? " qc-pv-total" : ""}`}
+            title={text || undefined}
+            style={paintStyle(formatting?.cell(i, j, m), theme.surface)}
+          >
+            {text}
+          </td>,
+        );
+      }
+    }
     const rowTotalCells = showRowTotals
       ? Array.from({ length: metricCount }, (_, m) => {
           const text = showValues ? value(table.rowTotals![i], m) : "";
@@ -603,16 +664,71 @@ export function PivotRenderer(props: ChartRendererProps) {
       <tr
         key={i}
         data-pivot-row={i}
+        aria-rowindex={headerRowCount + pos + 1}
         className={group ? "qc-pv-sub" : undefined}
         aria-selected={selected || undefined}
         style={{ opacity: dimmed ? 0.4 : 1, fontWeight: selected ? 600 : undefined, backgroundColor: selected ? selectedBg : undefined }}
       >
         {headers}
-        {showValues ? valueCells[i] : blankGroupCells}
+        {valueCells}
         {rowTotalCells}
       </tr>
     );
-  });
+  };
+  // Keep the focused row and neighbouring group tab stops mounted across virtual scroll so keyboard navigation stays inside the table.
+  const extraStops: number[] = [];
+  if (visEnd >= visStart && r > 0) {
+    if (!showGroups) {
+      if (clickable) {
+        const startSpan = levelSpans[0]?.[visStart];
+        const prev = startSpan && startSpan.firstPos > 0 ? levelSpans[0]![startSpan.firstPos - 1]!.firstPos : -1;
+        const endSpan = levelSpans[0]?.[visEnd];
+        const next = endSpan && endSpan.lastPos + 1 < shownRows.length ? endSpan.lastPos + 1 : -1;
+        if (prev >= 0) extraStops.push(prev);
+        if (next >= 0) extraStops.push(next);
+      }
+    } else {
+      const hasTabStop = (pos: number) => {
+        const level = table.rowLevels[shownRows[pos]!] ?? r;
+        return (level < r && onPivotToggle !== undefined) || (clickable && level === (compact ? minLevel : 1));
+      };
+      for (let pos = visStart - 1; pos >= 0; pos--) {
+        if (hasTabStop(pos)) {
+          extraStops.push(pos);
+          break;
+        }
+      }
+      for (let pos = visEnd + 1; pos < shownRows.length; pos++) {
+        if (hasTabStop(pos)) {
+          extraStops.push(pos);
+          break;
+        }
+      }
+    }
+  }
+  const segments = pivotVirtualSegments(visStart, visEnd, focusedPos, !showGroups, extraStops);
+  const body: ReactNode[] = [];
+  let cursor = 0;
+  for (const [segStart, segEnd] of segments) {
+    if (segStart > cursor) {
+      body.push(
+        <tr key={`spacer-${cursor}`} aria-hidden="true" className="qc-pv-spacer">
+          <td colSpan={totalCols} style={{ height: (segStart - cursor) * ROW_H }} />
+        </tr>,
+      );
+    }
+    for (let pos = segStart; pos <= segEnd; pos++) {
+      body.push(renderRow(shownRows[pos]!, pos, segStart, segEnd));
+    }
+    cursor = segEnd + 1;
+  }
+  if (cursor < shownRows.length) {
+    body.push(
+      <tr key="spacer-bottom" aria-hidden="true" className="qc-pv-spacer">
+        <td colSpan={totalCols} style={{ height: (shownRows.length - cursor) * ROW_H }} />
+      </tr>,
+    );
+  }
 
   if (empty) {
     return <EmptyState width={width} height={height} theme={theme} />;
@@ -728,7 +844,7 @@ export function PivotRenderer(props: ChartRendererProps) {
         </th>
       ) : null;
     return (
-      <tr key={`level-${level}`}>
+      <tr key={`level-${level}`} aria-rowindex={level + 1}>
         {cornerCells}
         {spanCells}
         {totalCell}
@@ -763,12 +879,12 @@ export function PivotRenderer(props: ChartRendererProps) {
         );
       }
     }
-    head.push(<tr key="metrics">{cells}</tr>);
+    head.push(<tr key="metrics" aria-rowindex={c + 1}>{cells}</tr>);
   }
 
   const footer = showColumnTotals ? (
     <tfoot>
-      <tr data-pivot-totals="true">
+      <tr data-pivot-totals="true" aria-rowindex={headerRowCount + shownRows.length + 1}>
         <th scope="row" colSpan={rowHeaderCols} className="qc-pv-rh qc-pv-foot" style={{ left: 0, zIndex: 3, borderRight: `1px solid ${line}`, boxShadow: scrolled ? stickyShadow : undefined }}>
           <span className="qc-pv-txt">Total</span>
         </th>
@@ -829,11 +945,12 @@ ${s} .qc-pv-group{border-left:1px solid ${line}}
 ${s} tbody .qc-pv-total{background-color:${totalTint};font-weight:600}
 ${s} tbody .qc-pv-rt{z-index:1;background-color:${theme.surface};background-image:linear-gradient(${totalTint},${totalTint})}
 ${s} tbody .qc-pv-sub>th{background-image:linear-gradient(${totalTint},${totalTint})}
-${s} tbody tr:hover>td{background-image:linear-gradient(${hoverBg},${hoverBg})}
-${s} tbody tr:hover>th{background-image:linear-gradient(${hoverBg},${hoverBg})}
-${s} tbody tr:hover>td.qc-pv-rt{background-image:linear-gradient(${hoverBg},${hoverBg}),linear-gradient(${totalTint},${totalTint})}
+${s} tbody tr:not(.qc-pv-spacer):hover>td{background-image:linear-gradient(${hoverBg},${hoverBg})}
+${s} tbody tr:not(.qc-pv-spacer):hover>th{background-image:linear-gradient(${hoverBg},${hoverBg})}
+${s} tbody tr:not(.qc-pv-spacer):hover>td.qc-pv-rt{background-image:linear-gradient(${hoverBg},${hoverBg}),linear-gradient(${totalTint},${totalTint})}
 ${s} tbody tr[aria-selected="true"]>td.qc-pv-rt{background-image:linear-gradient(${totalTint},${totalTint}),linear-gradient(${selectedBg},${selectedBg})}
 ${s} tbody tr[aria-selected="true"]:hover>td.qc-pv-rt{background-image:linear-gradient(${hoverBg},${hoverBg}),linear-gradient(${totalTint},${totalTint}),linear-gradient(${selectedBg},${selectedBg})}
+${s} tbody .qc-pv-spacer>td{height:0;padding:0;border:none;background:transparent;pointer-events:none}
 ${s} tfoot{position:sticky;bottom:0;z-index:4}
 ${s} tfoot th,${s} tfoot td{font-weight:600;background-color:${theme.surface};background-image:linear-gradient(${headerBg},${headerBg});border-top:1px solid ${theme.border};border-bottom:none}
 ${s} tfoot .qc-pv-rh{padding:0}
@@ -853,7 +970,14 @@ ${s} tfoot .qc-pv-rh{padding:0}
         }}
         onScroll={onScroll}
         data-pivot-scroll="true"
-        style={{ width: Math.max(0, width), height: bodyHeight, overflow: "auto", position: "relative" }}
+        style={{
+          width: Math.max(0, width),
+          height: bodyHeight,
+          overflow: "auto",
+          position: "relative",
+          scrollPaddingTop: headerRowCount * ROW_H,
+          scrollPaddingBottom: showColumnTotals ? ROW_H : 0,
+        }}
       >
         <table aria-rowcount={headerRowCount + shownRows.length + (showColumnTotals ? 1 : 0)} style={{ width: layout.total }}>
           <colgroup>
@@ -865,7 +989,18 @@ ${s} tfoot .qc-pv-rh{padding:0}
             ))}
           </colgroup>
           <thead>{head}</thead>
-          <tbody>{body}</tbody>
+          <tbody
+            ref={tbodyRef}
+            onFocus={(e) => {
+              const row = Number((e.target as HTMLElement).closest<HTMLTableRowElement>("tr[data-pivot-row]")?.dataset.pivotRow);
+              setFocused(Number.isFinite(row) ? { table, row } : null);
+            }}
+            onBlur={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocused(null);
+            }}
+          >
+            {body}
+          </tbody>
           {footer}
         </table>
       </div>
