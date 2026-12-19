@@ -1,4 +1,4 @@
-import { useId, useState, type CSSProperties, type MouseEvent, type ReactNode, type UIEvent } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type UIEvent } from "react";
 import type { CellPaint } from "./conditionalFormatting";
 import { compilePivotFormatting } from "./pivotFormatting";
 import type { Field, NumberFormatSettings, ScalarValue, SortSpec } from "../../document/types";
@@ -9,6 +9,7 @@ import { EmptyState } from "./EmptyState";
 import { measureTextWidth } from "./measure";
 import { isValueSelected, labelMetrics } from "./options";
 import { openPivotRows, pivotGroupKey, pivotTable, stickyRowTotalsLayout, type PivotTable, type PivotValues } from "./pivot";
+import { useElementSize } from "../../hooks/useElementSize";
 import { pivotColumnCount } from "../../query/pivotQuery";
 
 const ROW_H = 30;
@@ -314,6 +315,8 @@ function usePivotLayout(model: PivotModel, metricFields: P["metricFields"], font
 export function PivotRenderer(props: ChartRendererProps) {
   const { widget, result, dimensionFields, metricFields, metricLabels: propMetricLabels, theme, calendar, selectedValues, onElementClick, onElementContextMenu, sort, onHeaderSort, pivotToggled, onPivotToggle, width, height } = props;
   const scopeId = `qc-pivot-${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [scrollSizeRef, scrollBox] = useElementSize<HTMLDivElement>();
   const [scrollEdge, setScrollEdge] = useState<"start" | "mid" | "end">("start");
 
   const model = usePivotModel(widget.query, widget.style, result, dimensionFields, metricFields, propMetricLabels, theme, calendar);
@@ -353,11 +356,17 @@ export function PivotRenderer(props: ChartRendererProps) {
   const hasSelection = selectedValues.length > 0;
   const clickable = Boolean(onElementClick) && r > 0;
 
-  const onScroll = (e: UIEvent<HTMLDivElement>) => {
-    const el = e.currentTarget;
+  const syncScrollEdge = (el: HTMLElement) => {
     const next = el.scrollLeft <= 0 ? "start" : el.scrollLeft + el.clientWidth >= el.scrollWidth - 1 ? "end" : "mid";
     setScrollEdge((prev) => (prev === next ? prev : next));
   };
+  const onScroll = (e: UIEvent<HTMLDivElement>) => syncScrollEdge(e.currentTarget);
+
+  const empty = table.rowHeaders.length === 0 || table.columnHeaders.length === 0 || metricCount === 0;
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el) syncScrollEdge(el);
+  }, [scrollBox.width, scrollBox.height, width, bodyHeight, layout.total, empty]);
 
   const body = shownRows.map((i) => {
     const tuple = table.rowHeaders[i]!;
@@ -484,7 +493,6 @@ export function PivotRenderer(props: ChartRendererProps) {
                   ? {
                       right: layout.totalRights[m] ?? 0,
                       boxShadow: m === 0 && scrolledRight ? rightStickyShadow : undefined,
-                      ...(selected ? tint(selectedBg, theme.surface) : {}),
                     }
                   : undefined
               }
@@ -509,7 +517,7 @@ export function PivotRenderer(props: ChartRendererProps) {
     );
   });
 
-  if (table.rowHeaders.length === 0 || table.columnHeaders.length === 0 || metricCount === 0) {
+  if (empty) {
     return <EmptyState width={width} height={height} theme={theme} />;
   }
 
@@ -738,6 +746,9 @@ ${s} tbody .qc-pv-rt{z-index:1;background-color:${theme.surface};background-imag
 ${s} tbody .qc-pv-sub>th{background-image:linear-gradient(${totalTint},${totalTint})}
 ${s} tbody tr:hover>td{background-image:linear-gradient(${hoverBg},${hoverBg})}
 ${s} tbody tr:hover>th{background-image:linear-gradient(${hoverBg},${hoverBg})}
+${s} tbody tr:hover>td.qc-pv-rt{background-image:linear-gradient(${hoverBg},${hoverBg}),linear-gradient(${totalTint},${totalTint})}
+${s} tbody tr[aria-selected="true"]>td.qc-pv-rt{background-image:linear-gradient(${totalTint},${totalTint}),linear-gradient(${selectedBg},${selectedBg})}
+${s} tbody tr[aria-selected="true"]:hover>td.qc-pv-rt{background-image:linear-gradient(${hoverBg},${hoverBg}),linear-gradient(${totalTint},${totalTint}),linear-gradient(${selectedBg},${selectedBg})}
 ${s} tfoot{position:sticky;bottom:0;z-index:4}
 ${s} tfoot th,${s} tfoot td{font-weight:600;background-color:${theme.surface};background-image:linear-gradient(${headerBg},${headerBg});border-top:1px solid ${theme.border};border-bottom:none}
 ${s} tfoot .qc-pv-rh{padding:0}
@@ -747,6 +758,14 @@ ${s} tfoot .qc-pv-rh{padding:0}
     <div className={scopeId} style={{ width: Math.max(0, width), height: Math.max(0, height), display: "flex", flexDirection: "column", fontFamily: theme.fontFamily }}>
       <style>{css}</style>
       <div
+        ref={(el) => {
+          scrollRef.current = el;
+          const cleanup = scrollSizeRef(el);
+          return () => {
+            scrollRef.current = null;
+            if (typeof cleanup === "function") cleanup();
+          };
+        }}
         onScroll={onScroll}
         data-pivot-scroll="true"
         style={{ width: Math.max(0, width), height: bodyHeight, overflow: "auto", position: "relative" }}
