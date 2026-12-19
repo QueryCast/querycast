@@ -356,6 +356,30 @@ describe("table header sorting", () => {
     useUiStore.getState().setMode("edit");
     expect(tableSort()).toEqual({});
   });
+
+  it("ignores header clicks whose shown column no longer matches the current widget", () => {
+    const pv = table({
+      id: "pv",
+      type: "pivot",
+      query: { dimensions: [{ fieldId: "region" }, { fieldId: "country" }], pivotColumns: 1, metrics: [{ fieldId: "rev", agg: "sum" }], filters: [], sort: [] },
+    });
+    load([pv]);
+    useUiStore.setState({ mode: "edit" });
+    const stale = structuredClone(pv);
+
+    // Replace d0 (region -> channel) while the old snapshot is still displayed.
+    useDocumentStore.getState().updateWidget("pv", (w) => {
+      w.query.dimensions[0] = { fieldId: "channel" };
+    });
+    const historyBefore = useDocumentStore.getState().history.past.length;
+    handleTableSort("pv", "d0", false, stale);
+    expect(dataWidgetsOf(useDocumentStore.getState().report.pages[0]!)[0]!.query.sort).toEqual([]);
+    expect(useDocumentStore.getState().history.past).toHaveLength(historyBefore);
+
+    // Clicking a column that still matches (m0 = sum(rev)) still applies.
+    handleTableSort("pv", "m0", false, stale);
+    expect(dataWidgetsOf(useDocumentStore.getState().report.pages[0]!)[0]!.query.sort).toEqual([{ column: "m0", dir: "desc" }]);
+  });
 });
 
 describe("table page (unsaved UI state)", () => {

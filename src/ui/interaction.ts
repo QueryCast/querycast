@@ -1,6 +1,6 @@
 import { findDataWidget, findWidget } from "../document/selectors";
 import { useDocumentStore } from "../document/store";
-import type { DataWidget, FilterClause, Report, ScalarValue } from "../document/types";
+import type { DataWidget, FilterClause, QuerySpec, Report, ScalarValue } from "../document/types";
 import { crossFilterKey, effectiveSpec } from "../query/effectiveSpec";
 import { canDrillDown, clickAction, initializeInteraction, nextTableSort, reconcileInteraction } from "../query/interaction";
 import { pivotColumnCount } from "../query/pivotQuery";
@@ -43,14 +43,39 @@ export function drillIntoElement(widgetId: string, value: ScalarValue): void {
   ui().drillDown(widgetId, value);
 }
 
-export function handleTableSort(widgetId: string, column: string, additive: boolean): void {
+function sortColumnIdentity(widget: Pick<DataWidget, "type" | "dataSourceId">, spec: QuerySpec, column: string): string | null {
+  const dim = /^d(\d+)$/.exec(column);
+  if (dim) {
+    const i = Number(dim[1]);
+    if (widget.type === "pivot" && i >= spec.dimensions.length - pivotColumnCount(spec)) return null;
+    const ref = spec.dimensions[i];
+    return ref ? `${widget.type}:${widget.dataSourceId}:d:${ref.fieldId}:${ref.granularity ?? ""}` : null;
+  }
+  const metric = /^m(\d+)(?:_(prev|delta|pct))?$/.exec(column);
+  if (metric) {
+    if (widget.type === "pivot" && metric[2]) return null;
+    const ref = spec.metrics[Number(metric[1])];
+    return ref ? `${widget.type}:${widget.dataSourceId}:m:${ref.fieldId}:${ref.agg ?? ""}:${ref.showAs ?? ""}:${metric[2] ?? ""}` : null;
+  }
+  return null;
+}
+
+export function handleTableSort(
+  widgetId: string,
+  column: string,
+  additive: boolean,
+  shown?: Pick<DataWidget, "type" | "dataSourceId" | "query">,
+): void {
   const widget = findDataWidget(doc().report, widgetId);
   if (!widget || (widget.type !== "table" && widget.type !== "pivot")) return;
   const { mode, tableSort, filters, drill, metricChoice } = ui();
+  const liveSpec = effectiveSpec(widget, filters, drill, undefined, metricChoice).spec;
+  if (shown) {
+    const expected = sortColumnIdentity(shown, shown.query, column);
+    if (expected === null || expected !== sortColumnIdentity(widget, liveSpec, column)) return;
+  }
   if (mode === "view") {
-    const current = Object.hasOwn(tableSort, widgetId)
-      ? tableSort[widgetId]!
-      : effectiveSpec(widget, filters, drill, undefined, metricChoice).spec.sort;
+    const current = Object.hasOwn(tableSort, widgetId) ? tableSort[widgetId]! : liveSpec.sort;
     ui().setTableSort(widgetId, nextTableSort(current, column, additive));
     return;
   }

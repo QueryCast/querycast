@@ -345,7 +345,6 @@ export function WidgetContent({ widget, ds, theme, title }: Props) {
   const action = clickAction(widget, drill[widget.id], drillMode);
   const widgetId = widget.id;
   const onElementClick = (value: ScalarValue, additive: boolean, second?: ScalarValue) => handleElementClick(widgetId, value, additive, second);
-  const onHeaderSort = (column: string, additive: boolean) => handleTableSort(widgetId, column, additive);
   const onPageChange = (page: number) => useUiStore.getState().setTablePage(widgetId, page);
 
   // Not offered when the widget can neither filter nor drill, so the native menu stays available there.
@@ -443,7 +442,11 @@ export function WidgetContent({ widget, ds, theme, title }: Props) {
         onElementClick={action !== "none" ? onElementClick : undefined}
         onElementContextMenu={canMenu && snapshot.widget.query === effSpec && asking.drill[widget.id] === drill[widget.id] ? onElementContextMenu : undefined}
         sort={effSpec.sort}
-        onHeaderSort={widget.type === "table" || widget.type === "pivot" ? onHeaderSort : undefined}
+        onHeaderSort={
+          widget.type === "table" || widget.type === "pivot"
+            ? (column, additive) => handleTableSort(widgetId, column, additive, shown)
+            : undefined
+        }
         page={tablePage}
         onPageChange={widget.type === "table" ? onPageChange : undefined}
         pivotToggled={pivotToggled}
