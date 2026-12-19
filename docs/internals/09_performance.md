@@ -48,12 +48,14 @@ Live queries wait on the warehouse, so speed and cost both depend on caching, sh
   strips layout and visual style from requests, so they never reach the warehouse or invalidate a cache.
 - **Batched streaming and server-side coalescing.** Sibling widget queries that mount or filter together batch in one
   microtask over `/live/batch` (`liveQuery.ts`), streaming NDJSON results as each widget finishes so cache hits paint at
-  once and slow jobs never hold up fast charts. A batch sends each field once and `liveQuerySchemaSignature` is a hash,
-  because repeating a wide table's schema for every widget makes an upload big enough to delay every query in it. On
-  live sources, the server folds compatible simple aggregate statements and non-date-aligned comparison tables into
-  fewer warehouse scans (`server/live/coalesce.ts`), caching every original
-  statement individually (and falling back to separate statements if a combined scan hits a byte cap). Aborts wait one
-  microtask, so a StrictMode remount reuses the running query instead of starting another.
+  once and slow jobs never hold up fast charts. For live sources, `withSource` (`src/data/sourceRequest.ts`) sends only
+  fields referenced by each query (plus transitive formula dependencies and the default date field), and a batch pools
+  repeated fields once and hashes `liveQuerySchemaSignature`, so wide tables stay under one TCP initial congestion
+  window and never add an extra upload round trip. On live sources, the server folds same-`WHERE` simple aggregate
+  statements and non-date-aligned comparison tables into fewer warehouse scans (`server/live/coalesce.ts`), keeping
+  different-`WHERE` periods in parallel scans rather than `OR`/`CASE WHEN` merges, and caches every original statement
+  individually (falling back to separate statements if a combined scan hits a byte cap). Aborts wait one microtask, so a
+  StrictMode remount reuses the running query instead of starting another.
 - **A freshness change applies at once.** The server keeps a small in-memory LRU cache ahead of the database cache
   ([`cache.ts`](../../server/live/cache.ts), [`service.ts`](../../server/live/service.ts)), and both check each entry's
   age against the current freshness on read. Binding edits bump the revision in SQL, so an older in-flight query can't

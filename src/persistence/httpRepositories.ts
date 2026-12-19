@@ -2,6 +2,7 @@ import { parseReport, serializeReport } from "../document/serialize";
 import type { Report } from "../document/types";
 import { formatSaveError } from "./autosave";
 import { applyBoundSources, readBoundSources } from "./boundSources";
+import { takeEarlyFetch } from "./earlyFetch";
 import { sha256Hex } from "./sha256";
 import type {
   FileRepository,
@@ -37,7 +38,15 @@ function requester(options: HttpRepositoryOptions): Requester {
       headers.set(SHARE_TOKEN_HEADER, shareToken);
       sent = { ...init, headers };
     }
-    const response = await (options.fetch ?? globalThis.fetch.bind(globalThis))(`${baseUrl}${path}`, sent);
+    const canUseEarly =
+      !options.fetch &&
+      !baseUrl &&
+      !shareToken &&
+      (!sent?.method || sent.method === "GET") &&
+      !sent?.headers &&
+      !sent?.body &&
+      !sent?.signal;
+    const response = await ((canUseEarly && takeEarlyFetch(`get:${path}`)) || (options.fetch ?? globalThis.fetch.bind(globalThis))(`${baseUrl}${path}`, sent));
     // The session ended: reloading shows the sign-in page, which comes back here. Unsaved edits wait in the unsaved buffer.
     if (response.status === 401 && !shareToken && !options.fetch && typeof window !== "undefined") window.location.reload();
     return response;

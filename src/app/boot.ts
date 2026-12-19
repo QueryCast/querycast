@@ -324,7 +324,7 @@ export function bootApp(preloaded?: InitialReportLoad, opts: { shareViewOnly?: b
       openRequestedSample(report);
       void rehydrate(report);
       if (reportHasECharts(report)) void preloadECharts();
-      await reportSession.pruneFiles(() => doc().report).catch(() => undefined);
+      void reportSession.pruneFiles(() => doc().report).catch(() => undefined);
     } finally {
       ui().setDraftLoading(false);
     }

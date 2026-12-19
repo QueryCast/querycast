@@ -1,7 +1,18 @@
+import { runLiveQuery } from "../data/liveQuery";
+import { withSource } from "../data/sourceRequest";
 import { isDataWidget } from "../document/selectors";
-import type { Report } from "../document/types";
-import type { StoredReport } from "../persistence/repositories";
+import { isLiveSource, type Report } from "../document/types";
+import { sqlSourceFor } from "../hooks/useSqlSource";
+import type { ReportVersion, StoredReport } from "../persistence/repositories";
+import { resolveCalendar, todayIso } from "../query/calendar";
+import { isControlType } from "../query/interaction";
+import { projectWidgetForQuery, scopeWidgetInteraction } from "../query/liveProtocol";
+import { appliedFilters, savedFilterPredicates } from "../query/savedFilters";
+import { filtersFromUrlPresets, presetParamsFromLocation } from "../query/urlPresets";
+import { planWidget } from "../query/widgetData";
+import { sendsDraftQueries } from "../ui/store";
 import { CHART_META, isChartType } from "../widgets/meta";
+import { specIssue } from "../widgets/spec";
 
 export type InitialReportLoad = {
   stored: StoredReport;
@@ -53,6 +64,67 @@ export function reportHasECharts(report: Report): boolean {
     }
   }
   return false;
+}
+
+/**
+ * Starts page-one chart queries as soon as the report arrives so `/live/batch` runs in parallel with IndexedDB
+ * recovery, ECharts chunk loading, and React mount. Keys match `WidgetContent` so mounted widgets join the in-flight batch.
+ */
+export function prefetchInitialQueries(
+  report: Report,
+  reportId: string,
+  opts: { shareViewOnly: boolean; versionPreview: ReportVersion | null },
+): void {
+  const page = report.pages[0];
+  if (!page) return;
+  const presets = typeof window !== "undefined" ? presetParamsFromLocation(window.location) : new URLSearchParams();
+  const filters = presets.size > 0 ? filtersFromUrlPresets(report, presets) : {};
+  const calendar = resolveCalendar({ calendar: report.calendar });
+  const today = todayIso(undefined, calendar.timeZone);
+  const namedPeriods = report.namedPeriods;
+  const viewing = { shareViewOnly: opts.shareViewOnly, versionPreview: opts.versionPreview, parameters: {} };
+  const sendsDrafts = sendsDraftQueries(viewing);
+
+  for (const widget of page.widgets) {
+    if (!isDataWidget(widget) || isControlType(widget.type)) continue;
+    const ds = report.dataSources.find((source) => source.id === widget.dataSourceId);
+    if (!ds || (!isLiveSource(ds) && !ds.snapshot)) continue;
+    if (specIssue(widget.type, widget.query, ds.fields)) continue;
+    const source = sqlSourceFor(ds, report.calendar, {});
+    if (!source) continue;
+    const savedFilters = savedFilterPredicates(appliedFilters(report, page.id, widget));
+    const interaction = { filters, drill: {}, tablePage: 0 };
+    const plan = planWidget({ widget, source, calendar, interaction, today, savedFilters, namedPeriods });
+    if (plan.kind === "error") continue;
+    if (plan.kind === "anchor") {
+      void runLiveQuery(
+        withSource(ds, viewing, {
+          kind: "range" as const,
+          widgetId: widget.id,
+          dimension: { fieldId: plan.anchorFieldId },
+          calendar,
+          ...(sendsDrafts && widget.query.filters.length > 0 && { filters: widget.query.filters }),
+          ...(savedFilters.length > 0 && { savedFilters: savedFilters.map((p) => p.filter) }),
+        }),
+        { reportId },
+      ).catch(() => undefined);
+    }
+    if ((plan.kind === "ready" || plan.kind === "anchor") && plan.queries) {
+      void runLiveQuery(
+        withSource(ds, viewing, {
+          kind: "widget" as const,
+          widgetId: widget.id,
+          widget: projectWidgetForQuery(widget),
+          calendar,
+          interaction: scopeWidgetInteraction(widget, interaction),
+          ...(savedFilters.length > 0 && { savedFilters: savedFilters.map((p) => p.filter) }),
+          ...(namedPeriods && namedPeriods.length > 0 && { namedPeriods }),
+          today,
+        }),
+        { reportId },
+      ).catch(() => undefined);
+    }
+  }
 }
 
 export async function loadInitialReport(

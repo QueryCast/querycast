@@ -30,7 +30,7 @@ const makeWidget = (id: string, type: DataWidget["type"], query: DataWidget["que
 });
 
 describe("coalesceLiveSql", () => {
-  it("folds scorecards, sparklines, time series, and comparison table totals from 19 statements down to 3", () => {
+  it("folds same-WHERE scorecards, sparklines, and time series from 20 statements down to 6 parallel scans", () => {
     const widgets: DataWidget[] = [
       makeWidget("sc_rev", "scorecard", { dimensions: [], metrics: [{ fieldId: "revenue", agg: "sum" }], filters: [], sort: [] }, {
         dateRangeDimension: "event_ts", dateRange, comparison: "previousPeriod", style: { showSparkline: true },
@@ -69,29 +69,20 @@ describe("coalesceLiveSql", () => {
     expect(allSql.length).toBe(20);
 
     const plans = coalesceLiveSql(allSql);
-    // 1 table.main (rewritten single-scan) + 1 cur daily + 1 prev daily + 1 merged cur+prev scalar (with table.totals)
-    // + 2 parallel COUNT(DISTINCT) scalar plans (kept separate across periods for parallel distinct reducers) = 6 plans!
+    // 1 table.main (rewritten single-scan) + 1 table.totals + 1 cur daily + 1 prev daily + 1 cur scalar + 1 prev scalar = 6 plans
     expect(plans.length).toBe(6);
     expect(plans.flatMap((p) => p.originals).length).toBe(20);
 
-    const scalarPlan = plans.find((p) => p.originals.length === 7);
-    expect(scalarPlan).toBeDefined();
-    expect(scalarPlan!.sql).toContain("CASE WHEN");
-    expect(scalarPlan!.sql).not.toContain("COUNT(DISTINCT");
-
-    // Verify exact split reconstruction including comparison totals math
-    const splitScalar = scalarPlan!.split({
-      columns: ["__c0", "__c1", "__c2", "__c3", "__c4", "__c5"],
-      rows: [[1000, 50, 400, 800, 40, 300]],
+    const curScalar = plans.find((p) => p.originals.length === 4 && p.sql.includes("2026-11-16"));
+    expect(curScalar).toBeDefined();
+    expect(curScalar!.sql).not.toContain("CASE WHEN");
+    const splitCur = curScalar!.split({
+      columns: ["__c0", "__c1", "__c2", "__c3"],
+      rows: [[1000, 50, 400, 12]],
     });
-    expect(splitScalar.size).toBe(7);
-
-    const tblBundle = buildChartQueryBundle(widgets[5]!, bqSource, emptyInteraction, { today: "2026-12-16" });
-    const totalsResult = splitScalar.get(tblBundle.queries!.totals!);
-    expect(totalsResult).toEqual({
-      columns: ["m0", "m0_prev", "m0_delta", "m0_pct", "m1", "m1_prev", "m1_delta", "m1_pct"],
-      rows: [[1000, 800, 200, 0.25, 50, 40, 10, 0.25]],
-    });
+    expect(splitCur.size).toBe(4);
+    const revBundle = buildChartQueryBundle(widgets[0]!, bqSource, emptyInteraction, { today: "2026-12-16" });
+    expect(splitCur.get(revBundle.queries!.main!)).toEqual({ columns: ["m0"], rows: [[1000]] });
 
     // Verify grouped daily split deduplicates shared revenue/cost between sparklines and line chart
     const dailyCurPlan = plans.find((p) => p.originals.length === 5 && p.sql.includes("2026-11-16"));
@@ -107,13 +98,12 @@ describe("coalesceLiveSql", () => {
     });
   });
 
-  it("factors common WHERE conjuncts outside the OR so clustering and partition filters remain sargable", () => {
+  it("keeps different WHERE clauses in separate parallel scans rather than merging via OR/CASE", () => {
     const q1 = "SELECT SUM(`revenue`) AS m0 FROM `proj.ds.events` WHERE `region` IN ('APAC') AND `event_ts` >= TIMESTAMP '2026-11-16' AND `event_ts` < TIMESTAMP '2026-12-16'";
     const q2 = "SELECT SUM(`revenue`) AS m0 FROM `proj.ds.events` WHERE `region` IN ('APAC') AND `event_ts` >= TIMESTAMP '2026-10-17' AND `event_ts` < TIMESTAMP '2026-11-16'";
     const plans = coalesceLiveSql([q1, q2]);
-    expect(plans.length).toBe(1);
-    expect(plans[0]!.sql).toContain("WHERE `region` IN ('APAC') AND ((");
-    expect(plans[0]!.sql).not.toContain("CASE WHEN (`region`");
+    expect(plans.length).toBe(2);
+    expect(plans.map((p) => p.sql)).toEqual([q1, q2]);
   });
 
   it("never mixes unfiltered scalar queries with filtered scalar queries", () => {
@@ -188,16 +178,19 @@ describe("coalesceLiveSql", () => {
     expect(rewriteComparisonTable(calcSql)).toBeNull();
   });
 
-  it("handles PostgreSQL standard_conforming_strings (ESCAPE '\\') without splitting inside single-quoted literals", () => {
-    const q1 = `SELECT SUM("revenue") AS m0 FROM "public"."events" WHERE "name" ILIKE '%a%' ESCAPE '\\' AND "dept" = 'R AND D'`;
-    const q2 = `SELECT COUNT("revenue") AS m0 FROM "public"."events" WHERE "name" ILIKE '%a%' ESCAPE '\\' AND "dept" = 'S AND T'`;
-    const plans = coalesceLiveSql([q1, q2], { backslashEscapes: false });
-    expect(plans).toHaveLength(1);
-    const merged = plans[0]!.sql;
-    // The common ILIKE ... ESCAPE '\' predicate is factored cleanly, and neither 'R AND D' nor 'S AND T' is split.
-    expect(merged).toContain(`"name" ILIKE '%a%' ESCAPE '\\'`);
-    expect(merged).toContain(`"dept" = 'R AND D'`);
-    expect(merged).toContain(`"dept" = 'S AND T'`);
+  it("handles PostgreSQL standard_conforming_strings (ESCAPE '\\') in comparison table rewrites without splitting inside literals", () => {
+    const tbl = makeWidget("ch_tbl_pg", "table", {
+      dimensions: [{ fieldId: "campaign" }],
+      metrics: [{ fieldId: "revenue", agg: "sum" }],
+      filters: [{ kind: "contains", dimension: { fieldId: "region" }, text: "R AND D" }],
+      sort: [{ column: "m0", dir: "desc" }],
+    }, { dateRangeDimension: "event_ts", dateRange, comparison: "previousPeriod", style: { pageSize: 25 } });
+    const sql = buildChartQueryBundle(tbl, pgSource, emptyInteraction, { today: "2026-12-16" }).queries!.main;
+    const rewritten = rewriteComparisonTable(sql, { backslashEscapes: false });
+    expect(rewritten).not.toBeNull();
+    expect(rewritten!).toContain(`ESCAPE '\\'`);
+    expect(rewritten!).toContain("R AND D");
+    expect(rewritten!).not.toContain("LEFT JOIN");
   });
 
   it("refuses to rewrite compound aggregate expressions or unexpected comparison totals columns", () => {
