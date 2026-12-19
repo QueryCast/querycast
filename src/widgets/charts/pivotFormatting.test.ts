@@ -15,6 +15,7 @@ const query: QuerySpec = {
 
 const table: PivotTable = {
   rowHeaders: [["East"], ["West"]],
+  rowLevels: [1, 1],
   columnHeaders: [["2024-01-01"], ["2025-01-01"]],
   cells: [
     [[100, 1], [500, 5]],
@@ -63,10 +64,16 @@ describe("pivot conditional formatting", () => {
     expect(f.cell(1, 0, 0)).toBeUndefined();
   });
 
-  it("a row-dimension rule paints its header cell, or the whole row", () => {
+  it("a row-dimension rule paints its header cell, or the whole row, but never subtotal headers", () => {
     expect(compile([dimRule("region", "West")]).rowHeader(1, 0)?.background).toBe("#00ff00");
     expect(compile([dimRule("region", "West")]).cell(1, 0, 0)).toBeUndefined();
     expect(compile([dimRule("region", "West", "row")]).cell(1, 0, 0)?.background).toBe("#00ff00");
+
+    const q2: QuerySpec = { ...query, dimensions: [{ fieldId: "region" }, { fieldId: "country" }, { fieldId: "date", granularity: "year" }] };
+    const t2: PivotTable = { ...table, rowHeaders: [["West", null], ["West", "US"]], rowLevels: [1, 2] };
+    const f2 = compilePivotFormatting([dimRule("region", "West")], [], q2, t2, defaultTheme)!;
+    expect(f2.rowHeader(0, 0)).toBeUndefined();
+    expect(f2.rowHeader(1, 0)?.background).toBe("#00ff00");
   });
 
   it("a column-dimension rule paints that column's cells", () => {
@@ -125,12 +132,12 @@ describe("pivot conditional formatting", () => {
   it("a merged row header takes a row rule only when every row it spans has it", () => {
     // Two row dimensions: Europe spans France and Germany.
     const q2: QuerySpec = { ...query, dimensions: [{ fieldId: "region" }, { fieldId: "country" }, { fieldId: "date", granularity: "year" }] };
-    const t2: PivotTable = { ...table, rowHeaders: [["Europe", "France"], ["Europe", "Germany"]] };
+    const t2: PivotTable = { ...table, rowHeaders: [["Europe", "France"], ["Europe", "Germany"]], rowLevels: [2, 2] };
     const onlyFrance = compilePivotFormatting([dimRule("country", "France", "row")], [], q2, t2, defaultTheme)!;
     expect(onlyFrance.rowHeader(0, 1)?.background).toBe("#00ff00");
-    expect(onlyFrance.rowHeader(0, 0, 2)).toBeUndefined();
+    expect(onlyFrance.rowHeader(0, 0, [0, 1])).toBeUndefined();
     const both = compilePivotFormatting([dimRule("region", "Europe", "row")], [], q2, t2, defaultTheme)!;
-    expect(both.rowHeader(0, 0, 2)?.background).toBe("#00ff00");
+    expect(both.rowHeader(0, 0, [0, 1])?.background).toBe("#00ff00");
   });
 
   it("tells repeated metrics apart by occurrence", () => {

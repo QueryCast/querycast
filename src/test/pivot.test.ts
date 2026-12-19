@@ -209,6 +209,45 @@ describe("pivot table query (widget-results seam)", () => {
     expect(table.grandTotal).toEqual(await scorecards([]));
   });
 
+  it("keeps each group together under its subtotal row, and every subtotal equals a scorecard", async () => {
+    const widget = pivot({ dimensions: [{ fieldId: "region" }, { fieldId: "category" }, YEAR], pivotColumns: 1 });
+    const table = pivotTable(await runMain(widget), widget.query);
+    // Regions by their own revenue, then categories by revenue within each region.
+    expect(table.rowHeaders.map((h, i) => [table.rowLevels[i], ...h])).toEqual([
+      [1, "South", null],
+      [2, "South", "A"],
+      [2, "South", "B"],
+      [1, "West", null],
+      [2, "West", "A"],
+      [2, "West", "B"],
+      [1, "North", null],
+      [2, "North", "A"],
+      [2, "North", "B"],
+      [1, null, null],
+      [2, null, "A"],
+      [1, "East", null],
+      [2, "East", null],
+    ]);
+    for (const [i, header] of table.rowHeaders.entries()) {
+      if (table.rowLevels[i] !== 1) continue;
+      expect(table.rowTotals![i]).toEqual(await scorecards([regionIs(header[0] as string | null)]));
+    }
+    expect(table.cells[0]![0]).toEqual(await scorecards([regionIs("South"), yearIs(2023)]));
+
+    const limited = pivot({ ...widget.query, limit: 3 });
+    const cut = pivotTable(await runMain(limited), limited.query);
+    expect(cut.rowHeaders).toEqual([["South", null], ["South", "A"], ["South", "B"], ["West", null], ["West", "A"]]);
+    expect(cut.totalRowCount).toBe(8);
+    expect(cut.truncatedRows).toBe(true);
+
+    const flat = pivot({ ...widget.query });
+    flat.style = { pivotSubtotals: false };
+    const withoutSubtotals = pivotTable(await runMain(flat), flat.query);
+    expect(withoutSubtotals.rowHeaders).toEqual(table.rowHeaders);
+    expect(withoutSubtotals.cells[0]![0]).toEqual([null, null, null]);
+    expect(pivotTable(await runMain(flat), flat.query, { groups: false }).rowLevels.every((l) => l === 2)).toBe(true);
+  });
+
   it("shows no rows when nothing passes the filters", async () => {
     const widget = pivot({ filters: [regionIs("Nowhere")] });
     const table = pivotTable(await runMain(widget), widget.query);

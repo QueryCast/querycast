@@ -7,6 +7,11 @@ export type PivotValues = (number | null)[];
 
 export type PivotTable = {
   rowHeaders: ScalarValue[][];
+  /**
+   * How many row dimensions each row is grouped by: the row dimension count for the most detailed rows, fewer for a
+   * group's subtotal row, which comes before the rows of its group.
+   */
+  rowLevels: number[];
   columnHeaders: ScalarValue[][];
   cells: PivotValues[][];
   rowTotals: PivotValues[] | null;
@@ -18,7 +23,7 @@ export type PivotTable = {
   truncatedColumns: boolean;
 };
 
-type Axis = { keys: Map<string, number>; entries: { tuple: ScalarValue[]; rank: number }[] };
+type Axis = { keys: Map<string, number>; entries: { tuple: ScalarValue[]; rank: number; level: number }[] };
 
 function newAxis(): Axis {
   return { keys: new Map(), entries: [] };
@@ -28,23 +33,24 @@ function tupleKey(tuple: ScalarValue[]): string {
   return JSON.stringify(tuple);
 }
 
-function register(axis: Axis, tuple: ScalarValue[], rank: number | null): number {
-  const key = tupleKey(tuple);
+function register(axis: Axis, tuple: ScalarValue[], rank: number | null, level = tuple.length): number {
+  const key = tupleKey([...tuple, level]);
   const found = axis.keys.get(key);
   if (found !== undefined) return found;
-  axis.entries.push({ tuple, rank: rank ?? Number.MAX_SAFE_INTEGER });
+  axis.entries.push({ tuple, rank: rank ?? Number.MAX_SAFE_INTEGER, level });
   axis.keys.set(key, axis.entries.length - 1);
   return axis.entries.length - 1;
 }
 
-function settle(axis: Axis): { tuples: ScalarValue[][]; position: number[] } {
+function settle(axis: Axis): { tuples: ScalarValue[][]; levels: number[]; position: number[] } {
   const order = axis.entries.map((_, i) => i).sort((a, b) => axis.entries[a]!.rank - axis.entries[b]!.rank || a - b);
   const position = new Array<number>(order.length);
   order.forEach((old, i) => (position[old] = i));
-  return { tuples: order.map((i) => axis.entries[i]!.tuple), position };
+  return { tuples: order.map((i) => axis.entries[i]!.tuple), levels: order.map((i) => axis.entries[i]!.level), position };
 }
 
-export function pivotTable(result: QueryResult, query: Pick<QuerySpec, "dimensions" | "metrics" | "pivotColumns">): PivotTable {
+/** `groups: false` leaves out the subtotal rows of groups. */
+export function pivotTable(result: QueryResult, query: Pick<QuerySpec, "dimensions" | "metrics" | "pivotColumns">, { groups = true } = {}): PivotTable {
   const c = pivotColumnCount(query);
   const r = query.dimensions.length - c;
   const metricCount = query.metrics.length;
@@ -59,6 +65,7 @@ export function pivotTable(result: QueryResult, query: Pick<QuerySpec, "dimensio
   const cnCol = col("__cn", -1);
   const totalRowsCol = col("__total_rows", -1);
   const totalColsCol = col("__total_cols", -1);
+  const levelCol = col("__lvl", -1);
 
   const rowAxis = newAxis();
   const colAxis = newAxis();
@@ -83,7 +90,9 @@ export function pivotTable(result: QueryResult, query: Pick<QuerySpec, "dimensio
       all = values(row);
       continue;
     }
-    const ri = kind === "col" ? -1 : register(rowAxis, rowTuple(row), rank(row, rnCol));
+    const level = levelCol >= 0 && kind !== "col" ? (toNumericValue(row[levelCol]) ?? r) : r;
+    if (level < r && !groups) continue;
+    const ri = kind === "col" ? -1 : register(rowAxis, rowTuple(row), rank(row, rnCol), level);
     const ci = kind === "row" ? -1 : register(colAxis, colTuple(row), rank(row, cnCol));
     if (kind === "cell") cellValues.set(`${ri}:${ci}`, values(row));
     else if (kind === "row") rowValues.set(ri, values(row));
@@ -132,6 +141,7 @@ export function pivotTable(result: QueryResult, query: Pick<QuerySpec, "dimensio
 
   return {
     rowHeaders: rows.tuples,
+    rowLevels: rows.levels,
     columnHeaders: cols.tuples,
     cells,
     rowTotals,
@@ -139,7 +149,7 @@ export function pivotTable(result: QueryResult, query: Pick<QuerySpec, "dimensio
     grandTotal,
     totalRowCount,
     totalColumnCount,
-    truncatedRows: r > 0 && totalRowCount > rows.tuples.length,
+    truncatedRows: r > 0 && totalRowCount > rows.levels.filter((l) => l === r).length,
     truncatedColumns: c > 0 && totalColumnCount > cols.tuples.length,
   };
 }

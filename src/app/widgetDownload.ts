@@ -57,6 +57,7 @@ export async function downloadWidgetData(widgetId: string): Promise<WidgetDownlo
     interaction,
     today,
     savedFilters,
+    download: true,
     ...(report.namedPeriods && { namedPeriods: report.namedPeriods }),
   });
   if (plan.kind === "error") throw new Error(plan.message);

@@ -404,7 +404,7 @@ export const CHART_META = {
     hint: "Rows by columns with totals",
     size: { w: 28, h: 17 },
     min: { w: 10, h: 7 },
-    maxDimensions: 5,
+    maxDimensions: 9,
     maxMetrics: 4,
     dimensionLabel: "Row dimensions",
     metricLabel: "Metrics",

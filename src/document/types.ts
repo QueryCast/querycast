@@ -236,6 +236,8 @@ export type WidgetStyle = NumberFormatSettings & {
   mapScope?: string;
   pivotRowTotals?: boolean;
   pivotColumnTotals?: boolean;
+  /** A subtotal row for each group of row dimension values. Absent = on. */
+  pivotSubtotals?: boolean;
   legendPosition?: LegendPosition;
   logScale?: boolean;
   missingData?: MissingDataPolicy;

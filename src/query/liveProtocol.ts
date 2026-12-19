@@ -403,7 +403,7 @@ export function queryWithoutLabels(query: QuerySpec): QuerySpec {
 
 /** Style, layout and label edits produce an identical projection, so live charts never re-query on them. */
 export function projectWidgetForQuery(widget: DataWidget): DataWidget {
-  const { showTotals, pageSize, showSparkline, pivotRowTotals, pivotColumnTotals } = widget.style;
+  const { showTotals, pageSize, showSparkline, pivotRowTotals, pivotColumnTotals, pivotSubtotals } = widget.style;
   return {
     id: widget.id,
     type: widget.type,
@@ -416,6 +416,7 @@ export function projectWidgetForQuery(widget: DataWidget): DataWidget {
       ...(showSparkline !== undefined && { showSparkline }),
       ...(pivotRowTotals !== undefined && { pivotRowTotals }),
       ...(pivotColumnTotals !== undefined && { pivotColumnTotals }),
+      ...(pivotSubtotals !== undefined && { pivotSubtotals }),
     },
     ...(widget.drill !== undefined && { drill: widget.drill }),
     ...(widget.cascadeOptions !== undefined && { cascadeOptions: widget.cascadeOptions }),

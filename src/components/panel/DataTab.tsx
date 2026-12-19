@@ -339,8 +339,8 @@ function SlotCaption({ children }: { children: string | undefined }) {
   return <div className="mb-0.5 text-[11px] font-medium text-zinc-500">{children}</div>;
 }
 
-export const PIVOT_MAX_ROWS = 3;
-export const PIVOT_MAX_COLUMNS = 2;
+export const PIVOT_MAX_ROWS = 6;
+export const PIVOT_MAX_COLUMNS = 3;
 
 // Row and column dimensions both live in `query.dimensions` (rows first); `pivotColumns` counts the trailing column
 // ones, and every edit keeps it in step.
@@ -381,6 +381,7 @@ function PivotDimensionSections({ widget, ds, update }: { widget: DataWidget; ds
             />
           </div>
         ))}
+        {count >= max && <p className="text-[11px] text-zinc-500">Up to {max} {noun} dimensions</p>}
         {count < max && (
           <AddSlotButton
             label={count ? `Add ${noun} dimension` : `Choose a ${noun} dimension`}
