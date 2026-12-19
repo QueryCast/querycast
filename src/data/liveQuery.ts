@@ -7,6 +7,7 @@ import { useDocumentStore } from "../document/store";
 import { isLiveSource } from "../document/types";
 import { SHARE_TOKEN_HEADER, type FetchLike } from "../persistence/httpRepositories";
 import {
+  encodeLiveBatch,
   isLiveErrorCode,
   liveQueryCacheKey,
   MAX_LIVE_BATCH_ITEMS,
@@ -162,7 +163,7 @@ export function createHttpLiveQueryTransport(options: HttpLiveQueryTransportOpti
       const res = await doFetch(`${baseUrl}/api/reports/${enc(reportId)}/live/batch`, {
         method: "POST",
         headers,
-        body: JSON.stringify({ requests: items }),
+        body: JSON.stringify(encodeLiveBatch(items)),
         signal,
       });
       if (!res.ok) {

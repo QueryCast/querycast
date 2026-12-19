@@ -1,9 +1,7 @@
 import { Hono, type MiddlewareHandler } from "hono";
 import {
-  MAX_LIVE_BATCH_ITEMS,
-  type LiveBatchItemRequest,
+  decodeLiveBatch,
   type LiveBatchItemResponse,
-  type LiveBatchRequest,
   type LiveQueryRequest,
 } from "../../src/query/liveProtocol";
 import { allows, type Principal } from "../access";
@@ -200,19 +198,12 @@ export function liveRoutes(
     const reportId = c.req.param("reportId");
     const scope = await guard.report(c, reportId);
     if (!scope) return c.json(NOT_FOUND, 404);
-    const raw = await c.req.json<LiveBatchRequest>().catch(() => null);
-    if (!raw || typeof raw !== "object" || !Array.isArray(raw.requests) || raw.requests.length === 0 || raw.requests.length > MAX_LIVE_BATCH_ITEMS) {
-      return c.json({ status: "error", error: "Expected a non-empty batch of query specs.", code: "invalid_spec" }, 400);
+    const raw = await c.req.json<unknown>().catch(() => null);
+    const decoded = decodeLiveBatch(raw);
+    if (!decoded.ok) {
+      return c.json({ status: "error", error: decoded.error, code: "invalid_spec" }, 400);
     }
-    const items: LiveBatchItemRequest[] = [];
-    const seenIds = new Set<string>();
-    for (const entry of raw.requests) {
-      if (!entry || typeof entry !== "object" || typeof entry.id !== "string" || !entry.id || seenIds.has(entry.id)) {
-        return c.json({ status: "error", error: "Each batch item requires a unique id.", code: "invalid_spec" }, 400);
-      }
-      seenIds.add(entry.id);
-      items.push({ id: entry.id, request: entry.request });
-    }
+    const items = decoded.items;
 
     const principal = c.get("principal")!;
     const limiterHandle = limiterHandles.get(c);

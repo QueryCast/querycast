@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createEmptyReport } from "../../src/document/factory";
 import { serializeReport } from "../../src/document/serialize";
 import type { DataWidget, Report } from "../../src/document/types";
-import { liveQuerySchemaSignature } from "../../src/query/liveProtocol";
+import { encodeLiveBatch, liveQuerySchemaSignature, projectFieldsForQuery, type LiveBatchItemRequest } from "../../src/query/liveProtocol";
 import { SHARE_TOKEN_HEADER } from "../links/store";
 import { BIGQUERY_CONNECT_SCOPES, CONNECT_SCOPES } from "../google/google";
 import { BigQueryError, type BigQueryApi } from "../bigquery/client";
@@ -1929,5 +1929,79 @@ describe("BigQuery live queries: viewer scope, sharing, job races, cache upkeep"
     expect(callerOf({ kind: "user", userId: "u1", email: "u@example.com" }, false, "r1")).toMatchObject({ isEditor: false, viewLinkKey: "user:u1" });
     expect(callerOf({ kind: "implicit" }, false, "r1")).toMatchObject({ isEditor: false, viewLinkKey: "implicit:r1" });
     expect(callerOf({ kind: "user", userId: "u1", email: "u@example.com" }, true, "r1")).toEqual({ callerKey: "user:u1", isEditor: true });
+  });
+
+  it("decodes compacted /live/batch requests for editors and viewers while ignoring viewer shared fields and rejecting bad refs", async () => {
+    const ctx = await setupServer({ accounts: true });
+    await bind(ctx, { freshnessSeconds: 0 });
+    const baseFields = projectFieldsForQuery(ctx.report.dataSources[0]!.fields);
+    const doubled = { id: "rev_2x", sourceName: "", name: "rev_2x", type: "number" as const, role: "metric" as const, formula: "[revenue] * 2" };
+    const halved = { id: "rev_half", sourceName: "", name: "rev_half", type: "number" as const, role: "metric" as const, formula: "[revenue] / 2" };
+    const sc1: DataWidget = { ...ctx.scorecardWidget, id: "sc_c1", style: {}, query: { dimensions: [], metrics: [{ fieldId: "rev_2x", agg: "sum" }], filters: [], sort: [] } };
+    const sc2: DataWidget = { ...ctx.scorecardWidget, id: "sc_c2", style: {}, query: { dimensions: [], metrics: [{ fieldId: "rev_half", agg: "sum" }], filters: [], sort: [] } };
+    const filters = {
+      f_reg: { dataSourceId: "ds_bq", sourceWidgetId: "f_reg", clause: { kind: "in" as const, dimension: { fieldId: "region" }, values: ["EMEA"] } },
+    };
+    const editorItems: LiveBatchItemRequest[] = [
+      { id: "e1", request: { kind: "widget", dataSourceId: "ds_bq", sourceRevision: "r1", widget: sc1, fields: [...baseFields, doubled], interaction: { filters, drill: {} }, today: "2026-03-01" } },
+      { id: "e2", request: { kind: "widget", dataSourceId: "ds_bq", sourceRevision: "r2", widget: sc2, fields: [...baseFields, halved], interaction: { filters, drill: {} }, today: "2026-03-01" } },
+    ];
+    const encoded = encodeLiveBatch(editorItems);
+    expect(encoded.shared?.fields).toHaveLength(baseFields.length + 2);
+    expect(encoded.shared?.values?.length).toBeGreaterThan(0);
+
+    const editorRes = await ctx.server.request(`/api/reports/${ctx.reportId}/live/batch`, {
+      method: "POST",
+      headers: ctx.authHeaders(),
+      body: JSON.stringify(encoded),
+    });
+    expect(editorRes.status).toBe(200);
+    const editorLines = new Map(
+      (await editorRes.text())
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l) as { id: string; status: number; body: { results?: { main?: { rows: unknown[][] } } } })
+        .map((item) => [item.id, item]),
+    );
+    expect(editorLines.get("e1")!.body.results?.main?.rows).toEqual([[500]]);
+    expect(editorLines.get("e2")!.body.results?.main?.rows).toEqual([[125]]);
+
+    // A viewer sending shared forged fields still runs against the saved report's fields only.
+    const viewerHeaders = await viewLink(ctx);
+    const forgedFields = baseFields.map((f) => (f.id === "revenue" ? { ...f, sourceName: "secret_margin" } : f));
+    const viewerEncoded = encodeLiveBatch([
+      { id: "v1", request: { kind: "widget", dataSourceId: "ds_bq", sourceRevision: "", widgetId: ctx.scorecardWidget.id, widget: sc1, fields: forgedFields, interaction: { filters: {}, drill: {} }, today: "2026-03-01" } },
+      { id: "v2", request: { kind: "widget", dataSourceId: "ds_bq", sourceRevision: "", widgetId: ctx.barWidget.id, widget: sc2, fields: forgedFields, interaction: { filters: {}, drill: {} }, today: "2026-03-01" } },
+    ]);
+    const viewerRes = await ctx.server.request(`/api/reports/${ctx.reportId}/live/batch`, {
+      method: "POST",
+      headers: ctx.authHeaders(viewerHeaders),
+      body: JSON.stringify(viewerEncoded),
+    });
+    expect(viewerRes.status).toBe(200);
+    const viewerLines = new Map(
+      (await viewerRes.text())
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l) as { id: string; status: number; body: { results?: { main?: { rows: unknown[][] } } } })
+        .map((item) => [item.id, item]),
+    );
+    expect(viewerLines.get("v1")!.body.results?.main?.rows).toEqual([[650]]);
+
+    // Malformed shared references return 400 invalid_spec, never 500.
+    for (const badBody of [
+      { shared: { fields: baseFields }, requests: [{ id: "bad1", request: { kind: "widget", dataSourceId: "ds_bq", widget: sc1, interaction: { filters: {}, drill: {} }, today: "2026-03-01" }, refs: { fields: [999] } }] },
+      { shared: { fields: baseFields }, requests: [{ id: "bad2", request: { kind: "widget", dataSourceId: "ds_bq", widget: sc1, interaction: { filters: {}, drill: {} }, today: "2026-03-01" }, refs: { fields: [0, 0] } }] },
+      { shared: { values: [filters] }, requests: [{ id: "bad3", request: { kind: "widget", dataSourceId: "ds_bq", widget: sc1, interaction: { filters: {}, drill: {} }, today: "2026-03-01" }, refs: { unknownKey: 0 } }] },
+      { shared: "not-an-object", requests: [{ id: "bad4", request: { kind: "widget", dataSourceId: "ds_bq", widget: sc1, interaction: { filters: {}, drill: {} }, today: "2026-03-01" } }] },
+    ]) {
+      const badRes = await ctx.server.request(`/api/reports/${ctx.reportId}/live/batch`, {
+        method: "POST",
+        headers: ctx.authHeaders(),
+        body: JSON.stringify(badBody),
+      });
+      expect(badRes.status).toBe(400);
+      expect(await badRes.json()).toMatchObject({ status: "error", code: "invalid_spec" });
+    }
   });
 });
