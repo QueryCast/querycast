@@ -162,7 +162,8 @@ describe("a view link on a local source", () => {
       const report = payroll(hash);
       report.pages[0]!.widgets.push(
         widget("pay_spread", "histogram", { dimensions: [{ fieldId: "salary" }, { fieldId: "region" }] }),
-        widget("pay_box", "boxplot", { dimensions: [{ fieldId: "region" }, { fieldId: "salary" }] }),
+        // The editor offers no drill on these charts, but an imported report can hold one.
+        { ...widget("pay_box", "boxplot", { dimensions: [{ fieldId: "region" }, { fieldId: "salary" }] }), drill: { hierarchy: [{ fieldId: "salary" }, { fieldId: "region" }] } },
       );
       return report;
     });
@@ -170,7 +171,10 @@ describe("a view link on a local source", () => {
     const spread = await ask({ kind: "widget", widgetId: "pay_spread" });
     expect(spread.status, JSON.stringify(spread.body)).toBe(200);
     expect(spread.body.results.main.rows.length).toBeGreaterThan(0);
-    expect((await ask({ kind: "widget", widgetId: "pay_box" })).status).toBe(200);
+    const box = await ask({ kind: "widget", widgetId: "pay_box" });
+    expect(box.status).toBe(200);
+    const drilled = await ask({ kind: "widget", widgetId: "pay_box", interaction: { filters: {}, drill: { pay_box: [200] } } });
+    expect(drilled.body.results.main.rows).toEqual(box.body.results.main.rows);
     for (const clause of [
       { kind: "range", dimension: { fieldId: "salary" }, from: 100, to: 101, toExclusive: true },
       { kind: "in", dimension: { fieldId: "salary" }, values: [200] },

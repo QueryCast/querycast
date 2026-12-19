@@ -414,6 +414,7 @@ export function WidgetContent({ widget, ds, theme, title }: Props) {
   const onElementRangeContextMenu = (range: NumericRange, x: number, y: number, breakdown?: ScalarValue) => {
     const items = rangeMenuItems(range, breakdown);
     if (items.length) setMenu({ x, y, items });
+    return items.length > 0;
   };
   const viewingData = useUiStore((s) => s.viewDataWidgetId === widgetId) && !printing;
   // A menu belongs to the data it was opened on: drop it when the widget changes underneath it.

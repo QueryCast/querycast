@@ -50,7 +50,10 @@ function Card({ item, themeId }: { item: GalleryItem; themeId: string }) {
             setLast(`range ${range.from}–${range.to}`);
           }}
           onElementContextMenu={(value, _x, _y, breakdown) => setLast(`menu ${String(value)}${breakdown !== undefined ? ` · ${String(breakdown)}` : ""}`)}
-          onElementRangeContextMenu={(range, _x, _y, breakdown) => setLast(`menu ${range.from}–${range.to}${breakdown !== undefined ? ` · ${String(breakdown)}` : ""}`)}
+          onElementRangeContextMenu={(range, _x, _y, breakdown) => {
+            setLast(`menu ${range.from}–${range.to}${breakdown !== undefined ? ` · ${String(breakdown)}` : ""}`);
+            return true;
+          }}
           width={width}
           height={height}
         />

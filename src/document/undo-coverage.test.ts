@@ -121,7 +121,7 @@ describe("document history coverage", () => {
     })],
     ["remove main dimension of a breakdown chart", () => doc().updateWidget(chart.id, (widget) => {
       widget.query.dimensions.push({ fieldId: "region" });
-      removeSlot(widget.query, "d", 0, { breakdown: true });
+      removeSlot(widget.query, "d", 0, { fixed: true });
     })],
     ["edit widget date range dimension", () => doc().updateWidget(chart.id, (widget) => { widget.dateRangeDimension = "ordered"; })],
     ["edit widget date range", () => doc().updateWidget(chart.id, (widget) => {
