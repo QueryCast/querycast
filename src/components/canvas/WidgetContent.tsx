@@ -438,6 +438,7 @@ export function WidgetContent({ widget, ds, theme, title }: Props) {
         metricLabels={snapshot.metricLabels}
         theme={theme}
         calendar={calendar}
+        namedPeriods={namedPeriods}
         selectedValues={selectedValues}
         onElementClick={action !== "none" ? onElementClick : undefined}
         onElementContextMenu={canMenu && snapshot.widget.query === effSpec && asking.drill[widget.id] === drill[widget.id] ? onElementContextMenu : undefined}

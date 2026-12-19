@@ -78,7 +78,7 @@ export function Segmented<T extends string>({
 }: {
   value: T;
   onChange: (v: T) => void;
-  options: { value: T; label: ReactNode; title?: string }[];
+  options: { value: T; label: ReactNode; title?: string; disabled?: boolean }[];
   ariaLabel: string;
 }) {
   return (
@@ -89,9 +89,10 @@ export function Segmented<T extends string>({
           type="button"
           role="radio"
           aria-checked={o.value === value}
+          disabled={o.disabled}
           title={o.title}
           onClick={() => onChange(o.value)}
-          className={`flex min-w-0 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded px-2 text-xs font-medium transition-colors ${
+          className={`flex min-w-0 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded px-2 text-xs font-medium transition-colors disabled:pointer-events-none disabled:opacity-40 ${
             o.value === value ? "bg-primary-soft text-primary-strong shadow-sm" : "text-zinc-600 hover:text-zinc-800"
           }`}
         >

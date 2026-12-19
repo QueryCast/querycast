@@ -1987,8 +1987,10 @@ describe("optional metrics serialization and validation", () => {
     ];
     const widgets = dataWidgetsOf(original.pages[0]!);
     widgets[0]!.dateRange = { kind: "named", periodId: "p_promo" };
+    widgets[0]!.style.periodAnnotations = "all";
     widgets[1]!.type = "daterange";
     widgets[1]!.defaultDateRange = { kind: "named", periodId: "p_day" };
+    widgets[2]!.style.periodAnnotations = ["p_promo", "p_day"];
 
     const json = serializeReport(original);
     const parsed = parseReport(json);
@@ -2060,6 +2062,27 @@ describe("optional metrics serialization and validation", () => {
     expect(parseReport(JSON.stringify(withDanglingControl))).toMatchObject({
       ok: false,
       error: expect.stringContaining('unknown named period "missing"'),
+    });
+
+    const withBadAnnotations = structuredClone(base) as {
+      namedPeriods?: unknown;
+      pages: { widgets: { style: Record<string, unknown> }[] }[];
+    };
+    withBadAnnotations.namedPeriods = [{ id: "p1", name: "Spring", from: "2026-03-01", to: "2026-05-31" }];
+    withBadAnnotations.pages[0]!.widgets[0]!.style.periodAnnotations = ["missing"];
+    expect(parseReport(JSON.stringify(withBadAnnotations))).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('unknown named period "missing"'),
+    });
+    withBadAnnotations.pages[0]!.widgets[0]!.style.periodAnnotations = ["p1", "p1"];
+    expect(parseReport(JSON.stringify(withBadAnnotations))).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('duplicate named period "p1"'),
+    });
+    withBadAnnotations.pages[0]!.widgets[0]!.style.periodAnnotations = "some";
+    expect(parseReport(JSON.stringify(withBadAnnotations))).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("periodAnnotations"),
     });
   });
 });

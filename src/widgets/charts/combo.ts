@@ -285,6 +285,7 @@ export function buildComboModel(props: CartesianModelProps): CartesianChartModel
     seriesNames: currentDefs.map((d) => d.name),
     breakdown: false,
     categoryLabels: fullCategoryLabels,
+    rawCategories,
     axisOf,
     secondAxis: true,
   });
