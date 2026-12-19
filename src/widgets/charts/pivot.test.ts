@@ -280,6 +280,35 @@ describe("pivotLayout", () => {
     expect(phone.data[0]!).toBeLessThanOrEqual(240 - phone.rowHeaderWidths[0]!);
   });
 
+  it("redistributes header growth past a capped child column to siblings with headroom", () => {
+    const outer = "Global Enterprise Strategic Accounts & Partner Channel";
+    const table: PivotTable = {
+      rowHeaders: [["North"]],
+      rowLevels: [1],
+      columnHeaders: [
+        [outer, "Very Long Child Column Header Name"],
+        [outer, "Q1"],
+        ["Other", "Q1"],
+        ["Other", "Q2"],
+        ["Other", "Q3"],
+      ],
+      cells: [[[10], [20], [30], [40], [50]]],
+      rowTotals: [[150]],
+      columnTotals: [[10], [20], [30], [40], [50]],
+      grandTotal: [150],
+      totalRowCount: 1,
+      totalColumnCount: 5,
+      truncatedRows: false,
+      truncatedColumns: false,
+    };
+    const overflowing = layoutFor(table, { available: 500 });
+    expect(overflowing.overflowsX).toBe(true);
+    // Child 0 hits the 220px cap; remaining outer-header growth flows to child 1 so the pair fits the outer header.
+    expect(overflowing.data[0]!).toBe(220);
+    expect(overflowing.data[1]!).toBeGreaterThan(100);
+    expect(overflowing.data[0]! + overflowing.data[1]!).toBeGreaterThanOrEqual(340);
+  });
+
   it("spends wide-widget surplus on clamped row headers first, caps corner growth on narrow widgets, and fits multi-sort badges", () => {
     const table: PivotTable = {
       rowHeaders: [["North America - Enterprise Strategic Accounts (Tier 1)"]],

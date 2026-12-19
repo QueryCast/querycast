@@ -169,17 +169,35 @@ export function pivotLayout({ table, fontFamily, r, c, metricLabels, metricField
       dataWidths.push(Math.max(vw, metricHeaderWidth(m, c === 0)));
     }
   });
+  let fixed = rowHeaderWidths.reduce((a, b) => a + b, 0);
+  // On narrow viewports, cap header-driven column widths to the visible value area so right-aligned numbers stay in view.
+  const colCap = available > 0 ? Math.min(MAX_COL_W, Math.max(MIN_COL_W, available - fixed)) : MAX_COL_W;
+  const capOf = (vw: number) => Math.max(colCap, Math.min(MAX_COL_W, vw));
   // Column headers span their child columns, so widen those columns when a header is wider than their sum.
+  // Redistribute growth past a child's cap to siblings still under theirs so wide headers aren't clipped unnecessarily.
   for (let level = c - 1; level >= 0; level--) {
     for (const span of spans(table.columnHeaders, level)) {
       const label = text(dimLabel(table.columnHeaders[span.start]![level] ?? null, r + level), headerFont);
       const from = span.start * metricCount;
       const count = span.size * metricCount;
-      let sum = 0;
-      for (let k = from; k < from + count; k++) sum += clampW(dataWidths[k]!);
-      if (label > sum) {
-        const add = (label - sum) / count;
-        for (let k = from; k < from + count; k++) dataWidths[k] = Math.max(dataWidths[k]!, clampW(dataWidths[k]!) + add);
+      const caps = Array.from({ length: count }, (_, idx) => capOf(valueOnlyWidths[from + idx]!));
+      const cur = Array.from({ length: count }, (_, idx) => clampW(dataWidths[from + idx]!, caps[idx]));
+      let rem = label - cur.reduce((a, b) => a + b, 0);
+      if (rem <= 0) continue;
+      while (rem > 1e-6) {
+        const open: number[] = [];
+        for (let idx = 0; idx < count; idx++) if (cur[idx]! < caps[idx]!) open.push(idx);
+        if (open.length === 0) break;
+        const share = rem / open.length;
+        for (const idx of open) {
+          const give = Math.min(caps[idx]! - cur[idx]!, share);
+          cur[idx] = cur[idx]! + give;
+          rem -= give;
+        }
+      }
+      const overflow = rem > 0 ? rem / count : 0;
+      for (let idx = 0; idx < count; idx++) {
+        dataWidths[from + idx] = Math.max(dataWidths[from + idx]!, cur[idx]! + overflow);
       }
     }
   }
@@ -198,10 +216,7 @@ export function pivotLayout({ table, fontFamily, r, c, metricLabels, metricField
   const allData = [...dataWidths, ...totalWidths];
   const allValueWidths = [...valueOnlyWidths, ...totalValueWidths];
   const rawDataWidths = allData.map((w) => Math.ceil(Math.max(MIN_COL_W, w)));
-  let fixed = rowHeaderWidths.reduce((a, b) => a + b, 0);
-  // On narrow viewports, cap header-driven column widths to the visible value area so right-aligned numbers stay in view.
-  const colCap = available > 0 ? Math.min(MAX_COL_W, Math.max(MIN_COL_W, available - fixed)) : MAX_COL_W;
-  let data = allData.map((w, k) => clampW(w, Math.max(colCap, Math.min(MAX_COL_W, allValueWidths[k]!))));
+  let data = allData.map((w, k) => clampW(w, capOf(allValueWidths[k]!)));
   let surplus = available - (fixed + data.reduce((a, b) => a + b, 0));
   if (surplus > 0) {
     const rowSpent = growToFit(rowHeaderWidths, rawRowHeaderWidths, Math.max(0, Math.min(surplus, Math.floor(available * COMPACT_AT) - fixed)));
