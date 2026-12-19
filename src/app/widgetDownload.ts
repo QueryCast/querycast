@@ -42,7 +42,7 @@ export async function downloadWidgetData(widgetId: string): Promise<WidgetDownlo
   const pageId = resolvePage(report.pages, ui.activePageId)?.id ?? null;
   const savedFilters = savedFilterPredicates(appliedFilters(report, pageId, widget));
   const { filters, drill, metricChoice } = ui;
-  const tableSort = widget.type === "table" && ui.mode === "view" && ui.tableSort[widget.id] !== undefined
+  const tableSort = (widget.type === "table" || widget.type === "pivot") && ui.mode === "view" && ui.tableSort[widget.id] !== undefined
     ? { [widget.id]: ui.tableSort[widget.id]! }
     : undefined;
   const interaction = { filters, drill, ...(tableSort && { tableSort }), ...(metricChoice && { metricChoice }) };

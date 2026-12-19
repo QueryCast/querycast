@@ -190,6 +190,8 @@ function clearMetricChoice(state: InteractionState, widgetId?: string): Interact
   return metricChoice === state.metricChoice ? state : { ...state, metricChoice };
 }
 
+const hasHeaderSort = (type: WidgetType | undefined) => type === "table" || type === "pivot";
+
 function updateMetricChoice(state: InteractionState, widget: DataWidget, nextChoice: string[] | undefined): InteractionState {
   const current = state.metricChoice[widget.id];
   const cleaned = nextChoice && hasOptionalMetrics(widget) ? pruneMetricChoice(widget, nextChoice) : undefined;
@@ -197,11 +199,11 @@ function updateMetricChoice(state: InteractionState, widget: DataWidget, nextCho
   if (normalized === undefined) {
     if (current === undefined) return state;
     const next = clearMetricChoice(state, widget.id);
-    return widget.type === "table" ? clearTableSort(next, widget.id) : next;
+    return hasHeaderSort(widget.type) ? clearTableSort(next, widget.id) : next;
   }
   if (current && sameMetricKeys(current, normalized)) return state;
   const next: InteractionState = { ...state, metricChoice: { ...state.metricChoice, [widget.id]: normalized } };
-  return widget.type === "table" ? clearTableSort(next, widget.id) : next;
+  return hasHeaderSort(widget.type) ? clearTableSort(next, widget.id) : next;
 }
 
 function resetDrill(state: InteractionState, widgetId?: string): InteractionState {
@@ -329,13 +331,13 @@ function applyAction(state: InteractionState, report: Report, action: Interactio
       if (action.widgetId !== undefined) {
         const widget = findDataWidget(report, action.widgetId);
         const next = clearMetricChoice(state, action.widgetId);
-        return next !== state && widget?.type === "table" ? clearTableSort(next, action.widgetId) : next;
+        return next !== state && hasHeaderSort(widget?.type) ? clearTableSort(next, action.widgetId) : next;
       }
       const ids = Object.keys(state.metricChoice);
       if (ids.length === 0) return state;
       let next: InteractionState = { ...state, metricChoice: {} };
       for (const id of ids) {
-        if (findDataWidget(report, id)?.type === "table") next = clearTableSort(next, id);
+        if (hasHeaderSort(findDataWidget(report, id)?.type)) next = clearTableSort(next, id);
       }
       return next;
     }

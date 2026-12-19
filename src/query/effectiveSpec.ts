@@ -127,7 +127,7 @@ export function effectiveSpec(
     spec = { ...spec, metrics, sort };
   }
 
-  if (widget.type === "table" && tableSort && Object.hasOwn(tableSort, widget.id)) {
+  if ((widget.type === "table" || widget.type === "pivot") && tableSort && Object.hasOwn(tableSort, widget.id)) {
     const override = tableSort[widget.id]!;
     if (override !== spec.sort) {
       spec = { ...spec, sort: override };

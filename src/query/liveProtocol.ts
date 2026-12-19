@@ -487,7 +487,7 @@ export function scopeWidgetInteraction(
   const filters = scopeFiltersForWidget(widget, interaction.filters);
   const path = interaction.drill[widget.id];
   const drill = path && path.length > 0 ? { [widget.id]: path } : {};
-  const sortOverride = widget.type === "table" && interaction.tableSort && Object.hasOwn(interaction.tableSort, widget.id)
+  const sortOverride = (widget.type === "table" || widget.type === "pivot") && interaction.tableSort && Object.hasOwn(interaction.tableSort, widget.id)
     ? { [widget.id]: interaction.tableSort[widget.id]! }
     : undefined;
   const tablePage = widget.type === "table" && widget.style.pageSize !== undefined
