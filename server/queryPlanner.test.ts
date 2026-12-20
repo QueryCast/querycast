@@ -125,7 +125,7 @@ describe("server-side query planner import in Bun", () => {
       sort: [],
     };
     expect(buildPivotQuery(matrixSpec, duckSource)).toContain('GROUPING("region", "channel") AS __gid');
-    expect(buildPivotQuery(matrixSpec, bqSource)).toContain("(GROUPING(`region`) * 2 + GROUPING(`channel`)) AS __gid");
+    expect(buildPivotQuery(matrixSpec, bqSource)).toContain("(GROUPING(__b0) * 2 + GROUPING(__b1)) AS __gid");
     expect(buildHeatmapQuery(heatmapSpec, duckSource)).toContain('GROUPING("region", "channel") AS __gid');
     expect(buildHeatmapQuery(heatmapSpec, bqSource)).toContain("(GROUPING(`region`) * 2 + GROUPING(`channel`)) AS __gid");
 
