@@ -23,8 +23,7 @@ reviews:
   enable_prompt_for_ai_agents: true
 
   auto_review:
-    enabled: true
-    drafts: false
+    enabled: false
     auto_incremental_review: false
 
   path_filters:
