@@ -92,7 +92,7 @@ export async function runPlannedWidget(
   };
 }
 
-export async function runWidgetQuery({ report, widgetId, interaction, rows }: WidgetQuery): Promise<
+export async function runWidgetQuery({ report, widgetId, interaction, download, rows }: WidgetQuery): Promise<
   WidgetQueryResults & { comparisonStatus?: ComparisonStatus; sparklineMeta?: SparklineMeta }
 > {
   const widget = report.pages.flatMap((page) => page.widgets).find((widget) => widget.id === widgetId);
@@ -103,7 +103,7 @@ export async function runWidgetQuery({ report, widgetId, interaction, rows }: Wi
 
   const session = await createWidgetQuerySession(ds, rows);
   try {
-    return await session.run({ report, widgetId, interaction });
+    return await session.run({ report, widgetId, interaction, download });
   } finally {
     await session.dispose();
   }

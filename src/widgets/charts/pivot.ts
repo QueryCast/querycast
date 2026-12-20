@@ -31,6 +31,12 @@ export type PivotTable = {
   truncatedColumns: boolean;
 };
 
+// Packed cells are text, so they skip the -0 normalisation numeric result columns get.
+function packedValue(v: string): number | null {
+  const n = v === "" ? null : toNumericValue(v);
+  return n === 0 ? 0 : n;
+}
+
 /** `groups: false` leaves out the subtotal rows of groups. */
 export function pivotTable(result: QueryResult, query: Pick<QuerySpec, "dimensions" | "metrics" | "pivotColumns">, { groups = true } = {}): PivotTable {
   const c = pivotColumnCount(query);
@@ -98,7 +104,7 @@ export function pivotTable(result: QueryResult, query: Pick<QuerySpec, "dimensio
       for (const cell of packed.split("|")) {
         const colon = cell.indexOf(":");
         const at = columnAt.get(cell.slice(0, colon));
-        if (at !== undefined) out[at] = cell.slice(colon + 1).split(",").map((v) => (v === "" ? null : toNumericValue(v)));
+        if (at !== undefined) out[at] = cell.slice(colon + 1).split(",").map(packedValue);
       }
       return out;
     });

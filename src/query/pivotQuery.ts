@@ -106,7 +106,7 @@ export function buildPivotQuery(
     const aliasOf = (e: string) => baseAliases[distinct.indexOf(e)]!;
     const baseDims = distinct.map((e, i) => `${e} AS ${baseAliases[i]}`);
     const baseMetrics = reags.flatMap((rg, i) =>
-      rg!.agg === "avg" ? [`SUM(${rg!.col}) AS __s${i}`, `COUNT(${rg!.col}) AS __n${i}`] : [`${metricExprs[i]} AS ${metricAliases[i]}`],
+      rg!.agg === "avg" ? [`SUM(CAST(${rg!.col} AS ${dialect.types.double})) AS __s${i}`, `COUNT(${rg!.col}) AS __n${i}`] : [`${metricExprs[i]} AS ${metricAliases[i]}`],
     );
     ctes.push(dialect.materializedCte("pv_base", `SELECT ${[...baseDims, ...baseMetrics].join(", ")} ${from} GROUP BY ${baseAliases.join(", ")}`));
     const gDims = [...rowExprs.map((e, i) => `${aliasOf(e)} AS ${rowAliases[i]}`), ...colExprs.map((e, i) => `${aliasOf(e)} AS ${colAliases[i]}`)];
