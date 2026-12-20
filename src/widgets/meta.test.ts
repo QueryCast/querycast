@@ -172,7 +172,7 @@ const expected: Record<ChartType, Capabilities> = {
     comparison: false,
     echarts: false,
     responsive: { kind: "block", medium: [15, 36], narrow: [18, 27] },
-    rowLimit: { label: "Row limit", appliedBy: "query", defaultValue: 100 },
+    rowLimit: { label: "Row limit", appliedBy: "query", defaultValue: 500 },
     defaultStyle: { showTitle: true, showLegend: false },
     autoLegend: false,
     usesCardinality: false,
