@@ -36,8 +36,7 @@ portable:
 - SQLite runs with WAL, foreign keys on and a busy timeout.
 
 Reports carry a `rev` for optimistic concurrency: a save names the revision it started from and fails on a mismatch, which
-the editor resolves in a conflict dialog. Saved versions live in `report_versions`. Rapid closes inside the edit
-interval replace the recent close version instead of multiplying copies, and each write trims older versions to a
+the editor resolves in a conflict dialog. Saved versions live in `report_versions`. Each write trims older versions to a
 per-report count and JSON-size cap (always keeping the newest two so restoring can be undone, and preferring the last of
 each day over a busy day's older versions). With a storage limit, files only versions hold are capped at that limit too. A restore is a save like any other:
 it records the revision it replaces as a version first, saves the old content under the current name (renaming is the

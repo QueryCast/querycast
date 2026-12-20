@@ -90,6 +90,8 @@ const MAX_UNPACKED_BYTES = 128 * 1024 * 1024;
 const MAX_COLUMNS = 16_384;
 /** Counting the empty ones that make every row as wide as the widest: a few bytes of XML can ask for billions. */
 const MAX_CELLS = 10_000_000;
+/** Excel itself stops at about 65,000. */
+const MAX_STYLES = 100_000;
 /** Shared strings are kept in memory while the sheet is scanned. */
 const MAX_SHARED_STRINGS = 1_000_000;
 const MAX_SHARED_STRING_CHARS = 32 * 1024 * 1024;
@@ -165,13 +167,17 @@ function dateStyles(xml: string | undefined): boolean[] {
   for (const m of xml.matchAll(element("numFmt"))) {
     const { numFmtId, formatCode } = attributes(m[1]!);
     if (numFmtId !== undefined && formatCode !== undefined) custom.set(Number(numFmtId), formatCode);
+    if (custom.size > MAX_STYLES) throw tooLarge();
   }
   const cellXfs = first("cellXfs", xml)?.[2] ?? "";
-  return [...cellXfs.matchAll(element("xf"))].map((m) => {
+  const styles: boolean[] = [];
+  for (const m of cellXfs.matchAll(element("xf"))) {
+    if (styles.length >= MAX_STYLES) throw tooLarge();
     const id = Number(attributes(m[1]!).numFmtId ?? 0);
     const code = custom.get(id);
-    return code !== undefined ? isDateFormat(code) : BUILTIN_DATE_FORMATS.has(id);
-  });
+    styles.push(code !== undefined ? isDateFormat(code) : BUILTIN_DATE_FORMATS.has(id));
+  }
+  return styles;
 }
 
 const DAY_MS = 86_400_000;
@@ -308,6 +314,8 @@ async function parseSheetRows(file: File, sheetName?: string): Promise<{ lines: 
       if (nextWidth * nextRows > MAX_CELLS || fieldCharsTotal + rowFieldChars + nextWidth * nextRows > MAX_OUTPUT_CHARS) {
         throw tooLarge();
       }
+      // More cells than columns means the row names some twice, which no real workbook does.
+      if (entries.length >= MAX_COLUMNS) throw tooLarge();
       entries.push([col, field]);
     }
     if (entries.length === 0) continue;

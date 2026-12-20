@@ -392,7 +392,8 @@ describe("Disconnect Google and member removal", () => {
     const b1 = (await (await bindSheet(server, r1.id, "ds1", { fileId: FILE, sheetId: 7 }, ada)).json()) as { snapshot: { hash: string; rowCount: number; asOf: string } };
     const b2 = (await (await bindSheet(server, r2.id, "ds1", { fileId: FILE, sheetId: 8 }, ada)).json()) as { snapshot: { hash: string; rowCount: number; asOf: string } };
     expect((await bindSheet(server, rGrace.id, "ds1", { fileId: FILE, sheetId: 7 }, grace)).status).toBe(200);
-
+    // Opened while linked: what is read after disconnecting must not be what this read left cached.
+    await readStored(server, r1.id, ada);
 
     expect((await server.request("/api/google/connection", { method: "DELETE", headers: ada })).status).toBe(403);
     expect((await server.request("/api/google/connection", send("DELETE", undefined, { ...ada, origin: "https://evil.example" }))).status).toBe(403);

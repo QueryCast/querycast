@@ -65,7 +65,7 @@ Run `querycast --help` for current options. Flags take precedence over environme
 | `--auth` | `QUERYCAST_AUTH` | `none` for the executable (no sign-in, localhost only), `accounts` in Docker; `accounts` turns on sign-in (see [Signing in](#signing-in)) |
 | `--base-url` | `QUERYCAST_BASE_URL` | unset (required with `accounts`: the address people open, such as `https://reports.example.com`; signed upload and download links use it) |
 | `--client-ip-header` | `QUERYCAST_CLIENT_IP_HEADER` | `X-Forwarded-For` (the header your reverse proxy puts each client's address in; see [Behind a proxy](#behind-a-proxy)) |
-| `--auth-secret` | `QUERYCAST_AUTH_SECRET` | generated and kept in the data directory (signs sessions; at least 32 characters; set it when running several instances) |
+| `--auth-secret` | `QUERYCAST_AUTH_SECRET` | generated and kept in the data directory (signs sessions; at least 32 characters; set it to keep people signed in when the data directory changes) |
 | `--password-sign-in` | `QUERYCAST_PASSWORD_SIGN_IN` | `true` (email and password accounts made with `querycast user add`) |
 | `--google-sign-in` | `QUERYCAST_GOOGLE_SIGN_IN` | `false` (sign in with Google; uses the Google client ID and secret below) |
 | `--microsoft-client-id` | `QUERYCAST_MICROSOFT_CLIENT_ID` | unset (sign in with Microsoft) |
@@ -322,7 +322,7 @@ Keep backups as private as the server: the database holds every share link, so a
    the new one.
 2. [Take a backup](#backups-and-restoring) with the version you run now, and keep it until you are happy with the
    upgrade. It is how you go back.
-3. Stop the server. With several instances on one Postgres database, stop all of them.
+3. Stop the server.
 4. Replace the executable, or change the image tag, and run `querycast migrate` with the same settings as the server.
    It prints each change it makes to the database, or `Database is already up to date.` Starting the server would
    make the same changes, but without saying so.
@@ -363,9 +363,9 @@ obvious:
 - **A provider sign-in is refused.** The email must be on `QUERYCAST_ALLOWED_EMAILS` or `QUERYCAST_ALLOWED_DOMAINS`,
   and the provider must mark it verified. See
   [Signing in with Google, Microsoft or another provider](#signing-in-with-google-microsoft-or-another-provider).
-- **Everyone is signed out after moving the server, or sign-in works on only one instance.** Unless you set
+- **Everyone is signed out after moving the server.** Unless you set
   `QUERYCAST_AUTH_SECRET`, the key that signs sessions is generated in the data directory. Set it to the same value
-  everywhere when several instances share a database, or when you move to a new data directory.
+  when you move to a new data directory.
 - **A PostgreSQL source cannot connect.** The server must reach the database, not your browser. On a server with
   personal workspaces, private network addresses are refused unless `QUERYCAST_POSTGRES_PRIVATE_NETWORKS=allow`. See
   [PostgreSQL sources](#postgresql-sources).

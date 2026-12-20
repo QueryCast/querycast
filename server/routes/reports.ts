@@ -261,13 +261,19 @@ export function reportRoutes(
   });
 
   app.patch("/api/reports/:id", async (c) => {
-    const body = await c.req.json<{ name?: unknown }>().catch(() => null);
-    if (!body || typeof body.name !== "string") return c.json({ error: "name must be a string" }, 400);
-    const scope = await guard.report(c, c.req.param("id"));
-    if (!scope) return c.json(NOT_FOUND, 404);
-    if (!allows(scope.access, "manage")) return c.json(FORBIDDEN, 403);
-    const summary = await (await guardedIn(scope.workspaceId)).rename(c.req.param("id"), body.name);
-    return summary ? c.json(summary) : c.json(NOT_FOUND, 404);
+    const release = admit(c);
+    if (release instanceof Response) return release;
+    try {
+      const body = await c.req.json<{ name?: unknown }>().catch(() => null);
+      if (!body || typeof body.name !== "string") return c.json({ error: "name must be a string" }, 400);
+      const scope = await guard.report(c, c.req.param("id"));
+      if (!scope) return c.json(NOT_FOUND, 404);
+      if (!allows(scope.access, "manage")) return c.json(FORBIDDEN, 403);
+      const summary = await (await guardedIn(scope.workspaceId)).rename(c.req.param("id"), body.name);
+      return summary ? c.json(summary) : c.json(NOT_FOUND, 404);
+    } finally {
+      release();
+    }
   });
 
   app.post("/api/reports/:id/duplicate", async (c) => {

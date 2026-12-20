@@ -99,6 +99,12 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
       return found ? summaryOf(found) : null;
     },
 
+    /** The document as stored, left unread until asked. */
+    async stored(id: string): Promise<{ summary: ReportSummary; json: string; read(): Report } | null> {
+      const found = await row(id);
+      return found ? { summary: summaryOf(found), json: found.json, read: () => readReport(found) } : null;
+    },
+
     async get(id: string): Promise<StoredReportRow | null> {
       const found = await row(id);
       return found ? { ...summaryOf(found), report: readReport(found) } : null;

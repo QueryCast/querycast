@@ -1,82 +1,48 @@
+import { createHash } from "node:crypto";
 import type { ReportSummary } from "../../src/persistence/repositories";
 import { forViewer } from "./forViewer";
 import type { ReportStore } from "./store";
 
 const MAX_ENTRIES = 16;
 const MAX_BYTES = 16 * 1024 * 1024;
-const MAX_ENTRY_BYTES = 8 * 1024 * 1024;
 
-export type CachedReportRead = {
-  summary: ReportSummary;
-  reportJson: string;
-};
+export type ReportRead = { summary: ReportSummary; reportJson: string };
 
 export type ReportReadCache = ReturnType<typeof createReportReadCache>;
 
 /**
- * Bounded LRU cache of validated, serialized report JSON keyed by `(workspaceId, reportId, rev, viewer)`.
- * Every save, rename or restore increments `rev`, so entries never go stale; concurrent misses share one load.
+ * Spares validating a large report again for each person who opens it. Keyed by the stored JSON itself, not `rev`:
+ * unlinking a sheet writes its last data into the report without a new `rev`, sometimes from another process.
  */
 export function createReportReadCache() {
   const entries = new Map<string, { json: string; bytes: number }>();
-  const inFlight = new Map<string, Promise<CachedReportRead | null>>();
   let totalBytes = 0;
 
-  function getCached(key: string): string | null {
-    const hit = entries.get(key);
-    if (!hit) return null;
+  function drop(key: string): void {
+    totalBytes -= entries.get(key)?.bytes ?? 0;
     entries.delete(key);
-    entries.set(key, hit);
-    return hit.json;
-  }
-
-  function putCached(key: string, json: string): void {
-    const bytes = Buffer.byteLength(json);
-    if (bytes > MAX_ENTRY_BYTES) return;
-    const prev = entries.get(key);
-    if (prev) {
-      totalBytes -= prev.bytes;
-      entries.delete(key);
-    }
-    while (entries.size >= MAX_ENTRIES || (entries.size > 0 && totalBytes + bytes > MAX_BYTES)) {
-      const oldest = entries.keys().next().value;
-      if (oldest === undefined) break;
-      const evicted = entries.get(oldest)!;
-      entries.delete(oldest);
-      totalBytes -= evicted.bytes;
-    }
-    entries.set(key, { json, bytes });
-    totalBytes += bytes;
   }
 
   return {
-    async load(
-      workspaceId: string,
-      reportId: string,
-      viewer: boolean,
-      store: Pick<ReportStore, "summary" | "get">,
-    ): Promise<CachedReportRead | null> {
-      const summary = await store.summary(reportId);
-      if (!summary) return null;
-      const key = `${workspaceId}:${reportId}:${summary.rev}:${viewer ? "v" : "e"}`;
-      const hit = getCached(key);
-      if (hit !== null) return { summary, reportJson: hit };
-
-      let pending = inFlight.get(key);
-      if (!pending) {
-        pending = (async (): Promise<CachedReportRead | null> => {
-          const found = await store.get(reportId);
-          if (!found) return null;
-          const { report, ...loadedSummary } = viewer ? forViewer(found) : found;
-          const reportJson = JSON.stringify(report);
-          putCached(`${workspaceId}:${reportId}:${loadedSummary.rev}:${viewer ? "v" : "e"}`, reportJson);
-          return { summary: loadedSummary, reportJson };
-        })().finally(() => {
-          if (inFlight.get(key) === pending) inFlight.delete(key);
-        });
-        inFlight.set(key, pending);
+    async load(workspaceId: string, reportId: string, viewer: boolean, store: Pick<ReportStore, "stored">): Promise<ReportRead | null> {
+      const stored = await store.stored(reportId);
+      if (!stored) return null;
+      const key = [workspaceId, reportId, viewer ? "view" : "edit", createHash("sha256").update(stored.json).digest("hex")].join("/");
+      const hit = entries.get(key);
+      if (hit) {
+        entries.delete(key);
+        entries.set(key, hit);
+        return { summary: stored.summary, reportJson: hit.json };
       }
-      return pending;
+      const report = stored.read();
+      const reportJson = JSON.stringify(viewer ? forViewer({ report }).report : report);
+      const bytes = Buffer.byteLength(reportJson);
+      if (bytes <= MAX_BYTES) {
+        entries.set(key, { json: reportJson, bytes });
+        totalBytes += bytes;
+        while (entries.size > MAX_ENTRIES || totalBytes > MAX_BYTES) drop(entries.keys().next().value!);
+      }
+      return { summary: stored.summary, reportJson };
     },
   };
 }

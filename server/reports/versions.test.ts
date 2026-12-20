@@ -159,21 +159,6 @@ describe("pruning old versions", () => {
     expect(refs.map((r) => r.owner_id).sort()).toEqual(after.map((v) => v.id).sort());
   });
 
-  it("replaces a recent close version instead of multiplying copies on rapid save+close loops", async () => {
-    const { versions, clock, id, edit } = await setup();
-    await edit("first");
-    for (let i = 0; i < 5; i++) {
-      clock.advance(1000);
-      await edit(`loop-${i}`);
-      expect(await versions.recordClose(id)).toBe(true);
-    }
-    const rows = await versions.list(id);
-    expect(rows.map((r) => [r.kind, JSON.parse(r.json).name])).toEqual([
-      ["edit", "first"],
-      ["close", "loop-4"],
-    ]);
-  });
-
   it("keeps the last version of earlier days when a busy day passes the cap", async () => {
     const { versions, clock, id, edit } = await setup();
     const days = 5;

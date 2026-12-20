@@ -21,6 +21,7 @@ export type ServerExtensions = {
   /**
    * Called before an account is deleted, before any credentials are revoked or rows removed.
    * Return `{ error }` to refuse deletion with a message shown to the caller; return `null` or `void` to proceed.
+   * It can run more than once for one account, and deletion can still fail after it agrees. Throwing refuses too.
    */
   beforeDeleteAccount?(account: { userId: string; email: string }): Promise<AccountDeletionRefusal | null | void>;
   /** Mounted after sign-in and before the app's own pages, so `c.get("principal")` is set. */

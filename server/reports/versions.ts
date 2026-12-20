@@ -135,7 +135,7 @@ export function createVersionStore(db: Db, options: VersionStoreOptions = {}) {
   const newest = (reportId: string) =>
     db
       .selectFrom("report_versions")
-      .select(["id", "rev", "kind", "created_at"])
+      .select(["rev", "created_at"])
       .where("workspace_id", "=", workspaceId)
       .where("report_id", "=", reportId)
       .orderBy("created_at", "desc")
@@ -143,7 +143,7 @@ export function createVersionStore(db: Db, options: VersionStoreOptions = {}) {
       .orderBy("id", "desc")
       .executeTakeFirst();
 
-  async function snapshot(reportId: string, kind: ReportVersionsTable["kind"], opts: { replaceId?: string } = {}): Promise<boolean> {
+  async function snapshot(reportId: string, kind: ReportVersionsTable["kind"]): Promise<boolean> {
     const maxBlobBytes = typeof options.maxBlobBytes === "function" ? await options.maxBlobBytes() : (options.maxBlobBytes ?? null);
     // Under the workspace lock gc deletes under, so the refs never name bytes gc is deleting.
     return db.transaction().execute(async (trx) => {
@@ -155,7 +155,6 @@ export function createVersionStore(db: Db, options: VersionStoreOptions = {}) {
         .where("id", "=", reportId)
         .executeTakeFirst();
       if (!current) return false;
-      if (opts.replaceId) await deleteVersions(trx, workspaceId, [opts.replaceId]);
       const id = uuidv7();
       await trx
         .insertInto("report_versions")
@@ -211,12 +210,7 @@ export function createVersionStore(db: Db, options: VersionStoreOptions = {}) {
     if (!current) return false;
     const last = await newest(reportId);
     if (last ? Number(last.rev) === Number(current.rev) : Number(current.rev) === 1) return false;
-    // Rapid save+close cycles inside the edit interval replace the recent close version instead of multiplying copies.
-    const replaceId =
-      kind === "close" && last?.kind === "close" && !isVersionDue(Date.parse(last.created_at), now().getTime(), intervalMs)
-        ? last.id
-        : undefined;
-    return snapshot(reportId, kind, replaceId ? { replaceId } : undefined);
+    return snapshot(reportId, kind);
   }
 
   return {

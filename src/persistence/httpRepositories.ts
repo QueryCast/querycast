@@ -83,7 +83,8 @@ const JSON_HEADERS = { "content-type": "application/json" };
 const KEEPALIVE_MAX_BYTES = 60_000;
 const SESSION_EXPIRED_MESSAGE = "Your session expired. Sign in again to save your changes.";
 
-const isTransientStatus = (status: number) => status === 408 || status === 429 || status >= 500;
+/** A success whose body never arrived is one: the save may have landed, and saving again finds out. */
+const isTransientStatus = (status: number) => status < 400 || status === 408 || status === 429 || status >= 500;
 
 async function parseSaveResponse(res: Response): Promise<SaveResult> {
   const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
