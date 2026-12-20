@@ -104,13 +104,13 @@ export function dimensionExpr(dim: DimensionRef, source: SqlSource): string {
   return col;
 }
 
-type Reaggregation = { agg: "sum" | "avg" | "min" | "max" | "count"; col: string };
+export type Reaggregation = { agg: "sum" | "avg" | "min" | "max" | "count"; col: string };
 
 /**
  * Sum, min, max and counts rebuild from per-group partial results directly, avg from a sum and a count. Not
  * count_distinct or an aggregated calculated field (median, ratios...).
  */
-function reaggregation(m: MetricRef, source: SqlSource): Reaggregation | null {
+export function reaggregation(m: MetricRef, source: SqlSource): Reaggregation | null {
   if (m.fieldId === "*") return { agg: "count", col: "*" };
   const { sql: col, aggregated } = fieldExpr(findField(m.fieldId, source), source);
   if (aggregated || m.agg === undefined || m.agg === "count_distinct" || !VALID_AGGREGATIONS.has(m.agg)) return null;

@@ -22,6 +22,8 @@ type WidgetQuery = {
     opened?: boolean;
     parameters?: ParameterState;
   };
+  /** Plans the CSV download instead of what the widget draws. */
+  download?: boolean;
   rows: readonly InlineRow[];
 };
 
@@ -63,7 +65,7 @@ export async function createWidgetQuerySession(ds: Report["dataSources"][number]
 
 /** Plans a widget as the app does and runs its queries through `query`, so a live source's engine can stand in for DuckDB. */
 export async function runPlannedWidget(
-  { report, widgetId, interaction }: Omit<WidgetQuery, "rows">,
+  { report, widgetId, interaction, download }: Omit<WidgetQuery, "rows">,
   ds: Report["dataSources"][number],
   source: SqlSource,
   query: (sql: string) => Promise<QueryResult>,
@@ -78,7 +80,7 @@ export async function runPlannedWidget(
   const reportDs = report.dataSources.find((d) => d.id === ds.id) ?? ds;
   const bindings = parameterBindings(reportDs, interaction.parameters);
   const runSource = bindings.length > 0 ? { ...source, fields: reportDs.fields, parameters: bindings } : { ...source, fields: reportDs.fields };
-  const plan = planWidget({ widget, source: runSource, calendar: resolveCalendar(report), interaction: opened, today: opened.today, savedFilters, namedPeriods: report.namedPeriods });
+  const plan = planWidget({ widget, source: runSource, calendar: resolveCalendar(report), interaction: opened, today: opened.today, savedFilters, namedPeriods: report.namedPeriods, download });
   const resolved = plan.kind === "anchor" ? plan.resolve((await query(plan.anchorQuery)).rows[0]) : plan;
   if (resolved.kind === "error") throw new Error(resolved.message);
   if (resolved.kind === "none") throw new Error(`Widget ${widgetId} has no queryable fields`);

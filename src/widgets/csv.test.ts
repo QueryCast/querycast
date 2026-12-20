@@ -45,7 +45,7 @@ afterAll(() => session.dispose());
 async function csvOf(w: DataWidget): Promise<string> {
   const shown = widgetForDownload(w);
   const report = { ...createEmptyReport(), dataSources: [source], pages: [{ ...createPage(), widgets: [shown] }] };
-  const res = await session.run({ report, widgetId: shown.id, interaction: { filters: {}, drill: {} } });
+  const res = await session.run({ report, widgetId: shown.id, interaction: { filters: {}, drill: {} }, download: true });
   if (!("main" in res)) throw new Error("expected a chart result");
   return widgetCsv({ type: w.type, spec: w.query, fields: source.fields, result: res.main, fiscalYearStartMonth: 1 }).csv;
 }

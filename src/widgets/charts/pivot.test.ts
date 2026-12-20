@@ -3,7 +3,7 @@ import type { QuerySpec } from "../../document/types";
 import { buildPivotRowSpans, clippedPivotRowSpan, openPivotRows, pivotGroupKey, pivotTable, pivotVirtualSegments, stickyRowTotalsLayout, type PivotTable } from "./pivot";
 import { pivotLayout } from "./PivotRenderer";
 
-const TAIL = ["__kind", "__rn", "__cn", "__total_rows", "__total_cols"];
+const TAIL = ["__kind", "__rn", "__cn", "__total_rows", "__total_cols", "__cells"];
 const m = (n: number) => Array.from({ length: n }, (_, i) => ({ fieldId: "v", agg: "sum" as const, ...(i > 0 && { agg: "avg" as const }) }));
 const q = (dims: number, columns: number, metrics = 1): Pick<QuerySpec, "dimensions" | "metrics" | "pivotColumns"> => ({
   dimensions: Array.from({ length: dims }, (_, i) => ({ fieldId: `f${i}` })),
@@ -17,19 +17,16 @@ const cols = (dims: number, metrics: number) => [
 ];
 
 describe("pivotTable", () => {
-  it("lays out one row and one column dimension with totals, ordered by the query's positions", () => {
-    // Rows arrive out of order; __rn / __cn decide.
+  it("lays out one row and one column dimension with totals, reading each row's packed cells", () => {
     const result = {
       columns: cols(2, 2),
       rows: [
-        ["West", 2024, 5, 2.5, "cell", 2, 2, 3, 2],
-        ["East", 2023, 10, 5, "cell", 1, 1, 3, 2],
-        ["East", 2024, 20, 10, "cell", 1, 2, 3, 2],
-        ["West", null, 1, 1, "row", 2, null, 3, null],
-        ["East", null, 30, 7.5, "row", 1, null, 3, null],
-        [null, 2023, 10, 5, "col", null, 1, null, 2],
-        [null, 2024, 25, 4, "col", null, 2, null, 2],
-        [null, null, 99, 3.3, "all", null, null, null, null],
+        [null, null, 99, 3.3, "all", null, null, null, null, null],
+        [null, 2023, 10, 5, "col", null, 1, null, 2, null],
+        [null, 2024, 25, 4, "col", null, 2, null, 2, null],
+        // Cells come in any order, as each engine writes numbers; an empty or non-finite value is null.
+        ["East", null, 30, 7.5, "row", 1, null, 3, null, "2:2e+1,10.000|1:10.0,5"],
+        ["West", null, 1, 1, "row", 2, null, 3, null, "2:,NaN"],
       ],
     };
     const t = pivotTable(result, q(2, 1, 2));
@@ -37,8 +34,7 @@ describe("pivotTable", () => {
     expect(t.columnHeaders).toEqual([[2023], [2024]]);
     expect(t.cells).toEqual([
       [[10, 5], [20, 10]],
-      // West has no 2023 cell.
-      [[null, null], [5, 2.5]],
+      [[null, null], [null, null]],
     ]);
     expect(t.rowTotals).toEqual([[30, 7.5], [1, 1]]);
     expect(t.columnTotals).toEqual([[10, 5], [25, 4]]);
@@ -53,11 +49,10 @@ describe("pivotTable", () => {
     const result = {
       columns: cols(2, 1),
       rows: [
-        ["A", "x", 1, "cell", 1, 1, 2, 2],
-        ["A", null, 1, "row", 1, null, 2, null],
-        ["B", null, 4, "row", 2, null, 2, null],
-        [null, "x", 1, "col", null, 1, null, 2],
-        [null, "y", 4, "col", null, 2, null, 2],
+        [null, "x", 1, "col", null, 1, null, 2, null],
+        [null, "y", 4, "col", null, 2, null, 2, null],
+        ["A", null, 1, "row", 1, null, 2, null, "1:1"],
+        ["B", null, 4, "row", 2, null, 2, null, null],
       ],
     };
     const t = pivotTable(result, q(2, 1));
@@ -68,27 +63,15 @@ describe("pivotTable", () => {
     expect(t.grandTotal).toBeNull();
   });
 
-  it("has null totals when the result has no row or column totals", () => {
-    const result = { columns: cols(2, 1), rows: [["A", "x", 1, "cell", 1, 1, 1, 1]] };
-    const t = pivotTable(result, q(2, 1));
-    expect(t.rowTotals).toBeNull();
-    expect(t.columnTotals).toBeNull();
-    expect(t.grandTotal).toBeNull();
-    expect(t.cells).toEqual([[[1]]]);
-  });
-
   it("treats NULL dimension values as real values, distinct from each other's positions", () => {
     const result = {
       columns: cols(2, 1),
       rows: [
-        [null, null, 3, "cell", 2, 2, 2, 2],
-        ["A", null, 2, "cell", 1, 2, 2, 2],
-        [null, "x", 1, "cell", 2, 1, 2, 2],
-        // Row-total and column-total rows carry NULL in the positions they do not group by.
-        [null, null, 4, "row", 2, null, 2, null],
-        ["A", null, 2, "row", 1, null, 2, null],
-        [null, null, 5, "col", null, 2, null, 2],
-        [null, "x", 1, "col", null, 1, null, 2],
+        // Row and column rows carry NULL in the positions they do not group by.
+        [null, "x", 1, "col", null, 1, null, 2, null],
+        [null, null, 5, "col", null, 2, null, 2, null],
+        ["A", null, 2, "row", 1, null, 2, null, "2:2"],
+        [null, null, 4, "row", 2, null, 2, null, "1:1|2:3"],
       ],
     };
     const t = pivotTable(result, q(2, 1));
@@ -106,8 +89,8 @@ describe("pivotTable", () => {
     const result = {
       columns: cols(1, 2),
       rows: [
-        ["b", 2, 2, "row", 2, null, 2, null],
         ["a", 3, 1.5, "row", 1, null, 2, null],
+        ["b", 2, 2, "row", 2, null, 2, null],
         [null, 5, 1.66, "all", null, null, null, null],
       ],
     };
@@ -147,13 +130,12 @@ describe("pivotTable", () => {
     const result = {
       columns: cols(4, 1),
       rows: [
-        ["EU", "FR", 2023, "Q1", 1, "cell", 1, 1, 3, 3],
-        ["EU", "FR", 2023, "Q2", 2, "cell", 1, 2, 3, 3],
-        ["EU", "DE", 2024, "Q1", 3, "cell", 2, 3, 3, 3],
-        ["US", "NY", 2023, "Q2", 4, "cell", 3, 2, 3, 3],
         [null, null, 2023, "Q1", 1, "col", null, 1, null, 3],
         [null, null, 2023, "Q2", 6, "col", null, 2, null, 3],
         [null, null, 2024, "Q1", 3, "col", null, 3, null, 3],
+        ["EU", "FR", null, null, 3, "row", 1, null, 3, null, "1:1|2:2"],
+        ["EU", "DE", null, null, 3, "row", 2, null, 3, null, "3:3"],
+        ["US", "NY", null, null, 4, "row", 3, null, 3, null, "2:4"],
       ],
     };
     const t = pivotTable(result, q(4, 2));
@@ -162,7 +144,6 @@ describe("pivotTable", () => {
     expect(t.cells[0]).toEqual([[1], [2], [null]]);
     expect(t.cells[2]).toEqual([[null], [4], [null]]);
     expect(t.columnTotals).toEqual([[1], [6], [3]]);
-    expect(t.rowTotals).toBeNull();
   });
 
   it("is empty when nothing matched", () => {
@@ -171,13 +152,6 @@ describe("pivotTable", () => {
     expect(t.cells).toEqual([]);
     const flat = pivotTable({ columns: cols(1, 1), rows: [[null, 0, "all", null, null, null, null]] }, q(1, 0));
     expect(flat.rowHeaders).toEqual([]);
-  });
-
-  it("reads a plain grouped result (no __kind) as cells in arrival order", () => {
-    const t = pivotTable({ columns: ["d0", "d1", "m0"], rows: [["b", "x", 1], ["a", "y", 2], ["b", "y", 3]] }, q(2, 1));
-    expect(t.rowHeaders).toEqual([["b"], ["a"]]);
-    expect(t.columnHeaders).toEqual([["x"], ["y"]]);
-    expect(t.cells).toEqual([[[1], [3]], [[null], [2]]]);
   });
 
   it("clamps pivotColumns to the dimensions and converts numeric strings", () => {

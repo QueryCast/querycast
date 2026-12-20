@@ -304,8 +304,16 @@ describe("pivot and heatmap grouping sets", () => {
       { dimensions: [{ fieldId: "region" }, { fieldId: "channel" }], metrics: [{ fieldId: "revenue", agg: "sum" }], filters: [], sort: [], pivotColumns: 1 } as QuerySpec,
       source,
     );
-    expect(pivot).toContain("(GROUPING(`region`) * 2 + GROUPING(`channel`)) AS __gid");
+    expect(pivot).toContain("pv_base AS (SELECT");
+    expect(pivot).toContain("(GROUPING(__b0) * 2 + GROUPING(__b1)) AS __gid");
+    expect(pivot).toContain("TO_JSON_STRING(pv_rows.__r0) = TO_JSON_STRING(pv_cc.__r0)");
     expect(pivot).not.toMatch(/MATERIALIZED/);
+    const distinctPivot = buildPivotQuery(
+      { dimensions: [{ fieldId: "region" }, { fieldId: "channel" }], metrics: [{ fieldId: "units", agg: "count_distinct" }], filters: [], sort: [], pivotColumns: 1 } as QuerySpec,
+      source,
+    );
+    expect(distinctPivot).not.toContain("pv_base");
+    expect(distinctPivot).toContain("(GROUPING(`region`) * 2 + GROUPING(`channel`)) AS __gid");
     const heatmap = buildHeatmapQuery(
       { dimensions: [{ fieldId: "region" }, { fieldId: "channel" }], metrics: [{ fieldId: "units", agg: "count_distinct" }], filters: [], sort: [] },
       source,

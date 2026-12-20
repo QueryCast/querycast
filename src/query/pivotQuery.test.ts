@@ -50,7 +50,7 @@ describe("buildPivotQuery", () => {
     expect(sql).toContain("pv_rows AS MATERIALIZED (");
     expect(sql).toContain("pv_top AS MATERIALIZED (");
     expect(sql).toContain("pv_cols AS MATERIALIZED (");
-    expect(kinds(sql)).toEqual(["cell", "row", "col", "all"]);
+    expect(kinds(sql)).toEqual(["row", "col", "all"]);
     // Rows: by m0 descending (the first row dimension is text), ties by the row dimension, cut at the row limit.
     expect(sql).toContain("ROW_NUMBER() OVER (ORDER BY __m0 DESC NULLS LAST, __r0 ASC NULLS LAST) AS __o0");
     expect(sql).toContain("QUALIFY __before < 100");
@@ -58,13 +58,13 @@ describe("buildPivotQuery", () => {
     expect(sql).toContain("QUALIFY __crk <= 20");
     expect(sql).toContain("ROW_NUMBER() OVER (ORDER BY __c0 ASC NULLS LAST) AS __cn FROM pv_top");
     // Tuples match NULL-safely; never a plain IN.
-    expect(sql).toContain("pv_c.__r0 IS NOT DISTINCT FROM pv_rows.__r0");
+    expect(sql).toContain("pv_rows.__r0 IS NOT DISTINCT FROM pv_cc.__r0");
     expect(sql).toContain("pv_c.__c0 IS NOT DISTINCT FROM pv_cols.__c0");
     expect(sql).not.toMatch(/\bIN \(SELECT/);
     // The grand total is the empty grouping set over the raw rows (a true average), not a sum of cells.
     expect(sql).toContain(`AVG("revenue") AS __m1`);
-    expect(sql).toContain(`'all' AS __kind, NULL AS __rn, NULL AS __cn, NULL AS __total_rows, NULL AS __total_cols, NULL AS __lvl FROM (`);
-    expect(sql).toMatch(/ORDER BY __rn NULLS LAST, __cn NULLS LAST$/);
+    expect(sql).toContain(`'all' AS __kind, NULL AS __rn, NULL AS __cn, NULL AS __total_rows, NULL AS __total_cols, NULL AS __lvl, NULL AS __cells FROM (`);
+    expect(sql).toMatch(/ORDER BY __rn NULLS FIRST, __cn NULLS FIRST$/);
   });
 
   it("lists coinciding grouping sets once", () => {
@@ -87,17 +87,18 @@ describe("buildPivotQuery", () => {
 
   it("returns the same columns from every part", () => {
     const sql = buildPivotQuery(spec(), source)!;
-    const parts = sql.slice(sql.indexOf(") SELECT ") + 2).split(" UNION ALL ");
+    const parts = sql.slice(sql.lastIndexOf(") SELECT ") + 2).split(" UNION ALL ");
     for (const part of parts) {
-      const aliases = [...part.matchAll(/ AS (d\d|m\d|__kind|__rn|__cn|__total_rows|__total_cols|__lvl)\b/g)].map((m) => m[1]);
-      expect(aliases).toEqual(["d0", "d1", "m0", "m1", "__kind", "__rn", "__cn", "__total_rows", "__total_cols", "__lvl"]);
+      const projection = part.slice(0, part.indexOf(" FROM "));
+      const aliases = [...projection.matchAll(/ AS (d\d|m\d|__kind|__rn|__cn|__total_rows|__total_cols|__lvl|__cells)\b/g)].map((m) => m[1]);
+      expect(aliases).toEqual(["d0", "d1", "m0", "m1", "__kind", "__rn", "__cn", "__total_rows", "__total_cols", "__lvl", "__cells"]);
     }
   });
 
   it("skips the grand total when either totals switch is off", () => {
-    expect(kinds(buildPivotQuery(spec(), source, [], { rowTotals: false })!)).toEqual(["cell", "row", "col"]);
-    expect(kinds(buildPivotQuery(spec(), source, [], { columnTotals: false })!)).toEqual(["cell", "row", "col"]);
-    expect(kinds(buildPivotQuery(spec(), source, [], { rowTotals: true, columnTotals: true })!)).toEqual(["cell", "row", "col", "all"]);
+    expect(kinds(buildPivotQuery(spec(), source, [], { rowTotals: false })!)).toEqual(["row", "col"]);
+    expect(kinds(buildPivotQuery(spec(), source, [], { columnTotals: false })!)).toEqual(["row", "col"]);
+    expect(kinds(buildPivotQuery(spec(), source, [], { rowTotals: true, columnTotals: true })!)).toEqual(["row", "col", "all"]);
   });
 
   it("is rows x metrics without column dimensions, with the grand total as the Total row", () => {
@@ -141,16 +142,18 @@ describe("buildPivotQuery", () => {
       pivotColumns: 1,
     });
     const duck = buildPivotQuery(multi, source)!;
-    expect(kinds(duck)).toEqual(["cell", "row", "col", "all"]);
+    expect(kinds(duck)).toEqual(["row", "col", "all"]);
     expect(duck).toContain("MAX(__s0) OVER (PARTITION BY __r0)");
-    expect(duck).toContain("JOIN pv_rows ON pv_rows.__lvl = pv_c.__lvl AND pv_c.__r0 IS NOT DISTINCT FROM pv_rows.__r0 AND pv_c.__r1 IS NOT DISTINCT FROM pv_rows.__r1");
+    expect(duck).toContain("ON pv_rows.__lvl = pv_cc.__lvl AND pv_rows.__r0 IS NOT DISTINCT FROM pv_cc.__r0 AND pv_rows.__r1 IS NOT DISTINCT FROM pv_cc.__r1");
 
     const bq = buildPivotQuery(multi, { table: "p.d.sales", fields, dialect: bigqueryDialect })!;
-    expect(kinds(bq)).toEqual(["cell", "row", "col", "all"]);
+    expect(kinds(bq)).toEqual(["row", "col", "all"]);
     expect(bq).toContain("MAX(__s0) OVER (PARTITION BY TO_JSON_STRING(STRUCT(__r0)))");
+    expect(bq).toContain("TO_JSON_STRING(STRUCT(pv_rows.__r0 AS _0, pv_rows.__r1 AS _1)) = TO_JSON_STRING(STRUCT(pv_cc.__r0 AS _0, pv_cc.__r1 AS _1))");
+    expect(bq).toContain("pv_base AS (SELECT");
 
     const pg = buildPivotQuery(multi, { table: `"public"."sales"`, fields, dialect: postgresDialect })!;
-    expect(kinds(pg)).toEqual(["cell", "row", "col", "all"]);
+    expect(kinds(pg)).toEqual(["row", "col", "all"]);
     expect(pg).toContain("MAX(__s0) OVER (PARTITION BY __r0)");
   });
 
@@ -161,7 +164,7 @@ describe("buildPivotQuery", () => {
       [{ kind: "in", dimension: { fieldId: "region" }, values: ["North", null] }],
     )!;
     expect(sql).toContain("QUALIFY __crk <= 5");
-    expect(sql).not.toContain("QUALIFY __rn");
+    expect(sql).not.toContain("QUALIFY __rn <=");
     const where = `WHERE "category" IN ('A') AND ("region" IN ('North') OR "region" IS NULL)`;
     // The one grouped scan reads the filtered rows; every part is built from it.
     expect(sql.split(where).length - 1).toBe(1);

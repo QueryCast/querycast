@@ -1,6 +1,14 @@
 import type { QueryResult } from "../../query/result";
 import type { QuerySpec, ScalarValue } from "../../document/types";
-import { pivotColumnCount } from "../../query/pivotQuery";
+import {
+  PIVOT_CELLS_COLUMN,
+  PIVOT_COLUMN_RANK_COLUMN,
+  PIVOT_KIND_COLUMN,
+  PIVOT_ROW_LEVEL_COLUMN,
+  PIVOT_TOTAL_COLUMNS_COLUMN,
+  PIVOT_TOTAL_ROWS_COLUMN,
+  pivotColumnCount,
+} from "../../query/pivotQuery";
 import { toNumericValue } from "./options";
 
 export type PivotValues = (number | null)[];
@@ -23,32 +31,6 @@ export type PivotTable = {
   truncatedColumns: boolean;
 };
 
-type Axis = { keys: Map<string, number>; entries: { tuple: ScalarValue[]; rank: number; level: number }[] };
-
-function newAxis(): Axis {
-  return { keys: new Map(), entries: [] };
-}
-
-function tupleKey(tuple: ScalarValue[]): string {
-  return JSON.stringify(tuple);
-}
-
-function register(axis: Axis, tuple: ScalarValue[], rank: number | null, level = tuple.length): number {
-  const key = tupleKey([...tuple, level]);
-  const found = axis.keys.get(key);
-  if (found !== undefined) return found;
-  axis.entries.push({ tuple, rank: rank ?? Number.MAX_SAFE_INTEGER, level });
-  axis.keys.set(key, axis.entries.length - 1);
-  return axis.entries.length - 1;
-}
-
-function settle(axis: Axis): { tuples: ScalarValue[][]; levels: number[]; position: number[] } {
-  const order = axis.entries.map((_, i) => i).sort((a, b) => axis.entries[a]!.rank - axis.entries[b]!.rank || a - b);
-  const position = new Array<number>(order.length);
-  order.forEach((old, i) => (position[old] = i));
-  return { tuples: order.map((i) => axis.entries[i]!.tuple), levels: order.map((i) => axis.entries[i]!.level), position };
-}
-
 /** `groups: false` leaves out the subtotal rows of groups. */
 export function pivotTable(result: QueryResult, query: Pick<QuerySpec, "dimensions" | "metrics" | "pivotColumns">, { groups = true } = {}): PivotTable {
   const c = pivotColumnCount(query);
@@ -60,97 +42,96 @@ export function pivotTable(result: QueryResult, query: Pick<QuerySpec, "dimensio
   };
   const dimCols = query.dimensions.map((_, i) => col(`d${i}`, i));
   const metricCols = query.metrics.map((_, i) => col(`m${i}`, query.dimensions.length + i));
-  const kindCol = col("__kind", -1);
-  const rnCol = col("__rn", -1);
-  const cnCol = col("__cn", -1);
-  const totalRowsCol = col("__total_rows", -1);
-  const totalColsCol = col("__total_cols", -1);
-  const levelCol = col("__lvl", -1);
+  const kindCol = col(PIVOT_KIND_COLUMN, -1);
+  const cnCol = col(PIVOT_COLUMN_RANK_COLUMN, -1);
+  const totalRowsCol = col(PIVOT_TOTAL_ROWS_COLUMN, -1);
+  const totalColsCol = col(PIVOT_TOTAL_COLUMNS_COLUMN, -1);
+  const levelCol = col(PIVOT_ROW_LEVEL_COLUMN, -1);
+  const cellsCol = col(PIVOT_CELLS_COLUMN, -1);
 
-  const rowAxis = newAxis();
-  const colAxis = newAxis();
   const values = (row: unknown[]): PivotValues => metricCols.map((i) => toNumericValue(row[i]));
-  const rank = (row: unknown[], i: number) => (i >= 0 ? toNumericValue(row[i]) : null);
-  const rowTuple = (row: unknown[]) => dimCols.slice(0, r).map((i) => (row[i] ?? null) as ScalarValue);
-  const colTuple = (row: unknown[]) => dimCols.slice(r).map((i) => (row[i] ?? null) as ScalarValue);
+  const tuple = (row: unknown[], from: number, to: number) => dimCols.slice(from, to).map((i) => (row[i] ?? null) as ScalarValue);
 
-  const cellValues = new Map<string, PivotValues>();
-  const rowValues = new Map<number, PivotValues>();
-  const colValues = new Map<number, PivotValues>();
+  const rowHeaders: ScalarValue[][] = [];
+  const rowLevels: number[] = [];
+  const rowValues: PivotValues[] = [];
+  const packedCells: unknown[] = [];
+  const columnHeaders: ScalarValue[][] = [];
+  const columnValues: PivotValues[] = [];
+  /** Where the column with a given `__cn` is shown. */
+  const columnAt = new Map<string, number>();
   let all: PivotValues | null = null;
   let totalRowCount = 0;
   let totalColumnCount = 0;
 
+  // The query returns rows and columns in the order they are shown.
   for (const row of result.rows) {
-    // A result without `__kind` (a plain grouped query) is all cells.
-    const kind = kindCol >= 0 ? row[kindCol] : "cell";
-    if (totalRowsCol >= 0) totalRowCount = Math.max(totalRowCount, toNumericValue(row[totalRowsCol]) ?? 0);
-    if (totalColsCol >= 0) totalColumnCount = Math.max(totalColumnCount, toNumericValue(row[totalColsCol]) ?? 0);
+    const kind = row[kindCol];
     if (kind === "all") {
       all = values(row);
-      continue;
+    } else if (kind === "col") {
+      totalColumnCount = toNumericValue(row[totalColsCol]) ?? 0;
+      columnAt.set(String(row[cnCol]), columnHeaders.length);
+      columnHeaders.push(tuple(row, r, r + c));
+      columnValues.push(values(row));
+    } else if (kind === "row") {
+      totalRowCount = toNumericValue(row[totalRowsCol]) ?? 0;
+      const level = levelCol >= 0 ? (toNumericValue(row[levelCol]) ?? r) : r;
+      if (level < r && !groups) continue;
+      rowHeaders.push(tuple(row, 0, r));
+      rowLevels.push(level);
+      rowValues.push(values(row));
+      packedCells.push(row[cellsCol]);
     }
-    const level = levelCol >= 0 && kind !== "col" ? (toNumericValue(row[levelCol]) ?? r) : r;
-    if (level < r && !groups) continue;
-    const ri = kind === "col" ? -1 : register(rowAxis, rowTuple(row), rank(row, rnCol), level);
-    const ci = kind === "row" ? -1 : register(colAxis, colTuple(row), rank(row, cnCol));
-    if (kind === "cell") cellValues.set(`${ri}:${ci}`, values(row));
-    else if (kind === "row") rowValues.set(ri, values(row));
-    else if (kind === "col") colValues.set(ci, values(row));
   }
 
-  // With no row (or column) dimensions the whole grid is one row (or column), whose values are the other axis's totals.
-  if (r === 0 && (colAxis.entries.length > 0 || (c === 0 && all !== null))) register(rowAxis, [], 0);
-  if (c === 0 && rowAxis.entries.length > 0) register(colAxis, [], 0);
-  const rows = settle(rowAxis);
-  const cols = settle(colAxis);
-  const empty = (): PivotValues => new Array<number | null>(metricCount).fill(null);
-
-  const cells: PivotValues[][] = rows.tuples.map(() => cols.tuples.map(() => empty()));
-  const put = (ri: number, ci: number, v: PivotValues) => {
-    const target = cells[rows.position[ri]!]?.[cols.position[ci]!];
-    if (target) target.splice(0, target.length, ...v);
-  };
-  for (const [key, v] of cellValues) {
-    const [ri, ci] = key.split(":").map(Number) as [number, number];
-    put(ri, ci, v);
-  }
-
+  const empty: PivotValues = new Array<number | null>(metricCount).fill(null);
+  let cells: PivotValues[][];
   let rowTotals: PivotValues[] | null = null;
   let columnTotals: PivotValues[] | null = null;
   let grandTotal: PivotValues | null = null;
-  const byPosition = (source: Map<number, PivotValues>, axis: { position: number[] }, length: number) => {
-    const out = Array.from({ length }, empty);
-    for (const [i, v] of source) out[axis.position[i]!] = v;
-    return out;
-  };
-
+  // With no row (or column) dimensions the whole grid is one row (or column), whose values are the other axis's totals.
   if (r > 0 && c > 0) {
-    if (rowValues.size > 0) rowTotals = byPosition(rowValues, rows, rows.tuples.length);
-    if (colValues.size > 0) columnTotals = byPosition(colValues, cols, cols.tuples.length);
+    cells = packedCells.map((packed) => {
+      const out = new Array<PivotValues>(columnHeaders.length).fill(empty);
+      if (typeof packed !== "string") return out;
+      for (const cell of packed.split("|")) {
+        const colon = cell.indexOf(":");
+        const at = columnAt.get(cell.slice(0, colon));
+        if (at !== undefined) out[at] = cell.slice(colon + 1).split(",").map((v) => (v === "" ? null : toNumericValue(v)));
+      }
+      return out;
+    });
+    if (rowValues.length > 0) rowTotals = rowValues;
+    if (columnValues.length > 0) columnTotals = columnValues;
     grandTotal = all;
-  } else if (c === 0 && r > 0) {
-    for (const [ri, v] of rowValues) put(ri, 0, v);
+  } else if (r > 0) {
+    cells = rowValues.map((v) => [v]);
+    if (rowHeaders.length > 0) columnHeaders.push([]);
     if (all) columnTotals = [all];
-  } else if (r === 0 && c > 0) {
-    for (const [ci, v] of colValues) put(0, ci, v);
-    if (all) rowTotals = [all];
-  } else if (all && cells[0]?.[0]) {
-    cells[0][0] = all;
+  } else {
+    const body = c > 0 ? columnValues : all ? [all] : [];
+    cells = body.length > 0 ? [body] : [];
+    if (body.length > 0) {
+      rowHeaders.push([]);
+      rowLevels.push(0);
+      if (c === 0) columnHeaders.push([]);
+    }
+    if (c > 0 && all) rowTotals = [all];
   }
 
   return {
-    rowHeaders: rows.tuples,
-    rowLevels: rows.levels,
-    columnHeaders: cols.tuples,
+    rowHeaders,
+    rowLevels,
+    columnHeaders,
     cells,
     rowTotals,
     columnTotals,
     grandTotal,
     totalRowCount,
     totalColumnCount,
-    truncatedRows: r > 0 && totalRowCount > rows.levels.filter((l) => l === r).length,
-    truncatedColumns: c > 0 && totalColumnCount > cols.tuples.length,
+    truncatedRows: r > 0 && totalRowCount > rowLevels.filter((l) => l === r).length,
+    truncatedColumns: c > 0 && totalColumnCount > columnHeaders.length,
   };
 }
 

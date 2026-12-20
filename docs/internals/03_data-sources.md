@@ -36,6 +36,9 @@ only the pieces that differ (quoting, date functions, casts). There is no second
 - The DuckDB dialect's output must not change by a byte unless intended: `src/query/*.test.ts` asserts it verbatim. An
   unexpected SQL diff is a regression, not a fixture to update.
 - Every new query feature is written and tested for every dialect.
+- A pivot table's result has one row per table row, with its cells packed into one text column. A row per cell reaches a
+  source's row cap after a few hundred table rows, and a SQL column per cell passes PostgreSQL's column limit. Totals and
+  column headers come first, so a cap only cuts rows off the bottom. Only the CSV download, a line per cell, differs.
 - A metric's **Show as** is a window over the filtered groups, computed before any row limit, page or category limit,
   so a share is of the filtered total and a running total continues across pages. Each comparison period computes its
   own windows before the periods are joined, which lines up only when dimensions order the rows: under a metric sort a
