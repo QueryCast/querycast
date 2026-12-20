@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type CSSProperties, type MouseEvent
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { CellPaint } from "./conditionalFormatting";
 import { compilePivotFormatting } from "./pivotFormatting";
-import type { Field, NumberFormatSettings, ScalarValue, SortSpec } from "../../document/types";
+import type { Field, NumberFormatSettings, QuerySpec, ScalarValue, SortSpec } from "../../document/types";
 import { dimensionLabel, formatDimensionValue, formatMetricValue, resolveMetricFormat } from "../format";
 import type { ChartRendererProps } from "../types";
 import { gridLineColor, isDarkColor, withAlpha } from "./color";
@@ -29,6 +29,18 @@ const SORT_PRIORITY_W = 10;
 const COMPACT_AT = 0.5;
 const COMPACT_MAX_SHARE = 0.45;
 const OVERSCAN = 10;
+
+/** A number whose text is at least as wide as that of every number with the same sign and whole digits as `n`. */
+function widestLike(n: number): number {
+  const abs = Math.abs(n);
+  const whole = Number.isInteger(n);
+  if (whole && abs < 10) return n;
+  const digits = abs < 1 ? -1 : Math.floor(Math.log10(abs));
+  // 999.6 may round to one more digit, so it only stands for itself.
+  if (!whole && abs >= 1 && abs + 0.5 >= 10 ** (digits + 1)) return n;
+  const widest = (80 / 9) * 10 ** digits;
+  return Math.sign(n) * (whole ? Math.floor(widest) : widest);
+}
 
 type Span = { start: number; size: number; rows: number[] };
 
@@ -111,7 +123,16 @@ type PivotLayoutInput = {
 };
 
 /** Column widths that fit each header and value, stretched to fill the available width. */
-export function pivotLayout({ table, fontFamily, r, c, metricLabels, metricFields, formats, showMetricRow, showRowTotals, showColumnTotals, showGrand, sortable, multiSort, available, leafRows, dimName, dimLabel }: PivotLayoutInput) {
+export function pivotLayout({ table, fontFamily, r, c, metricLabels, metricFields, formats, showMetricRow, showRowTotals, showColumnTotals, showGrand, sortable, multiSort, available, leafRows, dimName, dimLabel: formatDim }: PivotLayoutInput) {
+  // Dimension values repeat down the rows.
+  const dimLabels = new Map<number, Map<ScalarValue, string>>();
+  const dimLabel = (value: ScalarValue, dimIndex: number) => {
+    const known = dimLabels.get(dimIndex) ?? new Map<ScalarValue, string>();
+    dimLabels.set(dimIndex, known);
+    const label = known.get(value) ?? formatDim(value, dimIndex);
+    known.set(value, label);
+    return label;
+  };
   const metricCount = formats.length;
   const headerFont = `600 11px ${fontFamily}`;
   const cellFont = `400 12px ${fontFamily}`;
@@ -164,14 +185,15 @@ export function pivotLayout({ table, fontFamily, r, c, metricLabels, metricField
     const field = metricFields[m] ?? null;
     const format = formats[m]!;
     let w = 0;
-    const seen = new Set<string>();
+    // Formatting every value of a big table would take most of the time an edit does.
+    const seen = new Set<number>();
     for (const v of values) {
       const n = v?.[m];
       if (n === null || n === undefined || Number.isNaN(n)) continue;
-      const skeleton = formatMetricValue(n, field, format).replace(/\d/g, "0");
-      if (seen.has(skeleton)) continue;
-      seen.add(skeleton);
-      w = Math.max(w, text(skeleton, boldFont));
+      const widest = widestLike(n);
+      if (seen.has(widest)) continue;
+      seen.add(widest);
+      w = Math.max(w, text(formatMetricValue(widest, field, format).replace(/\d/g, "0"), boldFont));
     }
     return w;
   };
@@ -298,9 +320,16 @@ function PivotSortIcon({ dir, priority, accent, muted }: { dir: "asc" | "desc" |
 }
 type P = ChartRendererProps;
 
+// Apart from the model, so a style edit doesn't read a big result again.
+function usePivotTable(result: P["result"], dimensions: QuerySpec["dimensions"], metrics: QuerySpec["metrics"], pivotColumns: QuerySpec["pivotColumns"]) {
+  "use memo";
+  return pivotTable(result, { dimensions, metrics, pivotColumns });
+}
+
 // Its own hook so React Compiler caches it on the data and style alone: a selection change or scroll then restyles rows
 // without re-pivoting, re-formatting or re-measuring.
 function usePivotModel(
+  table: PivotTable,
   query: P["widget"]["query"],
   style: P["widget"]["style"],
   result: P["result"],
@@ -311,7 +340,6 @@ function usePivotModel(
   calendar: P["calendar"],
 ) {
   "use memo";
-  const table = pivotTable(result, query);
   const c = pivotColumnCount(query);
   const r = query.dimensions.length - c;
   const metricCount = query.metrics.length;
@@ -336,13 +364,9 @@ function usePivotModel(
   const noteParts: string[] = [];
   if (table.truncatedRows) noteParts.push(`Showing the first ${leafRows.length} rows`);
   if (table.truncatedColumns) noteParts.push(`top ${table.columnHeaders.length} columns`);
-  const note = result.truncated
-    ? "Result hit the data source row limit; some cells or totals may be missing"
-    : noteParts.length > 0
-      ? noteParts.length === 1 && table.truncatedColumns
-        ? `Showing the ${noteParts[0]}`
-        : noteParts.join(" · ")
-      : null;
+  // A source's own row cap cuts rows off the bottom, like the row limit; the totals are still over every row.
+  const cut = noteParts.length === 1 && table.truncatedColumns ? `Showing the ${noteParts[0]}` : noteParts.join(" · ");
+  const note = result.truncated && table.truncatedRows ? `${cut} · the most this data source can return` : cut || null;
 
   const value = (v: PivotValues | null | undefined, m: number) => formatMetricValue(v?.[m] ?? null, metricFields[m] ?? null, formats[m]!);
 
@@ -423,7 +447,8 @@ export function PivotRenderer(props: ChartRendererProps) {
   const [scrollEdge, setScrollEdge] = useState<"start" | "mid" | "end">("start");
   const [focused, setFocused] = useState<{ table: PivotTable; row: number } | null>(null);
 
-  const model = usePivotModel(widget.query, widget.style, result, dimensionFields, metricFields, propMetricLabels, theme, calendar);
+  const pivoted = usePivotTable(result, widget.query.dimensions, widget.query.metrics, widget.query.pivotColumns);
+  const model = usePivotModel(pivoted, widget.query, widget.style, result, dimensionFields, metricFields, propMetricLabels, theme, calendar);
   const { table, c, r, metricCount, metricLabels, dimLabel, dimName, showRowTotals, showColumnTotals, showGrand, showMetricRow, note, value, formatting, levelSpans, subtotals, levels, hasGroups, hasAllGroupLevels, minLevel } =
     model;
 

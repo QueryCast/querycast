@@ -59,7 +59,7 @@ describe("defaultSpecFor, advanced chart types", () => {
   });
 
   it("pivot: a category in rows and the year in columns", () => {
-    expect(defaultSpecFor("pivot", fields).query).toMatchObject({ dimensions: [{ fieldId: "region" }, { fieldId: "date", granularity: "year" }], pivotColumns: 1, limit: 100 });
+    expect(defaultSpecFor("pivot", fields).query).toMatchObject({ dimensions: [{ fieldId: "region" }, { fieldId: "date", granularity: "year" }], pivotColumns: 1, limit: 500 });
   });
 
   it("maps: the first fitting geo field, or none (the setup hint asks for one)", () => {

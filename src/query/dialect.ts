@@ -33,6 +33,8 @@ export type SqlDialect = {
    * on the exact query text). DuckDB keeps the given order.
    */
   readonly canonicalInLists: boolean;
+  /** True when the engine inlines CTEs instead of materialising them (BigQuery). */
+  readonly inlinesCtes: boolean;
   quoteIdent(name: string): string;
   tableRef(table: string): string;
   literal(value: ScalarValue | string | number): string;
@@ -57,6 +59,8 @@ export type SqlDialect = {
   grouping(exprs: readonly string[]): string;
   /** `PARTITION BY` list for a window (NULLs group together). BigQuery cannot partition by FLOAT64. */
   windowPartition(exprs: readonly string[]): string;
+  /** NULL-safe equality across `cols` of aliases `left` and `right` in a JOIN ON clause, hash-joinable on the engine. */
+  nullSafeEq(left: string, right: string, cols: readonly string[]): string;
   /**
    * One or more CTEs ending with a CTE named `name` holding columns
    * `(__d0, __q1, __med, __q3, __min, __max, __n)` grouped by `categoryExpr`.
@@ -93,6 +97,7 @@ export const duckdbDialect: SqlDialect = {
   label: "DuckDB",
   types: { double: "DOUBLE", bigint: "BIGINT", integer: "INTEGER", text: "VARCHAR", timestamp: "TIMESTAMP", boolean: "BOOLEAN" },
   canonicalInLists: false,
+  inlinesCtes: false,
   quoteIdent: duckdbQuoteIdent,
   tableRef: duckdbQuoteIdent,
   literal: duckdbLiteral,
@@ -133,6 +138,7 @@ export const duckdbDialect: SqlDialect = {
   qualify: (select, condition) => `${select} QUALIFY ${condition}`,
   grouping: (exprs) => `GROUPING(${exprs.join(", ")})`,
   windowPartition: (exprs) => exprs.join(", "),
+  nullSafeEq: (left, right, cols) => cols.map((x) => `${left}.${x} IS NOT DISTINCT FROM ${right}.${x}`).join(" AND "),
   quartilesCte(name, { table, where, categoryExpr, valueExpr }) {
     return this.materializedCte(
       name,
@@ -219,6 +225,7 @@ export const bigqueryDialect: SqlDialect = {
   label: "BigQuery",
   types: { double: "FLOAT64", bigint: "INT64", integer: "INT64", text: "STRING", timestamp: "TIMESTAMP", boolean: "BOOL" },
   canonicalInLists: true,
+  inlinesCtes: true,
   quoteIdent: bigqueryQuoteIdent,
   tableRef: bigqueryTableRef,
   literal: bigqueryLiteral,
@@ -284,6 +291,15 @@ export const bigqueryDialect: SqlDialect = {
       : `(${exprs.map((e, i) => (i === exprs.length - 1 ? `GROUPING(${e})` : `GROUPING(${e}) * ${2 ** (exprs.length - 1 - i)}`)).join(" + ")})`,
   // BigQuery cannot PARTITION BY FLOAT64: serialize the tuple so any dimension type groups NULL-safely.
   windowPartition: (exprs) => `TO_JSON_STRING(STRUCT(${exprs.join(", ")}))`,
+  // BigQuery executes `IS NOT DISTINCT FROM` in JOIN ON as a non-equi cross join; `TO_JSON_STRING` gives a hash
+  // equi-join that handles NULL, -0/0, NaN and FLOAT64 without collisions.
+  nullSafeEq: (left, right, cols) => {
+    const key = (side: string) =>
+      cols.length === 1
+        ? `TO_JSON_STRING(${side}.${cols[0]})`
+        : `TO_JSON_STRING(STRUCT(${cols.map((x, i) => `${side}.${x} AS _${i}`).join(", ")}))`;
+    return `${key(left)} = ${key(right)}`;
+  },
   // BigQuery computes continuous percentiles only as window functions and disallows FLOAT64 in PARTITION BY,
   // so partition and collapse on TO_JSON_STRING(category) while keeping the typed category via ANY_VALUE.
   quartilesCte(name, { table, where, categoryExpr, valueExpr }) {
@@ -363,6 +379,7 @@ export const postgresDialect: SqlDialect = {
   label: "PostgreSQL",
   types: { double: "DOUBLE PRECISION", bigint: "BIGINT", integer: "INTEGER", text: "TEXT", timestamp: "TIMESTAMP", boolean: "BOOLEAN" },
   canonicalInLists: true,
+  inlinesCtes: false,
   quoteIdent: duckdbQuoteIdent,
   tableRef: postgresTableRef,
   literal: duckdbLiteral,
@@ -422,6 +439,7 @@ export const postgresDialect: SqlDialect = {
   qualify: (select, condition) => `SELECT * FROM (${select}) AS __q WHERE ${condition}`,
   grouping: (exprs) => `GROUPING(${exprs.join(", ")})`,
   windowPartition: (exprs) => exprs.join(", "),
+  nullSafeEq: (left, right, cols) => cols.map((x) => `${left}.${x} IS NOT DISTINCT FROM ${right}.${x}`).join(" AND "),
   quartilesCte(name, { table, where, categoryExpr, valueExpr }) {
     return this.materializedCte(
       name,

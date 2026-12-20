@@ -10,6 +10,7 @@ import { createEmptyReport } from "../../src/document/factory";
 import type { CalendarSettings, DataSource, DataWidget, Field, FilterClause, QuerySpec, Report, SavedFilter } from "../../src/document/types";
 import { postgresDialect, postgresTablePath } from "../../src/query/dialect";
 import { compileFormula } from "../../src/query/formula";
+import { pivotTable } from "../../src/widgets/charts/pivot";
 import { createWidgetQuerySession, runPlannedWidget, type WidgetQuerySession } from "../../src/test/widgetResults";
 import { testDatabaseUrl } from "../test/harness";
 import { createPostgresPools, type PostgresPools } from "./client";
@@ -262,6 +263,7 @@ function cases(): Case[] {
     { name: "breakdown with a distinct count, limited", widget: { type: "bar", query: { dimensions: [{ fieldId: "active" }, { fieldId: "qty" }], metrics: [{ fieldId: "region", agg: "count_distinct" }], breakdownLimit: 2, limit: 2 } } },
     { name: "breakdown by month with an average", widget: { type: "line", query: { dimensions: [{ fieldId: "at", granularity: "month" }, { fieldId: "active" }], metrics: [{ fieldId: "units", agg: "avg" }] } } },
     { name: "pivot with row and column totals", widget: { type: "pivot", query: { dimensions: [{ fieldId: "active" }, { fieldId: "day", granularity: "year" }], metrics: [{ fieldId: "units", agg: "sum" }, { fieldId: "units", agg: "avg" }], pivotColumns: 1, columnLimit: 2 } } },
+    { name: "pivot with subtotals and a field on both axes", widget: { type: "pivot", query: { dimensions: [{ fieldId: "active" }, { fieldId: "qty" }, { fieldId: "qty" }], metrics: [{ fieldId: "units", agg: "avg" }], pivotColumns: 1 } } },
     { name: "heatmap", widget: { type: "heatmap", query: { dimensions: [{ fieldId: "active" }, { fieldId: "qty" }], metrics: [{ fieldId: "units", agg: "avg" }] } } },
     { name: "table totals with a median", widget: { type: "table", style: { showTotals: true }, query: { dimensions: [{ fieldId: "active" }], metrics: [{ fieldId: "units", agg: "avg" }, { fieldId: "f_median" }] } } },
     { name: "dropdown options", widget: { type: "dropdown", query: { dimensions: [{ fieldId: "qty" }] } } },
@@ -386,6 +388,9 @@ describe.skipIf(!url)("A PostgreSQL table answers every widget like the same row
   it.each(cases().map((c) => [c.name, c] as const))("%s", async (_name, c) => {
     // The live route sends its results as JSON.
     const [duckdb, postgres] = await Promise.all([local.run(runFor(c, localSource)), onPostgres(c).then((r) => JSON.parse(JSON.stringify(r)))]);
-    expect(normalise(postgres)).toEqual(normalise(duckdb));
+    // A pivot's cells are text, which each engine writes its own way ("10" or "10.0"), so compare the table they make.
+    const shown = (results: typeof duckdb) =>
+      c.widget.type === "pivot" && "main" in results ? pivotTable(results.main, widgetFor(c).query) : results;
+    expect(normalise(shown(postgres))).toEqual(normalise(shown(duckdb)));
   });
 });

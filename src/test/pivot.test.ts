@@ -137,6 +137,21 @@ describe("pivot table query (widget-results seam)", () => {
     expect(table.cells[1]![0]).toEqual([null, null, null]);
   });
 
+  it("loses only rows off the bottom, and no totals, when a source caps the result", async () => {
+    const widget = pivot({ dimensions: [{ fieldId: "region" }, { fieldId: "category" }, YEAR] });
+    const result = await runMain(widget);
+    const whole = pivotTable(result, widget.query);
+    // The grand total, a row per column and a row per table row: never one per cell.
+    expect(result.rows).toHaveLength(1 + whole.columnHeaders.length + whole.rowHeaders.length);
+
+    const capped = pivotTable({ ...result, rows: result.rows.slice(0, 8) }, widget.query);
+    expect(capped.rowHeaders).toEqual(whole.rowHeaders.slice(0, 4));
+    expect(capped.cells).toEqual(whole.cells.slice(0, 4));
+    expect(capped.columnTotals).toEqual(whole.columnTotals);
+    expect(capped.grandTotal).toEqual(whole.grandTotal);
+    expect(capped.truncatedRows).toBe(true);
+  });
+
   it("applies widget filters and cross-filters to cells and totals", async () => {
     const filter: FilterClause = { kind: "in", dimension: { fieldId: "category" }, values: ["A", null] };
     const cross: FilterState = {

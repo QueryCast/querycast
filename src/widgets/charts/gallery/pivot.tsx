@@ -39,19 +39,19 @@ function pivotResult(facts: Fact[], rows: number, metricCount: number, opts: { r
   const rn = new Map(shownRows.map((r, i) => [key(r.dims), i + 1]));
   const cn = new Map(shownCols.map((c, i) => [key(c.dims), i + 1]));
   const nulls = (n: number) => new Array<null>(n).fill(null);
-  const out: unknown[][] = [];
+  const packed = new Map<number, string[]>();
   if (cols > 0) {
     for (const cell of cells.values()) {
       const r = rn.get(key(cell.dims.slice(0, rows)));
       const c = cn.get(key(cell.dims.slice(rows)));
-      if (r !== undefined && c !== undefined) out.push([...cell.dims, ...cell.values, "cell", r, c, rankedRows.length, rankedCols.length]);
+      if (r !== undefined && c !== undefined) packed.set(r, [...(packed.get(r) ?? []), `${c}:${cell.values.join(",")}`]);
     }
   }
-  for (const r of shownRows) out.push([...r.dims, ...nulls(cols), ...r.values, "row", rn.get(key(r.dims)), null, rankedRows.length, null]);
-  if (cols > 0) for (const c of shownCols) out.push([...nulls(rows), ...c.dims, ...c.values, "col", null, cn.get(key(c.dims)), null, rankedCols.length]);
-  out.push([...nulls(dims), ...all, "all", null, null, null, null]);
+  const out: unknown[][] = [[...nulls(dims), ...all, "all", null, null, null, null, null]];
+  if (cols > 0) for (const c of shownCols) out.push([...nulls(rows), ...c.dims, ...c.values, "col", null, cn.get(key(c.dims)), null, rankedCols.length, null]);
+  shownRows.forEach((r, i) => out.push([...r.dims, ...nulls(cols), ...r.values, "row", i + 1, null, rankedRows.length, null, packed.get(i + 1)?.join("|") ?? null]));
   return {
-    columns: [...Array.from({ length: dims }, (_, i) => `d${i}`), ...Array.from({ length: metricCount }, (_, i) => `m${i}`), "__kind", "__rn", "__cn", "__total_rows", "__total_cols"],
+    columns: [...Array.from({ length: dims }, (_, i) => `d${i}`), ...Array.from({ length: metricCount }, (_, i) => `m${i}`), "__kind", "__rn", "__cn", "__total_rows", "__total_cols", "__cells"],
     rows: out,
   };
 }
