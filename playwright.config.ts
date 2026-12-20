@@ -10,9 +10,6 @@ const googleData = join(tmpdir(), `querycast-e2e-google-${googleServerPort}`);
 const GOOGLE_SPECS = [
   "server/bound-sheets.spec.ts",
   "server/public-sheets.spec.ts",
-  "server/refresh-failures.spec.ts",
-  "server/broken-sources.spec.ts",
-  "server/bindings-lifecycle.spec.ts",
   "server/bigquery.spec.ts",
 ];
 

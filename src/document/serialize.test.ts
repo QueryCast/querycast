@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { MAX_CHART_METRICS, MAX_COMBO_SERIES } from "./chartStyle";
 import { newId } from "./ids";
 import { dataWidgetsOf } from "./selectors";
 import { migrate, parseReport, serializeReport } from "./serialize";
 import { defaultTheme, themeById, themes } from "./themes";
 import { isLiveSource, type DataWidget, type Report, type SavedFilter } from "./types";
+import { CHART_META, CHART_TYPES, chartMeta, CONTROL_META, CONTROL_TYPES_LIST } from "../widgets/meta";
 
 const PIXEL_PNG =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
@@ -2310,5 +2312,12 @@ describe("themes and ids", () => {
     }
     expect(generated.size).toBe(200);
     expect(newId("")).toMatch(/^[0-9a-z]{10}$/);
+  });
+
+  it("keeps chart and control metadata limits aligned with report schema validators", () => {
+    const valueAxes = CHART_TYPES.filter((t) => chartMeta(t).valueAxes);
+    expect(Math.max(...valueAxes.map((t) => chartMeta(t).maxMetrics))).toBe(MAX_CHART_METRICS);
+    expect(CHART_META.combo.maxMetrics).toBe(MAX_COMBO_SERIES);
+    expect([...CONTROL_TYPES_LIST].sort()).toEqual(Object.keys(CONTROL_META).sort());
   });
 });

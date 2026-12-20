@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createEmptyReport, createPage } from "../document/factory";
 import type { DataSource, DataWidget, FilterState, QuerySpec } from "../document/types";
+import { buildHeatmapQuery } from "../query/heatmapQuery";
 import { runWidgetQuery } from "./widgetResults";
 
 const source: DataSource = {
@@ -145,5 +146,16 @@ describe("heatmap results", () => {
   it("orders an axis by the sort when one is set", async () => {
     const { xs } = await run(heatmap({ sort: [{ column: "d0", dir: "asc" }] }));
     expect(xs).toEqual(["Big", "Many", "Tiny", "Two"]);
+  });
+
+  it("scans the table once, rejects invalid axis limits, and falls back until both axes and a metric are chosen", () => {
+    const sqlSource = { table: "sales", fields: source.fields };
+    const base = heatmap().query;
+    expect(buildHeatmapQuery(base, sqlSource)?.match(/FROM "sales"/g)).toHaveLength(1);
+    expect(buildHeatmapQuery({ ...base, metrics: [{ fieldId: "customer", agg: "count_distinct" }] }, sqlSource)?.match(/FROM "sales"/g)).toHaveLength(1);
+    expect(() => buildHeatmapQuery({ ...base, limit: -1 }, sqlSource)).toThrow(/non-negative integer/);
+    expect(() => buildHeatmapQuery({ ...base, columnLimit: 1.5 }, sqlSource)).toThrow(/non-negative integer/);
+    expect(buildHeatmapQuery({ ...base, dimensions: [{ fieldId: "store" }] }, sqlSource)).not.toContain("hm_g");
+    expect(buildHeatmapQuery({ ...base, dimensions: [], metrics: [] }, sqlSource)).toBeNull();
   });
 });

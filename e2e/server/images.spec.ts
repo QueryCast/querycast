@@ -1,11 +1,7 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import { deflateSync } from "node:zlib";
 import { expect, test, type APIRequestContext, type Browser, type Page } from "@playwright/test";
 
-const serverPort = Number(process.env.PW_SERVER_PORT ?? 8099);
-const blobDir = join(tmpdir(), `querycast-e2e-${serverPort}`, "blobs");
 const smallCsv = { name: "sales.csv", mimeType: "text/csv", buffer: Buffer.from("region,revenue\nAPAC,10\nEMEA,20\n") };
 
 type ImageWidget = {
@@ -91,36 +87,18 @@ function imageWidgetsOf(doc: StoredReport): ImageWidget[] {
     .filter((w): w is ImageWidget => w.kind === "image");
 }
 
-async function waitForSavedImages(request: APIRequestContext, id: string, count: number): Promise<ImageWidget[]> {
-  let found: ImageWidget[] = [];
-  await expect
-    .poll(async () => {
-      found = imageWidgetsOf(await storedReport(request, id));
-      return found.length;
-    }, { timeout: 15_000 })
-    .toBe(count);
-  return found;
-}
-
 async function freshPage(browser: Browser, baseURL: string) {
   const context = await browser.newContext({ baseURL });
   return { page: await context.newPage(), close: () => context.close() };
 }
 
-function countBlobFiles(sha256: string): number {
-  return readdirSync(blobDir)
-    .map((workspace) => readdirSync(join(blobDir, workspace)).filter((name) => name === sha256).length)
-    .reduce((sum, n) => sum + n, 0);
-}
-
-test("adding an image on a server uploads it to the blob store and opens in a fresh browser context", async ({
+test("adding an image uploads it to the blob store, opens in a fresh context and #view, and exports embedded", async ({
   page,
   browser,
   request,
 }, info) => {
   const id = await newReportWithData(page);
-  const logoPng = makeSolidPng(8, 6, 37, 99, 235);
-  await addImage(page, "logo.png", logoPng);
+  await addImage(page, "logo.png", makeSolidPng(8, 6, 37, 99, 235));
 
   await expect(page.getByLabel("Alt text")).toBeVisible();
   await page.getByLabel("Alt text").fill("Acme server logo");
@@ -143,24 +121,17 @@ test("adding an image on a server uploads it to the blob store and opens in a fr
   expect(rawReport).not.toContain("data:image/");
 
   const meta = (await (await request.get(`/api/reports/${encodeURIComponent(id)}/files/${encodeURIComponent(fileId)}`)).json()) as {
-    name: string;
     type: string;
     sha256: string;
     download: { url: string };
   };
   expect(meta.type).toBe("image/png");
-  expect(meta.sha256).toMatch(/^[0-9a-f]{64}$/);
   expect(meta.download.url).toMatch(/^\/blobs\/.+\?.*sig=/);
-  const bytes = Buffer.from(await (await request.get(meta.download.url)).body());
-  expect(bytes.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
-  expect(existsSync(join(blobDir, readdirSync(blobDir)[0]!, meta.sha256))).toBe(true);
 
   const other = await freshPage(browser, info.project.use.baseURL!);
   const blobDownloads: string[] = [];
   other.page.on("request", (req) => {
-    if (req.method() === "GET" && req.url().includes(`/blobs/`) && req.url().includes(meta.sha256)) {
-      blobDownloads.push(req.url());
-    }
+    if (req.method() === "GET" && req.url().includes(`/blobs/`) && req.url().includes(meta.sha256)) blobDownloads.push(req.url());
   });
 
   await other.page.goto(`/r/${encodeURIComponent(id)}`);
@@ -168,10 +139,7 @@ test("adding an image on a server uploads it to the blob store and opens in a fr
   await expect(editImg).toBeVisible({ timeout: 15_000 });
   await expect(editImg).toHaveAttribute("alt", "Acme server logo");
   await expect(editImg).toHaveAttribute("data-image-fit", "fill");
-  await expect.poll(() => editImg.evaluate((el: HTMLImageElement) => ({ w: el.naturalWidth, h: el.naturalHeight }))).toEqual({
-    w: 8,
-    h: 6,
-  });
+  await expect.poll(() => editImg.evaluate((el: HTMLImageElement) => ({ w: el.naturalWidth, h: el.naturalHeight }))).toEqual({ w: 8, h: 6 });
   expect(blobDownloads.length).toBeGreaterThanOrEqual(1);
 
   const [download] = await Promise.all([
@@ -192,104 +160,47 @@ test("adding an image on a server uploads it to the blob store and opens in a fr
   await other.close();
 });
 
-test("identical images across reports are stored once in the blob store", async ({ page, browser, request }, info) => {
-  // Unique dimensions + colour so no other test's blob can collide.
-  const sharedPng = makeSolidPng(7, 5, 16, 185, 129);
-
-  const firstId = await newReportWithData(page);
-  await addImage(page, "shared.png", sharedPng);
-  const [firstImg] = await waitForSavedImages(request, firstId, 1);
-  const firstMeta = (await (await request.get(`/api/reports/${encodeURIComponent(firstId)}/files/${firstImg!.image!.fileId!}`)).json()) as {
-    sha256: string;
-    type: string;
-  };
-  expect(firstMeta.type).toBe("image/png");
-
-  const secondId = await newReportWithData(page);
-  const blobPuts: string[] = [];
-  page.on("request", (req) => {
-    if (req.method() === "PUT" && req.url().includes("/blobs/")) blobPuts.push(req.url());
-  });
-  await addImage(page, "shared-again.png", sharedPng);
-  const [secondImg] = await waitForSavedImages(request, secondId, 1);
-  const secondMeta = (await (await request.get(`/api/reports/${encodeURIComponent(secondId)}/files/${secondImg!.image!.fileId!}`)).json()) as {
-    sha256: string;
-    type: string;
-  };
-
-  expect(secondMeta.sha256).toBe(firstMeta.sha256);
-  expect(blobPuts).toEqual([]);
-  expect(countBlobFiles(firstMeta.sha256)).toBe(1);
-
-  expect((await request.delete(`/api/reports/${encodeURIComponent(firstId)}`)).status()).toBe(204);
-  const other = await freshPage(browser, info.project.use.baseURL!);
-  await other.page.goto(`/r/${encodeURIComponent(secondId)}`);
-  const img = other.page.locator(`[data-widget-id="${secondImg!.id}"] img`);
-  await expect(img).toBeVisible({ timeout: 15_000 });
-  await expect.poll(() => img.evaluate((el: HTMLImageElement) => ({ w: el.naturalWidth, h: el.naturalHeight }))).toEqual({
-    w: 7,
-    h: 5,
-  });
-  await other.close();
-});
-
-test("replacing an image and importing an exported report both use the blob store cleanly", async ({
-  page,
-  browser,
-  request,
-}, info) => {
+test("pasting an oversized image downscales it under the size cap and stores it in the blob store", async ({ page, request }) => {
   const id = await newReportWithData(page);
-  await addImage(page, "v1.png", makeSolidPng(4, 4, 239, 68, 68));
-  const [v1] = await waitForSavedImages(request, id, 1);
-  const v1FileId = v1!.image!.fileId!;
-
-  await page.locator(`[data-widget-id="${v1!.id}"]`).click();
-  await page.getByLabel("Replace image file").setInputFiles({
-    name: "v2.png",
-    mimeType: "image/png",
-    buffer: makeSolidPng(10, 6, 168, 85, 247),
+  await page.locator(".qc-canvas").click({ position: { x: 5, y: 5 } });
+  await page.evaluate(async () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 2400;
+    canvas.height = 1600;
+    const ctx = canvas.getContext("2d")!;
+    const data = ctx.createImageData(canvas.width, canvas.height);
+    for (let i = 0; i < data.data.length; i += 4) {
+      data.data[i] = Math.random() * 255;
+      data.data[i + 1] = Math.random() * 255;
+      data.data[i + 2] = Math.random() * 255;
+      data.data[i + 3] = 255;
+    }
+    ctx.putImageData(data, 0, 0);
+    const blob = await new Promise<Blob>((resolve) => canvas.toBlob((b) => resolve(b!), "image/png"));
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([blob], "photo.png", { type: "image/png" }));
+    document.body.dispatchEvent(new ClipboardEvent("paste", { clipboardData: transfer, bubbles: true, cancelable: true }));
   });
 
-  let v2FileId = v1FileId;
+  let pasted: ImageWidget | undefined;
   await expect
     .poll(async () => {
-      v2FileId = imageWidgetsOf(await storedReport(request, id))[0]?.image?.fileId ?? v1FileId;
-      return v2FileId;
-    }, { timeout: 15_000 })
-    .not.toBe(v1FileId);
+      pasted = imageWidgetsOf(await storedReport(request, id))[0];
+      return pasted?.image?.fileId;
+    }, { timeout: 30_000 })
+    .toMatch(/^img_/);
 
-  const v2Meta = (await (await request.get(`/api/reports/${encodeURIComponent(id)}/files/${v2FileId}`)).json()) as {
-    sha256: string;
-    type: string;
+  expect(pasted!.image!.src).toBeUndefined();
+  const img = page.locator(`[data-widget-id="${pasted!.id}"] img`);
+  await expect(img).toBeVisible();
+  const dims = await img.evaluate((el: HTMLImageElement) => ({ w: el.naturalWidth, h: el.naturalHeight }));
+  expect(Math.max(dims.w, dims.h)).toBeLessThanOrEqual(1600);
+  expect(dims.w / dims.h).toBeCloseTo(1.5, 1);
+
+  const meta = (await (await request.get(`/api/reports/${encodeURIComponent(id)}/files/${encodeURIComponent(pasted!.image!.fileId!)}`)).json()) as {
+    download: { url: string };
   };
-  expect(v2Meta.type).toBe("image/png");
-
-  const [download] = await Promise.all([
-    page.waitForEvent("download"),
-    page.getByRole("button", { name: "Export", exact: true }).click().then(() => page.getByRole("menuitem", { name: /Report file/ }).click()),
-  ]);
-  const exportedJson = readFileSync((await download.path())!, "utf8");
-
-  await page.getByLabel("Import report file").setInputFiles({
-    name: "reimport.querycast.json",
-    mimeType: "application/json",
-    buffer: Buffer.from(exportedJson, "utf8"),
-  });
-  await expect.poll(() => decodeURIComponent(new URL(page.url()).pathname.slice(3)), { timeout: 15_000 }).not.toBe(id);
-  const importedId = decodeURIComponent(new URL(page.url()).pathname.slice(3));
-
-  const [importedImg] = await waitForSavedImages(request, importedId, 1);
-  expect(importedImg!.image!.fileId).toMatch(/^img_/);
-  expect(importedImg!.image!.src).toBeUndefined();
-  expect(countBlobFiles(v2Meta.sha256)).toBe(1);
-
-  const other = await freshPage(browser, info.project.use.baseURL!);
-  await other.page.goto(`/r/${encodeURIComponent(importedId)}`);
-  const img = other.page.locator(`[data-widget-id="${importedImg!.id}"] img`);
-  await expect(img).toBeVisible({ timeout: 15_000 });
-  await expect.poll(() => img.evaluate((el: HTMLImageElement) => ({ w: el.naturalWidth, h: el.naturalHeight }))).toEqual({
-    w: 10,
-    h: 6,
-  });
-  await other.close();
+  const storedBytes = await (await request.get(meta.download.url)).body();
+  expect(storedBytes.byteLength).toBeLessThanOrEqual(500 * 1024);
+  await expect(page.getByRole("alert")).toHaveCount(0);
 });

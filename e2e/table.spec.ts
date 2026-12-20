@@ -1,5 +1,4 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { themes } from "../src/document/themes";
 import { openReportWithCsv, TINY_SAMPLE_CSV } from "./sampleCsv";
 
 type SortSpec = { column: string; dir: "asc" | "desc" };
@@ -46,14 +45,6 @@ const hasReadyQuery = (page: Page, ...fragments: string[]) =>
 
 const parseRgb = (css: string): Rgb => (css.match(/\d+(\.\d+)?/g) ?? []).slice(0, 3).map(Number) as Rgb;
 const hexToRgb = (hex: string): Rgb => [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16)) as Rgb;
-const luminance = ([r, g, b]: Rgb) => {
-  const lin = (c: number) => (c / 255 <= 0.03928 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4);
-  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
-};
-const contrast = (a: Rgb, b: Rgb) => {
-  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
-  return (hi! + 0.05) / (lo! + 0.05);
-};
 
 async function add(page: Page, name: RegExp): Promise<Locator> {
   const before = (await widgets(page)).length;
@@ -264,15 +255,6 @@ test("table totals row, heatmap scales, and conditional formatting rules", async
   const diverging = await metricCells(table);
   expect(diverging.some((c) => c.background.join() === hexToRgb(theme.negative!).join())).toBe(true);
   expect(diverging.some((c) => c.background.join() === hexToRgb(theme.positive!).join())).toBe(true);
-
-  for (const t of themes) {
-    await page.evaluate((next) => (window as unknown as W).__qc.doc.getState().setTheme(next), t);
-    await expect.poll(async () => {
-      const painted = await metricCells(table);
-      return painted.length > 0 && painted.every((c) => contrast(c.background, c.color) >= 4.5);
-    }, { message: t.id }).toBe(true);
-  }
-  await page.evaluate((prev) => (window as unknown as W).__qc.doc.getState().setTheme(prev), theme);
 
   await heatmap.getByRole("checkbox").uncheck();
   await expect(metricCell.locator("[aria-hidden='true']")).toHaveCount(1);

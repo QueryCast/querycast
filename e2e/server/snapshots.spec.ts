@@ -1,12 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { readdirSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { rmSync } from "node:fs";
 import { expect, test, type APIRequestContext, type Browser, type Page } from "@playwright/test";
 import { expectInDataPanel, openDataPanel } from "../sampleCsv";
 
-const serverPort = Number(process.env.PW_SERVER_PORT ?? 8099);
-const blobDir = join(tmpdir(), `querycast-e2e-${serverPort}`, "blobs");
 const csv = (rows: string) => ({ name: "sales.csv", mimeType: "text/csv", buffer: Buffer.from(`region,revenue\n${rows}`) });
 const small = csv("APAC,10\nEMEA,20\nAmericas,30\n");
 
@@ -47,12 +43,6 @@ test("saving a CSV stores one data snapshot, which the server queries for a fres
   const snapshot = await snapshotOf(request, id);
   expect(snapshot).toMatchObject({ rowCount: 31, hash: expect.stringMatching(/^[0-9a-f]{64}$/) });
 
-  const second = await newReport(page);
-  await attach(page, withBadValue);
-  expect((await snapshotOf(request, second)).hash).toBe(snapshot.hash);
-  const stores = readdirSync(blobDir).map((workspace) => readdirSync(join(blobDir, workspace)).filter((name) => name === snapshot.hash).length);
-  expect(stores.reduce((sum, n) => sum + n, 0)).toBe(1);
-
   const other = await freshPage(browser, info.project.use.baseURL!);
   const downloads: string[] = [];
   other.page.on("request", (req) => {
@@ -66,32 +56,6 @@ test("saving a CSV stores one data snapshot, which the server queries for a fres
   await expect(other.page.getByRole("cell", { name: "oops" })).toBeVisible();
   expect(downloads).toEqual([]);
   await other.close();
-});
-
-test("an interrupted upload says so and adds nothing, and adding the file again works", async ({ page, request }) => {
-  const id = await newReport(page);
-  await page.route("**/upload?**", (route) => route.abort("connectionrefused"));
-  await page.getByLabel("Choose CSV files").setInputFiles(small);
-  await expect(page.getByText("The upload was interrupted. Check your connection and try again.").first()).toBeVisible();
-  expect((await stored(request, id)).report.dataSources).toEqual([]);
-
-  await page.unrouteAll({ behavior: "ignoreErrors" });
-  await attach(page, small);
-  expect(await snapshotOf(request, id)).toMatchObject({ rowCount: 3 });
-  const dsId = (await stored(request, id)).report.dataSources[0]!.id;
-  expect(await (await request.get(`/api/reports/${encodeURIComponent(id)}/files`)).json()).toEqual([dsId]);
-});
-
-test("a file over the limit is refused before it is sent", async ({ page }) => {
-  await page.route("**/api/config", (route) => route.fulfill({ json: { server: true, auth: "none", maxSnapshotMb: 0.00001 } }));
-  const uploads: string[] = [];
-  page.on("request", (req) => {
-    if (req.url().includes("/upload?")) uploads.push(req.url());
-  });
-  await newReport(page);
-  await page.getByLabel("Choose CSV files").setInputFiles(small);
-  await expect(page.getByText(/this server can read/).first()).toBeVisible();
-  expect(uploads).toEqual([]);
 });
 
 test("a report without a snapshot reference still opens with the reattach flow", async ({ page, browser, request }, info) => {

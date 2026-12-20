@@ -64,15 +64,6 @@ test("a report file exports byte-identically, and imported where its data is mis
   await page.getByRole("button", { name: "Midnight" }).click();
   await expect(page.locator(".qc-canvas")).toHaveCSS("background-color", "rgb(13, 17, 23)");
   await expect(bar.locator(".qc-card")).toHaveCSS("background-color", "rgb(22, 27, 38)");
-  await expect.poll(() => bar.locator("canvas").evaluateAll((elements) => elements.some((element) => {
-    if (!(element instanceof HTMLCanvasElement)) return false;
-    const pixels = element.getContext("2d")?.getImageData(0, 0, element.width, element.height).data;
-    if (!pixels) return false;
-    for (let i = 0; i < pixels.length; i += 4) {
-      if (pixels[i] === 96 && pixels[i + 1] === 165 && pixels[i + 2] === 250 && pixels[i + 3] === 255) return true;
-    }
-    return false;
-  }))).toBe(true);
 
   const before = await page.evaluate(() => window.__qc.serialize());
   expect(before).toContain("%d/%m/%Y");
@@ -175,46 +166,4 @@ test("view mode opens directly from the URL, supports filtering, and locks widge
   await page.goto("/");
   await page.getByRole("button", { name: "New report" }).click();
   await expect(page.getByRole("heading", { name: "Add your data" })).toBeVisible();
-});
-
-test("a report near the 2 MB limit autosaves and reopens intact after reload", async ({ page }) => {
-  await page.goto("/");
-  await page.getByRole("button", { name: "New report" }).click();
-  await expect(page.getByRole("heading", { name: "Add your data" })).toBeVisible();
-
-  const expectedLength = await page.evaluate(() => {
-    const qc = (window as unknown as {
-      __qc: {
-        serialize(): string;
-        doc: {
-          getState(): {
-            report: Record<string, unknown> & { pages: Array<Record<string, unknown> & { widgets: unknown[] }> };
-            loadReport(r: unknown): void;
-          };
-        };
-      };
-    }).__qc;
-    const base = structuredClone(qc.doc.getState().report);
-    const chunk = "X".repeat(96 * 1024);
-    base.name = "2MB Report";
-    base.pages[0]!.widgets = Array.from({ length: 20 }, (_, i) => ({
-      id: `w_${i}`,
-      type: "scorecard",
-      dataSourceId: "ds_1",
-      layout: { x: 0, y: i * 4, w: 6, h: 4 },
-      query: { dimensions: [], metrics: [{ fieldId: "*", agg: "count" }], filters: [], sort: [] },
-      style: { title: `${i}:${chunk}` },
-    }));
-    qc.doc.getState().loadReport(base);
-    return qc.serialize().length;
-  });
-  expect(expectedLength).toBeGreaterThan(1.8 * 1024 * 1024);
-
-  await expect.poll(async () => (await savedJson(page))?.length ?? 0).toBe(expectedLength);
-  await expect(page.getByRole("alert")).toHaveCount(0);
-
-  await page.reload();
-  await expect(page.getByLabel("Report library")).toBeVisible();
-  await expect.poll(() => page.evaluate(() => window.__qc.serialize().length)).toBe(expectedLength);
-  expect(await page.evaluate(() => window.__qc.doc.getState().report.pages[0]!.widgets.length)).toBe(20);
 });

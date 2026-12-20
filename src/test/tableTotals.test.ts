@@ -188,15 +188,16 @@ describe("table totals row (widget-results seam)", () => {
       runWidgetQuery({ report, widgetId: distinctCard.id, interaction, rows: orderRows }),
     ]);
 
-    expect("main" in tableRes && tableRes.totals).toBeDefined();
-    if (!("main" in tableRes) || !tableRes.totals) return;
-    if (!("main" in sumRes) || !("main" in avgRes) || !("main" in distinctRes)) return;
+    if (!("main" in tableRes) || !("main" in sumRes) || !("main" in avgRes) || !("main" in distinctRes)) {
+      throw new Error("expected chart results");
+    }
+    expect(tableRes.totals).toBeDefined();
 
     expect(tableRes.main.rows).toEqual([["South", 300, 100, 2]]);
-    expect(tableRes.totals.rows).toEqual([[350, 87.5, 2]]);
-    expect(tableRes.totals.rows[0]![0]).toBe(sumRes.main.rows[0]![0]);
-    expect(tableRes.totals.rows[0]![1]).toBe(avgRes.main.rows[0]![0]);
-    expect(tableRes.totals.rows[0]![2]).toBe(distinctRes.main.rows[0]![0]);
+    expect(tableRes.totals!.rows).toEqual([[350, 87.5, 2]]);
+    expect(tableRes.totals!.rows[0]![0]).toBe(sumRes.main.rows[0]![0]);
+    expect(tableRes.totals!.rows[0]![1]).toBe(avgRes.main.rows[0]![0]);
+    expect(tableRes.totals!.rows[0]![2]).toBe(distinctRes.main.rows[0]![0]);
   });
 
   it("applies the table's drill filter to the totals row", async () => {
@@ -210,10 +211,10 @@ describe("table totals row (widget-results seam)", () => {
       rows: orderRows,
     });
 
-    expect("main" in res && res.totals).toBeDefined();
-    if (!("main" in res) || !res.totals) return;
+    if (!("main" in res)) throw new Error("expected a chart result");
+    expect(res.totals).toBeDefined();
     expect(res.main.rows).toEqual([["Bath", 50, 50, 1]]);
-    expect(res.totals.rows).toEqual([[90, 45, 2]]);
+    expect(res.totals!.rows).toEqual([[90, 45, 2]]);
   });
 
   it("omits totals when showTotals is off, when the table has no metrics, or on non-table charts", async () => {

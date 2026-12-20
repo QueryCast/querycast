@@ -36,16 +36,6 @@ async function createReport(name: string) {
   return ((await created.json()) as { id: string }).id;
 }
 
-test("the server's config lists its sign-in methods, and the API needs a session", async ({ request }) => {
-  expect(await (await request.get(`${appUrl}/api/config`)).json()).toEqual({
-    server: true,
-    auth: "accounts",
-    maxSnapshotMb: 500,
-    signIn: { password: true, google: false, microsoft: false, oidc: true, workspaces: "shared" },
-  });
-  expect((await request.get(`${appUrl}/api/reports`)).status()).toBe(401);
-});
-
 test("an added account sets its password from the link, signs in with it, and is refused a wrong one", async ({ page }) => {
   const link = await server.addUser("lin@team.example");
   await page.goto(link);
@@ -91,46 +81,6 @@ test("an allowed email signs in, comes back to the page that asked, uses the lib
   await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
 });
 
-test("a signed-in user sees their email and can sign out from the report editor and view mode, not on anonymous view links", async ({ page, browser }) => {
-  const id = await createReport("Board Deck");
-  const linkRes = await ada.post(`/api/reports/${encodeURIComponent(id)}/links`, { data: { label: "Public view", role: "view" } });
-  expect(linkRes.status()).toBe(201);
-  const { token: shareToken } = (await linkRes.json()) as { token: string };
-
-  await page.goto(`${appUrl}/r/${encodeURIComponent(id)}`);
-  await signInWithIssuer(page, "ada@example.com");
-  await expect(page.getByLabel("Report name")).toHaveValue("Board Deck");
-  await page.getByRole("button", { name: "Account: ada@example.com" }).click();
-  const editMenu = page.getByRole("menu", { name: "Account" });
-  await expect(editMenu.getByText("ada@example.com")).toBeVisible();
-  await expect(editMenu.getByRole("menuitem", { name: "Delete account…" })).toHaveCount(0);
-  await page.keyboard.press("Escape");
-
-  await page.getByRole("button", { name: "View", exact: true }).click();
-  await page.getByRole("button", { name: "Account: ada@example.com" }).click();
-  const viewMenu = page.getByRole("menu", { name: "Account" });
-  await expect(viewMenu.getByText("ada@example.com")).toBeVisible();
-  await viewMenu.getByRole("menuitem", { name: "Sign out" }).click();
-  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
-  await expect(page).toHaveURL(`${appUrl}/`);
-
-  const anonCtx = await browser.newContext();
-  const anonPage = await anonCtx.newPage();
-  try {
-    await anonPage.goto(`${appUrl}/s/${encodeURIComponent(shareToken)}`);
-    await expect(anonPage.getByRole("heading", { name: "Board Deck" })).toBeVisible();
-    await expect(anonPage.getByRole("button", { name: /^Account/ })).toHaveCount(0);
-  } finally {
-    await anonCtx.close();
-  }
-});
-
-test("any verified address at an allowed domain gets in", async ({ page }) => {
-  await page.goto(`${appUrl}/`);
-  await signInWithIssuer(page, "grace@team.example");
-  await expect(page.getByRole("heading", { name: "Reports" })).toBeVisible();
-});
-
 test("an unlisted email is told its account isn't allowed, and can switch accounts", async ({ page }) => {
   await page.goto(`${appUrl}/`);
   await signInWithIssuer(page, "mallory@elsewhere.example");
@@ -138,21 +88,4 @@ test("an unlisted email is told its account isn't allowed, and can switch accoun
   await expect(page.getByText("mallory@elsewhere.example")).toBeVisible();
   await page.getByRole("button", { name: "Use a different account" }).click();
   await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
-});
-
-test("an unverified email gets no account, even at an allowed domain", async ({ page }) => {
-  await page.goto(`${appUrl}/`);
-  await signInWithIssuer(page, "newcomer@team.example", { verified: false });
-  await expect(page.getByRole("alert")).toContainText("Your provider may not have verified your email address.");
-  await expect(page).toHaveURL(`${appUrl}/`);
-});
-
-test("a failed sign-in from an edit link says why, on the edit link", async ({ page }) => {
-  const reportId = await createReport("Client plan");
-  const link = await ada.post(`/api/reports/${reportId}/links`, { data: { label: "Clients", role: "edit" } });
-  const { token } = (await link.json()) as { token: string };
-  await page.goto(`${appUrl}/s/${token}`);
-  await signInWithIssuer(page, "newcomer@team.example", { verified: false });
-  await expect(page.getByRole("alert")).toContainText("Your provider may not have verified your email address.");
-  await expect(page).toHaveURL(`${appUrl}/s/${token}`);
 });

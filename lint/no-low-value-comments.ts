@@ -37,7 +37,7 @@ const TEST_MARKER_PATTERN = /^\s*(?:regression|quarantine):/u;
 // `owner/repo#123` names an external tracker; a bare `#12` is our own history.
 export const BARE_ISSUE_REF_PATTERN = /(?<![\w/&#-])#[1-9]\d{0,4}(?![\w-])/u;
 export const PLANNING_REF_PATTERN =
-  /\b(?:TIER\d|Tier ?\d\b|DECISIONS(?:\.md)?\b|ROADMAP\b|PLAN\.md|GLOSSARY\b|ADR[ -]?\d+|(?:spec|story|ticket|issue) #?\d+)/u;
+  /\b(?:TIER\d|Tier ?\d\b|DECISIONS(?:\.md)?\b|ROADMAP\b|PLAN\.md|GLOSSARY\b|ADR[ -]?\d+|(?:spec|story|ticket|issue) #?\d+|[Rr]eview round \d+\b|[Bb]ug \d+\b|[Pp]hase [A-Z0-9]\b)/u;
 const CODE_SPAN_PATTERN = /`[^`]*`/gu;
 const MAX_COMMENT_LINES = 4;
 const LICENSE_PATTERN = /^!|@license|\bcopyright\b|\bSPDX-License-Identifier\b/iu;

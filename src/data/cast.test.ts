@@ -70,13 +70,25 @@ describe("typedTableSql", () => {
 });
 
 describe("typedTableSql on the engine", () => {
-  it("stores NaN and unparseable numbers as NULL, (5) as negative and 12% as 0.12", async () => {
+  it("stores NaN and unparseable numbers as NULL, parses accounting negatives/currency, and scales percent fields only", async () => {
     await withCatalog(async (e) => {
-      await e.exec(`CREATE TABLE "raw_n1" ("V" VARCHAR, "P" VARCHAR)`);
-      await e.exec(`INSERT INTO "raw_n1" VALUES ('1.5', '12%'), ('NaN', 'nan'), ('(5)', 'oops'), ('$1,200', NULL)`);
-      const fields = [f({ id: "v", sourceName: "V", type: "number" }), f({ id: "p", sourceName: "P", type: "number", semantic: "percent" })];
+      await e.exec(`CREATE TABLE "raw_n1" ("V" VARCHAR, "P" VARCHAR, "C" VARCHAR)`);
+      await e.exec(
+        `INSERT INTO "raw_n1" VALUES ('1.5', '12%', '$1,200'), ('NaN', 'nan', '($12.00)'), ('(5)', '(5%)', '$3'), ('12.5%', '0.25', ''), ('oops', NULL, NULL)`,
+      );
+      const fields = [
+        f({ id: "v", sourceName: "V", type: "number" }),
+        f({ id: "p", sourceName: "P", type: "number", semantic: "percent" }),
+        f({ id: "c", sourceName: "C", type: "number", semantic: "currency", currency: "USD" }),
+      ];
       await e.exec(typedTableSql({ id: "n1", fields }));
-      expect((await e.query(`SELECT v, p FROM "ds_n1"`)).rows).toEqual([[1.5, 0.12], [null, null], [-5, null], [1200, null]]);
+      expect((await e.query(`SELECT v, p, c FROM "ds_n1"`)).rows).toEqual([
+        [1.5, 0.12, 1200],
+        [null, null, -12],
+        [-5, -0.05, 3],
+        [12.5, 0.25, null],
+        [null, null, null],
+      ]);
     });
   });
 });

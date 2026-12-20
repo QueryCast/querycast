@@ -135,13 +135,14 @@ describe("BigQuery cache-miss rate limiter", () => {
     const timedOut = await limiter.acquireWaiting({ bindingKey: "b" }, 20);
     expect(timedOut).toMatchObject({ ok: false, scope: "in_flight" });
 
-    // A window refusal never waits.
+    // A window refusal resolves synchronously without queueing on a timer.
     const windowed = createBigQueryRateLimiter({ bindingPerMin: 1 });
     const only = windowed.acquire({ bindingKey: "w" });
     if (only.ok) only.release();
-    const started = Date.now();
-    expect(await windowed.acquireWaiting({ bindingKey: "w" }, 5_000)).toMatchObject({ ok: false, scope: "binding" });
-    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(await Promise.race([windowed.acquireWaiting({ bindingKey: "w" }, 5_000), Promise.resolve("waited")])).toMatchObject({
+      ok: false,
+      scope: "binding",
+    });
   });
 
   it("never queues a viewer who is over budget, and gives one viewer at most twice its in-flight cap in queue places", async () => {
@@ -159,9 +160,10 @@ describe("BigQuery cache-miss rate limiter", () => {
     const spent = createBigQueryRateLimiter({ bindingMaxInFlight: 1, viewLinkPerMin: 1 });
     const first = spent.acquire({ bindingKey: "s", viewLinkKey: "v" });
     expect(first.ok).toBe(true);
-    const started = Date.now();
-    expect(await spent.acquireWaiting({ bindingKey: "s", viewLinkKey: "v" }, 5_000)).toMatchObject({ ok: false, scope: "view_link" });
-    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(await Promise.race([spent.acquireWaiting({ bindingKey: "s", viewLinkKey: "v" }, 5_000), Promise.resolve("waited")])).toMatchObject({
+      ok: false,
+      scope: "view_link",
+    });
 
     if (held.ok) held.release();
     const r1 = await q1;

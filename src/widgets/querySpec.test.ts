@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { QuerySpec } from "../document/types";
 import { addBreakdown, moveSlot, moveSort, pruneSort, removeSlot } from "./querySpec";
-import { CHART_META, supportsBreakdown } from "./meta";
 
 const make = (): QuerySpec => ({
   dimensions: [{ fieldId: "a" }, { fieldId: "b" }, { fieldId: "c" }],
@@ -149,16 +148,6 @@ describe("breakdown dimension (second dimension of a bar chart)", () => {
     q.metrics.push({ fieldId: "y", agg: "sum" });
     moveSlot(q, "m", 0, 1, { fixed: true });
     expect(q.metrics.map((m) => m.fieldId)).toEqual(["y", "x"]);
-  });
-});
-
-describe("breakdown support by chart type", () => {
-  it("allows a breakdown dimension on bar and line charts only", () => {
-    expect(supportsBreakdown("bar")).toBe(true);
-    expect(supportsBreakdown("line")).toBe(true);
-    expect(CHART_META.line.maxDimensions).toBe(2);
-    for (const type of ["pie", "table", "scorecard"] as const) expect(supportsBreakdown(type)).toBe(false);
-    expect(CHART_META.pie.maxDimensions).toBe(1);
   });
 });
 

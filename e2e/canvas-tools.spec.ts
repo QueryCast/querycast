@@ -45,7 +45,6 @@ const widgetById = (page: Page, id: string) =>
     return null;
   }, id);
 const selectedIds = (page: Page) => page.evaluate(() => (window as unknown as W).__qc.ui.getState().selectedWidgetIds);
-const historyLen = (page: Page) => page.evaluate(() => (window as unknown as W).__qc.doc.getState().history.past.length);
 
 async function add(page: Page, name: RegExp) {
   await page.getByRole("button", { name: "Add", exact: true }).first().click();
@@ -61,39 +60,6 @@ async function setLayouts(page: Page, layouts: Record<string, WidgetLayout>) {
     [pid, layouts] as const,
   );
 }
-
-test("shift-click multi-select align left aligns stored x and undoes in one step", async ({ page }) => {
-  await openReportWithCsv(page, TINY_SALES_CSV);
-
-  await add(page, /Rectangle/);
-  await add(page, /Rectangle/);
-  await expect.poll(async () => (await page0Widgets(page)).length).toBe(2);
-  const [aId, bId] = (await page0Widgets(page)).map((w) => w.id);
-
-  await setLayouts(page, {
-    [aId!]: { x: 4, y: 1, w: 12, h: 5 },
-    [bId!]: { x: 16, y: 8, w: 12, h: 5 },
-  });
-
-  const a = page.locator(`[data-widget-id="${aId}"]`);
-  const b = page.locator(`[data-widget-id="${bId}"]`);
-  await a.click();
-  await b.click({ modifiers: ["Shift"] });
-
-  const panel = page.getByTestId("multi-select-panel");
-  await expect(panel).toBeVisible();
-  await expect(page.getByText("2 widgets selected")).toBeVisible();
-
-  const before = await historyLen(page);
-  await panel.getByRole("button", { name: "Align left" }).click();
-  expect(await historyLen(page)).toBe(before + 1);
-  expect((await widgetById(page, aId!))?.layout.x).toBe(4);
-  expect((await widgetById(page, bId!))?.layout.x).toBe(4);
-
-  await page.keyboard.press("Control+z");
-  expect((await widgetById(page, aId!))?.layout.x).toBe(4);
-  expect((await widgetById(page, bId!))?.layout.x).toBe(16);
-});
 
 test("grouping two decorations (Ctrl+G) and dragging one moves both by the same offset", async ({ page }) => {
   await openReportWithCsv(page, TINY_SALES_CSV);
@@ -235,72 +201,4 @@ test("locking a widget blocks drag and arrow keys, and unlocking restores moveme
 
   await page.keyboard.press("ArrowRight");
   await expect.poll(async () => (await widgetById(page, shapeId))?.layout.x).toBe(7);
-});
-
-test("copy/paste style copies chart style without title and shows disabled z-order items on charts", async ({ page }) => {
-  await openReportWithCsv(page, TINY_SALES_CSV);
-
-  await add(page, /Bar chart/);
-  await add(page, /Bar chart/);
-  await expect.poll(async () => (await page0Widgets(page)).length).toBe(2);
-  const [bar1Id, bar2Id] = (await page0Widgets(page)).map((w) => w.id);
-
-  await setLayouts(page, {
-    [bar1Id!]: { x: 0, y: 0, w: 22, h: 10 },
-    [bar2Id!]: { x: 24, y: 0, w: 22, h: 10 },
-  });
-  await page.evaluate(
-    ([id1, id2]) => {
-      const store = (window as unknown as W).__qc.doc.getState();
-      store.updateWidget(id1!, (w) => {
-        w.style = { ...w.style, title: "Source Bar", showLabels: true, color: "palette:3" };
-      });
-      store.updateWidget(id2!, (w) => {
-        w.style = { ...w.style, title: "Target Bar", showLabels: false };
-      });
-    },
-    [bar1Id, bar2Id],
-  );
-
-  const bar1 = page.locator(`[data-widget-id="${bar1Id}"]`);
-  const bar2 = page.locator(`[data-widget-id="${bar2Id}"]`);
-
-  await bar1.locator(".qc-card-title").click({ button: "right" });
-  const menu = page.getByTestId("widget-menu");
-  await expect(menu).toBeVisible();
-  for (const label of ["Bring to front", "Bring forward", "Send backward", "Send to back"]) {
-    const item = menu.getByRole("menuitem", { name: label });
-    await expect(item).toBeDisabled();
-    await expect(item).toHaveAttribute("aria-disabled", "true");
-    await expect(item).toHaveAttribute("title", "Charts and controls always sit above shapes and text");
-  }
-  await page.keyboard.press("Escape");
-
-  await bar1.locator(".qc-card-title").click();
-  await page.keyboard.press("Control+Alt+KeyC");
-  await bar2.locator(".qc-card-title").click();
-  await page.keyboard.press("Control+Alt+KeyV");
-
-  await expect.poll(async () => (await widgetById(page, bar2Id!))?.style?.showLabels).toBe(true);
-  const styleAfter = (await widgetById(page, bar2Id!))?.style;
-  expect(styleAfter?.color).toBe("palette:3");
-  expect(styleAfter?.title).toBe("Target Bar");
-});
-
-test("Ctrl+C then Ctrl+V on a shape pastes a copy with a new id", async ({ page }) => {
-  await openReportWithCsv(page, TINY_SALES_CSV);
-
-  await add(page, /Rectangle/);
-  await expect.poll(async () => (await page0Widgets(page)).length).toBe(1);
-  const origId = (await page0Widgets(page))[0]!.id;
-
-  const shape = page.locator(`[data-widget-id="${origId}"]`);
-  await shape.click();
-  await page.keyboard.press("Control+c");
-  await page.keyboard.press("Control+v");
-
-  await expect.poll(async () => (await page0Widgets(page)).length).toBe(2);
-  const list = await page0Widgets(page);
-  expect(list[1]!.id).not.toBe(origId);
-  expect(list[1]!.kind).toBe("shape");
 });

@@ -56,8 +56,7 @@ Interfaces with more than one implementation share one test suite that every imp
   they need).
 - With no local Postgres, use a PGlite wire server. Install `@electric-sql/pglite` and `@electric-sql/pglite-socket` in a
   scratch directory outside the repo, run `bunx pglite-server -p <port> -m 20` there, then
-  `TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:<port>/postgres bun test ./server/<path>`. Known difference:
-  `server/blobs/exportWithData.test.ts` fails on PGlite because parallel connections share one session.
+  `TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:<port>/postgres bun test ./server/<path>`.
 - The S3 blob store tests need a bucket, named by the `TEST_S3_*` variables (CI starts MinIO).
 
 ## External services

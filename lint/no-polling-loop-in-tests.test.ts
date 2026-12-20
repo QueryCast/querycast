@@ -16,4 +16,5 @@ describe("querycast/no-polling-loop-in-tests", () => {
   rule.invalid("do...while awaiting", `${decl}do { await step(0); } while (items.length === 0);\n`);
   rule.invalid("an unbounded for loop", `${decl}for (;;) { if (await ready()) break; }\n`);
   rule.invalid("a retry loop that exits early", `${decl}for (let i = 0; i < 50; i++) { if (await ready()) break; await step(i); }\n`);
+  rule.invalid("a microtask spin loop", "for (let i = 0; i < 8; i++) await Promise.resolve();\n");
 });
