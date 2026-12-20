@@ -271,7 +271,7 @@ How uploads are checked: each signed upload link is for exactly one file size an
 
 ### Cleaning up stored files (gc)
 
-Data snapshots and images are stored once per distinct file. When a report is deleted, or a snapshot or image is replaced, the old file stays stored (on disk or in the bucket) until nothing uses it: no report, no saved version of a report, no current image. Garbage collection deletes such files once they are also more than 7 days old. It also thins each report's version history: every version from the last 30 days stays, and older ones keep only the last version of each day. One server per database runs garbage collection in the background about once a day. You can also run it immediately with this command.
+Data snapshots and images are stored once per distinct file. When a report is deleted, or a snapshot or image is replaced, the old file stays stored (on disk or in the bucket) until nothing uses it: no report, no saved version of a report, no current image. Garbage collection deletes such files once they are also more than 7 days old. It also thins each report's version history: every version from the last 30 days stays, and older ones keep only the last version of each day. A report keeps at most 50 versions and about 10 MB of them: past that, the newest 20 and then the last version of each day are kept first. One server per database runs garbage collection in the background about once a day. You can also run it immediately with this command.
 
 ```bash
 querycast job gc

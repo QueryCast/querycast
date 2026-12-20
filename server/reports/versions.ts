@@ -12,6 +12,8 @@ export const VERSION_INTERVAL_MS = 10 * 60 * 1000;
 export const KEEP_EVERY_VERSION_MS = 30 * 86400_000;
 
 export const MAX_VERSIONS_PER_REPORT = 50;
+/** Past the caps, the newest of each day outlives anything older than this many, so a day of editing can't push out a month. */
+export const RECENT_VERSIONS_KEPT = 20;
 /** Always kept when trimming by JSON size so a restore can always be undone. */
 export const MIN_VERSIONS_PER_REPORT = 2;
 export const MAX_VERSION_JSON_BYTES = 10 * 1024 * 1024;
@@ -173,7 +175,7 @@ export function createVersionStore(db: Db, options: VersionStoreOptions = {}) {
 
       const retained = await trx
         .selectFrom("report_versions")
-        .select((eb) => ["id", eb.fn<number>("octet_length", ["json"]).as("size")])
+        .select((eb) => ["id", "report_id", "created_at", eb.fn<number>("octet_length", ["json"]).as("size")])
         .where("workspace_id", "=", workspaceId)
         .where("report_id", "=", reportId)
         .orderBy("created_at", "desc")
@@ -182,8 +184,9 @@ export function createVersionStore(db: Db, options: VersionStoreOptions = {}) {
         .execute();
       let jsonBytes = 0;
       const doomed: string[] = [];
-      for (let i = 0; i < retained.length; i++) {
-        const row = retained[i]!;
+      const byWorth = inOrderOfWorth(retained);
+      for (let i = 0; i < byWorth.length; i++) {
+        const row = byWorth[i]!;
         const size = Number(row.size);
         if (i >= maxVersions || (i >= minKeep && jsonBytes + size > maxJsonBytes)) {
           doomed.push(row.id);
@@ -286,6 +289,13 @@ export function versionsToPrune(older: readonly VersionAge[]): string[] {
   }
   const keep = new Set([...kept.values()].map((row) => row.id));
   return older.filter((row) => !keep.has(row.id)).map((row) => row.id);
+}
+
+/** From versions newest first: the recent ones, then the newest of each day before them, then the rest. */
+function inOrderOfWorth<T extends VersionAge>(newestFirst: readonly T[]): T[] {
+  const older = newestFirst.slice(RECENT_VERSIONS_KEPT);
+  const sameDay = new Set(versionsToPrune(older));
+  return [...newestFirst.slice(0, RECENT_VERSIONS_KEPT), ...older.filter((v) => !sameDay.has(v.id)), ...older.filter((v) => sameDay.has(v.id))];
 }
 
 /** Their blob refs go with them, so bytes only old versions named become collectable. */

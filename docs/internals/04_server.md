@@ -38,8 +38,8 @@ portable:
 Reports carry a `rev` for optimistic concurrency: a save names the revision it started from and fails on a mismatch, which
 the editor resolves in a conflict dialog. Saved versions live in `report_versions`. Rapid closes inside the edit
 interval replace the recent close version instead of multiplying copies, and each write trims older versions to a
-per-report count and JSON-size cap (always keeping the newest two so restoring can be undone) and a workspace cap on
-bytes pinned exclusively by versions. A restore is a save like any other:
+per-report count and JSON-size cap (always keeping the newest two so restoring can be undone, and preferring the last of
+each day over a busy day's older versions). With a storage limit, files only versions hold are capped at that limit too. A restore is a save like any other:
 it records the revision it replaces as a version first, saves the old content under the current name (renaming is the
 owner's), and records itself, so restoring is undone by restoring again. Unlike an edit, it leaves the bindings of
 sources it removes to gc's grace rather than deleting them, so restoring back finds them still bound. The editor

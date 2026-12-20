@@ -174,6 +174,21 @@ describe("pruning old versions", () => {
     ]);
   });
 
+  it("keeps the last version of earlier days when a busy day passes the cap", async () => {
+    const { versions, clock, id, edit } = await setup();
+    const days = 5;
+    for (let day = 0; day < days; day++) {
+      for (let i = 0; i < 24; i++) {
+        await edit(`day${day}-${i}`);
+        clock.advance(VERSION_INTERVAL_MS);
+      }
+      clock.advance(20 * 3600_000);
+    }
+    const names = (await versions.list(id)).map((v) => JSON.parse(v.json).name);
+    expect(names).toHaveLength(50);
+    expect(names).toEqual(expect.arrayContaining(["day0-23", "day1-23", "day2-23", "day3-23", "day4-23"]));
+  });
+
   it("caps retained versions by count, JSON size (keeping newest two), and version-only pinned blobs", async () => {
     const database = await openDatabase({ kind: "sqlite", path: ":memory:" });
     open.push(database);

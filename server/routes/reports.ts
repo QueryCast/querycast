@@ -33,7 +33,6 @@ const RENAME_FORBIDDEN = "Only the report's owner can rename it";
 const NO_COPY = { error: "This report was taken down, so it can't be copied." } as const;
 const NO_WORKSPACE = "You have no workspace of your own on this server to save a copy into.";
 const RATE_LIMITED_MESSAGE = "Too many requests right now. Please wait a moment and try again.";
-const MB = 1024 * 1024;
 
 const byOf = (c: Context<AppBindings>): string | null => {
   const principal = c.get("principal");
@@ -57,10 +56,7 @@ export function reportRoutes(
     createVersionStore(db, {
       workspaceId,
       now: nowFn,
-      maxBlobBytes: async () => {
-        const own = await limits.limits(workspaceId);
-        return own.storageBytes ?? Math.floor(deps.settings.maxSnapshotMb * 2 * MB);
-      },
+      maxBlobBytes: async () => (await limits.limits(workspaceId)).storageBytes,
     });
   const guardedIn = async (workspaceId: string, opts?: { newReport?: boolean }) =>
     createReportStore(db, { blobs, workspaceId, guard: await limits.guardFor(workspaceId, opts) });
@@ -70,9 +66,9 @@ export function reportRoutes(
     if (!principal) return () => {};
     const ip = clientKey(c, proxyHeader);
     const result =
-      principal.kind === "share-link"
-        ? shareLimiter.acquire(`share:${principal.linkId}:${ip}`)
-        : reportLimiter.acquire(principal.kind === "user" ? `user:${principal.userId}` : `implicit:${ip}`);
+      principal.kind === "user"
+        ? reportLimiter.acquire(`user:${principal.userId}`)
+        : shareLimiter.acquire(principal.kind === "share-link" ? `share:${principal.linkId}:${ip}` : `implicit:${ip}`);
     if (result.ok) return result.release;
     c.header("cache-control", "no-store");
     c.header("retry-after", String(result.retryAfterSeconds));

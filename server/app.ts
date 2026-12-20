@@ -106,14 +106,14 @@ export type AppDeps = {
 /** Cap on JSON API request bodies (report saves/creates and query payloads). */
 export const MAX_JSON_BODY_BYTES = 2 * 1024 * 1024;
 
-/** Report reads and saves: headroom for autosave (~1/s) and multi-tab editing while bounding concurrent work. */
+/** One signed-in person's report reads and saves: several tabs autosaving about once a second each stay under it. */
 export const DEFAULT_REPORT_REQUEST_LIMITS: QueryRequestLimits = {
-  capacity: 30,
-  refillPerSecond: 3,
-  maxInFlight: 4,
+  capacity: 60,
+  refillPerSecond: 5,
+  maxInFlight: 6,
 };
 
-/** View links coalesce concurrent opens, so a shared office NAT gets a higher concurrency cap. */
+/** Callers known only by address, through a view link or on a server without sign-in: a whole office can share one. */
 export const DEFAULT_SHARE_REQUEST_LIMITS: QueryRequestLimits = {
   capacity: 240,
   refillPerSecond: 20,

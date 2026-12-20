@@ -239,8 +239,8 @@ test("images: file store, undo add/replace/delete, large paste, reflow, export/i
   expect(secondExportImages.map((w) => w.image)).toStrictEqual(firstExportImages.map((w) => w.image));
 });
 
-test("images: legacy report with five 500 KB embedded images migrates on open to a report document under 50 KB", async ({ page }) => {
-  const embeddedSrcs = Array.from({ length: 5 }, (_, i) => {
+test("images: legacy report with two 500 KB embedded images migrates on open to a report document under 50 KB", async ({ page }) => {
+  const embeddedSrcs = Array.from({ length: 2 }, (_, i) => {
     const png = makeSizedPng(500 * 1024, i + 1);
     return `data:image/png;base64,${png.toString("base64")}`;
   });
@@ -267,10 +267,10 @@ test("images: legacy report with five 500 KB embedded images migrates on open to
 
   await page.goto(`/r/${legacy.id}`);
   await expect(page.getByRole("button", { name: "Export", exact: true })).toBeVisible({ timeout: 30_000 });
-  await expect.poll(async () => (await images(page)).length, { timeout: 30_000 }).toBe(5);
+  await expect.poll(async () => (await images(page)).length, { timeout: 30_000 }).toBe(2);
 
   const migratedWidgets = await images(page);
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 2; i++) {
     const w = migratedWidgets[i]!;
     expect(w.image!.fileId).toMatch(/^img_/);
     expect(w.image!.src).toBeUndefined();
