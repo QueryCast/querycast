@@ -33,7 +33,7 @@ export type SaveResult =
   | { ok: true; summary: ReportSummary }
   | { ok: false; reason: "conflict"; currentRev: number }
   | { ok: false; reason: "not-found" }
-  | { ok: false; reason: "error"; error: string };
+  | { ok: false; reason: "error"; error: string; retryable?: boolean };
 
 export type SaveOptions = {
   keepalive?: boolean;

@@ -10,7 +10,7 @@ export type SaveStatus = "saved" | "saving" | "offline" | "error";
 
 export type SessionSaveResult =
   | { ok: true }
-  | { ok: false; error: string; reason?: Extract<SaveResult, { ok: false }>["reason"]; currentRev?: number };
+  | { ok: false; error: string; reason?: Extract<SaveResult, { ok: false }>["reason"]; retryable?: boolean; currentRev?: number };
 
 export type SaveConflict = { currentRev: number };
 
@@ -67,6 +67,7 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
   const retryDelayMs = deps.retryDelayMs ?? defaultRetryDelay;
   let id: string | null = null;
   let rev = 0;
+  let canManage = true;
   let epoch = 0;
   let pending = 0;
   let tail: Promise<unknown> = Promise.resolve();
@@ -77,6 +78,8 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
   let conflict: SaveConflict | null = null;
   const conflictListeners = new Set<(conflict: SaveConflict | null) => void>();
   let confirmedFileIds = new Set<string>();
+  /** Images added since the last save the server accepted. */
+  const addedImages = new Map<string, File>();
 
   function setConflict(next: SaveConflict | null) {
     if (conflict?.currentRev === next?.currentRev) return;
@@ -130,6 +133,7 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
       if (started === epoch && result.ok) {
         rev = result.summary.rev;
         confirmedFileIds = referencedFileIds(report);
+        for (const fileId of confirmedFileIds) addedImages.delete(fileId);
       }
       if (result.ok) {
         if (started === epoch) {
@@ -141,21 +145,45 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
         return { ok: true };
       }
       if (started !== epoch) return { ok: false, error: saveError(result), reason: result.reason };
-      if (result.reason === "error") {
+      if (result.reason === "error" && result.retryable !== false) {
         setStatus("offline");
         scheduleRetry();
         return { ok: false, error: result.error, reason: "error" };
       }
       cancelRetry();
       setStatus("error");
-      if (result.reason === "conflict") setConflict({ currentRev: result.currentRev });
-      return result.reason === "conflict"
-        ? { ok: false, error: saveError(result), reason: "conflict", currentRev: result.currentRev }
-        : { ok: false, error: saveError(result), reason: "not-found" };
+      if (result.reason === "conflict") {
+        setConflict({ currentRev: result.currentRev });
+        return { ok: false, error: saveError(result), reason: "conflict", currentRev: result.currentRev };
+      }
+      if (result.reason === "not-found") return { ok: false, error: saveError(result), reason: "not-found" };
+      return { ok: false, error: result.error, reason: "error", retryable: false };
     } catch (err) {
       if (started === epoch) setStatus("error");
       return { ok: false, error: formatSaveError(err) };
     }
+  }
+
+  /**
+   * `saveCopy` brings only what the saved report uses, and someone with an edit link can't read back the rest. So images
+   * this change added come from memory, and data it added is asked for again, as when importing a report.
+   */
+  async function withNewFiles(report: Report, copyId: string): Promise<Report> {
+    const copied = (await reports.get(copyId))?.report;
+    for (const [fileId, file] of addedImages) {
+      if (referencedFileIds(report).has(fileId)) await files.put(copyId, fileId, file);
+    }
+    const copiedData = new Map(copied?.dataSources.map((source) => [source.id, source.snapshot]));
+    return {
+      ...report,
+      dataSources: report.dataSources.map((source) => {
+        const { snapshot, ...withoutData } = source;
+        const held = copiedData.get(source.id);
+        if (!snapshot || held?.hash === snapshot.hash) return source;
+        // A linked sheet may have refreshed since: the copy holds its latest data.
+        return source.sheet && held ? { ...source, snapshot: held } : withoutData;
+      }),
+    };
   }
 
   function replay(): Promise<SessionSaveResult | null> {
@@ -197,7 +225,9 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
     epoch++;
     cancelRetry();
     rev = current.rev;
+    if (current.access !== undefined) canManage = current.access.manage;
     confirmedFileIds = referencedFileIds(current.report);
+    addedImages.clear();
     setConflict(null);
     setStatus("saved");
     return current;
@@ -221,7 +251,9 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
       cancelRetry();
       id = stored?.id ?? null;
       rev = stored?.rev ?? 0;
+      canManage = stored?.access?.manage ?? true;
       confirmedFileIds = stored ? referencedFileIds(stored.report) : new Set();
+      addedImages.clear();
       setConflict(null);
       setStatus("saved");
     },
@@ -309,19 +341,22 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
       return enqueue(async () => {
         if (id === null) return { ok: false, error: "This report is not in the library." };
         const original = id;
+        let unfinished: string | null = null;
         try {
-          const copy = await reports.duplicate(original);
+          const copy = canManage ? await reports.duplicate(original) : await reports.saveCopy(original);
           if (!copy) return { ok: false, error: MISSING_MESSAGE };
-          const saved = await reports.save(copy.id, { ...report, name: `${report.name} (copy)` }, copy.rev);
-          if (!saved.ok) {
-            await reports.delete(copy.id).catch(() => undefined);
-            return { ok: false, error: saved.reason === "error" ? saved.error : saveError(saved) };
-          }
+          unfinished = copy.id;
+          const mine = canManage ? { ...report, name: `${report.name} (copy)` } : { ...(await withNewFiles(report, copy.id)), name: copy.name };
+          const saved = await reports.save(copy.id, mine, copy.rev);
+          if (!saved.ok) return { ok: false, error: saved.reason === "error" ? saved.error : saveError(saved) };
+          unfinished = null;
           await buffer.delete(original).catch(() => undefined);
           setConflict(null);
           return { ok: true, id: copy.id };
         } catch (err) {
           return { ok: false, error: formatSaveError(err) };
+        } finally {
+          if (unfinished !== null) await reports.delete(unfinished).catch(() => undefined);
         }
       });
     },
@@ -330,6 +365,7 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
       const requestedIn = epoch;
       return enqueue(async () => {
         if (requestedIn !== epoch) return;
+        if (file.type.startsWith("image/")) addedImages.set(fileId, file);
         const reportId = await ensureStored(report);
         // Ensure the document referencing this file is buffered before the file is registered on the server,
         // so a quick reload recovers the document and never drops the newly registered file.
@@ -353,7 +389,7 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
 
     pruneFiles(getReport) {
       return enqueue(async () => {
-        if (id === null || conflict !== null || status === "offline") return;
+        if (id === null || conflict !== null || status === "offline" || status === "error") return;
         const reportId = id;
         const referenced = referencedFileIds(getReport());
         const buffered = await buffer.get(reportId).catch(() => undefined);

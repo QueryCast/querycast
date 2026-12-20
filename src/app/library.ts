@@ -180,7 +180,10 @@ export const reportSession = createReportSession({
   // A retry after an outage has no caller to tell; offline just keeps retrying quietly. "Changed elsewhere" is the
   // session's pending conflict (the dialog), not a toast.
   onBackgroundResult: (result) => {
-    if (!result.ok && result.reason !== "error" && result.reason !== "conflict") useUiStore.getState().setAutosaveError(result.error);
+    if (result.ok) useUiStore.getState().setAutosaveError(null);
+    else if (result.reason !== "conflict" && (result.reason !== "error" || result.retryable === false)) {
+      useUiStore.getState().setAutosaveError(result.error);
+    }
   },
 });
 

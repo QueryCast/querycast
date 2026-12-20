@@ -26,16 +26,19 @@ export type Database = {
   close(): Promise<void>;
 };
 
+export const POSTGRES_CONNECT_TIMEOUT_MS = 10_000;
+
 export type OpenDatabaseOptions = {
   /**
    * Only the server and `querycast migrate` upgrade a database. Other commands pass `"new-only"`: they set up an empty
    * database, but a run from a newer build refuses one that older servers may still be using.
    */
   migrate?: boolean | "new-only";
+  connectTimeoutMs?: number;
 };
 
 export async function openDatabase(target: DatabaseTarget, options: OpenDatabaseOptions = {}): Promise<Database> {
-  const db = target.kind === "postgres" ? openPostgres(target.url) : openSqlite(target.path);
+  const db = target.kind === "postgres" ? openPostgres(target.url, options.connectTimeoutMs) : openSqlite(target.path);
   const migrate = options.migrate ?? true;
   try {
     if (migrate === "new-only") {
@@ -53,8 +56,8 @@ export async function openDatabase(target: DatabaseTarget, options: OpenDatabase
   return { db, dialect: target.kind, close: () => db.destroy() };
 }
 
-function openPostgres(url: string): Db {
-  const pool = new Pool({ connectionString: url });
+function openPostgres(url: string, connectTimeoutMs = POSTGRES_CONNECT_TIMEOUT_MS): Db {
+  const pool = new Pool({ connectionString: url, connectionTimeoutMillis: connectTimeoutMs });
   // Without a listener, an idle client's error is an unhandled EventEmitter exception; pg discards the client itself.
   pool.on("error", () => {});
   // The same for one lost in the middle of a query, whose own promise rejects.

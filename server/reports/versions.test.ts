@@ -158,4 +158,81 @@ describe("pruning old versions", () => {
     const refs = await database.db.selectFrom("blob_refs").select("owner_id").where("owner_kind", "=", "version").execute();
     expect(refs.map((r) => r.owner_id).sort()).toEqual(after.map((v) => v.id).sort());
   });
+
+  it("keeps the last version of earlier days when a busy day passes the cap", async () => {
+    const { versions, clock, id, edit } = await setup();
+    const days = 5;
+    for (let day = 0; day < days; day++) {
+      for (let i = 0; i < 24; i++) {
+        await edit(`day${day}-${i}`);
+        clock.advance(VERSION_INTERVAL_MS);
+      }
+      clock.advance(20 * 3600_000);
+    }
+    const names = (await versions.list(id)).map((v) => JSON.parse(v.json).name);
+    expect(names).toHaveLength(50);
+    expect(names).toEqual(expect.arrayContaining(["day0-23", "day1-23", "day2-23", "day3-23", "day4-23"]));
+  });
+
+  it("caps retained versions by count, JSON size (keeping newest two), and version-only pinned blobs", async () => {
+    const database = await openDatabase({ kind: "sqlite", path: ":memory:" });
+    open.push(database);
+    let at = new Date("2026-01-01T00:00:00Z").getTime();
+    const clock = { now: () => new Date(at), advance: (ms: number) => { at += ms; } };
+    const reports = createReportStore(database.db, { now: clock.now, blobs: { head: async () => null, touch: async () => {}, copy: async () => false, delete: async () => {} } });
+    const versions = createVersionStore(database.db, { now: clock.now, maxVersions: 3, maxJsonBytes: 4_000, maxBlobBytes: 150 });
+    const created = await reports.create({ ...createEmptyReport(), name: "v0" });
+
+    // Count cap: 5 spaced edits keep only the newest 3.
+    for (let i = 1; i <= 5; i++) {
+      const cur = (await reports.get(created.id))!;
+      await reports.save(created.id, { ...cur.report, name: `v${i}` }, cur.rev);
+      await versions.recordEdit(created.id);
+      clock.advance(VERSION_INTERVAL_MS);
+    }
+    expect((await versions.list(created.id)).map((v) => JSON.parse(v.json).name)).toEqual(["v3", "v4", "v5"]);
+
+    // JSON cap: two large versions over maxJsonBytes are still both kept (so restoring can be undone).
+    const bigPages = Array.from({ length: 60 }, (_, i) => ({ id: `p${i}`, name: `Page ${i}`, widgets: [] }));
+    for (const label of ["big1", "big2"]) {
+      const cur = (await reports.get(created.id))!;
+      await reports.save(created.id, { ...cur.report, name: label, pages: bigPages }, cur.rev);
+      await versions.recordEdit(created.id);
+      clock.advance(VERSION_INTERVAL_MS);
+    }
+    expect((await versions.list(created.id)).map((v) => JSON.parse(v.json).name)).toEqual(["big1", "big2"]);
+
+    // Version-only blob cap: three distinct 100-byte dead blobs under a 150-byte cap prune the oldest version's ref.
+    const workspaceId = "00000000-0000-7000-8000-000000000000";
+    const shas = ["1".repeat(64), "2".repeat(64), "3".repeat(64)];
+    for (const sha of shas) {
+      await database.db
+        .insertInto("blobs")
+        .values({ workspace_id: workspaceId, sha256: sha, size: 100, kind: "snapshot", created_at: clock.now().toISOString() })
+        .execute();
+      await database.db
+        .insertInto("report_blobs")
+        .values({ workspace_id: workspaceId, report_id: created.id, sha256: sha })
+        .execute();
+    }
+    const withSnap = (name: string, sha: string) => ({
+      ...createEmptyReport(),
+      id: created.id,
+      name,
+      dataSources: [{ id: "ds1", name: "ds1", kind: "csv" as const, fileName: "a.csv", fields: [], snapshot: { hash: sha, rowCount: 1, createdAt: clock.now().toISOString() } }],
+    });
+    for (let i = 0; i < 3; i++) {
+      const cur = (await reports.get(created.id))!;
+      await reports.save(created.id, withSnap(`snap${i}`, shas[i]!), cur.rev);
+      await versions.recordEdit(created.id);
+      clock.advance(VERSION_INTERVAL_MS);
+    }
+    const cur = (await reports.get(created.id))!;
+    await reports.save(created.id, { ...createEmptyReport(), id: created.id, name: "empty" }, cur.rev);
+    await versions.recordEdit(created.id);
+    const pinnedShas = (
+      await database.db.selectFrom("blob_refs").select("sha256").where("workspace_id", "=", workspaceId).where("owner_kind", "=", "version").execute()
+    ).map((r) => r.sha256);
+    expect(pinnedShas).toEqual([shas[2]]);
+  });
 });

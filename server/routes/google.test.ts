@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { createEmptyReport } from "../../src/document/factory";
 import { BIGQUERY_CONNECT_SCOPES, BIGQUERY_READONLY_SCOPE, DRIVE_FILE_SCOPE } from "../google/google";
 import { createFakeGoogle } from "../test/fakeGoogle";
 import { ORIGIN, startTestServer, type TestServer, type TestServerOptions } from "../test/harness";
@@ -209,46 +210,12 @@ describe("the picker token", () => {
   });
 });
 
-const fetchTab = (server: TestServer, body: unknown, headers: Record<string, string> = {}) =>
-  server.request("/api/google/fetch", post(body, headers));
-
-describe("one server fetch of a picked tab", () => {
-  it("reads the tab's grid range with the stored credential and returns its rows as the browser would build them", async () => {
+describe("shared Google route guards and sheet target validation", () => {
+  it("refuses a malformed file id, sheet id or range on binding without asking Google", async () => {
     const google = createFakeGoogle();
     const server = await serve({ google });
     await connect(server, google.issueCode({ sub: "g-1", email: "ada@example.com" }));
-    google.setSheet("1Sales_x-Y", 42, [
-      ["skipped", "skipped", "skipped", "skipped"],
-      ["region", "", "region", "outside"],
-      ["EMEA", "10", "TRUE", "outside"],
-      ["APAC"],
-      ["not asked for"],
-    ]);
-
-    const range = { startRowIndex: 1, endRowIndex: 4, startColumnIndex: 0, endColumnIndex: 3 };
-    const res = await fetchTab(server, { fileId: "1Sales_x-Y", sheetId: 42, range });
-    expect(res.status).toBe(200);
-    expect(res.headers.get("cache-control")).toBe("no-store");
-    // The shared conversion (src/data/sheetValues.ts): DuckDB's header names, ragged rows padded with nulls, all text.
-    expect(await res.json()).toEqual({
-      columns: ["region", "column1", "region_1"],
-      rows: [
-        ["EMEA", "10", "TRUE"],
-        ["APAC", null, null],
-      ],
-    });
-    expect(google.fetches).toEqual([{ fileId: "1Sales_x-Y", range: { sheetId: 42, ...range } }]);
-    expect(google.refreshedWith).toEqual([google.refreshTokenFor("g-1")]);
-
-    google.setSheet("1Sales_x-Y", 0, [["a"], ["1"]]);
-    expect(await (await fetchTab(server, { fileId: "1Sales_x-Y", sheetId: 0 })).json()).toEqual({ columns: ["a"], rows: [["1"]] });
-    expect(google.fetches[1]).toEqual({ fileId: "1Sales_x-Y", range: { sheetId: 0 } });
-  });
-
-  it("refuses a malformed file id, sheet id or grid range without asking Google", async () => {
-    const google = createFakeGoogle();
-    const server = await serve({ google });
-    await connect(server, google.issueCode({ sub: "g-1", email: "ada@example.com" }));
+    const created = await server.reports.create({ ...createEmptyReport(), name: "Sales" });
     const bad: unknown[] = [
       null,
       { sheetId: 0 },
@@ -262,58 +229,30 @@ describe("one server fetch of a picked tab", () => {
       { fileId: "1Sales", sheetId: -1 },
       { fileId: "1Sales", sheetId: 1.5 },
       { fileId: "1Sales", sheetId: 2 ** 31 },
-      { fileId: "1Sales", sheetId: 0, range: "A1:C10" },
-      { fileId: "1Sales", sheetId: 0, range: { startRowIndex: -1 } },
-      { fileId: "1Sales", sheetId: 0, range: { endColumnIndex: 0.5 } },
-      { fileId: "1Sales", sheetId: 0, range: { startRowIndex: 5, endRowIndex: 5 } },
-      { fileId: "1Sales", sheetId: 0, range: { startColumnIndex: 3, endColumnIndex: 1 } },
-      { fileId: "1Sales", sheetId: 0, range: { sheetId: 7 } },
+      { fileId: "1Sales", sheetId: 0, range: { startRowIndex: 0 } },
+      { fileId: "1Sales", sheetId: 0, range: "not-a-range" },
     ];
     for (const body of bad) {
-      const res = await fetchTab(server, body);
+      const res = await server.request(`/api/reports/${created.id}/bindings/ds1`, {
+        method: "PUT",
+        headers: { "content-type": "application/json", origin: ORIGIN, "x-requested-with": "QueryCast" },
+        body: JSON.stringify(body),
+      });
       expect(res.status, JSON.stringify(body)).toBe(400);
-      expect((await res.json()).error).toMatch(/file id, sheet id/i);
     }
     expect(google.fetches).toEqual([]);
     expect(google.refreshedWith).toEqual([]);
   });
 
-  it("reads only with the signed-in user's own credential", async () => {
+  it("rejects share tokens and cross-site origins on mutating Google routes", async () => {
     const google = createFakeGoogle();
     const server = await serve({ google, settings: { auth: "accounts", allowedDomains: ["example.com"] } });
     const ada = await server.signIn("ada@example.com");
-    const grace = await server.signIn("grace@example.com");
     await connect(server, google.issueCode({ sub: "g-ada", email: "ada@gmail.com" }), ada);
-    google.setSheet("1Sales", 0, [["a"], ["1"]]);
 
-    const forGrace = await fetchTab(server, { fileId: "1Sales", sheetId: 0 }, grace);
-    expect(forGrace.status).toBe(409);
-    expect(await forGrace.json()).toMatchObject({ code: "not_connected" });
-    expect(google.fetches).toEqual([]);
-    expect((await server.request("/api/google/fetch", post({ fileId: "1Sales", sheetId: 0 }, { "x-querycast-share-token": "x" }))).status).toBe(401);
-    expect((await server.request("/api/google/fetch", post({ fileId: "1Sales", sheetId: 0 }, { ...ada, origin: "https://evil.example" }))).status).toBe(403);
-    expect(google.fetches).toEqual([]);
-
-    expect((await fetchTab(server, { fileId: "1Sales", sheetId: 0 }, ada)).status).toBe(200);
-  });
-
-  it("says the tab is gone (404 not_found) when it was deleted, and asks to reconnect when the credential is dead", async () => {
-    const google = createFakeGoogle();
-    const server = await serve({ google });
-    await connect(server, google.issueCode({ sub: "g-1", email: "ada@example.com" }));
-    google.setSheet("1Sales", 42, [["a"], ["1"]]);
-    google.deleteSheet("1Sales", 42);
-    const gone = await fetchTab(server, { fileId: "1Sales", sheetId: 42 });
-    expect(gone.status).toBe(404);
-    expect(await gone.json()).toMatchObject({ code: "not_found" });
-
-    google.setSheet("1Sales", 42, [["a"], ["1"]]);
-    // The cached access token is still unexpired: Google's 401 alone leads to re-minting, which fails with invalid_grant.
-    google.expire(google.refreshTokenFor("g-1"));
-    const dead = await fetchTab(server, { fileId: "1Sales", sheetId: 42 });
-    expect(dead.status).toBe(409);
-    expect(await dead.json()).toMatchObject({ code: "reconnect", reason: "invalid_grant" });
-    expect(await (await server.request("/api/google/connection")).json()).toMatchObject({ status: "broken" });
+    expect((await server.request("/api/google/picker-token", post({}, { "x-querycast-share-token": "x" }))).status).toBe(401);
+    expect((await server.request("/api/google/picker-token", post({}, { ...ada, origin: "https://evil.example" }))).status).toBe(403);
+    expect(google.refreshedWith).toEqual([]);
   });
 });
 
@@ -353,9 +292,6 @@ describe("incremental consent for BigQuery and scope persistence", () => {
     const pickerRes = await server.request("/api/google/picker-token", post({}));
     expect(pickerRes.status).toBe(403);
     expect(await pickerRes.json()).toMatchObject({ code: "missing_scope", scope: DRIVE_FILE_SCOPE });
-    const fetchRes = await fetchTab(server, { fileId: "1Sales", sheetId: 0 });
-    expect(fetchRes.status).toBe(403);
-    expect(await fetchRes.json()).toMatchObject({ code: "missing_scope", scope: DRIVE_FILE_SCOPE });
     expect(google.refreshedWith).toEqual([]);
 
     // The browser only ever gets a drive.file-only access token, never bigquery.readonly.
@@ -526,18 +462,17 @@ describe("incremental consent for BigQuery and scope persistence", () => {
 });
 
 describe("server access-token caching through routes", () => {
-  it("reuses cached tokens across picker-token and fetch, coalesces concurrent calls, and invalidates on disconnect/replace", async () => {
+  it("reuses cached tokens, coalesces concurrent calls, and invalidates on disconnect/replace", async () => {
     const google = createFakeGoogle();
     const server = await serve({ google });
     await connect(server, google.issueCode({ sub: "g-1", email: "ada@example.com" }));
-    google.setSheet("1Sales", 0, [["a"], ["1"]]);
 
     const held = google.holdTokenRefreshes();
     const pending = Promise.all([
       server.request("/api/google/picker-token", post({})),
       server.request("/api/google/picker-token", post({})),
-      fetchTab(server, { fileId: "1Sales", sheetId: 0 }),
-      fetchTab(server, { fileId: "1Sales", sheetId: 0 }),
+      server.request("/api/google/picker-token", post({})),
+      server.request("/api/google/picker-token", post({})),
     ]);
     await held.started;
     held.release();
@@ -618,7 +553,6 @@ describe("with the feature off", () => {
       expect((await server.request("/api/google/connection")).status).toBe(404);
       expect((await server.request("/api/google/connect", post({ code: "c", flow: "popup" }))).status).toBe(404);
       expect((await server.request("/api/google/picker-token", post({}))).status).toBe(404);
-      expect((await server.request("/api/google/fetch", post({ fileId: "1Sales", sheetId: 0 }))).status).toBe(404);
     });
   }
 
@@ -649,8 +583,15 @@ describe("tokens stay secret", () => {
     await record(await server.request("/api/google/connection"));
     await record(await server.request("/api/config"));
     await record(await server.request("/api/google/picker-token", post({})));
+    const created = await server.reports.create({ ...createEmptyReport(), name: "Sales" });
     google.setSheet("1Sales", 0, [["a"], ["1"]]);
-    await record(await fetchTab(server, { fileId: "1Sales", sheetId: 0 }));
+    await record(
+      await server.request(`/api/reports/${created.id}/bindings/ds1`, {
+        method: "PUT",
+        headers: { "content-type": "application/json", origin: ORIGIN, "x-requested-with": "QueryCast" },
+        body: JSON.stringify({ fileId: "1Sales", sheetId: 0 }),
+      }),
+    );
     google.expire(google.refreshTokenFor("g-1"));
     server.advanceSeconds(3600);
     await record(await server.request("/api/google/picker-token", post({})));

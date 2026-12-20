@@ -2,10 +2,13 @@
 
 import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
+import { createReportSession } from "../../src/app/session";
 import { createEmptyReport } from "../../src/document/factory";
 import { serializeReport } from "../../src/document/serialize";
 import type { DataSource, Report } from "../../src/document/types";
-import { createHttpFileRepository, createHttpReportRepository, type FetchLike } from "../../src/persistence/httpRepositories";
+import { createHttpFileRepository, createHttpReportRepository, SNAPSHOT_TYPE, type FetchLike } from "../../src/persistence/httpRepositories";
+import { createMemoryStore } from "../../src/persistence/kvStore";
+import { createUnsavedBuffer, type UnsavedRecord } from "../../src/persistence/unsavedBuffer";
 import { ORIGIN, startTestServer, type TestServer, type TestServerOptions } from "../test/harness";
 
 const SHARE_HEADER = "x-querycast-share-token";
@@ -425,5 +428,36 @@ describe("edit links with personal workspaces (hosted)", () => {
     expect((await server.request("/api/me", { method: "DELETE", headers: ada })).status).toBe(204);
     expect((await getReport(server, beaAgain, report.id)).status).toBe(404);
     expect((await server.request("/api/share", { headers: { [SHARE_HEADER]: edit.token } })).status).toBe(404);
+  });
+});
+
+describe("Save as copy after a conflict, for someone with an edit link", () => {
+  it("brings the image their unsaved change added, and asks again for its data", async () => {
+    const server = await start({ settings: { auth: "accounts", workspaces: "personal", allowedDomains: ["*"] } });
+    const ada = await server.signIn("ada@acme.example");
+    const bea = await server.signIn("bea@client.example");
+    const { report, rev } = await createReport(server, ada);
+    await joined(server, (await createLink(server, ada, report.id, { label: "Bea", role: "edit" })).token, bea);
+
+    const { reports, files } = clientFor(server, bea);
+    const session = createReportSession({ reports, files, buffer: createUnsavedBuffer(createMemoryStore<UnsavedRecord>()) });
+    session.activate((await reports.get(report.id))!);
+
+    const hash = createHash("sha256").update("rows Bea added").digest("hex");
+    await files.put(report.id, "ds_new", new File(["rows Bea added"], "new.parquet", { type: SNAPSHOT_TYPE }));
+    await session.cacheFile(report, "img_new", new File(["pixels"], "logo.png", { type: "image/png" }));
+    const draft: Report = {
+      ...report,
+      dataSources: [{ id: "ds_new", name: "New", kind: "csv", fileName: "new.csv", fields: [], snapshot: { hash, rowCount: 1, createdAt: "2026-01-01T00:00:00.000Z" } }],
+      pages: [{ ...report.pages[0]!, widgets: [{ id: "w_img", kind: "image", layout: { x: 0, y: 0, w: 4, h: 4 }, image: { fileId: "img_new", fit: "fit", alt: "" } }] }],
+    };
+    expect(await clientFor(server, ada).reports.save(report.id, { ...report, name: "Ada's" }, rev)).toMatchObject({ ok: true });
+    expect(await session.save(draft)).toMatchObject({ ok: false, reason: "conflict" });
+
+    const copy = await session.saveAsCopy(draft);
+    if (!copy.ok) throw new Error(copy.error);
+    expect(await (await files.get(copy.id, "img_new"))?.text()).toBe("pixels");
+    expect((await reports.get(copy.id))!.report.dataSources).toMatchObject([{ id: "ds_new", fileName: "new.csv" }]);
+    expect((await reports.get(copy.id))!.report.dataSources[0]!.snapshot).toBeUndefined();
   });
 });

@@ -43,6 +43,10 @@ export function meRoutes(deps: Pick<AppDeps, "db" | "authorise" | "settings" | "
     if (!principal) return c.json({ error: "Unauthorized" }, 401);
     if (principal.kind !== "user") return c.json({ error: "There is no account to delete: this server has no user accounts." }, 403);
     if ((settings.workspaces ?? "shared") !== "personal") return c.json({ error: SHARED_ACCOUNTS }, 403);
+    if (deps.extensions?.beforeDeleteAccount) {
+      const refused = await deps.extensions.beforeDeleteAccount({ userId: principal.userId, email: principal.email });
+      if (refused) return c.json({ error: refused.error }, refused.status ?? 409);
+    }
     if (googleConnect) {
       const credentials = createCredentials(db, googleConnect.cipher, now, (owner) => googleConnect.tokenCache?.invalidate(owner));
       await discardPending(credentials, googleConnect.api, principal.userId, log);

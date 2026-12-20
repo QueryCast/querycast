@@ -98,9 +98,11 @@ async function inflateRaw(data: Uint8Array, maxBytes: number): Promise<Uint8Arra
   }
   const out = new Uint8Array(size);
   let offset = 0;
-  for (const chunk of chunks) {
+  for (let i = 0; i < chunks.length; i++) {
+    const chunk = chunks[i]!;
     out.set(chunk, offset);
     offset += chunk.length;
+    chunks[i] = undefined as unknown as Uint8Array;
   }
   return out;
 }

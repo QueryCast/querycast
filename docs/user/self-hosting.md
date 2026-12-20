@@ -65,7 +65,7 @@ Run `querycast --help` for current options. Flags take precedence over environme
 | `--auth` | `QUERYCAST_AUTH` | `none` for the executable (no sign-in, localhost only), `accounts` in Docker; `accounts` turns on sign-in (see [Signing in](#signing-in)) |
 | `--base-url` | `QUERYCAST_BASE_URL` | unset (required with `accounts`: the address people open, such as `https://reports.example.com`; signed upload and download links use it) |
 | `--client-ip-header` | `QUERYCAST_CLIENT_IP_HEADER` | `X-Forwarded-For` (the header your reverse proxy puts each client's address in; see [Behind a proxy](#behind-a-proxy)) |
-| `--auth-secret` | `QUERYCAST_AUTH_SECRET` | generated and kept in the data directory (signs sessions; at least 32 characters; set it when running several instances) |
+| `--auth-secret` | `QUERYCAST_AUTH_SECRET` | generated and kept in the data directory (signs sessions; at least 32 characters; set it to keep people signed in when the data directory changes) |
 | `--password-sign-in` | `QUERYCAST_PASSWORD_SIGN_IN` | `true` (email and password accounts made with `querycast user add`) |
 | `--google-sign-in` | `QUERYCAST_GOOGLE_SIGN_IN` | `false` (sign in with Google; uses the Google client ID and secret below) |
 | `--microsoft-client-id` | `QUERYCAST_MICROSOFT_CLIENT_ID` | unset (sign in with Microsoft) |
@@ -271,7 +271,7 @@ How uploads are checked: each signed upload link is for exactly one file size an
 
 ### Cleaning up stored files (gc)
 
-Data snapshots and images are stored once per distinct file. When a report is deleted, or a snapshot or image is replaced, the old file stays stored (on disk or in the bucket) until nothing uses it: no report, no saved version of a report, no current image. Garbage collection deletes such files once they are also more than 7 days old. It also thins each report's version history: every version from the last 30 days stays, and older ones keep only the last version of each day. One server per database runs garbage collection in the background about once a day. You can also run it immediately with this command.
+Data snapshots and images are stored once per distinct file. When a report is deleted, or a snapshot or image is replaced, the old file stays stored (on disk or in the bucket) until nothing uses it: no report, no saved version of a report, no current image. Garbage collection deletes such files once they are also more than 7 days old. It also thins each report's version history: every version from the last 30 days stays, and older ones keep only the last version of each day. A report keeps at most 50 versions and about 10 MB of them: past that, the newest 20 and then the last version of each day are kept first. One server per database runs garbage collection in the background about once a day. You can also run it immediately with this command.
 
 ```bash
 querycast job gc
@@ -322,7 +322,7 @@ Keep backups as private as the server: the database holds every share link, so a
    the new one.
 2. [Take a backup](#backups-and-restoring) with the version you run now, and keep it until you are happy with the
    upgrade. It is how you go back.
-3. Stop the server. With several instances on one Postgres database, stop all of them.
+3. Stop the server.
 4. Replace the executable, or change the image tag, and run `querycast migrate` with the same settings as the server.
    It prints each change it makes to the database, or `Database is already up to date.` Starting the server would
    make the same changes, but without saying so.
@@ -363,9 +363,9 @@ obvious:
 - **A provider sign-in is refused.** The email must be on `QUERYCAST_ALLOWED_EMAILS` or `QUERYCAST_ALLOWED_DOMAINS`,
   and the provider must mark it verified. See
   [Signing in with Google, Microsoft or another provider](#signing-in-with-google-microsoft-or-another-provider).
-- **Everyone is signed out after moving the server, or sign-in works on only one instance.** Unless you set
+- **Everyone is signed out after moving the server.** Unless you set
   `QUERYCAST_AUTH_SECRET`, the key that signs sessions is generated in the data directory. Set it to the same value
-  everywhere when several instances share a database, or when you move to a new data directory.
+  when you move to a new data directory.
 - **A PostgreSQL source cannot connect.** The server must reach the database, not your browser. On a server with
   personal workspaces, private network addresses are refused unless `QUERYCAST_POSTGRES_PRIVATE_NETWORKS=allow`. See
   [PostgreSQL sources](#postgresql-sources).

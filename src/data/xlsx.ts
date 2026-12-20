@@ -85,13 +85,18 @@ const relsPath = (part: string) => {
 };
 
 /** What a sheet, its shared text and its styles may unpack to: they are read whole. */
-const MAX_UNPACKED_BYTES = 256 * 1024 * 1024;
+const MAX_UNPACKED_BYTES = 128 * 1024 * 1024;
 /** Excel's own last column, XFD. */
 const MAX_COLUMNS = 16_384;
 /** Counting the empty ones that make every row as wide as the widest: a few bytes of XML can ask for billions. */
-const MAX_CELLS = 100_000_000;
-/** Cells can share one long text, so a small workbook can hold far more of it than its file does. */
-const MAX_TEXT_LENGTH = 256 * 1024 * 1024;
+const MAX_CELLS = 10_000_000;
+/** Excel itself stops at about 65,000. */
+const MAX_STYLES = 100_000;
+/** Shared strings are kept in memory while the sheet is scanned. */
+const MAX_SHARED_STRINGS = 1_000_000;
+const MAX_SHARED_STRING_CHARS = 32 * 1024 * 1024;
+/** Total CSV output characters (escaped cell text, commas and padding): cells can repeat one long shared string. */
+const MAX_OUTPUT_CHARS = 64 * 1024 * 1024;
 const tooLarge = () => new WorkbookError("This sheet is too large to read as Excel. Save it as CSV, then add that file instead.");
 
 async function readBytes(file: File): Promise<Uint8Array> {
@@ -107,7 +112,13 @@ async function readBytes(file: File): Promise<Uint8Array> {
 async function readParts(bytes: Uint8Array, names: ReadonlySet<string>): Promise<Map<string, string>> {
   try {
     const entries = await readZip(bytes, (name) => names.has(name), MAX_UNPACKED_BYTES);
-    return new Map(entries.map((entry) => [entry.name, decoder.decode(entry.data)]));
+    const out = new Map<string, string>();
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i]!;
+      out.set(entry.name, decoder.decode(entry.data));
+      entries[i] = undefined as unknown as (typeof entries)[number];
+    }
+    return out;
   } catch (e) {
     if (e instanceof ZipTooLargeError) throw tooLarge();
     throw new WorkbookError(`This workbook could not be opened: ${e instanceof Error ? e.message : String(e)}`);
@@ -156,13 +167,17 @@ function dateStyles(xml: string | undefined): boolean[] {
   for (const m of xml.matchAll(element("numFmt"))) {
     const { numFmtId, formatCode } = attributes(m[1]!);
     if (numFmtId !== undefined && formatCode !== undefined) custom.set(Number(numFmtId), formatCode);
+    if (custom.size > MAX_STYLES) throw tooLarge();
   }
   const cellXfs = first("cellXfs", xml)?.[2] ?? "";
-  return [...cellXfs.matchAll(element("xf"))].map((m) => {
+  const styles: boolean[] = [];
+  for (const m of cellXfs.matchAll(element("xf"))) {
+    if (styles.length >= MAX_STYLES) throw tooLarge();
     const id = Number(attributes(m[1]!).numFmtId ?? 0);
     const code = custom.get(id);
-    return code !== undefined ? isDateFormat(code) : BUILTIN_DATE_FORMATS.has(id);
-  });
+    styles.push(code !== undefined ? isDateFormat(code) : BUILTIN_DATE_FORMATS.has(id));
+  }
+  return styles;
 }
 
 const DAY_MS = 86_400_000;
@@ -197,11 +212,41 @@ function columnIndex(ref: string): number {
 
 const csvField = (value: string | null) => (value === null ? "" : /[",\r\n]/.test(value) || value === "" ? `"${value.replaceAll('"', '""')}"` : value);
 
-/**
- * Reads `sheetName` (the first visible worksheet when omitted) as CSV text with a header row, padded so every row is as
- * wide as the widest.
- */
-export async function workbookSheetToCsv(file: File, sheetName?: string): Promise<{ csv: string[]; sheet: string }> {
+function readSharedStrings(xml: string | undefined): string[] {
+  if (!xml) return [];
+  const shared: string[] = [];
+  let chars = 0;
+  for (const m of xml.matchAll(element("si"))) {
+    if (shared.length >= MAX_SHARED_STRINGS) throw tooLarge();
+    const text = textRuns(m[2] ?? "");
+    chars += text.length;
+    if (chars > MAX_SHARED_STRING_CHARS) throw tooLarge();
+    shared.push(text);
+  }
+  return shared;
+}
+
+function buildRowCsv(entries: [number, string][], inOrder: boolean): { line: string; width: number; fieldChars: number } {
+  let ordered = entries;
+  if (!inOrder) {
+    const byCol = new Map<number, string>();
+    for (const [col, field] of entries) byCol.set(col, field);
+    ordered = [...byCol.entries()].sort((a, b) => a[0] - b[0]);
+  }
+  const parts: string[] = [];
+  let prev = -1;
+  let fieldChars = 0;
+  for (const [col, field] of ordered) {
+    const gap = prev < 0 ? col : col - prev;
+    if (gap > 0) parts.push(",".repeat(gap));
+    parts.push(field);
+    fieldChars += field.length;
+    prev = col;
+  }
+  return { line: parts.join(""), width: prev + 1, fieldChars };
+}
+
+async function parseSheetRows(file: File, sheetName?: string): Promise<{ lines: string[]; widths: number[]; width: number; sheet: string }> {
   const bytes = await readBytes(file);
   const book = await openWorkbook(bytes);
   const sheet =
@@ -210,9 +255,12 @@ export async function workbookSheetToCsv(file: File, sheetName?: string): Promis
     throw new WorkbookError(sheetName === undefined ? `${file.name} has no worksheets.` : `${file.name} has no sheet named "${sheetName}".`);
   }
   const parts = await readParts(bytes, new Set([sheet.path, book.sharedStrings, book.styles].filter((p): p is string => p !== undefined)));
-  const shared = [...(parts.get(book.sharedStrings ?? "") ?? "").matchAll(element("si"))].map((m) => textRuns(m[2] ?? ""));
+  const shared = readSharedStrings(book.sharedStrings ? parts.get(book.sharedStrings) : undefined);
+  if (book.sharedStrings) parts.delete(book.sharedStrings);
   const dates = dateStyles(book.styles ? parts.get(book.styles) : undefined);
+  if (book.styles) parts.delete(book.styles);
   const xml = parts.get(sheet.path);
+  parts.clear();
   if (xml === undefined) throw new WorkbookError(`The sheet "${sheet.name}" is missing from ${file.name}.`);
 
   const value = (attrs: Record<string, string>, inner: string): string | null => {
@@ -238,13 +286,18 @@ export async function workbookSheetToCsv(file: File, sheetName?: string): Promis
     }
   };
 
-  const rows: { line: string; cells: number }[] = [];
+  const lines: string[] = [];
+  const widths: number[] = [];
   let width = 0;
-  let written = 0;
-  let textLength = 0;
+  let fieldCharsTotal = 0;
   for (const row of xml.matchAll(ROW)) {
-    const cells: (string | null)[] = [];
+    const entries: [number, string][] = [];
     let col = -1;
+    let prevCol = -1;
+    let maxCol = -1;
+    let inOrder = true;
+    let rowFieldChars = 0;
+    const nextRows = lines.length + 1;
     for (const cell of (row[2] ?? "").matchAll(CELL)) {
       const attrs = attributes(cell[1]!);
       col = attrs.r ? columnIndex(attrs.r) : col + 1;
@@ -252,17 +305,54 @@ export async function workbookSheetToCsv(file: File, sheetName?: string): Promis
       if (col >= MAX_COLUMNS) throw tooLarge();
       const text = value(attrs, cell[2] ?? "");
       if (text === null) continue;
-      cells[col] = text;
-      textLength += text.length;
-      if (textLength > MAX_TEXT_LENGTH) throw tooLarge();
+      const field = csvField(text);
+      if (col <= prevCol) inOrder = false;
+      prevCol = col;
+      if (col > maxCol) maxCol = col;
+      rowFieldChars += field.length;
+      const nextWidth = Math.max(width, maxCol + 1);
+      if (nextWidth * nextRows > MAX_CELLS || fieldCharsTotal + rowFieldChars + nextWidth * nextRows > MAX_OUTPUT_CHARS) {
+        throw tooLarge();
+      }
+      // More cells than columns means the row names some twice, which no real workbook does.
+      if (entries.length >= MAX_COLUMNS) throw tooLarge();
+      entries.push([col, field]);
     }
-    if (cells.length === 0) continue;
-    written += cells.length;
-    width = Math.max(width, cells.length);
-    if (written > MAX_CELLS || width * rows.length > MAX_CELLS) throw tooLarge();
-    rows.push({ line: Array.from(cells, (cell) => csvField(cell ?? null)).join(","), cells: cells.length });
+    if (entries.length === 0) continue;
+    const built = buildRowCsv(entries, inOrder);
+    width = Math.max(width, built.width);
+    fieldCharsTotal += built.fieldChars;
+    if (width * nextRows > MAX_CELLS || fieldCharsTotal + width * nextRows > MAX_OUTPUT_CHARS) throw tooLarge();
+    lines.push(built.line);
+    widths.push(built.width);
   }
 
-  const csv = rows.map(({ line, cells }) => `${line}${",".repeat(width - cells)}\n`);
-  return { csv, sheet: sheet.name };
+  return { lines, widths, width, sheet: sheet.name };
+}
+
+/**
+ * Reads `sheetName` (the first visible worksheet when omitted) as CSV text with a header row, padded so every row is as
+ * wide as the widest.
+ */
+export async function workbookSheetToCsv(file: File, sheetName?: string): Promise<{ csv: string[]; sheet: string }> {
+  const { lines, widths, width, sheet } = await parseSheetRows(file, sheetName);
+  for (let i = 0; i < lines.length; i++) {
+    lines[i] = `${lines[i]}${",".repeat(width - widths[i]!)}\n`;
+  }
+  return { csv: lines, sheet };
+}
+
+/** Streams padded CSV lines to `write`, avoiding a second full copy in memory. */
+export async function writeWorkbookSheetToCsv(
+  file: File,
+  write: (line: string) => Promise<void> | void,
+  sheetName?: string,
+): Promise<{ sheet: string }> {
+  const { lines, widths, width, sheet } = await parseSheetRows(file, sheetName);
+  for (let i = 0; i < lines.length; i++) {
+    const line = `${lines[i]}${",".repeat(width - widths[i]!)}\n`;
+    lines[i] = "";
+    await write(line);
+  }
+  return { sheet };
 }

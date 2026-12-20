@@ -177,7 +177,7 @@ test("view mode opens directly from the URL, supports filtering, and locks widge
   await expect(page.getByRole("heading", { name: "Add your data" })).toBeVisible();
 });
 
-test("a report near the 10 MB limit autosaves and reopens intact after reload", async ({ page }) => {
+test("a report near the 2 MB limit autosaves and reopens intact after reload", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "New report" }).click();
   await expect(page.getByRole("heading", { name: "Add your data" })).toBeVisible();
@@ -195,8 +195,8 @@ test("a report near the 10 MB limit autosaves and reopens intact after reload", 
       };
     }).__qc;
     const base = structuredClone(qc.doc.getState().report);
-    const chunk = "X".repeat(480 * 1024);
-    base.name = "10MB Report";
+    const chunk = "X".repeat(96 * 1024);
+    base.name = "2MB Report";
     base.pages[0]!.widgets = Array.from({ length: 20 }, (_, i) => ({
       id: `w_${i}`,
       type: "scorecard",
@@ -208,7 +208,7 @@ test("a report near the 10 MB limit autosaves and reopens intact after reload", 
     qc.doc.getState().loadReport(base);
     return qc.serialize().length;
   });
-  expect(expectedLength).toBeGreaterThan(9 * 1024 * 1024);
+  expect(expectedLength).toBeGreaterThan(1.8 * 1024 * 1024);
 
   await expect.poll(async () => (await savedJson(page))?.length ?? 0).toBe(expectedLength);
   await expect(page.getByRole("alert")).toHaveCount(0);

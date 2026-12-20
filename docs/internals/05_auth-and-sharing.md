@@ -16,7 +16,7 @@ cookie. QueryCast keeps everything after sign-in: workspaces, memberships, share
   never links to an existing account with the same email by a different method (`account_not_linked`): otherwise
   whoever controls a provider account for that address takes over the QueryCast one. Provider tokens are not stored;
   Google data access is a separate credential ([06_google-credentials.md](06_google-credentials.md)).
-- **Rate limits live in the database**, so they hold across instances. They key on the client address from
+- **Sign-in rate limits live in the database**, so they survive restarts. They key on the client address from
   `clientKey()`, which trusts the last entry of `QUERYCAST_CLIENT_IP_HEADER` (`X-Forwarded-For` by default) when
   `QUERYCAST_BASE_URL` is set: a server reached directly at that URL, with no proxy in front, lets clients choose their
   own key. A host with several proxies of its own can put one of them last, which spreads one client over several keys.

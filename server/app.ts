@@ -26,6 +26,7 @@ import { createImporter, type Importer } from "./duckdb/importer";
 import { createPublicSheetReader, type SheetFetch } from "./google/publicSheet";
 import type { ServerExtensions } from "./extensions";
 import { createQueryRequestLimiter, type QueryRequestLimits } from "./live/requestLimit";
+import { createReportReadCache } from "./reports/readCache";
 import { meRoutes } from "./routes/me";
 import { reportRoutes } from "./routes/reports";
 import { sourceRoutes } from "./routes/sources";
@@ -96,8 +97,27 @@ export type AppDeps = {
   refreshLimits?: { concurrency?: number; maxQueued?: number };
   /** Tests override the per-caller query request limits. */
   queryRequestLimits?: Partial<QueryRequestLimits>;
+  /** Tests override the per-caller report document request limits. */
+  reportRequestLimits?: Partial<QueryRequestLimits>;
   /** Absent on a self-hosted server. */
   extensions?: ServerExtensions;
+};
+
+/** Cap on JSON API request bodies (report saves/creates and query payloads). */
+export const MAX_JSON_BODY_BYTES = 2 * 1024 * 1024;
+
+/** One signed-in person's report reads and saves: several tabs autosaving about once a second each stay under it. */
+export const DEFAULT_REPORT_REQUEST_LIMITS: QueryRequestLimits = {
+  capacity: 60,
+  refillPerSecond: 5,
+  maxInFlight: 6,
+};
+
+/** Callers known only by address, through a view link or on a server without sign-in: a whole office can share one. */
+export const DEFAULT_SHARE_REQUEST_LIMITS: QueryRequestLimits = {
+  capacity: 240,
+  refillPerSecond: 20,
+  maxInFlight: 32,
 };
 
 /** Tests swap in a stand-in `authorise` to prove every route asks it. */
@@ -122,9 +142,17 @@ export function createApp(options: AppOptions): Hono<AppBindings> {
   // uploads need; JSON is read whole.
   app.use(`${AUTH_BASE_PATH}/*`, bodyLimit({ maxSize: 64 * 1024, onError: tooLarge }));
   const queryRequestLimiter = createQueryRequestLimiter(deps.queryRequestLimits, () => now().getTime());
+  const reportRequestLimiter = createQueryRequestLimiter(
+    { ...DEFAULT_REPORT_REQUEST_LIMITS, ...deps.reportRequestLimits },
+    () => now().getTime(),
+  );
+  const shareRequestLimiter = createQueryRequestLimiter(
+    { ...DEFAULT_SHARE_REQUEST_LIMITS, ...deps.reportRequestLimits },
+    () => now().getTime(),
+  );
   // Cooldown runs before body buffering and auth so blocked retries never consume chunked bodies or hit the database.
   app.use("/api/reports/:reportId/live/*", queryCooldownMiddleware(queryRequestLimiter, sessionCookieName(deps.settings.baseUrl)));
-  const jsonLimit = bodyLimit({ maxSize: 10 * 1024 * 1024, onError: tooLarge });
+  const jsonLimit = bodyLimit({ maxSize: MAX_JSON_BODY_BYTES, onError: tooLarge });
   // Query routes apply `jsonLimit` after admission so over-limit requests never buffer bodies either.
   app.use("/api/*", (c, next) =>
     /^\/api\/reports\/[^/]+\/(?:sources\/[^/]+\/upload|live\/(?:query|batch))$/.test(c.req.path) ? next() : jsonLimit(c, next),
@@ -143,9 +171,10 @@ export function createApp(options: AppOptions): Hono<AppBindings> {
   app.route("/", bigqueryRoutes(deps));
   app.route("/", postgresRoutes(deps));
   app.route("/", liveRoutes(deps, queryRequestLimiter, jsonLimit));
+  const reportReadCache = createReportReadCache();
   app.route("/", sourceRoutes(deps));
-  app.route("/", reportRoutes(deps));
-  app.route("/", linkRoutes(deps));
+  app.route("/", reportRoutes(deps, { report: reportRequestLimiter, share: shareRequestLimiter }, reportReadCache));
+  app.route("/", linkRoutes(deps, shareRequestLimiter, reportReadCache));
   app.route("/", blobRoutes(deps));
   // These authorise by signature, not by sign-in.
   if (deps.blobs.routes) app.route("/", deps.blobs.routes);
@@ -180,7 +209,9 @@ function securityHeaders(settings: AppDeps["settings"]): MiddlewareHandler {
   };
 }
 
-export function refresherFor(deps: AppDeps): Refresher | null {
+export function refresherFor(
+  deps: Pick<AppDeps, "db" | "settings" | "blobs" | "log" | "googleConnect" | "importer" | "sheetFetch" | "extensions" | "refreshLimits" | "now">,
+): Refresher | null {
   const googleConnect = googleConnectEnabled(deps) ? deps.googleConnect : undefined;
   if (!googleConnect && !deps.importer) return null;
   const now = deps.now ?? (() => new Date());

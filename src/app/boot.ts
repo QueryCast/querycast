@@ -95,7 +95,7 @@ function replayUnsaved(): void {
   void reportSession.replay().then((result) => {
     if (!result) return;
     if (result.ok) ui().setAutosaveError(null);
-    else if (result.reason !== "error" && result.reason !== "conflict") ui().setAutosaveError(result.error);
+    else if (result.reason !== "conflict" && (result.reason !== "error" || result.retryable === false)) ui().setAutosaveError(result.error);
   });
 }
 
