@@ -96,6 +96,17 @@ Setup and commands: [00_development.md](docs/operations/00_development.md). Test
   harness that did the work.
 - Upload PR screenshots and recordings to GitHub. Never commit PR-only assets.
 - One request is one PR. Split only when asked.
+- CodeRabbit reviews only when asked, and reviews are limited. Comment `@coderabbitai review` when you mark a PR ready
+  if a mistake in it could:
+  - expose data or bypass access: auth, share links, credentials, viewer queries
+  - lose or corrupt data: migrations, saving, snapshots, blob storage, backups
+  - return wrong results: the query planner, caching
+  - stall the server: jobs, concurrency, rate limits, transactions
+  - break or compromise a release: workflows, Dockerfile, release scripts
+- Skip CodeRabbit for docs, copy, styling, tests and mechanical refactors. If unsure, ask for the review. Ask again
+  only if the fixes add new logic in the areas above. If it is rate limited, tell the developer instead of waiting or
+  retrying.
+- Say in Verification whether the PR needs a CodeRabbit review, and why.
 
 ## Releases
 
