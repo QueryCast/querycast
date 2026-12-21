@@ -203,7 +203,7 @@ describe("the Google connection in the browser", () => {
       expect(calls.map((c) => c.url)).toEqual(["/api/google/picker-token"]);
     });
 
-    it("opens Google's sign-in inside the click when the page already knows it isn't connected (review round 1, bug 7)", async () => {
+    it("opens Google's sign-in inside the click when the page already knows it isn't connected", async () => {
       const { deps, calls } = server({
         "/api/google/connection": { status: 200, body: { connected: false, shared: true } },
         "/api/google/connect": connectOk,
@@ -271,7 +271,7 @@ describe("the Google connection in the browser", () => {
       expect(calls.map((c) => c.url)).toEqual(["/api/google/connect"]);
     });
 
-    it("a credential failure on the user's own source while the page is open makes the next pick sign in at once (review round 2)", async () => {
+    it("a credential failure on the user's own source while the page is open makes the next pick sign in at once", async () => {
       const { deps, calls } = server({
         "/api/google/connection": { status: 200, body: { connected: true, shared: false, email: "ada@gmail.com", status: "active" } },
         "/api/google/connect": connectOk,
@@ -290,7 +290,7 @@ describe("the Google connection in the browser", () => {
       useBoundSources.getState().reset(undefined);
     });
 
-    it("a poll touching a source that still shows an old failure doesn't undo a reconnect made since (review round 3)", async () => {
+    it("a poll touching a source that still shows an old failure doesn't undo a reconnect made since", async () => {
       const failure = { kind: "broken", reason: "invalid_grant", failedAt: "2026-11-28T10:00:00Z" } as const;
       useBoundSources.getState().reset({ ds1: { freshnessSeconds: 3600, refreshing: false, canRebind: true, failure } } as unknown as BoundSources);
       const { deps } = server({ "/api/google/connection": { status: 200, body: { connected: true, shared: false, email: "ada@gmail.com", status: "active" } } });
@@ -344,7 +344,7 @@ describe("the Google connection in the browser", () => {
   });
 });
 
-describe("Google Identity Services' code client (review round 1, bug 7)", () => {
+describe("Google Identity Services' code client", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it("opens its window synchronously when it is already loaded, keeping Sheets scopes by default and supporting BigQuery incremental consent", async () => {

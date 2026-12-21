@@ -6,9 +6,15 @@ import { attachFile } from "./actions";
 import { useDataStatus } from "./status";
 import { UploadError, uploadFile } from "./uploadFile";
 
+const mockedServerConfig = vi.fn<() => { maxSnapshotMb: number | null } | null>(() => null);
 vi.mock("../app/library", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../app/library")>();
-  return { ...actual, flushAutosave: () => undefined, reportSession: { ...actual.reportSession, activeId: () => "r1" } };
+  return {
+    ...actual,
+    flushAutosave: () => undefined,
+    reportSession: { ...actual.reportSession, activeId: () => "r1" },
+    serverConfig: () => mockedServerConfig(),
+  };
 });
 vi.mock("./uploadFile", async (importOriginal) => ({ ...(await importOriginal<typeof import("./uploadFile")>()), uploadFile: vi.fn() }));
 
@@ -37,4 +43,15 @@ it("keeps the data from before when the new file can't be read", async () => {
   await attachFile(source(), new File(["x"], "bad.csv"));
   expect(source().snapshot).toEqual(snapshot("a"));
   expect(useDataStatus.getState().sources.ds).toMatchObject({ state: "ready", error: "This file could not be read." });
+});
+
+it("refuses a file over the server's maxSnapshotMb limit before starting an upload", async () => {
+  mockedServerConfig.mockReturnValue({ maxSnapshotMb: 0.00001 });
+  const { uploadFile: realUploadFile } = await vi.importActual<typeof import("./uploadFile")>("./uploadFile");
+  const onPhase = vi.fn();
+  await expect(
+    realUploadFile({ reportId: "r1", dataSourceId: "ds" }, new File(["a".repeat(200)], "big.csv"), { onPhase }),
+  ).rejects.toThrow(/this server can read/);
+  expect(onPhase).not.toHaveBeenCalled();
+  mockedServerConfig.mockReturnValue(null);
 });

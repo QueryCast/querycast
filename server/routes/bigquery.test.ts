@@ -812,7 +812,7 @@ describe("BigQuery server routes: bindings, preview, queries, cache, jobs, secur
     expect(errText).not.toContain("SELECT");
   });
 
-  it("retries once on 401 token cache revocation and surfaces broken credential when refresh token is revoked", async () => {
+  it("surfaces a broken credential when the refresh token is revoked", async () => {
     const ctx = await setupServer();
     await ctx.server.request(`/api/reports/${ctx.reportId}/bigquery/bind`, {
       method: "POST",
@@ -1640,15 +1640,35 @@ describe("BigQuery live queries: viewer scope, sharing, job races, cache upkeep"
   });
 
   it("tells an editor why a calculated field can't be compiled, and a viewer nothing more than that it failed", async () => {
-    const ctx = await setupServer();
+    const ctx = await setupServer({ accounts: true });
     await bind(ctx);
-    const fields = [...ctx.report.dataSources[0]!.fields, { id: "broken", sourceName: "", name: "Broken", type: "number", role: "metric", formula: "[revenue] +" }];
+    const fields = [...ctx.report.dataSources[0]!.fields, { id: "broken", sourceName: "", name: "Broken", type: "number" as const, role: "metric" as const, formula: "[revenue] +" }];
     const widget: DataWidget = { ...ctx.scorecardWidget, query: { ...ctx.scorecardWidget.query, metrics: [{ fieldId: "broken", agg: "sum" }] } };
     const res = await query(ctx, { kind: "widget", widget, fields, interaction: { filters: {}, drill: {} }, today: "2026-03-01" });
     expect(res.status).toBe(400);
     const body = (await res.json()) as { error: string; code: string };
     expect(body.code).toBe("invalid_spec");
     expect(body.error).not.toBe("The query failed unexpectedly.");
+
+    // Save the broken calculated field into the report so a viewer hits the same compile failure.
+    const updatedReport = {
+      ...ctx.report,
+      id: ctx.reportId,
+      dataSources: ctx.report.dataSources.map((ds) => (ds.id === "ds_bq" ? { ...ds, fields } : ds)),
+      pages: ctx.report.pages.map((p, i) => (i === 0 ? { ...p, widgets: [widget] } : p)),
+    };
+    await ctx.server.database.db.updateTable("reports").set({ json: serializeReport(updatedReport) }).where("id", "=", ctx.reportId).execute();
+    const viewerHeaders = await viewLink(ctx);
+    const viewerRes = await ctx.server.request(`/api/reports/${ctx.reportId}/live/query`, {
+      method: "POST",
+      headers: viewerHeaders,
+      body: JSON.stringify({ kind: "widget", dataSourceId: "ds_bq", sourceRevision: "", widgetId: widget.id, interaction: { filters: {}, drill: {} } }),
+    });
+    expect(viewerRes.status).toBe(400);
+    const viewerBody = (await viewerRes.json()) as { error: string; code: string };
+    expect(viewerBody.code).toBe("invalid_spec");
+    expect(viewerBody.error).not.toBe(body.error);
+    expect(viewerBody.error).not.toContain("[revenue]");
   });
 
   it("billing and too-large errors don't mark the binding broken, and are worded for BigQuery", async () => {
@@ -1722,7 +1742,15 @@ describe("BigQuery live queries: viewer scope, sharing, job races, cache upkeep"
 
   it("deduplicates concurrent coalesced /live/batch misses across callers and holds starter viewer slot until all merged jobs drop", async () => {
     const starts = holdable("startQuery");
-    const limiter = createBigQueryRateLimiter({ viewLinkMaxInFlight: 1 });
+    const baseLimiter = createBigQueryRateLimiter({ viewLinkMaxInFlight: 1 });
+    let onWait: (() => void) | null = null;
+    const limiter: typeof baseLimiter = {
+      ...baseLimiter,
+      acquireWaiting(input, maxWaitMs) {
+        onWait?.();
+        return baseLimiter.acquireWaiting(input, maxWaitMs);
+      },
+    };
     const ctx = await setupServer({ accounts: true, wrapApi: starts.wrap, rateLimiter: limiter });
     await bind(ctx, { freshnessSeconds: 0 });
     const sc1: DataWidget = { ...ctx.scorecardWidget, id: "sc1", query: { dimensions: [], metrics: [{ fieldId: "revenue", agg: "sum" }], filters: [], sort: [] } };
@@ -1794,13 +1822,15 @@ describe("BigQuery live queries: viewer scope, sharing, job races, cache upkeep"
     // Cancel job1: viewer still owns job2 on the merged execution, so a 3rd query waits behind viewLinkMaxInFlight=1.
     const queriesBefore = ctx.bq.queries.length;
     expect((await ctx.server.request(`/api/reports/${ctx.reportId}/live/jobs/${job1}`, { method: "DELETE", headers: ctx.authHeaders(viewerHeaders) })).status).toBe(204);
+    const queued = new Promise<void>((resolve) => {
+      onWait = resolve;
+    });
     const waiting = ctx.server.request(`/api/reports/${ctx.reportId}/live/query`, {
       method: "POST",
       headers: ctx.authHeaders(viewerHeaders),
       body: JSON.stringify({ kind: "widget", dataSourceId: "ds_bq", sourceRevision: "", widgetId: ctx.barWidget.id, interaction: { filters: {}, drill: {} } }),
     });
-    // Flush async report/binding lookups; the query must remain queued while job2 still holds the viewer slot.
-    for (let i = 0; i < 8; i++) await Promise.resolve();
+    await queued;
     expect(ctx.bq.queries.length).toBe(queriesBefore);
     expect(limiter.inFlightCount(`${ctx.reportId}:ds_bq`)).toBe(1);
 

@@ -56,8 +56,7 @@ Interfaces with more than one implementation share one test suite that every imp
   they need).
 - With no local Postgres, use a PGlite wire server. Install `@electric-sql/pglite` and `@electric-sql/pglite-socket` in a
   scratch directory outside the repo, run `bunx pglite-server -p <port> -m 20` there, then
-  `TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:<port>/postgres bun test ./server/<path>`. Known difference:
-  `server/blobs/exportWithData.test.ts` fails on PGlite because parallel connections share one session.
+  `TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:<port>/postgres bun test ./server/<path>`.
 - The S3 blob store tests need a bucket, named by the `TEST_S3_*` variables (CI starts MinIO).
 
 ## External services
@@ -69,7 +68,8 @@ Tests never call Google, BigQuery or an OIDC provider. Use the fakes in `server/
 `playwright.config.ts` has three projects: `app` (the Vite dev server in front of a
 real server, for the specs that read `window.__qc`), `server` (the built app on a real server) and `google` (a server wired to the fake Google and BigQuery). Ports come from
 `e2e/ports.ts`, so several checkouts can run e2e at once. The specs of a project share one server and its library, so find a
-report by its address or a unique name, never by its place in the list.
+report by its address or a unique name, never by its place in the list. Specs under `e2e/server/` hit the real server and
+never fulfill `/api/` responses with `page.route()` (lint-enforced; abort/continue for fault injection or observation is fine).
 
 A bare `bunx playwright test <spec>` builds `dist/` and starts every server. For one spec, start only its project's
 server: `PW_SERVERS=<app|server|google> bunx playwright test --project=<same> <spec>`, adding `PW_SKIP_BUILD=1` when

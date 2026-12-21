@@ -34,21 +34,6 @@ test("a missing report shows the not-found page", async ({ page }) => {
   await expect(page.getByRole("link", { name: "Back to library" })).toBeVisible();
 });
 
-test("library error state lets the user retry and load reports", async ({ page }) => {
-  let fail = true;
-  await page.route("**/api/reports", (route) => {
-    if (fail && route.request().method() === "GET") {
-      fail = false;
-      return route.fulfill({ status: 500, contentType: "application/json", body: '{"error":"boom"}' });
-    }
-    return route.fallback();
-  });
-  await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Could not load reports" })).toBeVisible();
-  await page.getByRole("button", { name: "Try again" }).click();
-  await expect(page.getByRole("heading", { name: "Reports" })).toBeVisible();
-});
-
 test("rename, duplicate and delete in the library change what the server stores", async ({ page, request }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "New report" }).click();
@@ -78,34 +63,4 @@ test("rename, duplicate and delete in the library change what the server stores"
   await expect(row(`${title} (copy)`)).toHaveCount(0);
   expect((await request.get(`/api/reports/${encodeURIComponent(id)}`)).status()).toBe(200);
   expect((await (await request.get("/api/reports")).json()).some((r: { name: string }) => r.name === `${title} (copy)`)).toBe(false);
-});
-
-test("double-clicking New report sends only one create request and shows Creating… feedback", async ({ page }) => {
-  let creates = 0;
-  let releaseCreate: (() => void) | null = null;
-  await page.route("**/api/reports", async (route) => {
-    if (route.request().method() === "POST") {
-      creates += 1;
-      if (creates === 1 && !releaseCreate) {
-        await new Promise<void>((resolve) => {
-          releaseCreate = resolve;
-        });
-      }
-    }
-    await route.fallback();
-  });
-
-  await page.goto("/");
-  await expect(page.getByRole("button", { name: "New report" })).toBeVisible();
-  await page.evaluate(() => {
-    const btn = Array.from(document.querySelectorAll("button")).find((b) => b.textContent?.includes("New report"));
-    btn?.click();
-    btn?.click();
-  });
-
-  await expect(page.getByRole("button", { name: /Creating/ })).toBeDisabled();
-  expect(creates).toBe(1);
-  releaseCreate!();
-  await expect(page).toHaveURL(/\/r\//);
-  expect(creates).toBe(1);
 });

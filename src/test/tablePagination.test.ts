@@ -111,12 +111,26 @@ describe("table pagination (widget-results seam)", () => {
   });
 
   it("pages stably across ties in the sort", async () => {
+    // c01..c08 have Revenue 990..920, c09..c12 tie at 900, and c13..c20 have 870..800,
+    // so the 4-row tie sits at positions 8..11 and straddles the pageSize 10 boundary.
+    const tiedRows = cityRows.map((r, i) => (i >= 8 && i <= 11 ? { ...r, Revenue: 900 } : r));
     const table = makeTable({}, { pageSize: 10 });
-    const seen = [
-      ...cities((await run(table, { tablePage: 0 })).main.rows),
-      ...cities((await run(table, { tablePage: 1 })).main.rows),
-      ...cities((await run(table, { tablePage: 2 })).main.rows),
-    ];
+    const runPage = async (tablePage: number) => {
+      const res = await runWidgetQuery({
+        report: { ...createEmptyReport(), dataSources: [source], pages: [{ ...createPage(), widgets: [table] }] },
+        widgetId: table.id,
+        interaction: { filters: {}, drill: {}, tablePage },
+        rows: tiedRows,
+      });
+      if (!("main" in res)) throw new Error("expected a chart result");
+      return cities(res.main.rows);
+    };
+    const [page0, page1, page2] = [await runPage(0), await runPage(1), await runPage(2)];
+    const tied = new Set(["c09", "c10", "c11", "c12"]);
+    expect(page0.slice(8).every((c) => tied.has(String(c)))).toBe(true);
+    expect(page1.slice(0, 2).every((c) => tied.has(String(c)))).toBe(true);
+    const seen = [...page0, ...page1, ...page2];
+    expect(seen).toHaveLength(23);
     expect(new Set(seen).size).toBe(23);
   });
 

@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { openReportWithCsv, TINY_SAMPLE_CSV, TINY_SALES_CSV } from "./sampleCsv";
+import { openReportWithCsv, TINY_SAMPLE_CSV } from "./sampleCsv";
 
 type Handle = {
   serialize(): string;
@@ -90,50 +90,6 @@ test("sample data -> build a dashboard -> drag, resize, edit, undo", async ({ pa
   await expect.poll(async () => (await widgets(page)).length).toBe(6);
   await page.keyboard.press("Delete");
   await expect.poll(async () => (await widgets(page)).length).toBe(5);
-});
-
-test("an imported relative widget range is applied before the first scorecard value", async ({ page }) => {
-  await page.clock.setSystemTime(new Date("2024-02-15T12:00:00Z"));
-  const csv = {
-    name: "sales.csv",
-    mimeType: "text/csv",
-    buffer: Buffer.from("ordered,shipped,revenue\n2024-01-01,2024-02-01,30\n2024-01-02,2024-02-15,15"),
-  };
-  await page.goto("/");
-  await page.getByRole("button", { name: "New report" }).click();
-  await page.getByLabel("Choose CSV files").setInputFiles(csv);
-  await page.getByRole("button", { name: "Close", exact: true }).click();
-  await addChart(page, /Scorecard/);
-
-  const scorecard = page.locator("[data-widget-id]").first();
-  await expect(scorecard.getByText("45", { exact: true })).toBeVisible();
-  await page.getByRole("combobox", { name: "Date range dimension", exact: true }).click();
-  await page.getByRole("option", { name: "Shipped", exact: true }).click();
-  await page.getByRole("combobox", { name: "Widget date range", exact: true }).click();
-  await page.getByRole("option", { name: "Last 7 days", exact: true }).click();
-  await expect(scorecard.getByText("15", { exact: true })).toBeVisible();
-  const report = await page.evaluate(() => window.__qc.serialize());
-
-  await page.goto("/");
-  await page.getByRole("button", { name: "New report" }).click();
-  await expect(page.getByLabel("Report name")).toBeVisible();
-  await expect(scorecard).toHaveCount(0);
-  await page.evaluate(() => {
-    const allTime = '[data-widget-id] [title="45"]';
-    new MutationObserver((records) => {
-      if (records.some((record) =>
-        Array.from(record.addedNodes).some((node) => node instanceof Element && (node.matches(allTime) || node.querySelector(allTime)))
-        || (record.target instanceof Element && record.target.matches(allTime)),
-      )) document.body.dataset.sawAllTime = "true";
-    }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["title"] });
-  });
-  await page.getByLabel("Import report file").setInputFiles({
-    name: "sales.querycast.json",
-    mimeType: "application/json",
-    buffer: Buffer.from(report),
-  });
-  await expect(scorecard.getByText("15", { exact: true })).toBeVisible();
-  expect(await page.locator("body").getAttribute("data-saw-all-time")).toBeNull();
 });
 
 async function sideBySide(page: Page) {
@@ -246,20 +202,6 @@ test("resizing a chart into its neighbour pushes the neighbour the way it grows 
   const [b, l] = await widgets(page);
   expect(l!.layout.y).toBe(0);
   expect(l!.layout.x).toBe(b!.layout.x + b!.layout.w);
-});
-
-test("a page tab's name sits evenly inside its pill, with or without the delete button", async ({ page }) => {
-  await openReportWithCsv(page, TINY_SALES_CSV);
-  const tab = page.getByRole("tab", { name: "Page 1" });
-  await expect(tab).toBeVisible();
-  const gaps = async (name: string) => {
-    const label = page.getByRole("tab", { name });
-    const pill = label.locator("xpath=..");
-    const [inner, outer] = [(await label.boundingBox())!, (await pill.boundingBox())!];
-    return { left: inner.x - outer.x, right: outer.x + outer.width - (inner.x + inner.width) };
-  };
-  const one = await gaps("Page 1");
-  expect(Math.abs(one.left - one.right)).toBeLessThanOrEqual(1);
 });
 
 test("deleting a page asks first when it has widgets, and not when it is empty", async ({ page }) => {

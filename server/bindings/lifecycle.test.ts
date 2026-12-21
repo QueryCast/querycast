@@ -684,7 +684,7 @@ describe("Disconnect Google and member removal", () => {
   });
 });
 
-describe("a removed bound source (review round 1, bug 3)", () => {
+describe("a removed bound source", () => {
   it("a co-editor's save that removes another person's bound source deletes its binding: no more refreshes, its snapshot can go", async () => {
     const google = createFakeGoogle();
     const server = await serve({ google, settings: { auth: "accounts", workspaces: "shared", allowedDomains: ["example.com"] } });
@@ -711,7 +711,7 @@ describe("a removed bound source (review round 1, bug 3)", () => {
     expect(await server.blobs.head({ workspaceId, sha256: bound.snapshot.hash })).toBeNull();
   });
 
-  it("a co-editor's save that lands between a new source's bind and its own save keeps the binding (review round 2)", async () => {
+  it("a co-editor's save that lands between a new source's bind and its own save keeps the binding", async () => {
     const google = createFakeGoogle();
     const server = await serve({ google, settings: { auth: "accounts", workspaces: "shared", allowedDomains: ["example.com"] } });
     const ada = await server.signIn("ada@example.com");
@@ -759,7 +759,7 @@ describe("a removed bound source (review round 1, bug 3)", () => {
     expect(Object.keys((await readStored(server, created.id)).bindings)).toEqual(["ds1"]);
   });
 
-  it("a source bound and then undone before any save counts nowhere, and gc drops its binding and snapshot (review round 3)", async () => {
+  it("a source bound and then undone before any save counts nowhere, and gc drops its binding and snapshot", async () => {
     const google = createFakeGoogle();
     const server = await serve({ google });
     await connectAccount(server, google, "g-1", "team@example.com");
@@ -801,7 +801,7 @@ describe("a removed bound source (review round 1, bug 3)", () => {
   });
 });
 
-describe("a member removed from the allow-list (review round 1, bug 4)", () => {
+describe("a member removed from the allow-list", () => {
   async function adaRemoved() {
     const google = createFakeGoogle();
     const settings = { auth: "accounts" as const, workspaces: "shared" as const, allowedEmails: ["ada@example.com", "grace@example.com"] };

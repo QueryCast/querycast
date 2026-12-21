@@ -12,7 +12,7 @@ const sheet = (overrides: Partial<NonNullable<DataSource["sheet"]>> = {}): DataS
 });
 const unbound = { bound: false, shareViewOnly: false, status: undefined, serverKeepsSheets: true };
 
-describe("what an unbound private sheet asks for (review round 1, bug 6)", () => {
+describe("what an unbound private sheet asks for", () => {
   it("a copied or disconnected source asks to Reconnect", () => {
     expect(sourcePrompt(sheet(), unbound)).toEqual({ kind: "reconnect" });
   });

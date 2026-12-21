@@ -606,15 +606,28 @@ describe("scorecard period comparison", () => {
   });
 
   it("shifts a day cross-filter by the number of days in a custom range", async () => {
-    const result = await run(forRange("2024-02-10", "2024-03-05"), { filters: crossFilter("day", "2024-02-12") });
-    expect(mainAndComparison(result)).toEqual({ current: [[5]], previous: [[null]] });
+    // 2024-02-10..2024-03-05 is 25 days; 2024-02-28 shifts 25 days back to 2024-02-03 (Revenue 20).
+    const rows = [...orders, { Region: "North", Revenue: 11, Ordered: "2024-02-28" }];
+    const result = await runWidgetQuery({
+      report: { ...reportWith(forRange("2024-02-10", "2024-03-05")), dataSources: [datedSource] },
+      widgetId: scorecard.id,
+      interaction: { filters: crossFilter("day", "2024-02-28"), drill: {} },
+      rows,
+    });
+    expect(mainAndComparison(result)).toEqual({ current: [[11]], previous: [[20]] });
   });
 
   it("shifts a cross-filter on the raw date value", async () => {
-    const result = await run(forRange("2024-03-01", "2024-03-31", { comparison: "previousYear" }), { filters: crossFilter(undefined, "2024-03-20") });
-    expect(mainAndComparison(result)).toEqual({ current: [[100]], previous: [[null]] });
-    const prior = await run(forRange("2024-03-01", "2024-03-31", { comparison: "previousYear" }), { filters: crossFilter(undefined, "2024-03-02", "2024-03-20") });
-    expect(mainAndComparison(prior)).toEqual({ current: [[140]], previous: [[null]] });
+    const rows = [...orders, { Region: "South", Revenue: 13, Ordered: "2024-03-05" }];
+    const runRaw = (values: string[]) =>
+      runWidgetQuery({
+        report: { ...reportWith(forRange("2024-03-01", "2024-03-31", { comparison: "previousYear" })), dataSources: [datedSource] },
+        widgetId: scorecard.id,
+        interaction: { filters: crossFilter(undefined, ...values), drill: {} },
+        rows,
+      });
+    expect(mainAndComparison(await runRaw(["2024-03-05"]))).toEqual({ current: [[13]], previous: [[7]] });
+    expect(mainAndComparison(await runRaw(["2024-03-02", "2024-03-05"]))).toEqual({ current: [[53]], previous: [[7]] });
   });
 
   it("finds the prior year's matching bucket", async () => {

@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { MAX_CHART_METRICS, MAX_COMBO_SERIES } from "../document/chartStyle";
 import type { Field, QuerySpec } from "../document/types";
+import { CHART_META, CHART_TYPES, chartMeta, CONTROL_META, CONTROL_TYPES_LIST } from "./meta";
 import { specIssue } from "./spec";
 
 const q = (p: Partial<QuerySpec>): QuerySpec => ({ dimensions: [], metrics: [], filters: [], sort: [], ...p });
@@ -89,5 +91,12 @@ describe("specIssue", () => {
     expect(specIssue("boxplot", q({ dimensions: [{ fieldId: "region" }] }), fields)).toBe("Choose a numeric value field");
     expect(specIssue("boxplot", q({ dimensions: [{ fieldId: "region" }, { fieldId: "region" }] }), fields)).toBe("Choose a numeric field");
     expect(specIssue("boxplot", q({ dimensions: [{ fieldId: "region" }, { fieldId: "rev" }] }), fields)).toBeNull();
+  });
+
+  it("keeps chart and control metadata limits aligned with report schema validators", () => {
+    const valueAxes = CHART_TYPES.filter((t) => chartMeta(t).valueAxes);
+    expect(Math.max(...valueAxes.map((t) => chartMeta(t).maxMetrics))).toBe(MAX_CHART_METRICS);
+    expect(CHART_META.combo.maxMetrics).toBe(MAX_COMBO_SERIES);
+    expect([...CONTROL_TYPES_LIST].sort()).toEqual(Object.keys(CONTROL_META).sort());
   });
 });

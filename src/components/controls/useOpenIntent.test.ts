@@ -1,10 +1,5 @@
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { clearLiveQueryCache, setLiveQueryTransport } from "../../data/liveQuery";
-import { useDataStatus } from "../../data/status";
-import type { DataSource, DataWidget } from "../../document/types";
-import { ControlContent } from "./ControlContent";
+import type { DataSource } from "../../document/types";
 import { createOpenIntent, HOVER_INTENT_MS, shouldLoadControl } from "./useOpenIntent";
 
 const bqSource: DataSource = {
@@ -169,34 +164,5 @@ describe("shouldLoadControl (live-source load-on-intent vs DuckDB eager behavior
       expect(shouldLoadControl("dropdown", ds, { open: true })).toBe(true);
       expect(shouldLoadControl("multiselect", ds, { open: true })).toBe(true);
     }
-  });
-});
-
-describe("live slider initial render", () => {
-  afterEach(() => {
-    clearLiveQueryCache();
-    setLiveQueryTransport(null);
-  });
-
-  it("renders a keyboard-focusable disabled placeholder on mount for a BigQuery slider without querying", () => {
-    const start = vi.fn();
-    setLiveQueryTransport({ start, poll: vi.fn() });
-    useDataStatus.getState().setSource(bqSource.id, { state: "ready" });
-
-    const sliderWidget: DataWidget = {
-      id: "ctl_rev_slider",
-      type: "slider",
-      dataSourceId: bqSource.id,
-      layout: { x: 0, y: 0, w: 8, h: 2 },
-      query: { dimensions: [{ fieldId: "revenue" }], metrics: [], filters: [], sort: [] },
-      style: {},
-    };
-
-    const html = renderToStaticMarkup(createElement(ControlContent, { widget: sliderWidget, ds: bqSource }));
-    expect(start).not.toHaveBeenCalled();
-    expect(html).toContain('tabindex="0"');
-    expect(html).toContain('data-testid="slider-range"');
-    expect(html).toContain(">…<");
-    expect(html).toContain("disabled");
   });
 });

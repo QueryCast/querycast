@@ -22,11 +22,23 @@ const contains = (node: ESTree.Node | null | undefined, match: (n: ESTree.Node) 
 const isAwait = (node: ESTree.Node): boolean => node.type === "AwaitExpression";
 const isExit = (node: ESTree.Node): boolean => node.type === "BreakStatement" || node.type === "ReturnStatement";
 
-// `for (let i = 0; i < n; i++) await step(i)` drives n steps; it only polls when it exits early or has no bound.
+const isMicrotaskTick = (node: ESTree.Node): boolean => {
+  if (node.type !== "AwaitExpression") return false;
+  const arg = node.argument;
+  if (arg.type !== "CallExpression") return false;
+  if (arg.callee.type === "MemberExpression") {
+    const obj = arg.callee.object;
+    const prop = !arg.callee.computed && arg.callee.property.type === "Identifier" ? arg.callee.property.name : undefined;
+    if (obj.type === "Identifier" && obj.name === "Promise" && prop === "resolve") return true;
+  }
+  return false;
+};
+
+// `for (let i = 0; i < n; i++) await step(i)` drives n steps; it polls when it exits early, has no bound, or spins on Promise.resolve().
 const isPoll = (node: Loop): boolean => {
   if (node.type === "ForStatement") {
     if (!contains(node.body, isAwait)) return false;
-    return !node.test || contains(node.body, isExit);
+    return !node.test || contains(node.body, isExit) || contains(node.body, isMicrotaskTick);
   }
   return contains(node.body, isAwait) || contains(node.test, isAwait);
 };

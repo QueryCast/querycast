@@ -124,7 +124,7 @@ describe("area chart model", () => {
     expect(o.series.map((s: AnyOption) => values(s))).toEqual([[0.75, 0.5], [0.25, 0.5]]);
   });
 
-  it("takes the phase C options: legend position, trend lines and missing data", () => {
+  it("applies legend position, trend lines and missing data on area charts", () => {
     const sparse = [["2024-01-01", 1, 1], ["2024-03-01", 3, 3]];
     const model = buildLineModel(props("area", { legendPosition: "bottom", showLegend: true, trendLine: { kind: "linear" }, missingData: "zero" }, sparse));
     const o = opt(model.option);

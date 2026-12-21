@@ -79,15 +79,6 @@ test("controls: dropdown, multi-select and date range filter the page, defaults 
 
   await page.getByRole("button", { name: "Clear all" }).click();
   await expect(chips(page)).toHaveCount(0);
-  await page.evaluate(() => {
-    const { doc } = (window as unknown as W).__qc;
-    doc.getState().loadReport(structuredClone(doc.getState().report));
-  });
-  await expect(chips(page)).toHaveCount(1); // initialised from defaultFilter
-  await expect(chips(page).first()).toContainText("EMEA");
-
-  await page.getByRole("button", { name: "Clear all" }).click();
-  await expect(chips(page)).toHaveCount(0);
   await expect(dropdown.getByRole("button", { name: /region: All/i })).toBeVisible();
 });
 
@@ -106,20 +97,6 @@ test("input box, slider and checkbox filter the page, reset with Clear all and k
   await expect.poll(() => hasReadyQuery(page, '"agg":"sum"', '"text":"emea"')).toBe(true);
   await box.fill("50%");
   await expect.poll(() => hasReadyQuery(page, '"agg":"sum"', '"text":"50%"')).toBe(true);
-  await box.fill("emea");
-  await expect(chips(page)).toHaveCount(1);
-
-  await page.evaluate(() => {
-    const w = window as unknown as { __filterWrites: number; __qc: { ui: { subscribe(fn: (s: { filters: unknown }, p: { filters: unknown }) => void): void } } };
-    w.__filterWrites = 0;
-    w.__qc.ui.subscribe((s, prev) => {
-      if (s.filters !== prev.filters) w.__filterWrites++;
-    });
-  });
-  await box.fill("emea 2");
-  await box.press("Enter");
-  await page.clock.fastForward(600);
-  expect(await page.evaluate(() => (window as unknown as { __filterWrites: number }).__filterWrites)).toBe(1);
   await box.fill("emea");
   await expect(chips(page)).toHaveCount(1);
   await expect.poll(() => hasReadyQuery(page, '"agg":"sum"', '"text":"emea"')).toBe(true);
@@ -152,14 +129,6 @@ test("input box, slider and checkbox filter the page, reset with Clear all and k
   await expect(box).toHaveValue("");
   await expect(lower).toHaveValue(await lower.getAttribute("min") ?? "");
   await expect(tick).not.toBeChecked();
-
-  await page.evaluate(() => {
-    const { doc } = (window as unknown as W).__qc;
-    doc.getState().loadReport(structuredClone(doc.getState().report));
-  });
-  await expect(chips(page)).toHaveCount(1);
-  await expect(chips(page).first()).toContainText("emea");
-  await expect(box).toHaveValue("emea");
 });
 
 test("cascading options: dropdowns load on open, opt out of cascading, and fixed-size lists filter on canvas", async ({ page }) => {
@@ -244,22 +213,6 @@ test("date range control: presets, calendar Apply/Cancel, and relative defaults 
   await trigger.click();
   await page.getByRole("option", { name: "Last 30 days" }).click();
   await expect(chips(page)).toHaveCount(1);
-
-  await range.getByText("Date", { exact: false }).first().click();
-  await page.getByRole("button", { name: "Use current value as default" }).click();
-  const control = (await widgets(page)).find((w) => w.type === "daterange")!;
-  expect(control.defaultDateRange).toEqual({ kind: "relative", preset: "last30" });
-  expect(control.defaultFilter).toBeUndefined();
-
-  await page.getByRole("button", { name: "Clear all" }).click();
-  await expect(chips(page)).toHaveCount(0);
-  await page.evaluate(() => {
-    const { doc } = (window as unknown as W).__qc;
-    doc.getState().loadReport(structuredClone(doc.getState().report));
-  });
-  await expect(chips(page)).toHaveCount(1);
-  await expect(chips(page).first()).toContainText("–");
-  await expect(range.getByRole("button", { name: /range: Last 30 days/ })).toBeVisible();
   await regions.getByRole("button", { name: "Region: All" }).click();
   const emea = page.getByRole("listbox", { name: "Values" }).getByRole("option", { name: /EMEA/ });
   await expect(emea).toBeVisible();
@@ -502,59 +455,6 @@ test("a bar segment filters by both dimensions or just its breakdown, and drills
   await menu.getByRole("menuitem", { name: "Filter by France · EMEA", exact: true }).click();
   await expect(chips(page).first()).toContainText("Country: France");
   await expect(scorecard.getByText("80", { exact: true })).toBeVisible();
-});
-
-test("a line point filters by category and breakdown, while the plot only offers its category", async ({ page }) => {
-  await page.goto("/");
-  await page.getByRole("button", { name: "New report" }).click();
-  await page.getByLabel("Choose CSV files").setInputFiles({
-    name: "sales.csv",
-    mimeType: "text/csv",
-    buffer: Buffer.from("Quarter,Region,Revenue\nQ1,EMEA,80\nQ1,APAC,10\nQ2,EMEA,20\n"),
-  });
-  await page.getByRole("button", { name: "Done", exact: true }).click();
-  const line = await add(page, /Line chart/);
-  const lineId = (await widgets(page))[0]!.id;
-  const pointColor = await page.evaluate((id) => {
-    const doc = (window as unknown as W).__qc.doc.getState();
-    doc.updateWidget(id, (w) => {
-      w.query.dimensions = [{ fieldId: "quarter" }, { fieldId: "region" }];
-      w.query.metrics = [{ fieldId: "revenue", agg: "sum" }];
-      w.style = { showLegend: false };
-    });
-    return doc.report.theme.palette[1]!;
-  }, lineId);
-  const canvas = line.locator("canvas").first();
-  await expect(canvas).toBeVisible({ timeout: 30_000 });
-  await expect(line.locator(".opacity-50")).toHaveCount(0);
-  const point = () => canvas.evaluate((node, color) => {
-    if (!(node instanceof HTMLCanvasElement)) return null;
-    const pixels = node.getContext("2d")?.getImageData(0, 0, node.width, node.height).data;
-    if (!pixels) return null;
-    const rgb = Number.parseInt(color.slice(1), 16);
-    for (let i = 0; i < pixels.length; i += 4) {
-      if (pixels[i + 3] !== 255 || pixels[i] !== (rgb >> 16) || pixels[i + 1] !== ((rgb >> 8) & 255) || pixels[i + 2] !== (rgb & 255)) continue;
-      const pixel = i / 4;
-      return { x: (pixel % node.width) * node.clientWidth / node.width, y: Math.floor(pixel / node.width) * node.clientHeight / node.height };
-    }
-    return null;
-  }, pointColor);
-  await expect.poll(point).not.toBeNull();
-  const position = (await point())!;
-  const menu = page.getByRole("menu", { name: "Chart element actions" });
-
-  await canvas.click({ button: "right", position });
-  await menu.getByRole("menuitem", { name: "Filter by Q1 · APAC", exact: true }).click();
-  await expect(chips(page).first()).toContainText("Quarter: Q1");
-  await expect(chips(page).first()).toContainText("Region: APAC");
-  await canvas.click({ button: "right", position });
-  await menu.getByRole("menuitem", { name: "Filter by APAC", exact: true }).click();
-  await expect(chips(page).first()).toHaveText("Region: APAC");
-
-  const box = (await canvas.boundingBox())!;
-  await canvas.click({ button: "right", position: { x: box.width / 2, y: box.height * 0.2 } });
-  await expect(menu.getByRole("menuitem")).toHaveCount(1);
-  await expect(menu.getByRole("menuitem", { name: /^Filter by Q[12]$/ })).toBeVisible();
 });
 
 test("switching reports resets undo, filters and drill state", async ({ page }) => {

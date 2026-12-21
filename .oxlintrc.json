@@ -140,7 +140,15 @@
         "querycast/no-sleep-in-tests": "error",
         "querycast/no-test-timeout-or-retry": "error",
         "querycast/require-skip-reason": "error",
-        "querycast/no-polling-loop-in-tests": "error"
+        "querycast/no-polling-loop-in-tests": "error",
+        "querycast/no-elapsed-time-in-tests": "error",
+        "querycast/no-vacuous-expect": "error"
+      }
+    },
+    {
+      "files": ["e2e/server/**/*.spec.ts"],
+      "rules": {
+        "querycast/no-api-route-mock-in-server-e2e": "error"
       }
     },
     {

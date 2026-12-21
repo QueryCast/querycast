@@ -91,7 +91,7 @@ describe("Refresh now on a bound source", () => {
     expect(useDocumentStore.getState().report.dataSources[0]!.snapshot).toMatchObject({ hash: HASH, createdAt: "2026-11-28T10:42:00.000Z" });
   });
 
-  it("a lasting failure shows on the source, and a later good Refresh now clears it (review round 1, bug 2)", async () => {
+  it("a lasting failure shows on the source, and a later good Refresh now clears it", async () => {
     fetchMock.mockResolvedValueOnce(answer(404, { error: "Can't read this tab any more. Pick it again.", code: "not_found", reason: "not_found" }));
     await refreshSheet("ds_bound");
     expect(useBoundSources.getState().bound.ds_bound!.failure).toEqual({ kind: "broken", reason: "not_found", failedAt: expect.any(String) });

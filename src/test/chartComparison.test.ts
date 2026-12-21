@@ -149,15 +149,9 @@ describe("date range controls and the chart's date range dimension", () => {
     expect(result.main.rows).toEqual([[3]]);
   });
 
-  it("ANDs a control on another date field as an ordinary filter and keeps the widget date range as the current period", async () => {
+  it("ANDs a control on another date field as an ordinary filter and compares against the period before the widget date range", async () => {
     const result = await runWith(card(), control("shipped", "2024-03-01", "2024-03-31"));
     expect(result.main.rows).toEqual([[4]]);
-  });
-
-  it("compares against the period before the widget date range when the control is on another field", async () => {
-    const result = await runWith(card(), control("shipped", "2024-03-01", "2024-03-31"));
-    expect(result.main.rows).toEqual([[4]]);
-    const withComparison = await runWith(card({ comparison: "previousPeriod" }), control("shipped", "2024-03-01", "2024-03-31"));
-    expect(withComparison.comparison?.rows).toEqual([[2]]);
+    expect(result.comparison?.rows).toEqual([[2]]);
   });
 });

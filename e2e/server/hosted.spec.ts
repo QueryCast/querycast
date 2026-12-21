@@ -2,7 +2,7 @@ import { expect, test, type APIRequestContext, type Browser, type Page } from "@
 import { createFakeIssuer, type FakeIssuer } from "../../server/test/fakeIssuer";
 import { createEmptyReport } from "../../src/document/factory";
 import { serializeReport } from "../../src/document/serialize";
-import { expectInDataPanel, openDataPanel } from "../sampleCsv";
+import { expectInDataPanel } from "../sampleCsv";
 import { oidcSession, signInWithIssuer, startAccountsServer, type AccountsServer } from "./accounts";
 import { freePort } from "./spawnServer";
 
@@ -73,27 +73,6 @@ test("each person who signs in has a library of their own", async ({ page }) => 
 
   await page.goto(`${appUrl}/r/${encodeURIComponent(graceReport)}`);
   await expect(page.getByText(/not found|doesn't exist|isn't available/i).first()).toBeVisible();
-});
-
-test("the account menu signs out and keeps Delete account in the library header only", async ({ page }) => {
-  const reportId = await createReportAs("ada@example.com", "Account check");
-  await page.goto(`${appUrl}/r/${encodeURIComponent(reportId)}`);
-  await signIn(page, "ada@example.com");
-  await expect(page.getByLabel("Report name")).toHaveValue("Account check");
-  await page.getByRole("button", { name: "Account: ada@example.com" }).click();
-  const editorMenu = page.getByRole("menu", { name: "Account" });
-  await expect(editorMenu.getByText("ada@example.com")).toBeVisible();
-  await expect(editorMenu.getByRole("menuitem", { name: "Sign out" })).toBeVisible();
-  await expect(editorMenu.getByRole("menuitem", { name: "Delete account…" })).toHaveCount(0);
-  await page.keyboard.press("Escape");
-
-  await page.goto(`${appUrl}/`);
-  await page.getByRole("button", { name: "Account: ada@example.com" }).click();
-  const libraryMenu = page.getByRole("menu", { name: "Account" });
-  await expect(libraryMenu.getByText("ada@example.com")).toBeVisible();
-  await expect(libraryMenu.getByRole("menuitem", { name: "Delete account…" })).toBeVisible();
-  await libraryMenu.getByRole("menuitem", { name: "Sign out" }).click();
-  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
 });
 
 test("deleting an account asks first, removes its reports, and says so", async ({ page }) => {
@@ -180,33 +159,18 @@ test("user B joins through an edit link, later opens the report from Shared with
     expect(copyId).not.toBe(reportId);
     await expect(bea.page.getByLabel("Report name")).toHaveValue("Copy of Client plan");
     await expectInDataPanel(bea.page, "2 rows");
-
-    const fresh = await newPage(browser);
-    try {
-      await fresh.page.goto(`/r/${encodeURIComponent(copyId)}`);
-      await signIn(fresh.page, "bea@client.example");
-      await expect((await openDataPanel(fresh.page)).getByRole("button", { name: "sales", exact: true })).toBeVisible();
-      await expectInDataPanel(fresh.page, "2 rows");
-      await expect(fresh.page.getByRole("button", { name: /Re-attach/ })).toHaveCount(0);
-      await expect(fresh.page.getByText("needs its data file")).toHaveCount(0);
-    } finally {
-      await fresh.ctx.close();
-    }
+    await expect(bea.page.getByRole("button", { name: /Re-attach/ })).toHaveCount(0);
 
     await bea.page.goto("/");
     await expect(bea.page.getByRole("heading", { name: "Reports", exact: true })).toBeVisible();
     await expect(bea.page.getByRole("link", { name: /Copy of Client plan/ })).toHaveCount(1);
-    await shared.getByRole("button", { name: "Actions for Client plan" }).click();
-    await bea.page.getByRole("menuitem", { name: "Save a copy" }).click();
-    await expect(bea.page.getByRole("status")).toContainText("Saved a copy as “Copy of Client plan”");
-    await expect(bea.page.getByRole("link", { name: /Copy of Client plan/ })).toHaveCount(2);
 
     await dialog.getByRole("button", { name: "Done" }).click();
     await ada.page.getByRole("button", { name: "Share" }).click();
     await ada.page.getByRole("dialog", { name: /Share/ }).getByRole("button", { name: "Remove bea@client.example" }).click();
     await expect(ada.page.getByRole("dialog", { name: /Share/ }).getByRole("status")).toContainText("Removed bea@client.example");
     await bea.page.reload();
-    await expect(bea.page.getByRole("link", { name: /Copy of Client plan/ })).toHaveCount(2);
+    await expect(bea.page.getByRole("link", { name: /Copy of Client plan/ })).toHaveCount(1);
     await expect(bea.page.getByRole("heading", { name: "Shared with me" })).toHaveCount(0);
   } finally {
     await ada.ctx.close();

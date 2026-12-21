@@ -101,14 +101,6 @@ describe("matchRegion", () => {
     expect(guessRegionCountry(["California", "Texas", "NY"], regions)).toBe("US");
     expect(guessRegionCountry(["EMEA", "APAC"], regions)).toBeNull();
   });
-
-  it("guesses quickly for a field with thousands of distinct values", () => {
-    const values = Array.from({ length: 5000 }, (_, i) => (i % 3 === 0 ? `Nowhere ${i}` : ["Victoria", "NSW", "Queensland"][i % 3]!));
-    const t0 = performance.now();
-    guessRegionCountry(values, regions);
-    countUnplaced("region", values, data);
-    expect(performance.now() - t0).toBeLessThan(400);
-  });
 });
 
 describe("matchCity", () => {
