@@ -2,7 +2,7 @@
  * A bound source spends its credential owner's Google access, so it stops once that user could no longer edit the
  * report: a grant that expired, or removal from the sign-in allow-list.
  */
-import { allows, createAuthorise, type Principal } from "../access";
+import { allows, createAuthorise } from "../access";
 import type { Db } from "../db/schema";
 import { SERVER_CREDENTIAL_OWNER } from "../google/credentials";
 import { hasGrant } from "../links/grants";
@@ -21,17 +21,30 @@ export async function credentialStillEdits(
   deps: EditAccessDeps,
   target: { credentialOwner: string; reportId: string; workspaceId: string },
 ): Promise<boolean> {
-  const principal = await credentialPrincipal(db, deps, target.credentialOwner);
-  if (!principal) return false;
-  if (principal.kind === "user" && deps.admits && !deps.admits(principal.email)) {
-    return hasGrant(db, principal.userId, target.reportId, deps.now());
+  if (target.credentialOwner === SERVER_CREDENTIAL_OWNER) {
+    if (deps.auth !== "none") return false;
+    const access = await createAuthorise(db, deps.now)(
+      { kind: "implicit" },
+      { kind: "report", workspaceId: target.workspaceId, reportId: target.reportId },
+    );
+    return allows(access, "edit");
   }
-  const access = await createAuthorise(db, deps.now)(principal, { kind: "report", workspaceId: target.workspaceId, reportId: target.reportId });
+  const row = await db
+    .selectFrom("users")
+    .leftJoin("memberships", (join) =>
+      join.onRef("memberships.user_id", "=", "users.id").on("memberships.workspace_id", "=", target.workspaceId),
+    )
+    .select(["users.id", "users.email", "memberships.role as member_role"])
+    .where("users.id", "=", target.credentialOwner)
+    .executeTakeFirst();
+  if (!row) return false;
+  if (deps.admits && !deps.admits(row.email)) {
+    return hasGrant(db, row.id, target.reportId, deps.now());
+  }
+  if (row.member_role) return true;
+  const access = await createAuthorise(db, deps.now)(
+    { kind: "user", userId: row.id, email: row.email },
+    { kind: "report", workspaceId: target.workspaceId, reportId: target.reportId },
+  );
   return allows(access, "edit");
-}
-
-async function credentialPrincipal(db: Db, deps: EditAccessDeps, owner: string): Promise<Principal | null> {
-  if (owner === SERVER_CREDENTIAL_OWNER) return deps.auth === "none" ? { kind: "implicit" } : null;
-  const user = await db.selectFrom("users").select(["id", "email"]).where("id", "=", owner).executeTakeFirst();
-  return user ? { kind: "user", userId: user.id, email: user.email } : null;
 }

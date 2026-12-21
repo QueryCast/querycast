@@ -1617,9 +1617,11 @@ describe("BigQuery live queries: viewer scope, sharing, job races, cache upkeep"
     const rows = async () => (await db.selectFrom("bigquery_query_cache").select(["sql_hash", "binding_revision"]).execute()).length;
 
     expect((await query(ctx, { kind: "range", dimension: { fieldId: "order_date" } })).status).toBe(200);
+    await ctx.server.flushLiveCache();
     expect(await rows()).toBe(1);
     ctx.server.advanceSeconds(901);
     expect((await query(ctx, { kind: "range", dimension: { fieldId: "region" } })).status).toBe(200);
+    await ctx.server.flushLiveCache();
     expect(await rows()).toBe(1);
 
     ctx.bq.makeNextQueryPending();
@@ -1633,6 +1635,7 @@ describe("BigQuery live queries: viewer scope, sharing, job races, cache upkeep"
     expect(refreshed.status).toBe(200);
     ctx.bq.completeJob("fake-bq-job-1");
     expect(await (await poll(ctx, jobId)).json()).toMatchObject({ status: "ready" });
+    await ctx.server.flushLiveCache();
     expect(await rows()).toBe(0);
   });
 
@@ -1948,7 +1951,12 @@ describe("BigQuery live queries: viewer scope, sharing, job races, cache upkeep"
     });
     expect(callerOf({ kind: "user", userId: "u1", email: "u@example.com" }, false, "r1")).toMatchObject({ isEditor: false, viewLinkKey: "user:u1" });
     expect(callerOf({ kind: "implicit" }, false, "r1")).toMatchObject({ isEditor: false, viewLinkKey: "implicit:r1" });
-    expect(callerOf({ kind: "user", userId: "u1", email: "u@example.com" }, true, "r1")).toEqual({ callerKey: "user:u1", isEditor: true });
+    expect(callerOf({ kind: "user", userId: "u1", email: "u@example.com" }, true, "r1")).toEqual({
+      callerKey: "user:u1",
+      isEditor: true,
+      userId: "u1",
+      email: "u@example.com",
+    });
   });
 
   it("runs /live/batch requests with shared fields for editors, ignores the ones a viewer sends, and rejects bad references", async () => {

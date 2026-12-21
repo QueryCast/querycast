@@ -2,8 +2,10 @@
 
 import { createAuthorise, workspaceOf, type Authorise, type Principal } from "./access";
 import { admitsEmail, AUTH_BASE_PATH, authRoutes, sessionCookieName, type Auth } from "./auth";
+import { createHash } from "node:crypto";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
+import { EARLY_BOOT_SCRIPT } from "../src/persistence/earlyBootScript";
 import type { BlobStore } from "./blobs/blobStore";
 import type { Database } from "./db";
 import { createLimits } from "./limits";
@@ -99,6 +101,8 @@ export type AppDeps = {
   queryRequestLimits?: Partial<QueryRequestLimits>;
   /** Tests override the per-caller report document request limits. */
   reportRequestLimits?: Partial<QueryRequestLimits>;
+  /** Tracks detached DB cache writes so tests and shutdown can await them cleanly. */
+  liveCacheWrites?: Set<Promise<unknown>>;
   /** Absent on a self-hosted server. */
   extensions?: ServerExtensions;
 };
@@ -187,6 +191,8 @@ export function createApp(options: AppOptions): Hono<AppBindings> {
 // The save route's shape, so the editor shows the reason rather than a status code.
 const tooLarge = (c: Context) => c.json({ ok: false, reason: "error", error: "This is larger than the server accepts." }, 413);
 
+const EARLY_BOOT_CSP_HASH = `'sha256-${createHash("sha256").update(EARLY_BOOT_SCRIPT, "utf8").digest("base64")}'`;
+
 /**
  * The page may load scripts only from here and from Google sign-in and the Picker. A view link may be embedded on any site; every other page only in QueryCast itself.
  */
@@ -200,7 +206,7 @@ function securityHeaders(settings: AppDeps["settings"]): MiddlewareHandler {
     if (https) headers.set("strict-transport-security", "max-age=31536000");
     if (!headers.get("content-type")?.startsWith("text/html")) return;
     const policy = [
-      "script-src 'self' https://accounts.google.com https://apis.google.com",
+      `script-src 'self' ${EARLY_BOOT_CSP_HASH} https://accounts.google.com https://apis.google.com`,
       "object-src 'none'",
       "base-uri 'none'",
       ...(c.req.path.startsWith("/s/") ? [] : ["frame-ancestors 'self'"]),

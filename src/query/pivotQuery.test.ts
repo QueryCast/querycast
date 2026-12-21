@@ -151,6 +151,7 @@ describe("buildPivotQuery", () => {
     expect(bq).toContain("MAX(__s0) OVER (PARTITION BY TO_JSON_STRING(STRUCT(__r0)))");
     expect(bq).toContain("TO_JSON_STRING(STRUCT(pv_rows.__r0 AS _0, pv_rows.__r1 AS _1)) = TO_JSON_STRING(STRUCT(pv_cc.__r0 AS _0, pv_cc.__r1 AS _1))");
     expect(bq).toContain("pv_base AS (SELECT");
+    expect(bq).not.toContain("pv_g");
 
     const pg = buildPivotQuery(multi, { table: `"public"."sales"`, fields, dialect: postgresDialect })!;
     expect(kinds(pg)).toEqual(["row", "col", "all"]);

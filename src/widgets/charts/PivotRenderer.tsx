@@ -116,6 +116,8 @@ type PivotLayoutInput = {
   multiSort: boolean;
   /** Width to stretch the columns to when they need less. */
   available: number;
+  /** Optional width when compact mode changes scrollbar overflow, avoiding a second full measurement pass. */
+  compactAvailable?: number;
   /** Indexes of the most detailed rows, the ones that are not a group's subtotal. */
   leafRows: number[];
   dimName: (i: number) => string;
@@ -123,7 +125,7 @@ type PivotLayoutInput = {
 };
 
 /** Column widths that fit each header and value, stretched to fill the available width. */
-export function pivotLayout({ table, fontFamily, r, c, metricLabels, metricFields, formats, showMetricRow, showRowTotals, showColumnTotals, showGrand, sortable, multiSort, available, leafRows, dimName, dimLabel: formatDim }: PivotLayoutInput) {
+export function pivotLayout({ table, fontFamily, r, c, metricLabels, metricFields, formats, showMetricRow, showRowTotals, showColumnTotals, showGrand, sortable, multiSort, available: initialAvailable, compactAvailable, leafRows, dimName, dimLabel: formatDim }: PivotLayoutInput) {
   // Dimension values repeat down the rows.
   const dimLabels = new Map<number, Map<ScalarValue, string>>();
   const dimLabel = (value: ScalarValue, dimIndex: number) => {
@@ -143,7 +145,7 @@ export function pivotLayout({ table, fontFamily, r, c, metricLabels, metricField
     const key = `${font}\0${s}`;
     const hit = textCache.get(key);
     if (hit !== undefined) return hit;
-    const w = measureTextWidth(s, font, 12, { tabularNums: true }) * (font === headerFont ? 1.08 : 1) + PAD_X * 2 + 4;
+    const w = measureTextWidth(s, font, 12) * (font === headerFont ? 1.08 : 1) + PAD_X * 2 + 4;
     textCache.set(key, w);
     return w;
   };
@@ -159,14 +161,31 @@ export function pivotLayout({ table, fontFamily, r, c, metricLabels, metricField
     return Math.ceil(Math.max(MIN_COL_W, w));
   });
   let rowHeaderWidths = rawRowHeaderWidths.map((w) => clampW(w, MAX_ROW_HEADER_W));
-  const compact = r > 0 && rowHeaderWidths.reduce((a, b) => a + b, 0) > available * COMPACT_AT;
+  const rowHeaderSum = rowHeaderWidths.reduce((a, b) => a + b, 0);
+  const compact = r > 0 && rowHeaderSum > initialAvailable * COMPACT_AT;
+  const available =
+    compact && compactAvailable !== undefined && compactAvailable !== initialAvailable && rowHeaderSum > compactAvailable * COMPACT_AT
+      ? compactAvailable
+      : initialAvailable;
   if (compact) {
     const levels = new Set(table.rowLevels);
+    const dimsByLevel = new Map<number, number[]>();
+    const dimsForLevel = (level: number) => {
+      let dims = dimsByLevel.get(level);
+      if (!dims) {
+        dims = compactRowDims(level, levels);
+        dimsByLevel.set(level, dims);
+      }
+      return dims;
+    };
     let w = Math.max(text(compactHeader(r, dimName), headerFont) + sortPad, showColumnTotals ? text("Total", boldFont) : 0);
-    table.rowHeaders.forEach((tuple, i) => {
+    for (let i = 0; i < table.rowHeaders.length; i++) {
+      const tuple = table.rowHeaders[i]!;
       const level = table.rowLevels[i] ?? r;
-      w = Math.max(w, (level < r ? level : level - 1) * INDENT + text(compactRowLabel(tuple, level, levels, dimLabel), level < r ? boldFont : cellFont));
-    });
+      const dims = dimsForLevel(level);
+      const label = dims.length === 1 ? dimLabel(tuple[dims[0]!] ?? null, dims[0]!) : dims.map((d) => dimLabel(tuple[d] ?? null, d)).join(" › ");
+      w = Math.max(w, (level < r ? level : level - 1) * INDENT + text(label, level < r ? boldFont : cellFont));
+    }
     rawRowHeaderWidths = [Math.ceil(Math.max(MIN_COL_W, w))];
     rowHeaderWidths = [Math.ceil(Math.max(MIN_COL_W, Math.min(w, available * COMPACT_MAX_SHARE)))];
   }
@@ -181,36 +200,30 @@ export function pivotLayout({ table, fontFamily, r, c, metricLabels, metricField
   const rawCornerHave = rawRowHeaderWidths.reduce((a, b) => a + b, 0);
   if (cornerRawNeed > rawCornerHave) rawRowHeaderWidths[rowHeaderCols - 1] = rawRowHeaderWidths[rowHeaderCols - 1]! + Math.ceil(cornerRawNeed - rawCornerHave);
   // Measure numeric values at bold (600) weight so selected rows never clip; digits share width under tabular-nums.
-  const valueWidth = (values: (PivotValues | null | undefined)[], m: number) => {
-    const field = metricFields[m] ?? null;
-    const format = formats[m]!;
-    let w = 0;
-    // Formatting every value of a big table would take most of the time an edit does.
-    const seen = new Set<number>();
-    for (const v of values) {
-      const n = v?.[m];
-      if (n === null || n === undefined || Number.isNaN(n)) continue;
-      const widest = widestLike(n);
-      if (seen.has(widest)) continue;
-      seen.add(widest);
-      w = Math.max(w, text(formatMetricValue(widest, field, format).replace(/\d/g, "0"), boldFont));
-    }
-    return w;
+  const measureNumber = (n: number | null | undefined, m: number, seen: Set<number>, currentMax: number) => {
+    if (n === null || n === undefined || Number.isNaN(n)) return currentMax;
+    const widest = widestLike(n);
+    if (seen.has(widest)) return currentMax;
+    seen.add(widest);
+    return Math.max(currentMax, text(formatMetricValue(widest, metricFields[m] ?? null, formats[m]!).replace(/\d/g, "0"), boldFont));
   };
   const metricHeaderWidth = (m: number, withSort: boolean) => (showMetricRow ? text(metricLabels[m] ?? "", headerFont) + (withSort ? sortPad : 0) : 0);
   const dataWidths: number[] = [];
   const valueOnlyWidths: number[] = [];
-  table.columnHeaders.forEach((_, j) => {
-    const values = [
-      ...table.cells.map((row) => row[j]),
-      ...(showColumnTotals ? [table.columnTotals?.[j]] : []),
-    ];
+  const colCount = table.columnHeaders.length;
+  const rowCount = table.cells.length;
+  for (let j = 0; j < colCount; j++) {
     for (let m = 0; m < metricCount; m++) {
-      const vw = valueWidth(values, m);
+      const seen = new Set<number>();
+      let vw = 0;
+      for (let i = 0; i < rowCount; i++) {
+        vw = measureNumber(table.cells[i]?.[j]?.[m], m, seen, vw);
+      }
+      if (showColumnTotals) vw = measureNumber(table.columnTotals?.[j]?.[m], m, seen, vw);
       valueOnlyWidths.push(vw);
       dataWidths.push(Math.max(vw, metricHeaderWidth(m, c === 0)));
     }
-  });
+  }
   let fixed = rowHeaderWidths.reduce((a, b) => a + b, 0);
   // On narrow viewports, cap header-driven column widths to the visible value area so right-aligned numbers stay in view.
   const colCap = available > 0 ? Math.min(MAX_COL_W, Math.max(MIN_COL_W, available - fixed)) : MAX_COL_W;
@@ -244,9 +257,16 @@ export function pivotLayout({ table, fontFamily, r, c, metricLabels, metricField
     }
   }
   const totalValueWidths = showRowTotals
-    ? Array.from({ length: metricCount }, (_, m) =>
-        valueWidth([...(table.rowTotals ?? []), showGrand ? table.grandTotal : null], m),
-      )
+    ? Array.from({ length: metricCount }, (_, m) => {
+        const seen = new Set<number>();
+        let vw = 0;
+        const totals = table.rowTotals;
+        if (totals) {
+          for (let i = 0; i < totals.length; i++) vw = measureNumber(totals[i]?.[m], m, seen, vw);
+        }
+        if (showGrand) vw = measureNumber(table.grandTotal?.[m], m, seen, vw);
+        return vw;
+      })
     : [];
   const totalWidths = showRowTotals
     ? totalValueWidths.map((vw, m) =>
@@ -292,9 +312,6 @@ function compactRowDims(level: number, levels: ReadonlySet<number>): number[] {
   while (start > 0 && !levels.has(start)) start--;
   return Array.from({ length: level - start }, (_, off) => start + off);
 }
-
-const compactRowLabel = (tuple: ScalarValue[], level: number, levels: ReadonlySet<number>, dimLabel: (value: ScalarValue, dimIndex: number) => string) =>
-  compactRowDims(level, levels).map((d) => dimLabel(tuple[d] ?? null, d)).join(" › ");
 
 function PivotSortIcon({ dir, priority, accent, muted }: { dir: "asc" | "desc" | null; priority: number | null; accent: string; muted: string }) {
   if (!dir) {
@@ -411,7 +428,7 @@ type PivotModel = ReturnType<typeof usePivotModel>;
 function usePivotLayout(model: PivotModel, metricFields: P["metricFields"], fontFamily: string, available: number, compactAvailable: number, sortable: boolean, multiSort: boolean) {
   "use memo";
   const { table, r, c, metricLabels, formats, showMetricRow, showRowTotals, showColumnTotals, showGrand, dimName, dimLabel, leafRows } = model;
-  const input = {
+  return pivotLayout({
     table,
     fontFamily,
     r,
@@ -426,16 +443,11 @@ function usePivotLayout(model: PivotModel, metricFields: P["metricFields"], font
     sortable,
     multiSort,
     available,
+    compactAvailable,
     leafRows,
     dimName,
     dimLabel,
-  };
-  const first = pivotLayout(input);
-  if (first.compact && compactAvailable !== available) {
-    const second = pivotLayout({ ...input, available: compactAvailable });
-    if (second.compact) return second;
-  }
-  return first;
+  });
 }
 
 export function PivotRenderer(props: ChartRendererProps) {

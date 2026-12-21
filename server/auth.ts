@@ -10,14 +10,14 @@ import { Hono, type Context } from "hono";
 import { PostgresAdapter } from "kysely";
 import { isIP } from "node:net";
 import { isSuspended } from "./abuse";
-import type { Principal } from "./access";
+import { markRequestMember, type Principal } from "./access";
 import type { AppBindings, AppDeps } from "./app";
-import { DEFAULT_WORKSPACE_ID, type Db } from "./db/schema";
+import { DEFAULT_WORKSPACE_ID, type Db, type MembershipRole } from "./db/schema";
 import { uuidv7 } from "./ids";
 import { hasAnyGrant } from "./links/grants";
 import { principalFromShareToken, SHARE_JOIN_PATH, SHARE_TOKEN_HEADER } from "./links/store";
 import { ANY_DOMAIN, accountSettingsProblems, type Settings } from "./settings";
-import { ensureMember, ensurePersonalWorkspace, membershipRole, removeMember } from "./users";
+import { ensureMember, ensurePersonalWorkspace, personalWorkspaceId, removeMember } from "./users";
 
 export const NOT_ALLOWED = "Your account isn't allowed on this server";
 export const SUSPENDED = "This account is suspended.";
@@ -303,13 +303,31 @@ export function authRoutes(deps: AppDeps): Hono<AppBindings> {
     }
     const session = await auth.api.getSession({ headers: c.req.raw.headers });
     if (!session) return c.json({ error: "Unauthorized" }, 401);
-    if (await isSuspended(db, session.user.id)) return c.json({ error: SUSPENDED, suspended: true }, 403);
-    const principal = await admit(db, { userId: session.user.id, email: session.user.email, verified: session.user.emailVerified }, {
-      admits,
-      workspaces,
-      joining,
-      now: now?.() ?? new Date(),
-    });
+    const ownWorkspaceId = workspaces === "personal" ? personalWorkspaceId(session.user.id) : DEFAULT_WORKSPACE_ID;
+    const check = await db
+      .selectNoFrom((eb) => [
+        eb.selectFrom("suspensions").select("user_id").where("user_id", "=", session.user.id).as("suspended_user"),
+        eb
+          .selectFrom("memberships")
+          .select("role")
+          .where("workspace_id", "=", ownWorkspaceId)
+          .where("user_id", "=", session.user.id)
+          .as("member_role"),
+      ])
+      .executeTakeFirst();
+    if (check?.suspended_user) return c.json({ error: SUSPENDED, suspended: true }, 403);
+    const principal = await admit(
+      db,
+      { userId: session.user.id, email: session.user.email, verified: session.user.emailVerified },
+      {
+        admits,
+        workspaces,
+        joining,
+        now: now?.() ?? new Date(),
+        ownWorkspaceId,
+        existingRole: (check?.member_role ?? null) as MembershipRole | null,
+      },
+    );
     if (!principal) return c.json({ error: NOT_ALLOWED, email: session.user.email }, 403);
     c.set("principal", principal);
     return next();
@@ -325,15 +343,25 @@ export function authRoutes(deps: AppDeps): Hono<AppBindings> {
 async function admit(
   db: Db,
   user: { userId: string; email: string; verified: boolean },
-  opts: { admits: ((email: string) => boolean) | undefined; workspaces: Settings["workspaces"]; joining: boolean; now: Date },
+  opts: {
+    admits: ((email: string) => boolean) | undefined;
+    workspaces: Settings["workspaces"];
+    joining: boolean;
+    now: Date;
+    ownWorkspaceId: string;
+    existingRole: MembershipRole | null;
+  },
 ): Promise<Principal | null> {
   const principal: Principal = { kind: "user", userId: user.userId, email: user.email };
   if (user.verified && (!opts.admits || opts.admits(user.email))) {
-    if (opts.workspaces === "personal") await ensurePersonalWorkspace(db, user.userId);
-    else await ensureMember(db, user.userId, DEFAULT_WORKSPACE_ID, "editor");
+    if (!opts.existingRole) {
+      if (opts.workspaces === "personal") await ensurePersonalWorkspace(db, user.userId);
+      else await ensureMember(db, user.userId, DEFAULT_WORKSPACE_ID, "editor");
+    }
+    markRequestMember(principal, opts.ownWorkspaceId);
     return principal;
   }
-  if (opts.workspaces === "shared" && (await membershipRole(db, user.userId, DEFAULT_WORKSPACE_ID))) await removeMember(db, DEFAULT_WORKSPACE_ID, user.userId);
+  if (opts.workspaces === "shared" && opts.existingRole) await removeMember(db, DEFAULT_WORKSPACE_ID, user.userId);
   if (user.verified && (opts.joining || (await hasAnyGrant(db, user.userId, opts.now)))) return principal;
   return null;
 }

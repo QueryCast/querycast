@@ -39,11 +39,19 @@ export function workspaceOf(principal: Principal, workspaces: WorkspaceMode = "s
   return principal.kind === "user" && workspaces === "personal" ? personalWorkspaceId(principal.userId) : DEFAULT_WORKSPACE_ID;
 }
 
+const verifiedMemberWorkspace = new WeakMap<Principal, string>();
+
+/** Records a membership verified earlier in this same HTTP request so `createAuthorise` avoids re-querying it. */
+export function markRequestMember(principal: Principal, workspaceId: string): void {
+  verifiedMemberWorkspace.set(principal, workspaceId);
+}
+
 async function memberRole(db: Db, principal: Principal, workspaceId: string): Promise<Role> {
   switch (principal.kind) {
     case "implicit":
       return workspaceId === DEFAULT_WORKSPACE_ID ? "edit" : "none";
     case "user":
+      if (verifiedMemberWorkspace.get(principal) === workspaceId) return "edit";
       return (await membershipRole(db, principal.userId, workspaceId)) ? "edit" : "none";
     case "share-link":
       return "none";

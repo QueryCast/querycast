@@ -137,13 +137,23 @@ function normalizeMintOptions(input?: string | MintOptions): MintOptions {
 /** Checks status and `requiredScope` before touching the cache. `invalid_grant` marks the credential broken. */
 export function createTokenMinter(deps: TokenMinterDeps): TokenMinter {
   const { credentials, api, cache, log } = deps;
+  const inFlightCreds = new Map<string, ReturnType<Credentials["get"]>>();
+  const getCredential = (owner: string) => {
+    const existing = inFlightCreds.get(owner);
+    if (existing) return existing;
+    const pending = credentials.get(owner).finally(() => {
+      if (inFlightCreds.get(owner) === pending) inFlightCreds.delete(owner);
+    });
+    inFlightCreds.set(owner, pending);
+    return pending;
+  };
 
   async function mintAccessTokenWithRevision(
     owner: string,
     requiredScopeOrOptions?: string | MintOptions,
   ): Promise<{ token: AccessToken; revision: number }> {
     const { requiredScope, scope } = normalizeMintOptions(requiredScopeOrOptions);
-    const credential = await credentials.get(owner);
+    const credential = await getCredential(owner);
     if (!credential) throw new CredentialUnavailable("not_connected");
     if (credential.status !== "active") throw new CredentialUnavailable("broken", undefined, credential.revision);
     if (requiredScope && !hasScope(credential.scopes, requiredScope)) {
