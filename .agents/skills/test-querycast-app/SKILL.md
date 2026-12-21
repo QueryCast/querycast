@@ -1,6 +1,6 @@
 ---
 name: test-querycast-app
-description: Run QueryCast against throwaway data and walk a change through it in a real browser. Use to verify a user-visible change, take before/after screenshots for a PR, or reproduce a UI bug.
+description: Run QueryCast against throwaway data and walk a change through it in a real browser. Use to verify a user-visible change, compare before and after, or reproduce a UI bug.
 ---
 
 # Test the QueryCast app
@@ -50,7 +50,6 @@ Use it the way a user would, then check the surfaces in AGENTS.md ("Hit every su
 
 Look at layout, hierarchy and spacing as well as behaviour, and fix anything rough before handing back.
 
-## Screenshots for the PR
+## Compare before and after
 
-Take before (on `main`) and after captures of the same state. Save them outside the repo and upload them to the PR;
-never commit them.
+For a visual change, look at the same state before (on `main`) and after. Keep any captures outside the repo.

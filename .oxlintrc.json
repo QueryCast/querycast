@@ -46,14 +46,8 @@
         "src/query/**",
         "src/document/**",
         "src/persistence/**",
-        "src/data/bigquery.ts",
-        "src/data/postgres.ts",
-        "src/data/refreshRules.ts",
-        "src/data/sheetValues.ts",
-        "src/data/textParquet.ts",
-        "src/data/sheetsApi.ts",
-        "src/data/cast.ts",
-        "src/data/tables.ts"
+        "src/data/**",
+        "src/geo/**"
       ],
       "rules": {
         "no-restricted-imports": [
@@ -74,7 +68,16 @@
       }
     },
     {
-      "files": ["src/query/store.ts", "src/query/useQuery.ts", "src/document/store.ts", "**/*.test.ts"],
+      "files": [
+        "src/query/store.ts",
+        "src/query/useQuery.ts",
+        "src/document/store.ts",
+        "src/data/actions.ts",
+        "src/data/liveQuery.ts",
+        "src/data/sourceQueries.ts",
+        "src/data/sourceRequest.ts",
+        "**/*.test.ts"
+      ],
       "rules": {
         "no-restricted-imports": "off"
       }
