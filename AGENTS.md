@@ -82,7 +82,7 @@ Setup and commands: [00_development.md](docs/operations/00_development.md). Test
   `bun run lint`. Don't run the full suites unless asked: CI owns them.
 - Proof of a fix is not automatically a permanent test. Commit a new test only when it clears the keep bar in
   [07_testing.md](docs/internals/07_testing.md#what-to-test); zero new tests is a normal outcome.
-- For a purely visual change, before and after screenshots are the proof.
+- For a purely visual change, comparing it before and after in the real app is the proof. Say what you saw.
 - Give user-visible changes one pass in the real app with the `test-querycast-app` skill, and fix anything rough
   before handing back.
 
@@ -92,9 +92,8 @@ Setup and commands: [00_development.md](docs/operations/00_development.md). Test
 - Pushes to a ready PR skip Playwright e2e. Add the `run-e2e` label for a fresh e2e result before merging, and remove it
   to go back to iterating, since every push runs e2e while it is on. `.github/workflows/e2e.yml` has the full rules.
 - Fill in `.github/pull_request_template.md`: Problem, Change, Verification. Verification says what you ran and what you
-  observed; "tests pass" alone is not enough. UI changes need before and after screenshots. End with the model and
-  harness that did the work.
-- Upload PR screenshots and recordings to GitHub. Never commit PR-only assets.
+  observed; "tests pass" alone is not enough. End with the model and harness that did the work.
+- PRs don't need screenshots. Never commit PR-only assets.
 - One request is one PR. Split only when asked.
 - CodeRabbit reviews only when asked, and reviews are limited. Comment `@coderabbitai review` when you mark a PR ready
   if a mistake in it could:
@@ -115,8 +114,7 @@ Determine the next version from all changes since the last stable release.
 
 ## Issues, plans and docs
 
-- Issues and specs live in GitHub Issues on this repo; use the `gh` CLI. Triage labels: `needs-triage`, `needs-info`,
-  `ready-for-agent`, `ready-for-human`, `wontfix`.
+- Issues and specs live in GitHub Issues on this repo; use the `gh` CLI.
 - Do not commit implementation plans, research notes, decision logs or agent scratch files. Track work in its issue. A
   merged PR is the implementation record.
 - Most changes need no doc change; agents can read the code. `docs/internals/` holds decisions and their reasons,
