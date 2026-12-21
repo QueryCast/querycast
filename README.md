@@ -5,10 +5,11 @@
   </picture>
 </p>
 
-<p align="center">Open-source reports and dashboards from files, Google Sheets, BigQuery and PostgreSQL.<br>
-Run one server on your own machine, or for everyone you share reports with.</p>
+<p align="center">An open-source alternative to Google’s Data Studio.<br>
+Build interactive reports and dashboards from your files, spreadsheets and databases,<br>
+and share a link anyone can explore. Run it on your own machine or server.</p>
 
-<p align="center"><a href="#get-started">Get started</a> · <a href="docs/user/getting-started.md">User guide</a> · <a href="docs/user/self-hosting.md">Self-host</a> · <a href="CONTRIBUTING.md">Contribute</a></p>
+<p align="center"><a href="https://querycast.app">Website</a> · <a href="#get-started">Get started</a> · <a href="docs/user/getting-started.md">User guide</a> · <a href="docs/user/self-hosting.md">Self-host</a> · <a href="CONTRIBUTING.md">Contribute</a></p>
 
 ![Sample shop report showing sales totals, weekly revenue and a breakdown by category](docs/user/images/sample-report.png)
 
