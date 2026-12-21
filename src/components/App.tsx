@@ -91,7 +91,7 @@ export function App({ initialReport, shareViewOnly = false, madeWithBadge = fals
       {shareViewOnly && (madeWithBadge || abuseEmail) && (
         <div className="fixed right-3 bottom-3 z-10 flex items-center gap-2 rounded-full border border-zinc-200 bg-white/90 px-2.5 py-1 text-xs font-medium text-zinc-600 shadow-xs backdrop-blur-sm">
           {madeWithBadge && (
-            <a href="/" target="_blank" rel="noopener" className="inline-flex items-center gap-1.5 hover:text-foreground">
+            <a href="https://querycast.app" target="_blank" rel="noopener" className="inline-flex items-center gap-1.5 hover:text-foreground">
               <img src="/icon.svg" alt="" className="size-4" />
               Made with QueryCast
             </a>
