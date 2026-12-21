@@ -57,7 +57,7 @@ import { credentialStillEdits, type EditAccessDeps } from "../bindings/editAcces
 import { DEFAULT_IN_FLIGHT_WAIT_MS, type BigQueryRateLimiter } from "../bigquery/rateLimit";
 import type { Db } from "../db/schema";
 import type { Logger } from "../log";
-import { hashLiveSql, LIVE_MAX_CACHE_BYTES, type CachedLiveEntry } from "./cache";
+import { hashLiveSql, type CachedLiveEntry } from "./cache";
 import { coalesceLiveSql, type CoalescedPlan, type CoalesceOptions } from "./coalesce";
 
 const JOB_TTL_MS = 15 * 60_000;
@@ -149,6 +149,7 @@ export type LiveBackend = {
   readonly coalesce?: CoalesceOptions;
   /** Replaces the shared limits for a source whose queries cost nothing per statement. */
   readonly rateLimiter?: BigQueryRateLimiter;
+  readonly bindingOnly?: boolean;
   /** `draft` is `null` for a viewer. */
   find(reportId: string, dataSourceId: string, saved: SavedReport, draft: SourceDraft | null): Promise<LiveTarget | null>;
   /** A refusal before anything runs, such as a connection whose account was replaced. */
@@ -919,13 +920,13 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
   ): void {
     if (key.freshnessSeconds <= 0) return;
     const approxBytes = Buffer.byteLength(JSON.stringify(result), "utf8");
-    if (approxBytes > LIVE_MAX_CACHE_BYTES) return;
     const k = memCacheKey(key);
     const prev = memCache.get(k);
     if (prev) {
       memCache.delete(k);
       memCacheBytes -= prev.bytes;
     }
+    if (approxBytes > MAX_MEM_CACHE_BYTES / 8) return;
     memCache.set(k, {
       result,
       createdAtMs,
@@ -1735,28 +1736,28 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
         return res;
       };
 
-      const targetCache = new Map<string, Promise<{ backend: LiveBackend; target: LiveTarget } | null>>();
-      const resolveTarget = (
-        report: Report,
-        dataSourceId: string,
-        draft: SourceDraft | null,
-        draftKey: string,
-      ) => {
-        const cacheKey = `${dataSourceId}\u0000${draftKey}`;
-        let pending = targetCache.get(cacheKey);
-        if (!pending) {
-          pending = (async () => {
-            const saved = report.dataSources.find((source) => source.id === dataSourceId);
-            for (const backend of deps.backends) {
-              if (!caller.isEditor && saved && !backend.serves(saved)) continue;
-              const target = await backend.find(reportId, dataSourceId, { report, workspaceId: reportRow.workspace_id }, draft);
-              if (target) return { backend, target };
-            }
-            return null;
-          })();
-          targetCache.set(cacheKey, pending);
+      const targetCache = new Map<LiveBackend, Map<string, Promise<LiveTarget | null>>>();
+      const resolveTarget = async (report: Report, dataSourceId: string, draft: SourceDraft | null, versionId: string | undefined) => {
+        const saved = report.dataSources.find((source) => source.id === dataSourceId);
+        for (const backend of deps.backends) {
+          if (!caller.isEditor && saved && !backend.serves(saved)) continue;
+          let cache = targetCache.get(backend);
+          if (!cache) {
+            cache = new Map();
+            targetCache.set(backend, cache);
+          }
+          const key = backend.bindingOnly
+            ? dataSourceId
+            : JSON.stringify([dataSourceId, versionId, draft?.snapshot, draft?.fields && hashLiveSql(JSON.stringify(draft.fields))]);
+          let pending = cache.get(key);
+          if (!pending) {
+            pending = backend.find(reportId, dataSourceId, { report, workspaceId: reportRow.workspace_id }, draft);
+            cache.set(key, pending);
+          }
+          const target = await pending;
+          if (target) return { backend, target };
         }
-        return pending;
+        return null;
       };
 
       const ownerChecks = new Map<string, Promise<boolean>>();
@@ -1820,7 +1821,6 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
         const report = resolved.report;
 
         let draft: SourceDraft | null = null;
-        let draftKey = "";
         if (caller.isEditor) {
           const fields = checkedFields(request.fields);
           if (fields === null) {
@@ -1828,12 +1828,11 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
             continue;
           }
           draft = { ...(fields && { fields }), ...(typeof request.snapshot === "string" && { snapshot: request.snapshot }) };
-          draftKey = `${versionId ?? ""}\u0000${draft.snapshot ?? ""}\u0000${draft.fields ? hashLiveSql(JSON.stringify(draft.fields)) : ""}`;
         }
 
         let found: { backend: LiveBackend; target: LiveTarget } | null;
         try {
-          found = await resolveTarget(report, request.dataSourceId, draft, draftKey);
+          found = await resolveTarget(report, request.dataSourceId, draft, versionId);
         } catch (err) {
           onItem(item.id, unexpectedPrepareError(err));
           continue;

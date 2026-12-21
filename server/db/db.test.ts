@@ -14,7 +14,7 @@ import {
   updateBigQueryBindingSettings,
   upsertBigQueryBinding,
 } from "../bigquery/store";
-import { getCachedLiveResult, hashLiveSql, pruneExpiredLiveCaches, putCachedLiveResult } from "../live/cache";
+import { getCachedLiveResult, getCachedLiveResults, hashLiveSql, pruneExpiredLiveCaches, putCachedLiveResult } from "../live/cache";
 import { CONNECT_SCOPES, formatScopes } from "../google/google";
 
 /** Byte caps beyond 32 bits must round-trip as numbers: Postgres hands `bigint` back as a string. */
@@ -54,6 +54,11 @@ async function exerciseBigQueryTables(db: Db, reportId: string): Promise<void> {
   const result = { columns: ["n"], rows: [[42]] };
   expect(await putCachedLiveResult(db, BIGQUERY_CACHE, { ...key, result, bytesProcessed: 5 * oneTib }, now)).toBe(true);
   expect(await getCachedLiveResult(db, BIGQUERY_CACHE, key, now)).toEqual(result);
+  const large = { columns: ["__cells"], rows: [["1:123|2:456".repeat(200_000)]] };
+  expect(await putCachedLiveResult(db, BIGQUERY_CACHE, { ...key, result: large, bytesProcessed: null }, now)).toBe(true);
+  expect(await getCachedLiveResult(db, BIGQUERY_CACHE, key, now)).toEqual(large);
+  const batch = await getCachedLiveResults(db, BIGQUERY_CACHE, { ...key, sqlHashes: [key.sqlHash] }, now);
+  expect(batch.get(key.sqlHash)?.result).toEqual(large);
   // Not for another revision, and not once expired (then pruned).
   expect(await getCachedLiveResult(db, BIGQUERY_CACHE, { ...key, bindingRevision: binding.revision + 1 }, now)).toBeNull();
   const later = new Date(now.getTime() + 901_000);

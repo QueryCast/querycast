@@ -170,7 +170,7 @@ export function sourceRoutes(deps: AppDeps): Hono<AppBindings> {
       },
       cancel: () => gone.abort(),
     });
-    return c.body(lines, 200, { "content-type": "application/x-ndjson", "x-accel-buffering": "no" });
+    return c.body(lines, 200, { "content-type": "application/x-ndjson", "cache-control": "no-store, no-transform", "x-accel-buffering": "no" });
   });
   return app;
 }

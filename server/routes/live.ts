@@ -1,4 +1,5 @@
 import { Hono, type MiddlewareHandler } from "hono";
+import { constants, createGzip } from "node:zlib";
 import {
   decodeLiveBatch,
   type LiveBatchItemResponse,
@@ -18,6 +19,7 @@ import { SHARE_TOKEN_HEADER } from "../links/store";
 import { createQueryRequestLimiter, type QueryRequestLimiter } from "../live/requestLimit";
 import { createLiveService, type LiveBackend, type LiveCaller } from "../live/service";
 import { postgresBackend } from "../postgres/service";
+import { parseAcceptEncoding } from "./assets";
 import { createGuard } from "./guard";
 import { CROSS_SITE, crossSite, googleConnectEnabled } from "./google";
 
@@ -216,6 +218,8 @@ export function liveRoutes(
     }
 
     const caller = callerOf(principal, allows(scope.access, "edit"), reportId);
+    const encodings = parseAcceptEncoding(c.req.header("accept-encoding"));
+    const useGzip = encodings.includes("gzip") && encodings.indexOf("gzip") < encodings.indexOf("identity");
     const encoder = new TextEncoder();
     const ac = new AbortController();
     const onReqAbort = () => ac.abort();
@@ -223,17 +227,75 @@ export function liveRoutes(
     else c.req.raw.signal.addEventListener("abort", onReqAbort, { once: true });
 
     const releaseLimiter = limiterHandle?.takeRelease() ?? (() => undefined);
+    // Sync-flush gzip per NDJSON line so large results stay small on the wire without proxies buffering fast items.
+    const gz = useGzip ? createGzip({ level: 1, flush: constants.Z_SYNC_FLUSH }) : null;
     let closed = false;
+    let batchDone = false;
+    let streamDone = false;
+    let released = false;
+    const maybeRelease = () => {
+      if (released || !batchDone || !streamDone) return;
+      released = true;
+      releaseLimiter();
+    };
+    const unflushedJobs = new Set<string>();
+    const reclaimUnflushed = () => {
+      for (const jobId of unflushedJobs) {
+        void service.cancelJob(reportId, jobId, caller);
+      }
+      unflushedJobs.clear();
+    };
+    const abortStream = () => {
+      closed = true;
+      reclaimUnflushed();
+      gz?.destroy();
+      ac.abort();
+      streamDone = true;
+      maybeRelease();
+    };
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
-        const reclaimUndelivered = (res: Awaited<ReturnType<typeof service.executeQuery>>) => {
-          if (res.status === 202 && res.body.status === "pending" && "jobId" in res.body) {
-            void service.cancelJob(reportId, res.body.jobId, caller);
-          }
-        };
+        if (gz) {
+          gz.on("data", (chunk: Buffer) => {
+            if (closed) return;
+            try {
+              controller.enqueue(new Uint8Array(chunk));
+            } catch {
+              abortStream();
+            }
+          });
+          gz.on("end", () => {
+            if (!closed) {
+              closed = true;
+              try {
+                controller.close();
+              } catch {
+              }
+            }
+            streamDone = true;
+            maybeRelease();
+          });
+          gz.on("error", (err) => {
+            const wasClosed = closed;
+            abortStream();
+            if (!wasClosed) {
+              try {
+                controller.error(err);
+              } catch {
+              }
+            }
+          });
+          gz.on("close", () => {
+            streamDone = true;
+            maybeRelease();
+          });
+        }
+        const pendingJobIdOf = (res: Awaited<ReturnType<typeof service.executeQuery>>) =>
+          res.status === 202 && res.body.status === "pending" && "jobId" in res.body ? res.body.jobId : null;
         const push = (id: string, res: Awaited<ReturnType<typeof service.executeQuery>>) => {
+          const pendingJobId = pendingJobIdOf(res);
           if (closed) {
-            reclaimUndelivered(res);
+            if (pendingJobId) void service.cancelJob(reportId, pendingJobId, caller);
             return;
           }
           const line: LiveBatchItemResponse = {
@@ -242,11 +304,21 @@ export function liveRoutes(
             body: res.body as LiveBatchItemResponse["body"],
             ...(res.retryAfterSeconds !== undefined && { retryAfterSeconds: res.retryAfterSeconds }),
           };
+          const bytes = encoder.encode(`${JSON.stringify(line)}\n`);
           try {
-            controller.enqueue(encoder.encode(`${JSON.stringify(line)}\n`));
+            if (gz) {
+              if (pendingJobId) unflushedJobs.add(pendingJobId);
+              gz.write(bytes, (err) => {
+                if (!pendingJobId) return;
+                if (!err && !closed) unflushedJobs.delete(pendingJobId);
+                else if (unflushedJobs.delete(pendingJobId)) void service.cancelJob(reportId, pendingJobId, caller);
+              });
+            } else {
+              controller.enqueue(bytes);
+            }
           } catch {
-            closed = true;
-            reclaimUndelivered(res);
+            if (pendingJobId && !gz) void service.cancelJob(reportId, pendingJobId, caller);
+            abortStream();
           }
         };
         void service
@@ -256,19 +328,33 @@ export function liveRoutes(
           })
           .finally(() => {
             c.req.raw.signal.removeEventListener("abort", onReqAbort);
-            releaseLimiter();
-            if (!closed) {
-              closed = true;
-              try {
-                controller.close();
-              } catch {
+            batchDone = true;
+            if (gz) {
+              if (!closed) {
+                try {
+                  gz.end();
+                } catch {
+                  abortStream();
+                }
+              } else {
+                gz.destroy();
+                streamDone = true;
               }
+            } else {
+              if (!closed) {
+                closed = true;
+                try {
+                  controller.close();
+                } catch {
+                }
+              }
+              streamDone = true;
             }
+            maybeRelease();
           });
       },
       cancel() {
-        closed = true;
-        ac.abort();
+        abortStream();
       },
     });
 
@@ -276,9 +362,11 @@ export function liveRoutes(
       status: 200,
       headers: {
         "content-type": "application/x-ndjson; charset=utf-8",
-        "cache-control": "no-store",
+        "cache-control": "no-store, no-transform",
+        vary: "accept-encoding",
         "x-content-type-options": "nosniff",
         "x-accel-buffering": "no",
+        ...(useGzip && { "content-encoding": "gzip" }),
       },
     });
   });

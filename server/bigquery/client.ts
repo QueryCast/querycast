@@ -3,7 +3,7 @@
  * `listTableData` are free calls; only queries are billed.
  */
 import type { Field } from "../../src/document/types";
-import type { QueryResult } from "../../src/query/result";
+import { LIVE_RESULT_ROWS, type QueryResult } from "../../src/query/result";
 import { GoogleError } from "../google/google";
 import {
   decodeBigQueryRows,
@@ -17,7 +17,7 @@ export const DEFAULT_BIGQUERY_BASE_URL = "https://bigquery.googleapis.com/bigque
 export const DEFAULT_QUERY_TIMEOUT_MS = 10_000;
 /** Short long-poll wait so slow >10 s jobs return as soon as BigQuery finishes instead of waiting out client poll ticks. */
 export const DEFAULT_POLL_TIMEOUT_MS = 2_000;
-export const DEFAULT_QUERY_MAX_RESULTS = 10_000;
+export const DEFAULT_QUERY_MAX_RESULTS = LIVE_RESULT_ROWS;
 export const MAX_QUERY_MAX_RESULTS = 50_000;
 export const MAX_PREVIEW_ROWS = 20;
 

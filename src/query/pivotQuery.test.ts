@@ -171,6 +171,27 @@ describe("buildPivotQuery", () => {
     expect(sql).toContain(`FROM "sales" ${where} GROUP BY GROUPING SETS`);
   });
 
+  it("caps live display rows before packing while keeping the overflow signal and full CSV detail", () => {
+    const large = spec({
+      dimensions: [{ fieldId: "region" }, { fieldId: "category" }, { fieldId: "order_date" }],
+      limit: 10_000,
+      columnLimit: 40,
+    });
+    const bq = { table: "p.d.sales", fields, dialect: bigqueryDialect };
+    for (const live of [
+      bq,
+      { table: '"public"."sales"', fields, dialect: postgresDialect },
+    ]) {
+      const sql = buildPivotQuery(large, live)!;
+      expect(sql).toContain("__before < 10000 AND __rn <= 10001");
+      expect(buildPivotQuery(large, live, [], { detailOnly: true })).not.toContain("__rn <= 10001");
+    }
+    const wide = buildPivotQuery(large, bq)!;
+    expect(wide).not.toContain("SELECT COUNT(*) FROM pv_cols");
+    expect(wide).toContain("__rn * __width <= 250000");
+    expect(buildPivotQuery(large, source)).not.toContain("__rn <= 10001");
+  });
+
   it("rejects invalid limits", () => {
     expect(() => buildPivotQuery(spec({ limit: -1 }), source)).toThrow(/LIMIT/);
     expect(() => buildPivotQuery(spec({ columnLimit: 2.5 }), source)).toThrow(/Column limit/);

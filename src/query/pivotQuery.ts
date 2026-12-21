@@ -160,12 +160,12 @@ export function buildPivotQuery(
   }
 
   const packsCells = cellLevels.length > 0 && !detailOnly;
-  // Counted in SQL: only the data says how many columns there are. Each of the limit's rows brings at most r - 1 subtotals.
-  const values = Math.max(1, metricCount);
-  const fitsCond =
-    packsCells && (spec.limit === undefined || spec.limit * r * topN * values > MAX_PIVOT_VALUES)
-      ? `__rn * (SELECT COUNT(*) FROM pv_cols) <= ${Math.floor(MAX_PIVOT_VALUES / values)}`
-      : undefined;
+  // Include subtotals in the source cap and retain one overflow row for the client's truncation flag.
+  const sourceCap = !detailOnly && dialect.resultRowLimit ? dialect.resultRowLimit + 1 : Infinity;
+  const needsSourceCap = Number.isFinite(sourceCap) && (spec.limit === undefined || spec.limit * r > sourceCap);
+  const maxRows = Math.min(sourceCap, (spec.limit ?? Infinity) * r);
+  const cellBudget = Math.floor(MAX_PIVOT_VALUES / Math.max(1, metricCount));
+  const countColumns = packsCells && maxRows * topN > cellBudget;
 
   if (r > 0) {
     // The order of dimension k's values within their parent group.
@@ -187,6 +187,12 @@ export function buildPivotQuery(
       return terms.join(", ");
     };
     const lvlGid = (k: number) => gidOf(rowSet(k));
+    // For wide pivots on an inlining engine, count the column groups in the row scan instead of re-running pv_cols.
+    const inlineCount = countColumns && dialect.inlinesCtes;
+    const width = inlineCount ? ["__width"] : [];
+    const rowSource = inlineCount
+      ? `(SELECT *, LEAST(${topN}, COUNT(CASE WHEN __gid = ${gidOf(colExprs)} THEN 1 END) OVER ()) AS __width FROM pv_g WHERE __gid IN (${[...new Set([...rowLevels.map(lvlGid), gidOf(colExprs)])].join(", ")}))`
+      : "pv_g";
     const rankLvl = (k: number) => {
       for (let p = k; p < r; p++) if (rowLevels.includes(p)) return p + 1;
       return r;
@@ -196,13 +202,13 @@ export function buildPivotQuery(
     let tree: string;
     if (rowLevels.length === 1) {
       const ranks = rowAliases.map((_, k) => `ROW_NUMBER() OVER (ORDER BY ${levelSort(k)}) AS __o${k}`);
-      tree = `SELECT ${[...rowAliases, ...metricAliases, `${r} AS __lvl`, ...ranks].join(", ")} FROM pv_g WHERE __gid = ${lvlGid(r - 1)}`;
+      tree = `SELECT ${[...rowAliases, ...metricAliases, `${r} AS __lvl`, ...ranks, ...width].join(", ")} FROM ${rowSource} WHERE __gid = ${lvlGid(r - 1)}`;
     } else {
       const lvl = `CASE __gid ${rowLevels.map((k) => `WHEN ${lvlGid(k)} THEN ${k + 1}`).join(" ")} END`;
       const innerRowCols = rowAliases.map((a, i) =>
         rowExprs.slice(0, i).includes(rowExprs[i]!) ? `CASE WHEN ${lvl} > ${i} THEN ${a} END AS ${a}` : a,
       );
-      const inner = `SELECT ${[...innerRowCols, ...metricAliases, `${lvl} AS __lvl`].join(", ")} FROM pv_g WHERE __gid IN (${rowLevels.map(lvlGid).join(", ")})`;
+      const inner = `SELECT ${[...innerRowCols, ...metricAliases, `${lvl} AS __lvl`, ...width].join(", ")} FROM ${rowSource} WHERE __gid IN (${rowLevels.map(lvlGid).join(", ")})`;
       const s1 =
         `SELECT *, ${rowAliases.map((_, k) => `CASE WHEN __lvl = ${rankLvl(k)} THEN ROW_NUMBER() OVER (PARTITION BY __lvl ORDER BY ${levelSort(k)}) END AS __s${k}`).join(", ")} ` +
         `FROM (${inner})`;
@@ -212,7 +218,7 @@ export function buildPivotQuery(
           ? `__s${j} AS __o${j}`
           : `CASE WHEN __lvl >= ${at} THEN MAX(__s${j}) OVER (PARTITION BY ${dialect.windowPartition(rowAliases.slice(0, j + 1))}) END AS __o${j}`;
       });
-      tree = `SELECT ${[...rowAliases, ...metricAliases, "__lvl", ...orderCols].join(", ")} FROM (${s1})`;
+      tree = `SELECT ${[...rowAliases, ...metricAliases, "__lvl", ...orderCols, ...width].join(", ")} FROM (${s1})`;
     }
     const order = rowAliases.map((_, j) => `__o${j} ASC NULLS FIRST`).join(", ");
     const leaf = `CASE WHEN __lvl = ${r} THEN 1 END`;
@@ -222,7 +228,8 @@ export function buildPivotQuery(
       ` FROM (${tree})`;
     // A row is kept while fewer than `limit` of the most detailed rows come before it.
     const quals = spec.limit === undefined ? [] : [`__before < ${validateLimit(spec.limit)}`];
-    if (fitsCond) quals.push(fitsCond);
+    if (needsSourceCap) quals.push(`__rn <= ${sourceCap}`);
+    if (countColumns) quals.push(`__rn * ${inlineCount ? "__width" : "(SELECT COUNT(*) FROM pv_cols)"} <= ${cellBudget}`);
     ctes.push(dialect.materializedCte("pv_rows", quals.length === 0 ? ranked : dialect.qualify(ranked, quals.join(" AND "))));
   }
 
