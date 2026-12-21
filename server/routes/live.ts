@@ -227,9 +227,32 @@ export function liveRoutes(
     else c.req.raw.signal.addEventListener("abort", onReqAbort, { once: true });
 
     const releaseLimiter = limiterHandle?.takeRelease() ?? (() => undefined);
-    let closed = false;
     // Sync-flush gzip per NDJSON line so large results stay small on the wire without proxies buffering fast items.
     const gz = useGzip ? createGzip({ level: 1, flush: constants.Z_SYNC_FLUSH }) : null;
+    let closed = false;
+    let batchDone = false;
+    let streamDone = false;
+    let released = false;
+    const maybeRelease = () => {
+      if (released || !batchDone || !streamDone) return;
+      released = true;
+      releaseLimiter();
+    };
+    const unflushedJobs = new Set<string>();
+    const reclaimUnflushed = () => {
+      for (const jobId of unflushedJobs) {
+        void service.cancelJob(reportId, jobId, caller);
+      }
+      unflushedJobs.clear();
+    };
+    const abortStream = () => {
+      closed = true;
+      reclaimUnflushed();
+      gz?.destroy();
+      ac.abort();
+      streamDone = true;
+      maybeRelease();
+    };
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
         if (gz) {
@@ -238,37 +261,41 @@ export function liveRoutes(
             try {
               controller.enqueue(new Uint8Array(chunk));
             } catch {
-              closed = true;
-              gz.destroy();
-              ac.abort();
+              abortStream();
             }
           });
           gz.on("end", () => {
-            if (closed) return;
-            closed = true;
-            try {
-              controller.close();
-            } catch {
+            if (!closed) {
+              closed = true;
+              try {
+                controller.close();
+              } catch {
+              }
             }
+            streamDone = true;
+            maybeRelease();
           });
           gz.on("error", (err) => {
-            if (closed) return;
-            closed = true;
-            ac.abort();
-            try {
-              controller.error(err);
-            } catch {
+            const wasClosed = closed;
+            abortStream();
+            if (!wasClosed) {
+              try {
+                controller.error(err);
+              } catch {
+              }
             }
           });
+          gz.on("close", () => {
+            streamDone = true;
+            maybeRelease();
+          });
         }
-        const reclaimUndelivered = (res: Awaited<ReturnType<typeof service.executeQuery>>) => {
-          if (res.status === 202 && res.body.status === "pending" && "jobId" in res.body) {
-            void service.cancelJob(reportId, res.body.jobId, caller);
-          }
-        };
+        const pendingJobIdOf = (res: Awaited<ReturnType<typeof service.executeQuery>>) =>
+          res.status === 202 && res.body.status === "pending" && "jobId" in res.body ? res.body.jobId : null;
         const push = (id: string, res: Awaited<ReturnType<typeof service.executeQuery>>) => {
+          const pendingJobId = pendingJobIdOf(res);
           if (closed) {
-            reclaimUndelivered(res);
+            if (pendingJobId) void service.cancelJob(reportId, pendingJobId, caller);
             return;
           }
           const line: LiveBatchItemResponse = {
@@ -279,12 +306,19 @@ export function liveRoutes(
           };
           const bytes = encoder.encode(`${JSON.stringify(line)}\n`);
           try {
-            if (gz) gz.write(bytes);
-            else controller.enqueue(bytes);
+            if (gz) {
+              if (pendingJobId) unflushedJobs.add(pendingJobId);
+              gz.write(bytes, (err) => {
+                if (!pendingJobId) return;
+                if (!err && !closed) unflushedJobs.delete(pendingJobId);
+                else if (unflushedJobs.delete(pendingJobId)) void service.cancelJob(reportId, pendingJobId, caller);
+              });
+            } else {
+              controller.enqueue(bytes);
+            }
           } catch {
-            closed = true;
-            gz?.destroy();
-            reclaimUndelivered(res);
+            if (pendingJobId && !gz) void service.cancelJob(reportId, pendingJobId, caller);
+            abortStream();
           }
         };
         void service
@@ -294,23 +328,33 @@ export function liveRoutes(
           })
           .finally(() => {
             c.req.raw.signal.removeEventListener("abort", onReqAbort);
-            releaseLimiter();
+            batchDone = true;
             if (gz) {
-              if (!closed) gz.end();
-              else gz.destroy();
-            } else if (!closed) {
-              closed = true;
-              try {
-                controller.close();
-              } catch {
+              if (!closed) {
+                try {
+                  gz.end();
+                } catch {
+                  abortStream();
+                }
+              } else {
+                gz.destroy();
+                streamDone = true;
               }
+            } else {
+              if (!closed) {
+                closed = true;
+                try {
+                  controller.close();
+                } catch {
+                }
+              }
+              streamDone = true;
             }
+            maybeRelease();
           });
       },
       cancel() {
-        closed = true;
-        gz?.destroy();
-        ac.abort();
+        abortStream();
       },
     });
 

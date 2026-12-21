@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { promisify } from "node:util";
-import { gzip, gunzipSync } from "node:zlib";
+import { gunzip, gzip } from "node:zlib";
 import type { QueryResult } from "../../src/query/result";
 import type { Db } from "../db/schema";
 
@@ -13,10 +13,11 @@ const LIVE_MAX_CACHE_BYTES = 1_048_576;
 const MAX_JSON_BYTES = 8 * LIVE_MAX_CACHE_BYTES;
 const PREFIX = "gzip:";
 const compress = promisify(gzip);
+const decompress = promisify(gunzip);
 
-function decodeResult(payload: string): QueryResult {
+async function decodeResult(payload: string): Promise<QueryResult> {
   const json = payload.startsWith(PREFIX)
-    ? gunzipSync(Buffer.from(payload.slice(PREFIX.length), "base64"), { maxOutputLength: MAX_JSON_BYTES }).toString()
+    ? (await decompress(Buffer.from(payload.slice(PREFIX.length), "base64"), { maxOutputLength: MAX_JSON_BYTES })).toString()
     : payload;
   return JSON.parse(json) as QueryResult;
 }
@@ -49,7 +50,7 @@ export async function getCachedLiveResult(
     .executeTakeFirst();
   if (!row) return null;
   try {
-    return decodeResult(row.result_json);
+    return await decodeResult(row.result_json);
   } catch {
     return null;
   }
@@ -82,19 +83,24 @@ export async function getCachedLiveResults(
     .where("expires_at", ">", now.toISOString())
     .where("created_at", ">", freshFrom)
     .execute();
-  for (const row of rows) {
-    try {
-      const createdAtMs = Date.parse(row.created_at);
-      const expiresAtMs = Date.parse(row.expires_at);
-      if (!Number.isFinite(createdAtMs) || !Number.isFinite(expiresAtMs)) continue;
-      out.set(row.sql_hash, {
-        result: decodeResult(row.result_json),
-        createdAtMs,
-        expiresAtMs,
-      });
-    } catch {
-      // Corrupt entry behaves like a miss.
-    }
+  const entries = await Promise.all(
+    rows.map(async (row) => {
+      try {
+        const createdAtMs = Date.parse(row.created_at);
+        const expiresAtMs = Date.parse(row.expires_at);
+        if (!Number.isFinite(createdAtMs) || !Number.isFinite(expiresAtMs)) return null;
+        return [
+          row.sql_hash,
+          { result: await decodeResult(row.result_json), createdAtMs, expiresAtMs },
+        ] as const;
+      } catch {
+        // Corrupt entry behaves like a miss.
+        return null;
+      }
+    }),
+  );
+  for (const entry of entries) {
+    if (entry) out.set(entry[0], entry[1]);
   }
   return out;
 }
