@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { promisify } from "node:util";
+import { gzip, gunzipSync } from "node:zlib";
 import type { QueryResult } from "../../src/query/result";
 import type { Db } from "../db/schema";
 
@@ -7,8 +9,17 @@ export type LiveCacheTables =
   | { cache: "bigquery_query_cache"; bindings: "bigquery_bindings" }
   | { cache: "postgres_query_cache"; bindings: "postgres_bindings" };
 
-/** A result over this size is never cached: it would cost more to store and read back than to run again. */
-export const LIVE_MAX_CACHE_BYTES = 1_048_576;
+const LIVE_MAX_CACHE_BYTES = 1_048_576;
+const MAX_JSON_BYTES = 8 * LIVE_MAX_CACHE_BYTES;
+const PREFIX = "gzip:";
+const compress = promisify(gzip);
+
+function decodeResult(payload: string): QueryResult {
+  const json = payload.startsWith(PREFIX)
+    ? gunzipSync(Buffer.from(payload.slice(PREFIX.length), "base64"), { maxOutputLength: MAX_JSON_BYTES }).toString()
+    : payload;
+  return JSON.parse(json) as QueryResult;
+}
 
 export function hashLiveSql(sql: string): string {
   return createHash("sha256").update(sql).digest("hex");
@@ -38,7 +49,7 @@ export async function getCachedLiveResult(
     .executeTakeFirst();
   if (!row) return null;
   try {
-    return JSON.parse(row.result_json) as QueryResult;
+    return decodeResult(row.result_json);
   } catch {
     return null;
   }
@@ -77,7 +88,7 @@ export async function getCachedLiveResults(
       const expiresAtMs = Date.parse(row.expires_at);
       if (!Number.isFinite(createdAtMs) || !Number.isFinite(expiresAtMs)) continue;
       out.set(row.sql_hash, {
-        result: JSON.parse(row.result_json) as QueryResult,
+        result: decodeResult(row.result_json),
         createdAtMs,
         expiresAtMs,
       });
@@ -111,8 +122,13 @@ export async function putCachedLiveResult(
   now: Date,
 ): Promise<boolean> {
   if (entry.freshnessSeconds <= 0) return false;
-  const json = JSON.stringify(entry.result);
-  if (Buffer.byteLength(json, "utf8") > LIVE_MAX_CACHE_BYTES) return false;
+  let json = JSON.stringify(entry.result);
+  const bytes = Buffer.byteLength(json);
+  if (bytes > MAX_JSON_BYTES) return false;
+  if (bytes > LIVE_MAX_CACHE_BYTES) {
+    json = PREFIX + (await compress(json, { level: 1 })).toString("base64");
+    if (json.length > LIVE_MAX_CACHE_BYTES) return false;
+  }
 
   const createdAt = now.toISOString();
   const expiresAt = new Date(now.getTime() + entry.freshnessSeconds * 1000).toISOString();

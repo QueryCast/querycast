@@ -2,6 +2,7 @@
  * A feature one dialect cannot express throws `DialectError` while compiling; it never falls back to another query.
  */
 import type { CalendarSettings, Field, Granularity, ScalarValue } from "../document/types";
+import { LIVE_RESULT_ROWS } from "./result";
 import { quoteIdent as duckdbQuoteIdent, sqlLiteral as duckdbLiteral } from "./sqlValues";
 
 /**
@@ -35,6 +36,7 @@ export type SqlDialect = {
   readonly canonicalInLists: boolean;
   /** True when the engine inlines CTEs instead of materialising them (BigQuery). */
   readonly inlinesCtes: boolean;
+  readonly resultRowLimit?: number;
   quoteIdent(name: string): string;
   tableRef(table: string): string;
   literal(value: ScalarValue | string | number): string;
@@ -225,6 +227,7 @@ export const bigqueryDialect: SqlDialect = {
   label: "BigQuery",
   types: { double: "FLOAT64", bigint: "INT64", integer: "INT64", text: "STRING", timestamp: "TIMESTAMP", boolean: "BOOL" },
   canonicalInLists: true,
+  resultRowLimit: LIVE_RESULT_ROWS,
   inlinesCtes: true,
   quoteIdent: bigqueryQuoteIdent,
   tableRef: bigqueryTableRef,
@@ -379,6 +382,7 @@ export const postgresDialect: SqlDialect = {
   label: "PostgreSQL",
   types: { double: "DOUBLE PRECISION", bigint: "BIGINT", integer: "INTEGER", text: "TEXT", timestamp: "TIMESTAMP", boolean: "BOOLEAN" },
   canonicalInLists: true,
+  resultRowLimit: LIVE_RESULT_ROWS,
   inlinesCtes: false,
   quoteIdent: duckdbQuoteIdent,
   tableRef: postgresTableRef,

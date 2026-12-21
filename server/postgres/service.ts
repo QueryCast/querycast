@@ -67,6 +67,7 @@ export function postgresBackend(deps: { db: Db; cipher: Cipher; pools: PostgresP
     dialect: postgresDialect,
     coalesce: { backslashEscapes: false },
     ownerCannotEditMessage: POSTGRES_OWNER_CANNOT_EDIT_MESSAGE,
+    bindingOnly: true,
     serves: (source) => source.kind === "postgres",
 
     async find(reportId, dataSourceId) {

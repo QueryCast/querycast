@@ -8,11 +8,11 @@ import { connect, isIP } from "node:net";
 import pg from "pg";
 import type { Field, FieldType } from "../../src/document/types";
 import type { PostgresConnectionInput } from "../../src/data/postgres";
-import { finiteOrNull, type QueryResult } from "../../src/query/result";
+import { LIVE_RESULT_ROWS, finiteOrNull, type QueryResult } from "../../src/query/result";
 import { BlockedHost, resolveAllowedAddress, type PrivateNetworks, type Resolve } from "./network";
 
 export const STATEMENT_TIMEOUT_MS = 60_000;
-export const MAX_ROWS = 10_000;
+export const MAX_ROWS = LIVE_RESULT_ROWS;
 export const PREVIEW_ROWS = 20;
 const CONNECT_TIMEOUT_MS = 10_000;
 /** A server that enforces the statement timeout answers before this. */

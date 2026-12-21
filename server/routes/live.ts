@@ -1,4 +1,5 @@
 import { Hono, type MiddlewareHandler } from "hono";
+import { constants, createGzip } from "node:zlib";
 import {
   decodeLiveBatch,
   type LiveBatchItemResponse,
@@ -18,6 +19,7 @@ import { SHARE_TOKEN_HEADER } from "../links/store";
 import { createQueryRequestLimiter, type QueryRequestLimiter } from "../live/requestLimit";
 import { createLiveService, type LiveBackend, type LiveCaller } from "../live/service";
 import { postgresBackend } from "../postgres/service";
+import { parseAcceptEncoding } from "./assets";
 import { createGuard } from "./guard";
 import { CROSS_SITE, crossSite, googleConnectEnabled } from "./google";
 
@@ -216,6 +218,8 @@ export function liveRoutes(
     }
 
     const caller = callerOf(principal, allows(scope.access, "edit"), reportId);
+    const encodings = parseAcceptEncoding(c.req.header("accept-encoding"));
+    const useGzip = encodings.includes("gzip") && encodings.indexOf("gzip") < encodings.indexOf("identity");
     const encoder = new TextEncoder();
     const ac = new AbortController();
     const onReqAbort = () => ac.abort();
@@ -224,8 +228,39 @@ export function liveRoutes(
 
     const releaseLimiter = limiterHandle?.takeRelease() ?? (() => undefined);
     let closed = false;
+    // Sync-flush gzip per NDJSON line so large results stay small on the wire without proxies buffering fast items.
+    const gz = useGzip ? createGzip({ level: 1, flush: constants.Z_SYNC_FLUSH }) : null;
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
+        if (gz) {
+          gz.on("data", (chunk: Buffer) => {
+            if (closed) return;
+            try {
+              controller.enqueue(new Uint8Array(chunk));
+            } catch {
+              closed = true;
+              gz.destroy();
+              ac.abort();
+            }
+          });
+          gz.on("end", () => {
+            if (closed) return;
+            closed = true;
+            try {
+              controller.close();
+            } catch {
+            }
+          });
+          gz.on("error", (err) => {
+            if (closed) return;
+            closed = true;
+            ac.abort();
+            try {
+              controller.error(err);
+            } catch {
+            }
+          });
+        }
         const reclaimUndelivered = (res: Awaited<ReturnType<typeof service.executeQuery>>) => {
           if (res.status === 202 && res.body.status === "pending" && "jobId" in res.body) {
             void service.cancelJob(reportId, res.body.jobId, caller);
@@ -242,10 +277,13 @@ export function liveRoutes(
             body: res.body as LiveBatchItemResponse["body"],
             ...(res.retryAfterSeconds !== undefined && { retryAfterSeconds: res.retryAfterSeconds }),
           };
+          const bytes = encoder.encode(`${JSON.stringify(line)}\n`);
           try {
-            controller.enqueue(encoder.encode(`${JSON.stringify(line)}\n`));
+            if (gz) gz.write(bytes);
+            else controller.enqueue(bytes);
           } catch {
             closed = true;
+            gz?.destroy();
             reclaimUndelivered(res);
           }
         };
@@ -257,7 +295,10 @@ export function liveRoutes(
           .finally(() => {
             c.req.raw.signal.removeEventListener("abort", onReqAbort);
             releaseLimiter();
-            if (!closed) {
+            if (gz) {
+              if (!closed) gz.end();
+              else gz.destroy();
+            } else if (!closed) {
               closed = true;
               try {
                 controller.close();
@@ -268,6 +309,7 @@ export function liveRoutes(
       },
       cancel() {
         closed = true;
+        gz?.destroy();
         ac.abort();
       },
     });
@@ -276,9 +318,11 @@ export function liveRoutes(
       status: 200,
       headers: {
         "content-type": "application/x-ndjson; charset=utf-8",
-        "cache-control": "no-store",
+        "cache-control": "no-store, no-transform",
+        vary: "accept-encoding",
         "x-content-type-options": "nosniff",
         "x-accel-buffering": "no",
+        ...(useGzip && { "content-encoding": "gzip" }),
       },
     });
   });

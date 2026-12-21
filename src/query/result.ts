@@ -1,3 +1,5 @@
+export const LIVE_RESULT_ROWS = 10_000;
+
 /** `truncated`: a live source returned only the first rows of a larger result. */
 export type QueryResult = { columns: string[]; rows: unknown[][]; truncated?: boolean };
 

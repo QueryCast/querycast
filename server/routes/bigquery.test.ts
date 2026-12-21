@@ -493,7 +493,7 @@ describe("BigQuery server routes: bindings, preview, queries, cache, jobs, secur
       headers: ctx.authHeaders(),
       body: JSON.stringify({ freshnessSeconds: 900 }),
     });
-    const hugeText = "x".repeat(200_000);
+    const hugeText = "x".repeat(1_500_000);
     ctx.bq.setCustomQueryHandler(() => ({
       columns: ["d0", "m0"],
       rows: Array.from({ length: 6 }, (_, i) => [`${i}-${hugeText}`, i]),
@@ -1676,6 +1676,7 @@ describe("BigQuery live queries: viewer scope, sharing, job races, cache upkeep"
     });
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toContain("application/x-ndjson");
+    expect(res.headers.get("cache-control")).toContain("no-transform");
     const lines = (await res.text()).trim().split("\n").map((l) => JSON.parse(l) as { id: string; status: number; body: { status: string; cached?: boolean; results?: { main?: { rows: unknown[][] } } } });
     expect(lines).toHaveLength(2);
     // Two sibling scorecards coalesced into a single BigQuery startQuery call.
@@ -2019,5 +2020,52 @@ describe("BigQuery live queries: viewer scope, sharing, job races, cache upkeep"
       expect(badRes.status).toBe(400);
       expect(await badRes.json()).toMatchObject({ status: "error", code: "invalid_spec" });
     }
+  });
+
+  it("gzips /live/batch with per-line sync flush so cached items stream before slow siblings finish", async () => {
+    const starts = holdable("startQuery");
+    const ctx = await setupServer({ wrapApi: starts.wrap });
+    await bind(ctx, { freshnessSeconds: 900 });
+    const fastReq = { kind: "widget" as const, dataSourceId: "ds_bq", sourceRevision: "", widget: ctx.scorecardWidget, interaction: { filters: {}, drill: {} }, today: "2026-03-01" };
+    const slowReq = { kind: "widget" as const, dataSourceId: "ds_bq", sourceRevision: "", widget: ctx.barWidget, interaction: { filters: {}, drill: {} }, today: "2026-03-01" };
+    expect((await query(ctx, fastReq)).status).toBe(200);
+
+    starts.state.hold = true;
+    const res = await ctx.server.request(`/api/reports/${ctx.reportId}/live/batch`, {
+      method: "POST",
+      headers: ctx.authHeaders({ "accept-encoding": "gzip" }),
+      body: JSON.stringify({ requests: [{ id: "fast", request: fastReq }, { id: "slow", request: slowReq }] }),
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-encoding")).toBe("gzip");
+    expect(res.headers.get("cache-control")).toBe("no-store, no-transform");
+    expect(res.headers.get("vary")).toBe("accept-encoding");
+
+    const reader = res.body!.pipeThrough(new DecompressionStream("gzip")).getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    type BatchLine = { id: string; status: number; body: { cached?: boolean; results?: { main?: { rows: unknown[][] } } } };
+    const nextLine = async (): Promise<BatchLine | null> => {
+      const nl = buffer.indexOf("\n");
+      if (nl >= 0) {
+        const line = buffer.slice(0, nl);
+        buffer = buffer.slice(nl + 1);
+        return JSON.parse(line) as BatchLine;
+      }
+      const { value, done } = await reader.read();
+      if (done) return null;
+      buffer += decoder.decode(value, { stream: true });
+      return nextLine();
+    };
+
+    await starts.waitUntilHeld();
+    // Cached item arrives through the gzip stream while the uncached bar chart is still blocked.
+    const first = await nextLine();
+    expect(first).toMatchObject({ id: "fast", status: 200, body: { cached: true, results: { main: { rows: [[650]] } } } });
+
+    starts.release();
+    const second = await nextLine();
+    expect(second).toMatchObject({ id: "slow", status: 200, body: { cached: false } });
+    expect(await nextLine()).toBeNull();
   });
 });

@@ -22,6 +22,7 @@ export function bigqueryBackend(deps: { db: Db; bq: BigQueryApi; minter: TokenMi
     dialect: bigqueryDialect,
     coalesce: { backslashEscapes: true },
     ownerCannotEditMessage: OWNER_CANNOT_EDIT_MESSAGE,
+    bindingOnly: true,
     serves: (source) => source.kind === "bigquery",
 
     async find(reportId, dataSourceId) {
