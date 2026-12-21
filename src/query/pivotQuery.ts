@@ -99,38 +99,47 @@ export function buildPivotQuery(
   const metricCols = metricExprs.map((e, i) => `${e} AS ${metricAliases[i]}`);
   const ctes: string[] = [];
   const reags = dialect.inlinesCtes && distinct.length > 1 ? spec.metrics.map((m) => reaggregation(m, source)) : null;
-  if (reags && reags.every((x) => x !== null)) {
-    // Engines that inline CTEs re-read the GROUPING SETS shuffle once per downstream CTE; pre-aggregating rollable
-    // metrics at the finest grain shrinks that shared shuffle without scanning the base table again.
-    const baseAliases = distinct.map((_, i) => `__b${i}`);
-    const aliasOf = (e: string) => baseAliases[distinct.indexOf(e)]!;
-    const baseDims = distinct.map((e, i) => `${e} AS ${baseAliases[i]}`);
-    const baseMetrics = reags.flatMap((rg, i) =>
-      rg!.agg === "avg" ? [`SUM(CAST(${rg!.col} AS ${dialect.types.double})) AS __s${i}`, `COUNT(${rg!.col}) AS __n${i}`] : [`${metricExprs[i]} AS ${metricAliases[i]}`],
-    );
-    ctes.push(dialect.materializedCte("pv_base", `SELECT ${[...baseDims, ...baseMetrics].join(", ")} ${from} GROUP BY ${baseAliases.join(", ")}`));
-    const gDims = [...rowExprs.map((e, i) => `${aliasOf(e)} AS ${rowAliases[i]}`), ...colExprs.map((e, i) => `${aliasOf(e)} AS ${colAliases[i]}`)];
-    const gMetrics = reags.map((rg, i) => {
-      switch (rg!.agg) {
+  const rollups = reags && reags.every((x) => x !== null) ? reags.map((x) => x!) : null;
+  const baseAliases = distinct.map((_, i) => `__b${i}`);
+  const aliasOf = (e: string) => baseAliases[distinct.indexOf(e)]!;
+  const rowDimsFromBase = rowExprs.map((e, i) => `${aliasOf(e)} AS ${rowAliases[i]}`);
+  const colDimsFromBase = colExprs.map((e, i) => `${aliasOf(e)} AS ${colAliases[i]}`);
+  const rowGroupAliases = [...new Set(rowExprs.map(aliasOf))];
+  const maskOf = (basis: string[], kept: string[]) => {
+    const keptSet = new Set(kept);
+    return basis.reduce((gid, a, i) => (keptSet.has(a) ? gid : gid | (1 << (basis.length - 1 - i))), 0);
+  };
+  const gMetrics = (prefix = "") =>
+    (rollups ?? []).map((rg, i) => {
+      switch (rg.agg) {
         case "sum":
-          return `SUM(${metricAliases[i]}) AS ${metricAliases[i]}`;
+          return `SUM(${prefix}${metricAliases[i]}) AS ${metricAliases[i]}`;
         case "min":
-          return `MIN(${metricAliases[i]}) AS ${metricAliases[i]}`;
+          return `MIN(${prefix}${metricAliases[i]}) AS ${metricAliases[i]}`;
         case "max":
-          return `MAX(${metricAliases[i]}) AS ${metricAliases[i]}`;
+          return `MAX(${prefix}${metricAliases[i]}) AS ${metricAliases[i]}`;
         case "count":
-          return `COALESCE(CAST(SUM(${metricAliases[i]}) AS ${dialect.types.bigint}), 0) AS ${metricAliases[i]}`;
+          return `COALESCE(CAST(SUM(${prefix}${metricAliases[i]}) AS ${dialect.types.bigint}), 0) AS ${metricAliases[i]}`;
         case "avg":
-          return `CAST(SUM(__s${i}) AS ${dialect.types.double}) / NULLIF(SUM(__n${i}), 0) AS ${metricAliases[i]}`;
+          return `CAST(SUM(${prefix}__s${i}) AS ${dialect.types.double}) / NULLIF(SUM(${prefix}__n${i}), 0) AS ${metricAliases[i]}`;
       }
     });
-    const gSets = uniqueSets.map((s) => `(${s.map(aliasOf).join(", ")})`).join(", ");
-    ctes.push(
-      dialect.materializedCte(
-        "pv_g",
-        `SELECT ${[...gDims, ...gMetrics, `${dialect.grouping(baseAliases)} AS __gid`].join(", ")} FROM pv_base GROUP BY GROUPING SETS (${gSets})`,
-      ),
+  const leafMetrics = (prefix = "") =>
+    (rollups ?? []).map((rg, i) =>
+      rg.agg === "avg"
+        ? `CAST(${prefix}__s${i} AS ${dialect.types.double}) / NULLIF(${prefix}__n${i}, 0) AS ${metricAliases[i]}`
+        : `${prefix}${metricAliases[i]} AS ${metricAliases[i]}`,
     );
+  const baseMetricPass = (rollups ?? []).flatMap((rg, i) => (rg.agg === "avg" ? [`__s${i}`, `__n${i}`] : [metricAliases[i]!]));
+
+  if (rollups) {
+    // Engines that inline CTEs re-evaluate any shared GROUPING SETS CTE once per consumer; pre-aggregate rollable
+    // metrics once at the finest grain and let each part compute only the grouping sets it needs from pv_base.
+    const baseDims = distinct.map((e, i) => `${e} AS ${baseAliases[i]}`);
+    const baseMetrics = rollups.flatMap((rg, i) =>
+      rg.agg === "avg" ? [`SUM(CAST(${rg.col} AS ${dialect.types.double})) AS __s${i}`, `COUNT(${rg.col}) AS __n${i}`] : [`${metricExprs[i]} AS ${metricAliases[i]}`],
+    );
+    ctes.push(dialect.materializedCte("pv_base", `SELECT ${[...baseDims, ...baseMetrics].join(", ")} ${from} GROUP BY ${baseAliases.join(", ")}`));
   } else {
     const aggregate =
       distinct.length === 0
@@ -146,12 +155,21 @@ export function buildPivotQuery(
   if (c > 0) {
     const rank = [...(metricCount > 0 ? ["__m0 DESC NULLS LAST"] : []), ...colAliases.map((a) => `${a} ASC NULLS LAST`)];
     const display = colAliases.map((a) => `${a} ASC NULLS LAST`).join(", ");
+    let colInput: string;
+    if (rollups) {
+      const colBaseAliases = [...new Set(colExprs.map(aliasOf))];
+      colInput =
+        colBaseAliases.length === distinct.length
+          ? `SELECT ${[...colDimsFromBase, ...leafMetrics()].join(", ")} FROM pv_base`
+          : `SELECT ${[...colDimsFromBase, ...gMetrics()].join(", ")} FROM pv_base GROUP BY ${colBaseAliases.join(", ")}`;
+    } else {
+      colInput = groupOf(colExprs, [...colAliases, ...metricAliases]);
+    }
     ctes.push(
       dialect.materializedCte(
         "pv_top",
         dialect.qualify(
-          `SELECT *, ROW_NUMBER() OVER (ORDER BY ${rank.join(", ")}) AS __crk, COUNT(*) OVER () AS __ncols ` +
-            `FROM (${groupOf(colExprs, [...colAliases, ...metricAliases])})`,
+          `SELECT *, ROW_NUMBER() OVER (ORDER BY ${rank.join(", ")}) AS __crk, COUNT(*) OVER () AS __ncols FROM (${colInput})`,
           `__crk <= ${topN}`,
         ),
       ),
@@ -186,23 +204,46 @@ export function buildPivotQuery(
       if (!terms.some((t) => t.startsWith(`__r${k} `))) terms.push(`__r${k} ASC NULLS LAST`);
       return terms.join(", ");
     };
-    const lvlGid = (k: number) => gidOf(rowSet(k));
     // For wide pivots on an inlining engine, count the column groups in the row scan instead of re-running pv_cols.
     const inlineCount = countColumns && dialect.inlinesCtes;
     const width = inlineCount ? ["__width"] : [];
-    const rowSource = inlineCount
-      ? `(SELECT *, LEAST(${topN}, COUNT(CASE WHEN __gid = ${gidOf(colExprs)} THEN 1 END) OVER ()) AS __width FROM pv_g WHERE __gid IN (${[...new Set([...rowLevels.map(lvlGid), gidOf(colExprs)])].join(", ")}))`
-      : "pv_g";
     const rankLvl = (k: number) => {
       for (let p = k; p < r; p++) if (rowLevels.includes(p)) return p + 1;
       return r;
     };
-    // One window pass over pv_g instead of one CTE per level, so BigQuery (which inlines non-materialised CTEs)
-    // still scans the base table once.
+    let rowSource: string;
+    let lvlGid: (k: number) => number;
+    if (rollups && rowLevels.length === 1 && !inlineCount) {
+      rowSource =
+        rowGroupAliases.length === distinct.length
+          ? `(SELECT ${[...rowDimsFromBase, ...leafMetrics()].join(", ")} FROM pv_base)`
+          : `(SELECT ${[...rowDimsFromBase, ...gMetrics()].join(", ")} FROM pv_base GROUP BY ${rowGroupAliases.join(", ")})`;
+      lvlGid = () => 0;
+    } else if (rollups) {
+      const rowScanBase = inlineCount ? baseAliases : rowGroupAliases;
+      const rowGidOf = (exprs: string[]) => maskOf(rowScanBase, exprs.map(aliasOf));
+      lvlGid = (k: number) => rowGidOf(rowSet(k));
+      const rowScanSets = [...rowLevels.map((k) => rowSet(k)), ...(inlineCount ? [colExprs] : [])];
+      const uniqueRowScanSets = [...new Map(rowScanSets.map((s) => [rowGidOf(s), [...new Set(s.map(aliasOf))]])).values()];
+      const rowScan =
+        `SELECT ${[...rowDimsFromBase, ...gMetrics(), `${dialect.grouping(rowScanBase)} AS __gid`].join(", ")} ` +
+        `FROM pv_base GROUP BY GROUPING SETS (${uniqueRowScanSets.map((s) => `(${s.join(", ")})`).join(", ")})`;
+      rowSource = inlineCount
+        ? `(SELECT *, LEAST(${topN}, COUNT(CASE WHEN __gid = ${rowGidOf(colExprs)} THEN 1 END) OVER ()) AS __width FROM (${rowScan}))`
+        : `(${rowScan})`;
+    } else {
+      lvlGid = (k: number) => gidOf(rowSet(k));
+      rowSource = inlineCount
+        ? `(SELECT *, LEAST(${topN}, COUNT(CASE WHEN __gid = ${gidOf(colExprs)} THEN 1 END) OVER ()) AS __width FROM pv_g WHERE __gid IN (${[...new Set([...rowLevels.map(lvlGid), gidOf(colExprs)])].join(", ")}))`
+        : "pv_g";
+    }
+    // One window pass over the row aggregates instead of one CTE per level, so BigQuery (which inlines
+    // non-materialised CTEs) still scans the base table once.
     let tree: string;
     if (rowLevels.length === 1) {
       const ranks = rowAliases.map((_, k) => `ROW_NUMBER() OVER (ORDER BY ${levelSort(k)}) AS __o${k}`);
-      tree = `SELECT ${[...rowAliases, ...metricAliases, `${r} AS __lvl`, ...ranks, ...width].join(", ")} FROM ${rowSource} WHERE __gid = ${lvlGid(r - 1)}`;
+      const filter = rollups && !inlineCount ? "" : ` WHERE __gid = ${lvlGid(r - 1)}`;
+      tree = `SELECT ${[...rowAliases, ...metricAliases, `${r} AS __lvl`, ...ranks, ...width].join(", ")} FROM ${rowSource}${filter}`;
     } else {
       const lvl = `CASE __gid ${rowLevels.map((k) => `WHEN ${lvlGid(k)} THEN ${k + 1}`).join(" ")} END`;
       const innerRowCols = rowAliases.map((a, i) =>
@@ -242,17 +283,41 @@ export function buildPivotQuery(
   const parts: string[] = [];
   let packedCellsJoin: string | null = null;
   if (cellLevels.length > 0) {
-    const cellGid = (k: number) => gidOf([...rowSet(k), ...colExprs]);
     const onColumns = `JOIN pv_cols ON ${same("pv_c", "pv_cols", colAliases)}`;
     if (detailOnly) {
+      const leafCells = rollups
+        ? `SELECT ${[...rowDimsFromBase, ...colDimsFromBase, ...leafMetrics()].join(", ")} FROM pv_base`
+        : groupOf([...rowExprs, ...colExprs], [...rowAliases, ...colAliases, ...metricAliases]);
       parts.push(
         `${select("cell", [...rowDims, ...colAliases.map((a) => `pv_cols.${a}`)], metricsFrom("pv_c"), ["pv_rows.__rn", "pv_cols.__cn", "pv_rows.__nrows", "pv_cols.__ncols", "pv_rows.__lvl"])} ` +
-          `FROM (${groupOf([...rowExprs, ...colExprs], [...rowAliases, ...colAliases, ...metricAliases])}) AS pv_c ` +
+          `FROM (${leafCells}) AS pv_c ` +
           `JOIN pv_rows ON pv_rows.__lvl = ${r} AND ${same("pv_c", "pv_rows", rowAliases)} ${onColumns}`,
       );
+    } else if (rollups) {
+      if (cellLevels.length === 1) {
+        packedCellsJoin =
+          `SELECT ${[...rowAliases.map((a) => `pv_c.${a}`), ...metricsFrom("pv_c"), `${r} AS __lvl`, "pv_cols.__cn"].join(", ")} ` +
+          `FROM (SELECT ${[...rowDimsFromBase, ...colDimsFromBase, ...leafMetrics()].join(", ")} FROM pv_base) AS pv_c ${onColumns}`;
+      } else {
+        // Filter pv_base to the top-N columns first, then roll up only the cell levels keyed by pv_cols.__cn.
+        const cellGid = (k: number) => maskOf(rowGroupAliases, rowSet(k).map(aliasOf));
+        const clvl = `CASE __gid ${cellLevels.map((k) => `WHEN ${cellGid(k)} THEN ${k + 1}`).join(" ")} END`;
+        const cellRowCols = rowAliases.map((a, i) => {
+          const b = aliasOf(rowExprs[i]!);
+          return rowExprs.slice(0, i).includes(rowExprs[i]!) ? `CASE WHEN ${clvl} > ${i} THEN ${b} END AS ${a}` : `${b} AS ${a}`;
+        });
+        const cellSets = cellLevels.map((k) => `(${[...new Set(rowSet(k).map(aliasOf)), "pv_cols.__cn"].join(", ")})`).join(", ");
+        packedCellsJoin =
+          `SELECT ${[...cellRowCols, ...metricAliases, `${clvl} AS __lvl`, "__cn"].join(", ")} FROM (` +
+          `SELECT ${[...rowGroupAliases, ...gMetrics("pv_b."), `${dialect.grouping(rowGroupAliases)} AS __gid`, "pv_cols.__cn"].join(", ")} ` +
+          `FROM (SELECT ${[...rowGroupAliases, ...colDimsFromBase, ...baseMetricPass].join(", ")} FROM pv_base) AS pv_b ` +
+          `JOIN pv_cols ON ${same("pv_b", "pv_cols", colAliases)} ` +
+          `GROUP BY GROUPING SETS (${cellSets}))`;
+      }
     } else {
       // Batch levels with distinct __gid values into one scan of pv_g; only a column dimension duplicating a deeper row
       // dimension collides and needs a separate part.
+      const cellGid = (k: number) => gidOf([...rowSet(k), ...colExprs]);
       const batches: number[][] = [];
       for (const k of cellLevels) {
         const gid = cellGid(k);
@@ -301,7 +366,8 @@ export function buildPivotQuery(
     parts.push(`${select("col", [...nulls(r), ...colAliases.map((a) => `pv_cols.${a}`)], metricsFrom("pv_cols"), ["NULL", "pv_cols.__cn", "NULL", "pv_cols.__ncols", "NULL"])} FROM pv_cols`);
   }
   if (wantsAll) {
-    parts.push(`${select("all", nulls(r + c), metricsFrom("pv_all"), ["NULL", "NULL", "NULL", "NULL", "NULL"])} FROM (${groupOf([], metricAliases)}) AS pv_all`);
+    const allInput = rollups ? `SELECT ${gMetrics().join(", ")} FROM pv_base` : groupOf([], metricAliases);
+    parts.push(`${select("all", nulls(r + c), metricsFrom("pv_all"), ["NULL", "NULL", "NULL", "NULL", "NULL"])} FROM (${allInput}) AS pv_all`);
   }
 
   // Totals and column headers come first, so a source's row cap only cuts rows off the bottom.

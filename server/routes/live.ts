@@ -1,5 +1,6 @@
 import { Hono, type MiddlewareHandler } from "hono";
-import { constants, createGzip } from "node:zlib";
+import { promisify } from "node:util";
+import { constants, createGzip, gzip } from "node:zlib";
 import {
   decodeLiveBatch,
   type LiveBatchItemResponse,
@@ -91,13 +92,17 @@ export function callerKeyOf(principal: Principal): string {
   }
 }
 
+const GZIP_MIN_BYTES = 16 * 1024;
+const compressJson = promisify(gzip);
+
 export function callerOf(principal: Principal, canEdit: boolean, reportId: string): LiveCaller {
   const isEditor = canEdit && principal.kind !== "share-link";
   const callerKey = callerKeyOf(principal);
-  if (isEditor) return { callerKey, isEditor };
+  const identity = principal.kind === "user" ? { userId: principal.userId, email: principal.email } : {};
+  if (isEditor) return { callerKey, isEditor, ...identity };
   // The implicit viewer has no identity of its own: share one bucket per report.
   const viewLinkKey = principal.kind === "implicit" ? `${callerKey}:${reportId}` : callerKey;
-  return { callerKey, isEditor, viewLinkKey };
+  return { callerKey, isEditor, viewLinkKey, ...identity };
 }
 
 /** Every chart and control query, for live and local sources alike. */
@@ -140,7 +145,15 @@ export function liveRoutes(
   const admits = admitsEmail(settings);
   const editAccess: EditAccessDeps = { auth: settings.auth, ...(admits && { admits }), now: nowFn };
   const cookieName = sessionCookieName(settings.baseUrl);
-  const service = createLiveService({ db, backends, rateLimiter, log, now: nowFn, editAccess });
+  const service = createLiveService({
+    db,
+    backends,
+    rateLimiter,
+    log,
+    now: nowFn,
+    editAccess,
+    ...(deps.liveCacheWrites && { liveCacheWrites: deps.liveCacheWrites }),
+  });
   const guard = createGuard(deps);
 
   const limiterHandles = new WeakMap<object, { takeRelease: () => () => void; credential: string | undefined }>();
@@ -183,22 +196,38 @@ export function liveRoutes(
   app.post("/api/reports/:reportId/live/query", async (c) => {
     c.header("cache-control", "no-store");
     const reportId = c.req.param("reportId");
-    const scope = await guard.report(c, reportId);
+    const scope = await guard.reportDocument(c, reportId);
     if (!scope) return c.json(NOT_FOUND, 404);
     const body = await c.req.json<LiveQueryRequest>().catch(() => null);
     if (!body || typeof body !== "object") {
       return c.json({ status: "error", error: "Expected JSON query spec.", code: "invalid_spec" }, 400);
     }
     const caller = callerOf(c.get("principal")!, allows(scope.access, "edit"), reportId);
-    const result = await service.executeQuery(reportId, body, caller, c.req.raw.signal);
+    const result = await service.executeQuery(reportId, body, caller, c.req.raw.signal, {
+      workspaceId: scope.workspaceId,
+      json: scope.json,
+    });
     if (result.retryAfterSeconds !== undefined) c.header("retry-after", String(result.retryAfterSeconds));
+    const encodings = parseAcceptEncoding(c.req.header("accept-encoding"));
+    const useGzip = encodings.includes("gzip") && encodings.indexOf("gzip") < encodings.indexOf("identity");
+    if (useGzip) {
+      const json = JSON.stringify(result.body);
+      if (json.length >= GZIP_MIN_BYTES) {
+        const compressed = await compressJson(json, { level: 1 });
+        return c.body(new Uint8Array(compressed), result.status, {
+          "content-type": "application/json; charset=UTF-8",
+          "content-encoding": "gzip",
+          vary: "accept-encoding",
+        });
+      }
+    }
     return c.json(result.body, result.status);
   });
 
   app.post("/api/reports/:reportId/live/batch", async (c) => {
     c.header("cache-control", "no-store");
     const reportId = c.req.param("reportId");
-    const scope = await guard.report(c, reportId);
+    const scope = await guard.reportDocument(c, reportId);
     if (!scope) return c.json(NOT_FOUND, 404);
     const raw = await c.req.json<unknown>().catch(() => null);
     const decoded = decodeLiveBatch(raw);
@@ -322,7 +351,7 @@ export function liveRoutes(
           }
         };
         void service
-          .executeBatch(reportId, items, caller, push, ac.signal)
+          .executeBatch(reportId, items, caller, push, ac.signal, { workspaceId: scope.workspaceId, json: scope.json })
           .catch((err) => {
             log.error(`Live batch unexpected error: ${err instanceof Error ? err.message : String(err)}`);
           })

@@ -4,7 +4,6 @@
  */
 
 import { createHash, randomBytes } from "node:crypto";
-import { isRemoved } from "../abuse";
 import type { Principal } from "../access";
 import { DEFAULT_WORKSPACE_ID, type Db, type ShareLinkRole, type ShareLinksTable } from "../db/schema";
 import { uuidv7 } from "../ids";
@@ -77,11 +76,30 @@ function summaryOf(row: ShareLinksTable, nowMs: number): ShareLinkSummary {
 export async function lookupToken(db: Db, token: string, now: Date): Promise<TokenLookup> {
   const trimmed = token.trim();
   if (!trimmed || trimmed.length > 256) return { kind: "inactive" };
-  const row = await db.selectFrom("share_links").selectAll().where("token_hash", "=", hashShareToken(trimmed)).executeTakeFirst();
+  const row = await db
+    .selectFrom("share_links")
+    .leftJoin("reports", "reports.id", "share_links.report_id")
+    .leftJoin("suspensions", "suspensions.user_id", "share_links.workspace_id")
+    .select([
+      "share_links.id",
+      "share_links.workspace_id",
+      "share_links.report_id",
+      "share_links.label",
+      "share_links.role",
+      "share_links.token_hash",
+      "share_links.token",
+      "share_links.expires_at",
+      "share_links.created_by",
+      "share_links.created_at",
+      "reports.taken_down_at",
+      "suspensions.user_id as suspended_user",
+    ])
+    .where("share_links.token_hash", "=", hashShareToken(trimmed))
+    .executeTakeFirst();
   if (!row) return { kind: "inactive" };
   const nowMs = now.getTime();
   if (isExpired(row.expires_at, nowMs)) return { kind: "expired" };
-  if (await isRemoved(db, row.workspace_id, row.report_id)) return { kind: "removed" };
+  if (row.taken_down_at || row.suspended_user) return { kind: "removed" };
   return { kind: "active", link: { ...summaryOf(row, nowMs), workspaceId: row.workspace_id } };
 }
 

@@ -6,8 +6,18 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 // @ts-expect-error -- plain ESM build helper
 import { precompressDir } from "./scripts/precompress.mjs";
+import { EARLY_BOOT_SCRIPT } from "./src/persistence/earlyBootScript.ts";
 
 const devServer = process.env.QUERYCAST_DEV_SERVER ?? "http://127.0.0.1:8080";
+
+function inlineEarlyBoot(): Plugin {
+  return {
+    name: "querycast-inline-early-boot",
+    transformIndexHtml() {
+      return [{ tag: "script", children: EARLY_BOOT_SCRIPT, injectTo: "head" }];
+    },
+  };
+}
 
 function prepareAssets(): Plugin {
   let outDir = "dist";
@@ -31,6 +41,7 @@ export default defineConfig({
     // effects every time. Fail instead.
     react({ compiler: { panicThreshold: "all_errors" } }),
     tailwindcss(),
+    inlineEarlyBoot(),
     prepareAssets(),
   ],
   // The API comes from a QueryCast server running alongside (`bun run server`). It refuses a change whose Host isn't the

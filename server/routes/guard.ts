@@ -33,6 +33,14 @@ export function createGuard({ db, authorise }: Pick<AppDeps, "db" | "authorise">
       return allows(access, "view") ? { workspaceId: found.workspace_id, access } : null;
     },
 
+    /** Same gate as `report`, returning the stored JSON in the same round trip once access is granted. */
+    async reportDocument(c: Context<AppBindings>, reportId: string): Promise<(Scope & { json: string }) | null> {
+      const found = await db.selectFrom("reports").select(["workspace_id", "json"]).where("id", "=", reportId).executeTakeFirst();
+      if (!found) return null;
+      const access = await ask(c, { kind: "report", workspaceId: found.workspace_id, reportId });
+      return allows(access, "view") ? { workspaceId: found.workspace_id, access, json: found.json } : null;
+    },
+
     /** Through `report`, the bytes are read in that report's workspace rather than the request's. */
     async blob(c: Context<AppBindings>, sha256: string, report?: { reportId: string; workspaceId: string }): Promise<Scope | null> {
       const workspaceId = report?.workspaceId ?? c.get("workspaceId");

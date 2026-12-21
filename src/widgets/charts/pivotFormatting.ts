@@ -40,10 +40,23 @@ export function compilePivotFormatting(
   });
 
   const metricCount = query.metrics.length;
-  const columns = query.metrics.map((_, m) => ({ id: `m${m}`, colIdx: m }));
+  const hasHeatmaps = Boolean(heatmaps && heatmaps.length > 0);
+  if (compiled.length === 0 && !hasHeatmaps) return undefined;
   const isSubtotal = (i: number) => (table.rowLevels[i] ?? r) < r;
-  const bodyCells = table.cells.filter((_, i) => !isSubtotal(i)).flat().filter((v): v is (number | null)[] => Array.isArray(v));
-  const heat = compileHeatmaps(heatmaps, query, columns, bodyCells, theme);
+  let heat: ReturnType<typeof compileHeatmaps> = undefined;
+  if (hasHeatmaps) {
+    const columns = query.metrics.map((_, m) => ({ id: `m${m}`, colIdx: m }));
+    const bodyCells: (number | null)[][] = [];
+    for (let i = 0; i < table.cells.length; i++) {
+      if (isSubtotal(i)) continue;
+      const row = table.cells[i]!;
+      for (let j = 0; j < row.length; j++) {
+        const v = row[j];
+        if (Array.isArray(v)) bodyCells.push(v);
+      }
+    }
+    heat = compileHeatmaps(heatmaps, query, columns, bodyCells, theme);
+  }
   if (compiled.length === 0 && !heat) return undefined;
 
   const rowMatches = (i: number, rule: Compiled): boolean => {

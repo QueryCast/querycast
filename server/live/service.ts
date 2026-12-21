@@ -89,8 +89,16 @@ const VALID_CHART_KEYS = new Set<ChartQueryKey>([
 export type LiveCaller = {
   callerKey: string;
   isEditor: boolean;
+  /** Present when the request already authenticated a signed-in user and authorised edit access. */
+  userId?: string;
+  email?: string;
   bypassCache?: boolean;
   viewLinkKey?: string;
+};
+
+export type PrefetchedReport = {
+  workspaceId: string;
+  json: string;
 };
 
 export type LiveHttpStatus = 200 | 202 | 400 | 403 | 404 | 409 | 429 | 500 | 502;
@@ -262,6 +270,8 @@ export type LiveServiceDeps = {
   inFlightWaitMs?: number;
   /** A cache miss spends the binding owner's stored credential only while they can still edit the report. */
   editAccess: EditAccessDeps;
+  /** Optional set tracking background DB cache writes so callers (tests/shutdown) can drain them. */
+  liveCacheWrites?: Set<Promise<unknown>>;
 };
 
 export class OwnerCannotEdit extends Error {
@@ -272,13 +282,20 @@ export class OwnerCannotEdit extends Error {
 }
 
 export type LiveService = {
-  executeQuery(reportId: string, request: LiveQueryRequest, caller: LiveCaller, signal?: AbortSignal): Promise<LiveServiceResponse>;
+  executeQuery(
+    reportId: string,
+    request: LiveQueryRequest,
+    caller: LiveCaller,
+    signal?: AbortSignal,
+    prefetchedReport?: PrefetchedReport,
+  ): Promise<LiveServiceResponse>;
   executeBatch(
     reportId: string,
     items: readonly LiveBatchItemRequest[],
     caller: LiveCaller,
     onItem: (id: string, response: LiveServiceResponse) => void,
     signal?: AbortSignal,
+    prefetchedReport?: PrefetchedReport,
   ): Promise<void>;
   pollJob(reportId: string, jobId: string, caller: LiveCaller): Promise<LiveServiceResponse>;
   cancelJob(reportId: string, jobId: string, caller: LiveCaller): Promise<void>;
@@ -889,8 +906,30 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
   type MemCacheEntry = { result: QueryResult; createdAtMs: number; expiresAtMs: number; bytes: number };
   const MAX_MEM_CACHE_ENTRIES = 1_000;
   const MAX_MEM_CACHE_BYTES = 32 * 1024 * 1024;
+  const MAX_PARSED_REPORTS = 16;
   const memCache = new Map<string, MemCacheEntry>();
+  const parsedReportCache = new Map<string, Report>();
+  const pendingCacheWrites = deps.liveCacheWrites ?? new Set<Promise<unknown>>();
   let memCacheBytes = 0;
+
+  function parseReportCached(reportId: string, json: string): Report | null {
+    const key = `${reportId}\u0000${hashLiveSql(json)}`;
+    const hit = parsedReportCache.get(key);
+    if (hit) {
+      parsedReportCache.delete(key);
+      parsedReportCache.set(key, hit);
+      return hit;
+    }
+    const parsed = parseReport(json);
+    if (!parsed.ok) return null;
+    parsedReportCache.set(key, parsed.report);
+    while (parsedReportCache.size > MAX_PARSED_REPORTS) {
+      const oldest = parsedReportCache.keys().next().value;
+      if (oldest === undefined) break;
+      parsedReportCache.delete(oldest);
+    }
+    return parsed.report;
+  }
 
   const memCacheKey = (key: Pick<LiveCacheKey, "reportId" | "dataSourceId" | "bindingRevision" | "sqlHash">) =>
     [key.reportId, key.dataSourceId, key.bindingRevision, key.sqlHash].join("\u0000");
@@ -952,12 +991,15 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
   ): Promise<void> {
     if (cacheTarget.freshnessSeconds <= 0) return;
     const at = nowFn();
-    const stored = await backend
+    // Populate RAM cache immediately so responses stream without waiting on remote DB cache writes.
+    memCachePut({ ...cacheTarget, sqlHash }, result, at.getTime());
+    const write = backend
       .putCached({ ...cacheTarget, sqlHash, result, bytesProcessed }, at)
-      .catch(() => false);
-    if (stored === true) {
-      memCachePut({ ...cacheTarget, sqlHash }, result, at.getTime());
-    }
+      .catch(() => false)
+      .finally(() => {
+        pendingCacheWrites.delete(write);
+      });
+    pendingCacheWrites.add(write);
   }
 
   function boundsKeyOf({ binding, runKey }: LiveTarget, sql: string): string {
@@ -1082,8 +1124,17 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
     return slot.extract ? slot.extract(outcome.result) : outcome.result;
   }
 
-  async function ownerStillEdits({ credentialOwner, reportId }: LiveBinding, workspaceId: string): Promise<boolean> {
-    return credentialOwner === null || credentialStillEdits(db, deps.editAccess, { credentialOwner, reportId, workspaceId });
+  async function ownerStillEdits({ credentialOwner, reportId }: LiveBinding, workspaceId: string, caller?: LiveCaller): Promise<boolean> {
+    if (credentialOwner === null) return true;
+    // The signed-in editor was just authorised for this report in this request; skip re-querying users & memberships.
+    if (
+      caller?.isEditor &&
+      caller.userId === credentialOwner &&
+      (!deps.editAccess.admits || (caller.email !== undefined && deps.editAccess.admits(caller.email)))
+    ) {
+      return true;
+    }
+    return credentialStillEdits(db, deps.editAccess, { credentialOwner, reportId, workspaceId });
   }
 
   type ExecCtx = {
@@ -1692,11 +1743,14 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
     caller: LiveCaller,
     onItem: (id: string, response: LiveServiceResponse) => void,
     signal?: AbortSignal,
+    prefetchedReport?: PrefetchedReport,
   ): Promise<void> {
       sweepExpiredJobs();
       if (items.length === 0) return;
 
-      const reportRow = await db.selectFrom("reports").select(["json", "workspace_id"]).where("id", "=", reportId).executeTakeFirst();
+      const reportRow = prefetchedReport
+        ? { json: prefetchedReport.json, workspace_id: prefetchedReport.workspaceId }
+        : await db.selectFrom("reports").select(["json", "workspace_id"]).where("id", "=", reportId).executeTakeFirst();
       if (!reportRow) {
         const missing: LiveServiceResponse = { status: 404, body: { status: "error", error: "Report not found.", code: "invalid_spec" } };
         for (const item of items) onItem(item.id, missing);
@@ -1714,8 +1768,8 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
       const resolveReport = async (versionId: string | undefined): Promise<ReportResolution> => {
         if (versionId === undefined) {
           if (!baseResolution) {
-            const parsed = parseReport(reportRow.json);
-            baseResolution = parsed.ok ? { ok: true, report: parsed.report } : corruptReport;
+            const parsed = parseReportCached(reportId, reportRow.json);
+            baseResolution = parsed ? { ok: true, report: parsed } : corruptReport;
           }
           return baseResolution;
         }
@@ -1765,7 +1819,7 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
         const k = `${binding.reportId}:${binding.dataSourceId}:${binding.credentialOwner ?? ""}`;
         let p = ownerChecks.get(k);
         if (!p) {
-          p = ownerStillEdits(binding, reportRow.workspace_id);
+          p = ownerStillEdits(binding, reportRow.workspace_id, caller);
           ownerChecks.set(k, p);
         }
         return p;
@@ -2143,7 +2197,7 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
   }
 
   return {
-    async executeQuery(reportId, request, caller, signal) {
+    async executeQuery(reportId, request, caller, signal, prefetchedReport) {
       sweepExpiredJobs();
       if (!request || typeof request !== "object" || typeof request.dataSourceId !== "string" || !request.dataSourceId) {
         return { status: 400, body: { status: "error", error: "Invalid query request.", code: "invalid_spec" } };
@@ -2157,6 +2211,7 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
           response = res;
         },
         signal,
+        prefetchedReport,
       );
       return response ?? { status: 500, body: { status: "error", error: "The query failed unexpectedly.", code: "invalid_spec" } };
     },

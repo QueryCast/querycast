@@ -98,13 +98,37 @@ export function pivotTable(result: QueryResult, query: Pick<QuerySpec, "dimensio
   let grandTotal: PivotValues | null = null;
   // With no row (or column) dimensions the whole grid is one row (or column), whose values are the other axis's totals.
   if (r > 0 && c > 0) {
+    const colCount = columnHeaders.length;
     cells = packedCells.map((packed) => {
-      const out = new Array<PivotValues>(columnHeaders.length).fill(empty);
-      if (typeof packed !== "string") return out;
-      for (const cell of packed.split("|")) {
-        const colon = cell.indexOf(":");
-        const at = columnAt.get(cell.slice(0, colon));
-        if (at !== undefined) out[at] = cell.slice(colon + 1).split(",").map(packedValue);
+      const out = new Array<PivotValues>(colCount).fill(empty);
+      if (typeof packed !== "string" || packed.length === 0) return out;
+      let start = 0;
+      const len = packed.length;
+      while (start <= len) {
+        let end = packed.indexOf("|", start);
+        if (end < 0) end = len;
+        const colon = packed.indexOf(":", start);
+        if (colon >= start && colon < end) {
+          const at = columnAt.get(packed.slice(start, colon));
+          if (at !== undefined) {
+            if (metricCount === 1) {
+              out[at] = [packedValue(packed.slice(colon + 1, end))];
+            } else if (metricCount === 0) {
+              out[at] = [];
+            } else {
+              const vals: PivotValues = [];
+              let vStart = colon + 1;
+              while (vStart <= end) {
+                let vEnd = packed.indexOf(",", vStart);
+                if (vEnd < 0 || vEnd > end) vEnd = end;
+                vals.push(packedValue(packed.slice(vStart, vEnd)));
+                vStart = vEnd + 1;
+              }
+              out[at] = vals;
+            }
+          }
+        }
+        start = end + 1;
       }
       return out;
     });

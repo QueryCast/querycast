@@ -300,14 +300,22 @@ describe("formulas", () => {
 
 describe("pivot and heatmap grouping sets", () => {
   it("replace multi-argument GROUPING with a sum of one-argument calls", () => {
-    const pivot = buildPivotQuery(
+    const simplePivot = buildPivotQuery(
       { dimensions: [{ fieldId: "region" }, { fieldId: "channel" }], metrics: [{ fieldId: "revenue", agg: "sum" }], filters: [], sort: [], pivotColumns: 1 } as QuerySpec,
       source,
     );
-    expect(pivot).toContain("pv_base AS (SELECT");
-    expect(pivot).toContain("(GROUPING(__b0) * 2 + GROUPING(__b1)) AS __gid");
-    expect(pivot).toContain("TO_JSON_STRING(pv_rows.__r0) = TO_JSON_STRING(pv_cc.__r0)");
-    expect(pivot).not.toMatch(/MATERIALIZED/);
+    expect(simplePivot).toContain("pv_base AS (SELECT");
+    expect(simplePivot).not.toContain("pv_g");
+    expect(simplePivot).not.toContain("GROUPING SETS");
+    expect(simplePivot).toContain("TO_JSON_STRING(pv_rows.__r0) = TO_JSON_STRING(pv_cc.__r0)");
+    expect(simplePivot).not.toMatch(/MATERIALIZED/);
+    const nestedPivot = buildPivotQuery(
+      { dimensions: [{ fieldId: "region" }, { fieldId: "channel" }, { fieldId: "order_date" }], metrics: [{ fieldId: "revenue", agg: "sum" }], filters: [], sort: [], pivotColumns: 1, limit: 100 } as QuerySpec,
+      source,
+    );
+    expect(nestedPivot).toContain("pv_base AS (SELECT");
+    expect(nestedPivot).not.toContain("pv_g");
+    expect(nestedPivot).toContain("(GROUPING(__b0) * 2 + GROUPING(__b1)) AS __gid");
     const distinctPivot = buildPivotQuery(
       { dimensions: [{ fieldId: "region" }, { fieldId: "channel" }], metrics: [{ fieldId: "units", agg: "count_distinct" }], filters: [], sort: [], pivotColumns: 1 } as QuerySpec,
       source,

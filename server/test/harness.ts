@@ -45,6 +45,7 @@ export type TestServer = {
   reports: ReturnType<typeof createHttpReportRepository>;
   files: ReturnType<typeof createHttpFileRepository>;
   waitForRefreshes(): Promise<void>;
+  flushLiveCache(): Promise<void>;
   /** With `accounts`: a session for this email, making the user first if needed. Spread it into request headers. */
   signIn(email: string, options?: { verified?: boolean }): Promise<{ cookie: string }>;
   auth: Auth | undefined;
@@ -172,6 +173,12 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
   const blobs = createLocalBlobStore({ dir, baseUrl: options.settings?.baseUrl ?? null, now: () => nowMs });
   const cacheDir = mkdtempSync(join(tmpdir(), "querycast-queries-"));
   const snapshots = createSnapshotEngine({ dir: cacheDir, memoryMb: 512, diskMb: 512, log: silentLogger });
+  const liveCacheWrites = new Set<Promise<unknown>>();
+  const flushLiveCache = async () => {
+    while (liveCacheWrites.size > 0) {
+      await Promise.allSettled([...liveCacheWrites]);
+    }
+  };
   let app: ReturnType<typeof createApp>;
   let refresher: Refresher | null = null;
   let auth: Auth | undefined;
@@ -238,6 +245,7 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
       refresher,
       ...(options.refreshLimits && { refreshLimits: options.refreshLimits }),
       ...(options.queryRequestLimits && { queryRequestLimits: options.queryRequestLimits }),
+      liveCacheWrites,
       now,
       assets: options.assets ?? null,
       authorise: options.authorise,
@@ -265,6 +273,7 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
     reports: createHttpReportRepository({ baseUrl: ORIGIN, fetch: inProcess }),
     files: createHttpFileRepository({ baseUrl: ORIGIN, fetch: inProcess }),
     waitForRefreshes: () => refresher?.idle() ?? Promise.resolve(),
+    flushLiveCache,
     auth,
     async signIn(email, { verified = true } = {}) {
       if (!auth) throw new Error("signIn needs auth: accounts");
@@ -283,6 +292,7 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
       return { cookie: `${context.authCookies.sessionToken.name}=${token}.${await makeSignature(token, context.secret)}` };
     },
     async close() {
+      await flushLiveCache();
       await snapshots.close();
       rmSync(cacheDir, { recursive: true, force: true });
       await database.close();
