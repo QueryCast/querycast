@@ -111,7 +111,8 @@ export async function startServer(settings: Settings, log: Logger, assets: Asset
   const snapshots = createSnapshotEngine({ dir: join(settings.dataDir, "query-cache"), memoryMb: settings.queryMemoryMb, diskMb: settings.queryCacheMb, log });
   const importer = createImporter(snapshots);
   const refresher = refresherFor({ db: database.db, settings, blobs, log, googleConnect, importer, sheetFetch: overrides.sheetFetch, ...(extensions && { extensions }) });
-  const app = createApp({ db: database.db, settings, log, assets, auth, blobs, googleConnect, postgres, snapshots, importer, refresher, sheetFetch: overrides.sheetFetch, ...(extensions && { extensions }) });
+  const liveCacheWrites = new Set<Promise<unknown>>();
+  const app = createApp({ db: database.db, settings, log, assets, auth, blobs, googleConnect, postgres, snapshots, importer, refresher, liveCacheWrites, sheetFetch: overrides.sheetFetch, ...(extensions && { extensions }) });
   let server;
   try {
     // Bun refuses request bodies over 128 MB by default, which is too little for an uploaded file.
@@ -144,6 +145,7 @@ export async function startServer(settings: Settings, log: Logger, assets: Asset
         }
         const remaining = Math.max(0, deadline - Date.now());
         if (refresher) await withTimeout(refresher.idle(), remaining);
+        if (liveCacheWrites.size > 0) await withTimeout(Promise.allSettled([...liveCacheWrites]), Math.max(0, deadline - Date.now()));
         await Promise.allSettled([postgres?.pools.close(), snapshots.close(), gc]);
         await database.close();
       })();

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import { gunzip, gzip } from "node:zlib";
+import { sql } from "kysely";
 import type { QueryResult } from "../../src/query/result";
 import type { Db } from "../db/schema";
 
@@ -164,12 +165,15 @@ export async function putCachedLiveResult(
       expires_at: expiresAt,
     })
     .onConflict((oc) =>
-      oc.columns(["report_id", "data_source_id", "binding_revision", "sql_hash"]).doUpdateSet({
-        result_json: json,
-        bytes_processed: entry.bytesProcessed,
-        created_at: createdAt,
-        expires_at: expiresAt,
-      }),
+      oc
+        .columns(["report_id", "data_source_id", "binding_revision", "sql_hash"])
+        .doUpdateSet({
+          result_json: json,
+          bytes_processed: entry.bytesProcessed,
+          created_at: createdAt,
+          expires_at: expiresAt,
+        })
+        .where(sql.ref(`${tables.cache}.created_at`), "<=", createdAt),
     )
     .execute();
   return true;
