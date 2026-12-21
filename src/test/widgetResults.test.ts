@@ -619,13 +619,15 @@ describe("scorecard period comparison", () => {
 
   it("shifts a cross-filter on the raw date value", async () => {
     const rows = [...orders, { Region: "South", Revenue: 13, Ordered: "2024-03-05" }];
-    const result = await runWidgetQuery({
-      report: { ...reportWith(forRange("2024-03-01", "2024-03-31", { comparison: "previousYear" })), dataSources: [datedSource] },
-      widgetId: scorecard.id,
-      interaction: { filters: crossFilter(undefined, "2024-03-05"), drill: {} },
-      rows,
-    });
-    expect(mainAndComparison(result)).toEqual({ current: [[13]], previous: [[7]] });
+    const runRaw = (values: string[]) =>
+      runWidgetQuery({
+        report: { ...reportWith(forRange("2024-03-01", "2024-03-31", { comparison: "previousYear" })), dataSources: [datedSource] },
+        widgetId: scorecard.id,
+        interaction: { filters: crossFilter(undefined, ...values), drill: {} },
+        rows,
+      });
+    expect(mainAndComparison(await runRaw(["2024-03-05"]))).toEqual({ current: [[13]], previous: [[7]] });
+    expect(mainAndComparison(await runRaw(["2024-03-02", "2024-03-05"]))).toEqual({ current: [[53]], previous: [[7]] });
   });
 
   it("finds the prior year's matching bucket", async () => {

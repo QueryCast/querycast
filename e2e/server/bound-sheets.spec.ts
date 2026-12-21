@@ -265,3 +265,37 @@ test("an expired connection shows the failure banner and lets the owner Reconnec
   await expect(dialog.getByTestId("refresh-failure")).toHaveCount(0);
   expect(browserGoogle.signInWindows).toBe(1);
 });
+
+test("changing a bound source's freshness saves on the binding with no undo step and no report PUT", async ({ page }) => {
+  const ada = person("ada");
+  const api = await apiAs(ada);
+  await connectGoogle(api, ada);
+  const { id } = await boundReport(api, { name: "Freshness", fileId: uniqueFile("1FreshnessE2E", ada), sources: [{ id: "ds1", sheetId: 7 }] });
+  await installGoogleBrowser(page, ada);
+  const reportPuts: string[] = [];
+  page.on("request", (req) => {
+    if (req.method() === "PUT" && req.url().includes(`/api/reports/${encodeURIComponent(id)}?`)) reportPuts.push(req.url());
+  });
+  await signIn(page, ada, `/r/${encodeURIComponent(id)}`);
+  const panel = await openDataPanel(page);
+  await expect(panel.getByText("2 rows").first()).toBeVisible({ timeout: 30_000 });
+  await panel.getByRole("button", { name: /^region$/i }).first().click();
+  const dialog = page.getByRole("dialog");
+
+  const keep = dialog.getByRole("checkbox", { name: "Keep data up to date" });
+  const freshness = dialog.getByRole("combobox", { name: "Data freshness" });
+  await freshness.click();
+  await page.getByRole("option", { name: "Daily" }).click();
+  await expect(dialog.getByRole("status").filter({ hasText: "Saved" })).toBeVisible();
+  await expect(freshness).toHaveText(/Daily/);
+
+  await keep.uncheck();
+  await expect(freshness).toBeDisabled();
+  await keep.check();
+  await expect(freshness).toBeEnabled();
+  await expect
+    .poll(async () => ((await (await api.get(`/api/reports/${encodeURIComponent(id)}`)).json()) as { bindings: Record<string, { freshnessSeconds: number | null }> }).bindings.ds1?.freshnessSeconds)
+    .toBe(86_400);
+  await expect(page.getByRole("button", { name: /^Undo/ })).toBeDisabled();
+  expect(reportPuts).toEqual([]);
+});

@@ -68,7 +68,8 @@ Tests never call Google, BigQuery or an OIDC provider. Use the fakes in `server/
 `playwright.config.ts` has three projects: `app` (the Vite dev server in front of a
 real server, for the specs that read `window.__qc`), `server` (the built app on a real server) and `google` (a server wired to the fake Google and BigQuery). Ports come from
 `e2e/ports.ts`, so several checkouts can run e2e at once. The specs of a project share one server and its library, so find a
-report by its address or a unique name, never by its place in the list.
+report by its address or a unique name, never by its place in the list. Specs under `e2e/server/` hit the real server and
+never fulfill `/api/` responses with `page.route()` (lint-enforced; abort/continue for fault injection or observation is fine).
 
 A bare `bunx playwright test <spec>` builds `dist/` and starts every server. For one spec, start only its project's
 server: `PW_SERVERS=<app|server|google> bunx playwright test --project=<same> <spec>`, adding `PW_SKIP_BUILD=1` when

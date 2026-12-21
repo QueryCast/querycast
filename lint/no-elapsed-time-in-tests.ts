@@ -33,6 +33,16 @@ const isNumericLiteral = (node: ESTree.Node): boolean =>
   (node.type === "Literal" && typeof node.value === "number") ||
   (node.type === "BinaryExpression" && isNumericLiteral(node.left) && isNumericLiteral(node.right));
 
+const isDateNowElapsed = (node: ESTree.Node | null | undefined): boolean =>
+  Boolean(
+    node &&
+      node.type === "BinaryExpression" &&
+      node.operator === "-" &&
+      node.left.type === "CallExpression" &&
+      isMemberCall(node.left, "Date", "now") &&
+      !isNumericLiteral(node.right),
+  );
+
 export default defineRule({
   meta: {
     type: "problem",
@@ -41,20 +51,33 @@ export default defineRule({
     },
   },
   create(context) {
+    const elapsedVars = new Set<string>();
     return {
+      VariableDeclarator(node: ESTree.VariableDeclarator) {
+        if (node.id.type === "Identifier" && isDateNowElapsed(node.init)) {
+          elapsedVars.add(node.id.name);
+        }
+      },
       CallExpression(node: ESTree.CallExpression) {
         if (isMemberCall(node, "performance", "now")) {
           context.report({
             node,
             message: "Don't measure elapsed time with performance.now() in tests; assert on results and counts instead.",
           });
+          return;
+        }
+        if (node.callee.type === "Identifier" && node.callee.name === "expect") {
+          const arg = node.arguments[0];
+          if (arg?.type === "Identifier" && elapsedVars.has(arg.name)) {
+            context.report({
+              node: arg,
+              message: "Don't assert on wall-clock elapsed time with Date.now() in tests; use fake timers or assert on results and counts.",
+            });
+          }
         }
       },
       BinaryExpression(node: ESTree.BinaryExpression) {
-        if (node.operator !== "-") return;
-        if (node.left.type !== "CallExpression" || !isMemberCall(node.left, "Date", "now")) return;
-        if (isNumericLiteral(node.right)) return;
-        if (!isInsideExpectArg(node)) return;
+        if (!isDateNowElapsed(node) || !isInsideExpectArg(node)) return;
         context.report({
           node,
           message: "Don't assert on wall-clock elapsed time with Date.now() in tests; use fake timers or assert on results and counts.",

@@ -3,6 +3,7 @@ import { defineRule, type ESTree } from "@oxlint/plugins";
 import { BARE_ISSUE_REF_PATTERN, PLANNING_REF_PATTERN } from "./no-low-value-comments.ts";
 
 const TEST_FUNCTIONS = new Set(["describe", "it", "test"]);
+const TEST_TITLE_REF_PATTERN = /\b(?:[Rr]eview round \d+|[Bb]ug \d+|[Pp]hase [A-Z]\b)/u;
 
 const calleeName = (callee: ESTree.Node): string | undefined => {
   if (callee.type === "Identifier") return callee.name;
@@ -29,7 +30,7 @@ export default defineRule({
         const name = calleeName(node.callee);
         if (!name || !TEST_FUNCTIONS.has(name)) return;
         const title = titleText(node.arguments[0] as ESTree.Node | undefined);
-        if (!title || !(PLANNING_REF_PATTERN.test(title) || BARE_ISSUE_REF_PATTERN.test(title))) return;
+        if (!title || !(PLANNING_REF_PATTERN.test(title) || BARE_ISSUE_REF_PATTERN.test(title) || TEST_TITLE_REF_PATTERN.test(title))) return;
         context.report({
           node: node.arguments[0]!,
           message: "Say what the test checks; drop the issue number or planning-doc reference from its title.",

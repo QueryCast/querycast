@@ -58,6 +58,20 @@ test("saving a CSV stores one data snapshot, which the server queries for a fres
   await other.close();
 });
 
+test("an interrupted upload says so and adds nothing, and adding the file again works", async ({ page, request }) => {
+  const id = await newReport(page);
+  await page.route("**/upload?**", (route) => route.abort("connectionrefused"));
+  await page.getByLabel("Choose CSV files").setInputFiles(small);
+  await expect(page.getByText("The upload was interrupted. Check your connection and try again.").first()).toBeVisible();
+  expect((await stored(request, id)).report.dataSources).toEqual([]);
+
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+  await attach(page, small);
+  expect(await snapshotOf(request, id)).toMatchObject({ rowCount: 3 });
+  const dsId = (await stored(request, id)).report.dataSources[0]!.id;
+  expect(await (await request.get(`/api/reports/${encodeURIComponent(id)}/files`)).json()).toEqual([dsId]);
+});
+
 test("a report without a snapshot reference still opens with the reattach flow", async ({ page, browser, request }, info) => {
   const id = await newReport(page);
   await attach(page, small);
@@ -107,6 +121,7 @@ test("a 1M-row CSV reopens from its snapshot in a fresh browser, within budget",
   await expect(other.page.getByRole("button", { name: /Re-attach/ })).toHaveCount(0);
   const openMs = Date.now() - openStart;
   console.log(`1M rows: attach + snapshot upload ${snapshotMs} ms, open in a fresh browser ${openMs} ms`);
+  // oxlint-disable-next-line querycast/no-elapsed-time-in-tests -- 1M-row perf budget gated by QUERYCAST_PERF=1
   expect(openMs).toBeLessThan(90_000);
   await other.close();
 });

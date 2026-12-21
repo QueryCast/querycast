@@ -11,7 +11,8 @@ const matchesApiRoute = (node: ESTree.Node | undefined): boolean => {
   if (node.type === "Literal") {
     if (typeof node.value === "string") return node.value.includes("/api/");
     if ("regex" in node && node.regex && typeof node.regex === "object" && "pattern" in node.regex) {
-      return String((node.regex as { pattern: string }).pattern).includes("api");
+      const pattern = String((node.regex as { pattern: string }).pattern);
+      return pattern.includes("\\/api\\/") || pattern.includes("/api/");
     }
   }
   if (node.type === "TemplateLiteral") {
