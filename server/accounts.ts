@@ -146,8 +146,18 @@ export async function runUserCommand(
       return await removeAccount(database.db, settings, command.email, ext?.beforeDeleteAccount);
     }
     if (command.action === "suspend") {
-      const ext = options.extensions && options.log ? await options.extensions({ db: database.db, settings, log: options.log, migrate: "check", purpose: "user-suspend" }) : undefined;
-      return await suspendAccount(database.db, command.email, new Date(), ext?.onSuspendAccount);
+      let onSuspend: ServerExtensions["onSuspendAccount"];
+      let initWarning: string | undefined;
+      if (options.extensions && options.log) {
+        try {
+          const ext = await options.extensions({ db: database.db, settings, log: options.log, migrate: "check", purpose: "user-suspend" });
+          onSuspend = ext.onSuspendAccount;
+        } catch (err) {
+          initWarning = `Warning: extension check failed (${err instanceof Error ? err.message : String(err)}). Check external extensions or services manually.`;
+        }
+      }
+      const message = await suspendAccount(database.db, command.email, new Date(), onSuspend);
+      return initWarning ? `${message}\n${initWarning}` : message;
     }
     if (command.action === "unsuspend") return await unsuspendAccount(database.db, command.email);
     const auth = createAuth(database.db, settings, authSecretFor(settings));

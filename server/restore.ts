@@ -136,10 +136,11 @@ export async function runRestore(
           throw new Error(`Nothing was restored: the backup is missing ${count(missing.length, "file")} its reports use: ${missing.join(", ")}`);
         }
 
-        await migrateToLatest(destination.db);
-        if (options.extensions) await options.extensions({ db: destination.db, settings: settings as Settings, log, migrate: "latest", purpose: "restore" });
         log.info(`Restoring ${count(keys.length, "file")} to ${blobs.description.replace(/^Blob store: /, "")}`);
         await restoreBlobs(blobs.store, sourceBlobsDir, keys);
+
+        await migrateToLatest(destination.db);
+        if (options.extensions) await options.extensions({ db: destination.db, settings: settings as Settings, log, migrate: "latest", purpose: "restore" });
 
         log.info(`Restoring the database into ${describeTarget(target)}`);
         const rows = await destination.db.transaction().execute((trx) => copyAllRows(source.db, trx, extraTables));

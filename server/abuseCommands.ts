@@ -29,8 +29,14 @@ export async function suspendAccount(
     await sql`delete from auth_sessions where user_id = ${id}`.execute(trx);
   });
   const base = `Suspended ${address}: they are signed out and can't sign in, and their reports' links and grants stop working. Nothing is deleted; \`querycast user unsuspend ${address}\` undoes it.`;
-  const note = onSuspendAccount ? await onSuspendAccount({ userId: id, email: address }) : undefined;
-  return note ? `${base}\n${note}` : base;
+  if (!onSuspendAccount) return base;
+  try {
+    const note = await onSuspendAccount({ userId: id, email: address });
+    return note ? `${base}\n${note}` : base;
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    return `${base}\nWarning: extension suspension hook failed (${reason}). Check external extensions or services manually.`;
+  }
 }
 
 export async function unsuspendAccount(db: Db, email: string): Promise<string> {
