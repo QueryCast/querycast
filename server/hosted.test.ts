@@ -377,24 +377,28 @@ describe("abuse", () => {
 
     const msg = await suspendAccount(db, "ada@example.com", new Date(), async ({ email }) => `Active plan for ${email}: cancel externally.`);
     expect(msg).toContain("Active plan for ada@example.com: cancel externally.");
-    // A failing post-suspension hook still reports that the suspension succeeded.
-    const warned = await suspendAccount(db, "ada@example.com", new Date(), async () => {
-      throw new Error("extension unavailable");
-    });
-    expect(warned).toContain("Suspended ada@example.com");
-    expect(warned).toContain("extension unavailable");
     expect((await server.request("/api/me", { headers: ada })).status).toBe(401);
     await expect(server.signIn("ada@example.com")).rejects.toThrow("This account is suspended.");
     expect(await shareStatus(server, view)).toBe("removed");
     expect((await server.request(`/api/reports/${id}`, { headers: bea })).status).toBe(404);
     expect(await sharedNames(server, bea)).toEqual([]);
 
+    // A failing post-suspension hook still commits suspension and revokes sessions for an active account.
+    const warned = await suspendAccount(db, "bea@example.com", new Date(), async () => {
+      throw new Error("extension unavailable");
+    });
+    expect(warned).toContain("Suspended bea@example.com");
+    expect(warned).toContain("extension unavailable");
+    expect((await server.request("/api/me", { headers: bea })).status).toBe(401);
+    await unsuspendAccount(db, "bea@example.com");
+    const beaAgain = await server.signIn("bea@example.com");
+
     await unsuspendAccount(db, "ada@example.com");
     const again = await server.signIn("ada@example.com");
     expect(await names(server, again)).toEqual(["Shared"]);
     expect(await shareStatus(server, view)).toBe(200);
-    expect((await server.request(`/api/reports/${id}`, { headers: bea })).status).toBe(200);
-    expect(await sharedNames(server, bea)).toEqual(["Shared"]);
+    expect((await server.request(`/api/reports/${id}`, { headers: beaAgain })).status).toBe(200);
+    expect(await sharedNames(server, beaAgain)).toEqual(["Shared"]);
   });
 
   it("refuses a session that outlives its account's suspension", async () => {

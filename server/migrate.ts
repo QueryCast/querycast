@@ -20,7 +20,7 @@ export async function runMigrate(
       : undefined;
     const allApplied = [...applied, ...(ext?.appliedMigrations ?? [])];
     if (allApplied.length === 0) {
-      write("Database is already up to date.");
+      write(ext && ext.appliedMigrations === undefined ? "Core migrations are up to date (extension did not report applied migrations)." : "Database is already up to date.");
     } else {
       for (const name of allApplied) write(`Applied migration ${name}`);
     }
