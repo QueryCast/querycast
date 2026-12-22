@@ -183,7 +183,7 @@ export function Routes() {
   };
 
   const refreshLibrary = async () => {
-    setPage({ kind: "library", ...(await loadLibrary()) });
+    setPage({ kind: "library", ...(await loadLibrary({ refreshUsage: true })) });
   };
 
   if (page.kind === "report") {

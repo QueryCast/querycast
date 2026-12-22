@@ -54,13 +54,22 @@ function requester(options: HttpRepositoryOptions): Requester {
 }
 
 /** A workspace limit the server refused with, worded for the user. */
-export class LimitError extends Error {}
+export class LimitError extends Error {
+  constructor(
+    message: string,
+    readonly upgradeUrl?: string,
+  ) {
+    super(message);
+  }
+}
 
 async function failure(res: Response, what: string): Promise<Error> {
   let detail = "";
   try {
-    const body = (await res.json()) as { error?: unknown; limit?: unknown };
-    if (typeof body.error === "string" && body.limit === true) return new LimitError(body.error);
+    const body = (await res.json()) as { error?: unknown; limit?: unknown; upgradeUrl?: unknown };
+    if (typeof body.error === "string" && body.limit === true) {
+      return new LimitError(body.error, typeof body.upgradeUrl === "string" ? body.upgradeUrl : undefined);
+    }
     if (typeof body.error === "string") detail = `: ${body.error}`;
   } catch {
   }

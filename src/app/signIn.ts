@@ -1,8 +1,17 @@
 import { signInErrorMessage } from "./authClient";
 import type { ServerConfig } from "./serverConfig";
 
+export type MeLimits = {
+  reports: number;
+  maxReports: number | null;
+  storageUsedBytes: number;
+  storageBytes: number | null;
+  upgradeUrl?: string;
+  manageUrl?: string;
+};
+
 export type SignInState =
-  | { kind: "ok"; library: boolean; email: string | null }
+  | { kind: "ok"; library: boolean; email: string | null; limits?: MeLimits | null }
   | { kind: "signin"; error?: string }
   | { kind: "not-allowed"; email: string | null };
 
@@ -27,9 +36,10 @@ export async function checkSignIn(deps: {
   if (deps.auth !== "accounts") return { kind: "ok", library: true, email: null };
   const error = takeSignInError(deps.search, deps.rewrite);
   const res = await deps.me();
-  const body = (await res.json().catch(() => null)) as { library?: unknown; email?: unknown; suspended?: unknown } | null;
+  const body = (await res.json().catch(() => null)) as { library?: unknown; email?: unknown; suspended?: unknown; limits?: unknown } | null;
   const email = typeof body?.email === "string" ? body.email : null;
-  if (res.ok) return { kind: "ok", library: body?.library !== false, email };
+  const limits = body?.limits && typeof body.limits === "object" ? (body.limits as MeLimits) : null;
+  if (res.ok) return { kind: "ok", library: body?.library !== false, email, ...(limits && { limits }) };
   if (res.status === 403 && body?.suspended === true) return { kind: "signin", error: signInErrorMessage("account_suspended") };
   if (res.status === 403) return { kind: "not-allowed", email };
   if (res.status === 401) return error ? { kind: "signin", error } : { kind: "signin" };

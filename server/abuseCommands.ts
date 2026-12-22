@@ -3,6 +3,7 @@
 import { sql } from "kysely";
 import { openDatabase, selectDatabase } from "./db";
 import type { Db } from "./db/schema";
+import type { ServerExtensions } from "./extensions";
 import { hashShareToken } from "./links/store";
 import type { Settings } from "./settings";
 
@@ -15,14 +16,27 @@ async function userIdFor(db: Db, email: string): Promise<{ id: string; address: 
   return { id: user.id, address };
 }
 
-export async function suspendAccount(db: Db, email: string, now: Date): Promise<string> {
+export async function suspendAccount(
+  db: Db,
+  email: string,
+  now: Date,
+  onSuspendAccount?: ServerExtensions["onSuspendAccount"],
+): Promise<string> {
   const { id, address } = await userIdFor(db, email);
   await db.transaction().execute(async (trx) => {
     await trx.insertInto("suspensions").values({ user_id: id, created_at: now.toISOString() }).onConflict((oc) => oc.column("user_id").doNothing()).execute();
     // Better Auth's table: raw SQL, since our schema doesn't type it.
     await sql`delete from auth_sessions where user_id = ${id}`.execute(trx);
   });
-  return `Suspended ${address}: they are signed out and can't sign in, and their reports' links and grants stop working. Nothing is deleted; \`querycast user unsuspend ${address}\` undoes it.`;
+  const base = `Suspended ${address}: they are signed out and can't sign in, and their reports' links and grants stop working. Nothing is deleted; \`querycast user unsuspend ${address}\` undoes it.`;
+  if (!onSuspendAccount) return base;
+  try {
+    const note = await onSuspendAccount({ userId: id, email: address });
+    return note ? `${base}\n${note}` : base;
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    return `${base}\nWarning: extension suspension hook failed (${reason}). Check external extensions or services manually.`;
+  }
 }
 
 export async function unsuspendAccount(db: Db, email: string): Promise<string> {

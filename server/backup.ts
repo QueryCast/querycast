@@ -19,7 +19,8 @@ import { createBlobStore, localBlobDir, type BlobStoreSettings } from "./blobs/s
 import { BUSY_TIMEOUT_MS } from "./db/bunSqliteDialect";
 import { openDatabase, selectDatabase, SQLITE_FILE_NAME, type DatabaseTarget } from "./db";
 import { lastMigration, migrateToLatest, migrationStatus } from "./db/migrations";
-import { copyAllRows } from "./db/transfer";
+import { copyAllRows, type TableSpec } from "./db/transfer";
+import type { ExtensionsFactory } from "./extensions";
 import type { Logger } from "./log";
 import { resolveSettings, SETTINGS, type Settings } from "./settings";
 
@@ -124,7 +125,12 @@ function backupSqliteDatabase(sourcePath: string, tempPath: string): void {
 }
 
 /** Before any blob is copied, so a database this version can't read fails fast. */
-async function checkMigrations(target: DatabaseTarget): Promise<void> {
+async function checkMigrations(
+  target: DatabaseTarget,
+  settings: Pick<Settings, "databaseUrl"> & BlobStoreSettings,
+  log: Logger,
+  extensions?: ExtensionsFactory,
+): Promise<readonly TableSpec[]> {
   const source = await openDatabase(target, { migrate: false });
   try {
     await lastMigration(source.db);
@@ -132,22 +138,33 @@ async function checkMigrations(target: DatabaseTarget): Promise<void> {
     if (pending.length > 0) {
       throw new Error(`The database is missing migrations (${pending.join(", ")}). Back up with the version the server runs, or start the server or run \`querycast migrate\` first.`);
     }
+    if (!extensions) return [];
+    const ext = await extensions({ db: source.db, settings: settings as Settings, log, migrate: "check", purpose: "backup" });
+    return ext.tables ?? [];
   } finally {
     await source.close();
   }
 }
 
-async function backupPostgresDatabase(url: string, tempPath: string): Promise<void> {
+async function backupPostgresDatabase(
+  url: string,
+  tempPath: string,
+  settings: Pick<Settings, "databaseUrl"> & BlobStoreSettings,
+  log: Logger,
+  extraTables: readonly TableSpec[],
+  extensions?: ExtensionsFactory,
+): Promise<void> {
   const source = await openDatabase({ kind: "postgres", url }, { migrate: false });
   try {
     const dump = await openDatabase({ kind: "sqlite", path: tempPath }, { migrate: false });
     try {
       await migrateToLatest(dump.db);
+      if (extensions) await extensions({ db: dump.db, settings: settings as Settings, log, migrate: "latest", purpose: "backup" });
       await source.db
         .transaction()
         .setIsolationLevel("repeatable read")
         .setAccessMode("read only")
-        .execute((snapshot) => dump.db.transaction().execute((trx) => copyAllRows(snapshot, trx)));
+        .execute((snapshot) => dump.db.transaction().execute((trx) => copyAllRows(snapshot, trx, extraTables)));
     } finally {
       await dump.close();
     }
@@ -205,6 +222,7 @@ export async function runBackup(
   targetDir: string,
   log: Logger,
   write: (line: string) => void = (line) => console.log(line),
+  options: { extensions?: ExtensionsFactory } = {},
 ): Promise<BackupResult> {
   const blobs = createBlobStore(settings);
   const resolvedDataDir = resolve(settings.dataDir);
@@ -234,7 +252,7 @@ export async function runBackup(
 
   await ensureDirectory(resolvedTargetDir);
 
-  await checkMigrations(target);
+  const extraTables = await checkMigrations(target, settings, log, options.extensions);
   const blobSource = blobs.description.replace(/^Blob store: /, "");
   log.info(`Backing up blobs from ${blobSource} to ${destBlobsDir}`);
   await mkdir(destBlobsDir, { recursive: true });
@@ -248,7 +266,7 @@ export async function runBackup(
   try {
     if (target.kind === "postgres") {
       log.info(`Backing up Postgres to ${destDbPath}`);
-      await backupPostgresDatabase(target.url, tempPath);
+      await backupPostgresDatabase(target.url, tempPath, settings, log, extraTables, options.extensions);
     } else {
       log.info(`Backing up SQLite from ${target.path} to ${destDbPath}`);
       backupSqliteDatabase(target.path, tempPath);

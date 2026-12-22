@@ -7,7 +7,7 @@ import { UNSAVED_STORE } from "../persistence/idb";
 import type { ReportSummary, SharedReportSummary } from "../persistence/repositories";
 import { createUnsavedBuffer, type UnsavedRecord } from "../persistence/unsavedBuffer";
 import { useUiStore } from "../ui/store";
-import { deleteAccount, takeAccountDeletedNotice } from "./account";
+import { deleteAccount, openAccountUrl, takeAccountDeletedNotice } from "./account";
 import { createReportSession } from "./session";
 import { detectServer, type ServerConfig } from "./serverConfig";
 import {
@@ -21,13 +21,24 @@ import {
   type GoogleConnectionDeps,
 } from "./googleConnection";
 import type { BindingStatusDeps } from "./sheetBindings";
-import { checkSignIn, takeSignInError, type SignInState } from "./signIn";
+import { checkSignIn, takeSignInError, type MeLimits, type SignInState } from "./signIn";
 
 let config: ServerConfig | null = null;
 export const hasSignIn = () => config?.auth === "accounts";
 export const hasPersonalWorkspace = () => config?.signIn?.workspaces === "personal";
 let signedInEmail: string | null = null;
 export const accountEmail = () => signedInEmail;
+let currentUsage: WorkspaceUsage | null = null;
+let usageLoaded = false;
+export const workspaceManageUrl = () => currentUsage?.manageUrl ?? null;
+
+export function openPlanUrl(url: string): Promise<void> {
+  return openAccountUrl(url, {
+    fetch: (target, init) => fetch(target, init),
+    navigate: (target) => window.location.assign(target),
+    reload: () => window.location.reload(),
+  });
+}
 
 export function deleteSignedInAccount(): Promise<void> {
   return deleteAccount({ fetch: (url, init) => fetch(url, init), storage: sessionStore(), leave: () => window.location.assign("/") });
@@ -111,35 +122,33 @@ export async function resolveSignIn(): Promise<SignInState> {
   if (state.kind === "ok") {
     ownLibrary = state.library;
     signedInEmail = state.email;
+    currentUsage = state.limits ?? null;
+    usageLoaded = config?.auth === "accounts";
   }
   return state;
 }
 
 /** From `GET /api/me` on a server that limits workspaces. `null` is no limit. */
-export type WorkspaceUsage = {
-  reports: number;
-  maxReports: number | null;
-  storageUsedBytes: number;
-  storageBytes: number | null;
-  /** Where the workspace's owner raises the limits. */
-  upgradeUrl?: string;
-};
+export type WorkspaceUsage = MeLimits;
 
 export type LibraryContents = { reports: ReportSummary[] | null; shared: SharedReportSummary[]; usage: WorkspaceUsage | null };
 
-async function loadUsage(): Promise<WorkspaceUsage | null> {
+async function loadUsage(force = false): Promise<WorkspaceUsage | null> {
   if (config?.auth !== "accounts" || !ownLibrary) return null;
+  if (!force && usageLoaded) return currentUsage;
   const res = await fetch("/api/me");
   if (!res.ok) return null;
   const body = (await res.json().catch(() => null)) as { limits?: WorkspaceUsage } | null;
-  return body?.limits ?? null;
+  currentUsage = body?.limits ?? null;
+  usageLoaded = true;
+  return currentUsage;
 }
 
-export async function loadLibrary(): Promise<LibraryContents> {
+export async function loadLibrary(options: { refreshUsage?: boolean } = {}): Promise<LibraryContents> {
   const [reports, shared, usage] = await Promise.all([
     ownLibrary ? reportRepository.list() : Promise.resolve(null),
     config?.auth === "accounts" ? reportRepository.listShared() : Promise.resolve([]),
-    loadUsage().catch(() => null),
+    loadUsage(Boolean(options.refreshUsage)).catch(() => null),
   ]);
   return { reports, shared, usage };
 }

@@ -16,12 +16,18 @@ import type { Settings } from "./settings";
 const MB = 1024 * 1024;
 
 /** `null` is no limit. */
-export type EffectiveLimits = { maxReports: number | null; storageBytes: number | null; maxUploadBytes: number; upgradeUrl?: string };
+export type EffectiveLimits = {
+  maxReports: number | null;
+  storageBytes: number | null;
+  maxUploadBytes: number;
+  upgradeUrl?: string;
+  manageUrl?: string;
+};
 
 export type WorkspaceUsage = EffectiveLimits & { reports: number; storageUsedBytes: number };
 
 /** `limit` tells the client to show `error` as it is. */
-export type Refusal = { status: 403 | 413; body: { error: string; limit: true; limitMb?: number } };
+export type Refusal = { status: 403 | 413; body: { error: string; limit: true; limitMb?: number; upgradeUrl?: string } };
 
 /**
  * Runs `write` inside the caller's transaction, which already holds the workspace row, and can roll it back by
@@ -65,7 +71,10 @@ const liveBlob = (eb: ExpressionBuilder<Schema, "blobs">) =>
     ),
   ]);
 
-const refusal = (status: Refusal["status"], error: string, extra: { limitMb?: number } = {}): Refusal => ({ status, body: { error, limit: true, ...extra } });
+const refusal = (status: Refusal["status"], error: string, extra: { limitMb?: number; upgradeUrl?: string } = {}): Refusal => ({
+  status,
+  body: { error, limit: true, ...(extra.limitMb !== undefined && { limitMb: extra.limitMb }), ...(extra.upgradeUrl && { upgradeUrl: extra.upgradeUrl }) },
+});
 
 const UPLOAD_PREFIX = "upload:";
 const STAGE_PREFIX = "stage:";
@@ -134,6 +143,7 @@ export function createLimits(db: Db, settings: Pick<Settings, "maxSnapshotMb">, 
       storageBytes: own?.storageBytes ?? null,
       maxUploadBytes: fileBytes === null ? serverCap : Math.min(serverCap, fileBytes),
       ...(own?.upgradeUrl && { upgradeUrl: own.upgradeUrl }),
+      ...(own?.manageUrl && { manageUrl: own.manageUrl }),
     };
   }
 
@@ -194,15 +204,16 @@ export function createLimits(db: Db, settings: Pick<Settings, "maxSnapshotMb">, 
     return Number(row?.n ?? 0);
   }
 
-  const storageRefusal = (bytes: number, used: number, storageBytes: number) =>
-    refusal(413, `This needs ${mb(bytes)}, but the workspace has ${mb(Math.max(0, storageBytes - used))} of its ${mb(storageBytes)} left. Delete reports or files to make room.`);
-  const reportsRefusal = (maxReports: number) => refusal(403, `This workspace holds up to ${maxReports} reports. Delete one to make room for another.`);
+  const storageRefusal = (bytes: number, used: number, storageBytes: number, upgradeUrl?: string) =>
+    refusal(413, `This needs ${mb(bytes)}, but the workspace has ${mb(Math.max(0, storageBytes - used))} of its ${mb(storageBytes)} left. Delete reports or files to make room.`, { upgradeUrl });
+  const reportsRefusal = (maxReports: number, upgradeUrl?: string) =>
+    refusal(403, `This workspace holds up to ${maxReports} reports. Delete one to make room for another.`, { upgradeUrl });
 
   async function refuseStorage(workspaceId: string, bytes: number): Promise<Refusal | null> {
     const own = await limits(workspaceId);
     if (own.storageBytes === null) return null;
     const used = await storageUsed(workspaceId);
-    return used + bytes <= own.storageBytes ? null : storageRefusal(bytes, used, own.storageBytes);
+    return used + bytes <= own.storageBytes ? null : storageRefusal(bytes, used, own.storageBytes, own.upgradeUrl);
   }
 
   return {
@@ -217,7 +228,7 @@ export function createLimits(db: Db, settings: Pick<Settings, "maxSnapshotMb">, 
     async refuseNewReport(workspaceId: string): Promise<Refusal | null> {
       const own = await limits(workspaceId);
       if (own.maxReports === null || (await reportCount(workspaceId)) < own.maxReports) return null;
-      return reportsRefusal(own.maxReports);
+      return reportsRefusal(own.maxReports, own.upgradeUrl);
     },
 
     /** One file's size: a file that is already stored needs no room, so `refuseStorage` is a separate step. */
@@ -225,7 +236,10 @@ export function createLimits(db: Db, settings: Pick<Settings, "maxSnapshotMb">, 
       const own = await limits(workspaceId);
       if (bytes <= own.maxUploadBytes) return null;
       const limit = own.maxUploadBytes < serverCap ? `this workspace's ${mb(own.maxUploadBytes)} limit for one file` : `the ${mb(own.maxUploadBytes)} limit this server accepts`;
-      return refusal(413, `${what} ${mb(bytes)}, over ${limit}.`, { limitMb: own.maxUploadBytes / MB });
+      return refusal(413, `${what} ${mb(bytes)}, over ${limit}.`, {
+        limitMb: own.maxUploadBytes / MB,
+        ...(own.maxUploadBytes < serverCap && { upgradeUrl: own.upgradeUrl }),
+      });
     },
 
     refuseStorage,
@@ -235,7 +249,7 @@ export function createLimits(db: Db, settings: Pick<Settings, "maxSnapshotMb">, 
      * them, so uploads that are never registered can't fill the server, and a reserved upload is never later refused.
      */
     async reserveUpload(workspaceId: string, sha256: string, size: number): Promise<Refusal | null> {
-      const { storageBytes } = await limits(workspaceId);
+      const { storageBytes, upgradeUrl } = await limits(workspaceId);
       if (storageBytes === null) return null;
       const at = now().toISOString();
       const id = uploadPendingId(workspaceId, sha256);
@@ -264,7 +278,7 @@ export function createLimits(db: Db, settings: Pick<Settings, "maxSnapshotMb">, 
             .onConflict((oc) => oc.column("id").doUpdateSet({ size: reserved, created_at: at }))
             .execute();
           const after = await storageUsed(workspaceId, trx);
-          if (after > before && after > storageBytes) throw new LimitExceeded(storageRefusal(after - before, before, storageBytes));
+          if (after > before && after > storageBytes) throw new LimitExceeded(storageRefusal(after - before, before, storageBytes, upgradeUrl));
         });
         return null;
       } catch (err) {
@@ -278,7 +292,7 @@ export function createLimits(db: Db, settings: Pick<Settings, "maxSnapshotMb">, 
      * replacing this source can free, so it never refuses a refresh that `guardFor` would accept.
      */
     async refuseSheet(workspaceId: string, reportId: string, dataSourceId: string, next: { hash: string; size: number }): Promise<Refusal | null> {
-      const { storageBytes } = await limits(workspaceId);
+      const { storageBytes, upgradeUrl } = await limits(workspaceId);
       if (storageBytes === null || (await isCounted(workspaceId, next.hash))) return null;
       const oldHashes = new Set<string>();
       const binding = await db
@@ -316,7 +330,7 @@ export function createLimits(db: Db, settings: Pick<Settings, "maxSnapshotMb">, 
       }
       const used = await storageUsed(workspaceId);
       const minAfter = used - maxFreed + next.size;
-      return minAfter > used && minAfter > storageBytes ? storageRefusal(next.size, Math.max(0, used - maxFreed), storageBytes) : null;
+      return minAfter > used && minAfter > storageBytes ? storageRefusal(next.size, Math.max(0, used - maxFreed), storageBytes, upgradeUrl) : null;
     },
 
     /**
@@ -328,15 +342,15 @@ export function createLimits(db: Db, settings: Pick<Settings, "maxSnapshotMb">, 
     async guardFor(workspaceId: string, opts: { newReport?: boolean } = {}): Promise<WriteGuard | undefined> {
       const own = await limits(workspaceId);
       const maxReports = opts.newReport ? own.maxReports : null;
-      const { storageBytes } = own;
+      const { storageBytes, upgradeUrl } = own;
       if (storageBytes === null && maxReports === null) return undefined;
       return async (trx, write) => {
         const before = storageBytes === null ? 0 : await storageUsed(workspaceId, trx);
         const result = await write();
-        if (maxReports !== null && (await reportCount(workspaceId, trx)) > maxReports) throw new LimitExceeded(reportsRefusal(maxReports));
+        if (maxReports !== null && (await reportCount(workspaceId, trx)) > maxReports) throw new LimitExceeded(reportsRefusal(maxReports, upgradeUrl));
         if (storageBytes !== null) {
           const after = await storageUsed(workspaceId, trx);
-          if (after > before && after > storageBytes) throw new LimitExceeded(storageRefusal(after - before, before, storageBytes));
+          if (after > before && after > storageBytes) throw new LimitExceeded(storageRefusal(after - before, before, storageBytes, upgradeUrl));
         }
         return result;
       };

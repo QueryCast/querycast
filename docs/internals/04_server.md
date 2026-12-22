@@ -6,9 +6,12 @@ in-memory database. `server/start.ts` opens the database and blob store and list
 `QUERYCAST_*` variables (`server/settings.ts`); missing or contradictory settings stop startup with a message naming them.
 
 The hosted service runs the same CLI with `runCli(argv, { extensions })` from a private repo. Its hooks decide each
-workspace's limits, whether view links show the "Made with" badge, can observe or refuse account deletion, and add
-extra routes. This server only enforces what `limitsFor` returns (`server/limits.ts`), so with no extensions a server
-has no limits beyond `--max-snapshot-mb`.
+workspace's limits, whether view links show the "Made with" badge, can observe or refuse account deletion or print an
+operator note after suspension, register extra tables for `migrate`/`backup`/`restore`, and add extra routes. The
+factory receives `migrate` (`"latest"`, `"new-only"`, `"check"` or `false`) and `purpose` so local-only commands
+(`migrate`, `backup`, `restore`, `user suspend`) need not require live service credentials, and `restore` refuses a
+backup that predates the extension's tables instead of silently overwriting them. This server only enforces what
+`limitsFor` returns (`server/limits.ts`), so with no extensions a server has no limits beyond `--max-snapshot-mb`.
 A hook's answer is trusted as is: keep it fast, since uploads, report creation and sheet refreshes ask it each time.
 
 Storage counts each distinct blob currently held by a workspace's saved reports, uploaded files, bound sheets or

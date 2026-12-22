@@ -66,8 +66,8 @@ export async function runCli(rawArgs: readonly string[], options: { extensions?:
     }
     const log = createLogger(parsed.settings.logLevel);
     try {
-      if (command === "backup") await runBackup(parsed.settings, parsed.dir, log);
-      else await runRestore(parsed.settings, parsed.dir, { overwrite: parsed.overwrite }, log);
+      if (command === "backup") await runBackup(parsed.settings, parsed.dir, log, undefined, { ...(options.extensions && { extensions: options.extensions }) });
+      else await runRestore(parsed.settings, parsed.dir, { overwrite: parsed.overwrite, ...(options.extensions && { extensions: options.extensions }) }, log);
       process.exit(0);
     } catch (err) {
       log.error(err instanceof Error ? err.message : String(err));
@@ -117,7 +117,7 @@ export async function runCli(rawArgs: readonly string[], options: { extensions?:
 
   if (command === "migrate") {
     try {
-      await runMigrate(settings, log);
+      await runMigrate(settings, log, undefined, { ...(options.extensions && { extensions: options.extensions }) });
       process.exit(0);
     } catch (err) {
       log.error(err instanceof Error ? err.message : String(err));

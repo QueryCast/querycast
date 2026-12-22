@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { formatExactTime, formatLastEdited } from "../app/formatTime";
-import { googleConnectOffered, hasPersonalWorkspace, hasSignIn, warmGoogleConnect, type WorkspaceUsage } from "../app/library";
+import { googleConnectOffered, hasPersonalWorkspace, hasSignIn, openPlanUrl, warmGoogleConnect, type WorkspaceUsage } from "../app/library";
 import { useAsyncAction } from "../hooks/useAsyncAction";
 import { LimitError } from "../persistence/httpRepositories";
 import type { ReportSummary, SharedReportSummary } from "../persistence/repositories";
@@ -197,6 +197,7 @@ type Feedback = {
   kind: "success" | "error";
   message: string;
   href?: string;
+  upgradeUrl?: string;
 };
 
 type LibraryPageProps = {
@@ -226,7 +227,10 @@ function usageSummary(count: number, usage: WorkspaceUsage | null | undefined): 
   return parts.join(" · ");
 }
 
-const errorMessage = (err: unknown, fallback: string) => (err instanceof LimitError ? err.message : fallback);
+const errorFeedback = (err: unknown, fallback: string): Feedback =>
+  err instanceof LimitError
+    ? { kind: "error", message: err.message, ...(err.upgradeUrl && { upgradeUrl: err.upgradeUrl }) }
+    : { kind: "error", message: fallback };
 
 export function LibraryPage({ reports, shared = [], showSignOut, onCreate, onCreateSample, onRename, onDuplicate, onDelete, onSaveCopy, usage }: LibraryPageProps) {
   const [now, setNow] = useState(() => Date.now());
@@ -234,11 +238,34 @@ export function LibraryPage({ reports, shared = [], showSignOut, onCreate, onCre
   const [deleting, setDeleting] = useState<ReportSummary | null>(null);
   const [recentCopyId, setRecentCopyId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
+  const [leavingPlan, setLeavingPlan] = useState(false);
   const createAction = useAsyncAction<"blank" | "sample">();
   const rowAction = useAsyncAction<string>();
+  const planAction = useAsyncAction();
   const creating = createAction.running;
   const creatingSample = createAction.runningKey === "sample";
   const busyId = rowAction.runningKey;
+  const openingPlan = planAction.running || leavingPlan;
+
+  useEffect(() => {
+    const reset = () => setLeavingPlan(false);
+    window.addEventListener("pageshow", reset);
+    return () => window.removeEventListener("pageshow", reset);
+  }, []);
+
+  const openPlan = (url: string) => {
+    if (leavingPlan) return;
+    void planAction.run(
+      async () => {
+        try {
+          await openPlanUrl(url);
+          setLeavingPlan(true);
+        } catch (err) {
+          setFeedback({ kind: "error", message: err instanceof Error ? err.message : "Could not open plan settings. Try again." });
+        }
+      },
+    );
+  };
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 30_000);
@@ -258,7 +285,7 @@ export function LibraryPage({ reports, shared = [], showSignOut, onCreate, onCre
         try {
           await (sample ? onCreateSample() : onCreate());
         } catch (err) {
-          setFeedback({ kind: "error", message: errorMessage(err, sample ? "Could not create the sample report. Try again." : "Could not create a new report. Try again.") });
+          setFeedback(errorFeedback(err, sample ? "Could not create the sample report. Try again." : "Could not create a new report. Try again."));
         }
       },
       { key: sample ? "sample" : "blank" },
@@ -296,7 +323,7 @@ export function LibraryPage({ reports, shared = [], showSignOut, onCreate, onCre
             });
           }
         } catch (err) {
-          setFeedback({ kind: "error", message: errorMessage(err, `Could not duplicate “${report.name}”. Try again.`) });
+          setFeedback(errorFeedback(err, `Could not duplicate “${report.name}”. Try again.`));
         }
       },
       { key: report.id },
@@ -313,7 +340,7 @@ export function LibraryPage({ reports, shared = [], showSignOut, onCreate, onCre
           setRecentCopyId(copy.id);
           setFeedback({ kind: "success", message: `Saved a copy as “${copy.name}”`, href: `/r/${encodeURIComponent(copy.id)}` });
         } catch (err) {
-          setFeedback({ kind: "error", message: errorMessage(err, `Could not save a copy of “${report.name}”. Try again.`) });
+          setFeedback(errorFeedback(err, `Could not save a copy of “${report.name}”. Try again.`));
         }
       },
       { key: report.id },
@@ -374,6 +401,18 @@ export function LibraryPage({ reports, shared = [], showSignOut, onCreate, onCre
         >
           Open
         </a>
+      )}
+      {feedback.upgradeUrl && (
+        <button
+          type="button"
+          disabled={openingPlan}
+          aria-busy={openingPlan || undefined}
+          onClick={() => openPlan(feedback.upgradeUrl!)}
+          className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold text-primary transition-colors duration-200 hover:bg-red-100/70 hover:text-primary-hover disabled:opacity-60"
+        >
+          {openingPlan && <Spinner size={12} className="shrink-0" />}
+          {openingPlan ? "Opening…" : "Upgrade"}
+        </button>
       )}
       <IconButton
         label={feedback.kind === "error" ? "Dismiss error" : "Dismiss notice"}
@@ -441,12 +480,19 @@ export function LibraryPage({ reports, shared = [], showSignOut, onCreate, onCre
             {(reports.length > 0 || usage) && (
               <p className="mt-1 text-sm text-zinc-500">
                 {usageSummary(reports.length, usage)}
-                {usage?.upgradeUrl && (
+                {(usage?.upgradeUrl || usage?.manageUrl) && (
                   <>
                     {" · "}
-                    <a href={usage.upgradeUrl} className="font-medium text-primary transition-colors duration-200 hover:text-primary-hover">
-                      Upgrade
-                    </a>
+                    <button
+                      type="button"
+                      disabled={openingPlan}
+                      aria-busy={openingPlan || undefined}
+                      onClick={() => openPlan((usage.upgradeUrl ?? usage.manageUrl)!)}
+                      className="inline-flex items-center gap-1 font-medium text-primary transition-colors duration-200 hover:text-primary-hover disabled:opacity-60"
+                    >
+                      {openingPlan && <Spinner size={12} className="shrink-0" />}
+                      {openingPlan ? "Opening…" : usage.upgradeUrl ? "Upgrade" : "Manage plan"}
+                    </button>
                   </>
                 )}
               </p>

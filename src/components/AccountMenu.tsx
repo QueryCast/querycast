@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { signOut as leave } from "../app/authClient";
-import { accountEmail, deleteSignedInAccount, googleConnectOffered } from "../app/library";
+import { accountEmail, deleteSignedInAccount, googleConnectOffered, openPlanUrl, workspaceManageUrl } from "../app/library";
 import { useAsyncAction } from "../hooks/useAsyncAction";
 import { Button } from "./ui/Button";
 import { GoogleConnectionDialog } from "./GoogleConnectionDialog";
@@ -26,12 +26,24 @@ export function AccountMenu({ showDeleteAccount = false, compact = false, report
   const [confirming, setConfirming] = useState(false);
   const [googleOpen, setGoogleOpen] = useState(false);
   const email = accountEmail();
+  const manageUrl = workspaceManageUrl();
   const menuRef = useRef<HTMLDivElement>(null);
   const signOut = useAsyncAction();
+  const manage = useAsyncAction();
   const remove = useAsyncAction();
-  const [leaving, setLeaving] = useState<"signout" | "delete" | null>(null);
+  const [leaving, setLeaving] = useState<"signout" | "delete" | "manage" | null>(null);
   const signingOut = signOut.running || leaving === "signout";
+  const managing = manage.running || leaving === "manage";
   const deleting = remove.running || leaving === "delete";
+  const busy = signingOut || managing || deleting;
+
+  useEffect(() => {
+    const reset = (event: PageTransitionEvent) => {
+      if (event.persisted) setLeaving(null);
+    };
+    window.addEventListener("pageshow", reset);
+    return () => window.removeEventListener("pageshow", reset);
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -59,6 +71,7 @@ export function AccountMenu({ showDeleteAccount = false, compact = false, report
   };
 
   const signOutFailed = signOut.outcome?.kind === "error";
+  const manageError = manage.outcome?.kind === "error" ? manage.outcome.message : null;
   const deleteError = remove.outcome?.kind === "error" ? remove.outcome.message : null;
 
   const avatarClass = report
@@ -74,13 +87,13 @@ export function AccountMenu({ showDeleteAccount = false, compact = false, report
           active={open}
           aria-haspopup="menu"
           aria-expanded={open}
-          aria-busy={signingOut || deleting || undefined}
+          aria-busy={busy || undefined}
           aria-label={email ? `Account: ${email}` : "Account"}
           title={email ? `Signed in as ${email}` : "Account"}
           className={compact ? "shrink-0" : "min-w-0 max-w-[16rem]"}
           onClick={() => setOpen((prev) => !prev)}
         >
-          {signingOut || deleting ? (
+          {busy ? (
             <Spinner size={14} className={report ? "shrink-0" : "shrink-0 text-indigo-600"} />
           ) : (
             <span
@@ -114,7 +127,7 @@ export function AccountMenu({ showDeleteAccount = false, compact = false, report
               type="button"
               role="menuitem"
               className={ITEM_CLASS}
-              disabled={signingOut || deleting}
+              disabled={busy}
               onClick={() => {
                 setOpen(false);
                 setGoogleOpen(true);
@@ -124,11 +137,41 @@ export function AccountMenu({ showDeleteAccount = false, compact = false, report
               Google connection…
             </button>
           )}
+          {manageUrl && (
+            <button
+              type="button"
+              role="menuitem"
+              className={ITEM_CLASS}
+              disabled={busy}
+              aria-busy={managing || undefined}
+              onClick={() =>
+                void manage.run(
+                  async () => {
+                    await openPlanUrl(manageUrl);
+                    setLeaving("manage");
+                  },
+                  { formatError: (err) => (err instanceof Error ? err.message : "Could not open plan settings. Try again.") },
+                )
+              }
+            >
+              {managing ? (
+                <Spinner size={14} className="shrink-0 text-indigo-600" />
+              ) : (
+                <Icon name={manageError ? "warning" : "sliders"} size={14} className={`shrink-0 ${manageError ? "text-red-600" : "text-zinc-500"}`} />
+              )}
+              {managing ? "Opening…" : "Manage plan"}
+            </button>
+          )}
+          {manageError && (
+            <p role="alert" className="px-2 py-1 text-xs text-red-600">
+              {manageError}
+            </p>
+          )}
           <button
             type="button"
             role="menuitem"
             className={ITEM_CLASS}
-            disabled={signingOut || deleting}
+            disabled={busy}
             aria-busy={signingOut || undefined}
             onClick={() =>
               void signOut.run(
@@ -154,7 +197,7 @@ export function AccountMenu({ showDeleteAccount = false, compact = false, report
                 type="button"
                 role="menuitem"
                 className={DANGER_ITEM_CLASS}
-                disabled={signingOut || deleting}
+                disabled={busy}
                 onClick={() => {
                   setOpen(false);
                   remove.clearOutcome();

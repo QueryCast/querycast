@@ -142,10 +142,25 @@ export async function runUserCommand(
   const database = await openDatabase(selectDatabase(settings), { migrate: "new-only" });
   try {
     if (command.action === "remove") {
-      const ext = options.extensions && options.log ? await options.extensions({ db: database.db, settings, log: options.log }) : undefined;
+      const ext = options.extensions && options.log ? await options.extensions({ db: database.db, settings, log: options.log, migrate: "new-only", purpose: "user-remove" }) : undefined;
       return await removeAccount(database.db, settings, command.email, ext?.beforeDeleteAccount);
     }
-    if (command.action === "suspend") return await suspendAccount(database.db, command.email, new Date());
+    if (command.action === "suspend") {
+      // Commit local containment first so extension init can never delay or block suspending an abusive account.
+      const message = await suspendAccount(database.db, command.email, new Date());
+      if (!options.extensions || !options.log) return message;
+      try {
+        const ext = await options.extensions({ db: database.db, settings, log: options.log, migrate: "check", purpose: "user-suspend" });
+        if (!ext.onSuspendAccount) return message;
+        const address = command.email.trim().toLowerCase();
+        const user = await database.db.selectFrom("users").select("id").where("email", "=", address).executeTakeFirst();
+        if (!user) return message;
+        const note = await ext.onSuspendAccount({ userId: user.id, email: address });
+        return note ? `${message}\n${note}` : message;
+      } catch (err) {
+        return `${message}\nWarning: extension suspension hook failed (${err instanceof Error ? err.message : String(err)}). Check external extensions or services manually.`;
+      }
+    }
     if (command.action === "unsuspend") return await unsuspendAccount(database.db, command.email);
     const auth = createAuth(database.db, settings, authSecretFor(settings));
     if (command.action === "add") {

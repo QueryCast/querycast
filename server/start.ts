@@ -103,7 +103,7 @@ export async function startServer(settings: Settings, log: Logger, assets: Asset
   }
   let extensions;
   try {
-    extensions = overrides.extensions ? await overrides.extensions({ db: database.db, settings, log }) : undefined;
+    extensions = overrides.extensions ? await overrides.extensions({ db: database.db, settings, log, migrate: "latest", purpose: "serve" }) : undefined;
   } catch (err) {
     await database.close();
     throw err;
