@@ -75,7 +75,7 @@ describe("workspace limits", () => {
   }
 
   it("holds a workspace to the report limit, and deletes nothing when the limit drops below what it holds", async () => {
-    const { limits, extensions } = limitedBy({ maxReports: 2, upgradeUrl: "/billing" });
+    const { limits, extensions } = limitedBy({ maxReports: 2, upgradeUrl: "/billing", manageUrl: "/billing" });
     const server = await startHosted({ extensions });
     const ada = await server.signIn("ada@example.com");
     const first = await createReport(server, ada, "One");
@@ -85,13 +85,14 @@ describe("workspace limits", () => {
       await server.request(`/api/reports/${first}/duplicate`, { method: "POST", headers: ada }),
     ]) {
       expect(refused.status).toBe(403);
-      expect(await refused.json()).toEqual({ error: "This workspace holds up to 2 reports. Delete one to make room for another.", limit: true });
+      expect(await refused.json()).toEqual({ error: "This workspace holds up to 2 reports. Delete one to make room for another.", limit: true, upgradeUrl: "/billing" });
     }
-    expect((await me(server, ada)).limits).toMatchObject({ reports: 2, maxReports: 2, upgradeUrl: "/billing" });
+    expect((await me(server, ada)).limits).toMatchObject({ reports: 2, maxReports: 2, upgradeUrl: "/billing", manageUrl: "/billing" });
 
-    limits.current = UNLIMITED;
+    limits.current = { ...UNLIMITED, manageUrl: "/billing" };
     await createReport(server, ada, "Three");
-    expect((await me(server, ada)).limits).toMatchObject({ reports: 3, maxReports: null });
+    expect((await me(server, ada)).limits).toMatchObject({ reports: 3, maxReports: null, manageUrl: "/billing" });
+    expect((await me(server, ada)).limits?.upgradeUrl).toBeUndefined();
 
     limits.current = { ...UNLIMITED, maxReports: 2 };
     expect(await names(server, ada)).toHaveLength(3);
@@ -374,7 +375,8 @@ describe("abuse", () => {
     const bea = await server.signIn("bea@example.com");
     const { id, view } = await shareReport(server, ada, bea);
 
-    await suspendAccount(db, "ada@example.com", new Date());
+    const msg = await suspendAccount(db, "ada@example.com", new Date(), async ({ email }) => `Active plan for ${email}: cancel externally.`);
+    expect(msg).toContain("Active plan for ada@example.com: cancel externally.");
     expect((await server.request("/api/me", { headers: ada })).status).toBe(401);
     await expect(server.signIn("ada@example.com")).rejects.toThrow("This account is suspended.");
     expect(await shareStatus(server, view)).toBe("removed");

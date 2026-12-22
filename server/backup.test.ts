@@ -5,12 +5,17 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createEmptyReport } from "../src/document/factory";
 import { createHttpFileRepository, createHttpReportRepository, SNAPSHOT_TYPE } from "../src/persistence/httpRepositories";
+import { sql } from "kysely";
+import { runBackup } from "./backup";
 import { openDatabase } from "./db";
 import { migrateToLatest } from "./db/migrations";
 import { DEFAULT_WORKSPACE_ID } from "./db/schema";
 import { TABLE_NAMES } from "./db/transfer";
+import type { ExtensionsFactory } from "./extensions";
 import { createShareLinkStore, lookupToken } from "./links/store";
 import { silentLogger } from "./log";
+import { runMigrate } from "./migrate";
+import { runRestore } from "./restore";
 import { resolveSettings } from "./settings";
 import { startServer, type RunningServer } from "./start";
 import { openTestDatabase, testDatabaseUrl } from "./test/harness";
@@ -317,5 +322,65 @@ describe("querycast backup and restore", () => {
       QUERYCAST_BASE_URL: "https://studio.example.com",
     });
     expect(withAccounts.exitCode).toBe(0);
+  });
+
+  it("migrates, backs up, and restores extension-registered tables, and refuses backups missing them", async () => {
+    const root = mkdtempSync(join(tmpdir(), "querycast-backup-ext-"));
+    dirs.push(root);
+    const dataDir = join(root, "data");
+    const backupDir = join(root, "backup");
+    const restoredDir = join(root, "restored");
+    const seenCalls: { migrate?: string | false; purpose?: string }[] = [];
+
+    const ext: ExtensionsFactory = async ({ db, migrate, purpose }) => {
+      seenCalls.push({ ...(migrate !== undefined && { migrate }), ...(purpose !== undefined && { purpose }) });
+      const appliedMigrations: string[] = [];
+      if (migrate === "latest") {
+        const present = (await db.introspection.getTables()).some((t) => t.name === "ext_items");
+        await sql`create table if not exists ext_items (id text primary key, val text not null)`.execute(db);
+        if (!present) appliedMigrations.push("001_ext_items");
+      }
+      return { tables: [["ext_items", ["id"]]], appliedMigrations };
+    };
+
+    const settings = settingsFor(dataDir);
+    const migrateLines: string[] = [];
+    await runMigrate(settings, silentLogger, (line) => migrateLines.push(line), { extensions: ext });
+    expect(migrateLines).toContain("Applied migration 001_ext_items");
+
+    const srcDb = await openDatabase({ kind: "sqlite", path: join(dataDir, "querycast.db") }, { migrate: false });
+    try {
+      await sql`insert into ext_items (id, val) values ('k1', 'pro')`.execute(srcDb.db);
+    } finally {
+      await srcDb.close();
+    }
+
+    await runBackup(settings, backupDir, silentLogger, () => {}, { extensions: ext });
+    expect(seenCalls.some((c) => c.migrate === "check" && c.purpose === "backup")).toBe(true);
+    await runRestore(settingsFor(restoredDir), backupDir, { overwrite: false, extensions: ext }, silentLogger, () => {});
+
+    const dstDb = await openDatabase({ kind: "sqlite", path: join(restoredDir, "querycast.db") }, { migrate: false });
+    try {
+      const rows = await sql<{ id: string; val: string }>`select id, val from ext_items`.execute(dstDb.db);
+      expect(rows.rows).toEqual([{ id: "k1", val: "pro" }]);
+    } finally {
+      await dstDb.close();
+    }
+
+    // A backup taken without the extension's tables must never wipe existing extension rows, even with --overwrite.
+    const coreOnlyDir = join(root, "core-only");
+    const coreOnlyBackup = join(root, "core-only-backup");
+    await runMigrate(settingsFor(coreOnlyDir), silentLogger, () => {});
+    await runBackup(settingsFor(coreOnlyDir), coreOnlyBackup, silentLogger, () => {});
+    await expect(
+      runRestore(settingsFor(restoredDir), coreOnlyBackup, { overwrite: true, extensions: ext }, silentLogger, () => {}),
+    ).rejects.toThrow(/extension tables \(ext_items\)/);
+    const afterRefused = await openDatabase({ kind: "sqlite", path: join(restoredDir, "querycast.db") }, { migrate: false });
+    try {
+      const rows = await sql<{ id: string; val: string }>`select id, val from ext_items`.execute(afterRefused.db);
+      expect(rows.rows).toEqual([{ id: "k1", val: "pro" }]);
+    } finally {
+      await afterRefused.close();
+    }
   });
 });

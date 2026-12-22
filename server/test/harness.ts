@@ -117,6 +117,8 @@ async function clearPostgresData(database: Database): Promise<void> {
     select tablename from pg_tables
     where schemaname = current_schema()
       and tablename not in ('kysely_migration', 'kysely_migration_lock', 'workspaces')
+      and tablename not like '%_migrations'
+      and tablename not like '%_migrations_lock'
   `.execute(database.db);
   if (tables.rows.length > 0) {
     const quoted = tables.rows.map((row) => `"${row.tablename.replaceAll('"', '""')}"`).join(", ");

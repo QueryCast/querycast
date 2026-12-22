@@ -142,10 +142,13 @@ export async function runUserCommand(
   const database = await openDatabase(selectDatabase(settings), { migrate: "new-only" });
   try {
     if (command.action === "remove") {
-      const ext = options.extensions && options.log ? await options.extensions({ db: database.db, settings, log: options.log }) : undefined;
+      const ext = options.extensions && options.log ? await options.extensions({ db: database.db, settings, log: options.log, migrate: "new-only", purpose: "user-remove" }) : undefined;
       return await removeAccount(database.db, settings, command.email, ext?.beforeDeleteAccount);
     }
-    if (command.action === "suspend") return await suspendAccount(database.db, command.email, new Date());
+    if (command.action === "suspend") {
+      const ext = options.extensions && options.log ? await options.extensions({ db: database.db, settings, log: options.log, migrate: "check", purpose: "user-suspend" }) : undefined;
+      return await suspendAccount(database.db, command.email, new Date(), ext?.onSuspendAccount);
+    }
     if (command.action === "unsuspend") return await unsuspendAccount(database.db, command.email);
     const auth = createAuth(database.db, settings, authSecretFor(settings));
     if (command.action === "add") {

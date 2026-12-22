@@ -6,7 +6,9 @@
 import { PostgresAdapter, type Kysely } from "kysely";
 
 /** Parents before children, so foreign keys hold while rows go in. Each table's key orders its rows for paging. */
-const TABLES: ReadonlyArray<readonly [string, readonly string[]]> = [
+export type TableSpec = readonly [string, readonly string[]];
+
+const TABLES: readonly TableSpec[] = [
   ["gc_schedule", ["id"]],
   ["workspaces", ["id"]],
   ["users", ["id"]],
@@ -44,9 +46,10 @@ const isPostgres = (db: Kysely<any>) => db.getExecutor().adapter instanceof Post
 /** A migration that adds a table adds it to `TABLES` too, or backups leave it out. A test checks they agree. */
 export const TABLE_NAMES = TABLES.map(([name]) => name);
 
-export async function countRows(db: Kysely<any>): Promise<RowCounts> {
+export async function countRows(db: Kysely<any>, extraTables: readonly TableSpec[] = []): Promise<RowCounts> {
+  const all = [...TABLES, ...extraTables];
   const counts: RowCounts = {};
-  for (const [table] of TABLES) {
+  for (const [table] of all) {
     const row = await db.selectFrom(table).select((eb) => eb.fn.countAll().as("n")).executeTakeFirstOrThrow();
     counts[table] = Number(row.n);
   }
@@ -66,10 +69,11 @@ function toSqlite(row: Record<string, unknown>): Record<string, unknown> {
  * Replaces everything in `target` with `source`'s rows and returns the counts, after checking `target` holds exactly
  * them. Run it inside a transaction on `target`, so a failure leaves it as it was.
  */
-export async function copyAllRows(source: Kysely<any>, target: Kysely<any>): Promise<RowCounts> {
+export async function copyAllRows(source: Kysely<any>, target: Kysely<any>, extraTables: readonly TableSpec[] = []): Promise<RowCounts> {
+  const all = [...TABLES, ...extraTables];
   const convert = isPostgres(target) ? (row: Record<string, unknown>) => row : toSqlite;
-  for (const [table] of [...TABLES].reverse()) await target.deleteFrom(table).execute();
-  for (const [table, key] of TABLES) {
+  for (const [table] of [...all].reverse()) await target.deleteFrom(table).execute();
+  for (const [table, key] of all) {
     for (let offset = 0; ; offset += BATCH) {
       const query = key.reduce((q, column) => q.orderBy(column), source.selectFrom(table).selectAll());
       const rows = await query.limit(BATCH).offset(offset).execute();
@@ -77,9 +81,9 @@ export async function copyAllRows(source: Kysely<any>, target: Kysely<any>): Pro
       if (rows.length < BATCH) break;
     }
   }
-  const expected = await countRows(source);
-  const copied = await countRows(target);
-  const wrong = TABLES.map(([table]) => table).filter((table) => expected[table] !== copied[table]);
+  const expected = await countRows(source, extraTables);
+  const copied = await countRows(target, extraTables);
+  const wrong = all.map(([table]) => table).filter((table) => expected[table] !== copied[table]);
   if (wrong.length > 0) {
     throw new Error(`Copied the wrong number of rows into ${wrong.map((t) => `${t} (${copied[t]} of ${expected[t]})`).join(", ")}.`);
   }

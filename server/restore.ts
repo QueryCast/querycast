@@ -15,11 +15,12 @@ import { createBlobStore, localBlobDir, type BlobStoreSettings } from "./blobs/s
 import { openDatabase, selectDatabase, SQLITE_FILE_NAME, type DatabaseTarget } from "./db";
 import { lastMigration, migrateToLatest } from "./db/migrations";
 import { DEFAULT_WORKSPACE_ID } from "./db/schema";
-import { copyAllRows, TABLE_NAMES, type RowCounts } from "./db/transfer";
+import { copyAllRows, TABLE_NAMES, type RowCounts, type TableSpec } from "./db/transfer";
+import type { ExtensionsFactory } from "./extensions";
 import type { Logger } from "./log";
 import type { Settings } from "./settings";
 
-export type RestoreOptions = { overwrite: boolean };
+export type RestoreOptions = { overwrite: boolean; extensions?: ExtensionsFactory };
 
 export type RestoreResult = {
   rows: RowCounts;
@@ -38,10 +39,10 @@ async function backupBlobs(blobsDir: string): Promise<BlobKey[]> {
   return keys;
 }
 
-async function existingData(db: Kysely<any>): Promise<string[]> {
+async function existingData(db: Kysely<any>, extraTables: readonly TableSpec[] = []): Promise<string[]> {
   const present = new Set((await db.introspection.getTables()).map((table) => table.name));
   const found: string[] = [];
-  for (const table of TABLE_NAMES) {
+  for (const table of [...TABLE_NAMES, ...extraTables.map(([name]) => name)]) {
     if (table === "gc_schedule" || !present.has(table)) continue;
     let query = db.selectFrom(table).select((eb) => eb.fn.countAll().as("n"));
     if (table === "workspaces") query = query.where("id", "!=", DEFAULT_WORKSPACE_ID);
@@ -103,10 +104,20 @@ export async function runRestore(
       await lastMigration(source.db);
       const upgradedWith = await migrateToLatest(source.db);
       if (upgradedWith.length > 0) log.info(`Upgraded the backup's database with ${upgradedWith.join(", ")}`);
+      const backupTables = new Set((await source.db.introspection.getTables()).map((table) => table.name));
+      const sourceExt = options.extensions
+        ? await options.extensions({ db: source.db, settings: settings as Settings, log, migrate: "latest", purpose: "restore" })
+        : undefined;
+      const extraTables = sourceExt?.tables ?? [];
+      if (extraTables.length > 0 && extraTables.every(([name]) => !backupTables.has(name))) {
+        throw new Error(
+          `Nothing was restored: the backup does not contain this server's extension tables (${extraTables.map(([name]) => name).join(", ")}), so restoring it would drop or overwrite their data.`,
+        );
+      }
 
       const destination = await openDatabase(target, { migrate: false });
       try {
-        const found = await existingData(destination.db);
+        const found = await existingData(destination.db, extraTables);
         if (found.length > 0 && !options.overwrite) {
           throw new Error(
             `${describeTarget(target)} already holds data: ${found.join(", ")}. Restore into an empty database, or pass --overwrite to replace everything in it.`,
@@ -126,11 +137,12 @@ export async function runRestore(
         }
 
         await migrateToLatest(destination.db);
+        if (options.extensions) await options.extensions({ db: destination.db, settings: settings as Settings, log, migrate: "latest", purpose: "restore" });
         log.info(`Restoring ${count(keys.length, "file")} to ${blobs.description.replace(/^Blob store: /, "")}`);
         await restoreBlobs(blobs.store, sourceBlobsDir, keys);
 
         log.info(`Restoring the database into ${describeTarget(target)}`);
-        const rows = await destination.db.transaction().execute((trx) => copyAllRows(source.db, trx));
+        const rows = await destination.db.transaction().execute((trx) => copyAllRows(source.db, trx, extraTables));
 
         write(
           `Restored ${describeTarget(target)}: ${count(rows.reports!, "report")}, ${count(rows.report_versions!, "saved version")}, ${count(rows.share_links!, "share link")}, ${count(rows.users!, "account")}.`,

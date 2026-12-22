@@ -34,6 +34,7 @@ export function meRoutes(deps: Pick<AppDeps, "db" | "authorise" | "settings" | "
           storageUsedBytes: usage.storageUsedBytes,
           storageBytes: usage.storageBytes,
           ...(usage.upgradeUrl && { upgradeUrl: usage.upgradeUrl }),
+          ...(usage.manageUrl && { manageUrl: usage.manageUrl }),
         },
       }),
     });
