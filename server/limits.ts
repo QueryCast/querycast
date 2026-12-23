@@ -278,6 +278,7 @@ export function createLimits(db: Db, settings: Pick<Settings, "maxSnapshotMb">, 
                   .selectFrom("pending_uploads")
                   .select((eb) => eb.fn.countAll().as("n"))
                   .where("workspace_id", "=", workspaceId)
+                  .where("id", "like", UPLOAD_PATTERN)
                   .executeTakeFirstOrThrow()
               ).n,
             );
