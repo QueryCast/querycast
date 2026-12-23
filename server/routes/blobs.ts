@@ -7,26 +7,57 @@
 import { Hono } from "hono";
 import { allows } from "../access";
 import type { AppBindings, AppDeps } from "../app";
+import { clientKey } from "../auth";
 import { SHA256_PATTERN } from "../blobs/blobStore";
 import { createLimits } from "../limits";
 import { FORBIDDEN, createGuard } from "./guard";
 
+const UPLOAD_RATE_WINDOW_MS = 60_000;
+const UPLOAD_RATE_MAX = 60;
+
 export function blobRoutes(deps: AppDeps): Hono<AppBindings> {
   const { blobs, db, settings } = deps;
+  const now = deps.now ?? (() => new Date());
+  const proxyHeader = settings.baseUrl ? (settings.clientIpHeader ?? "x-forwarded-for") : null;
   const guard = createGuard(deps);
-  const limits = createLimits(db, settings, deps.extensions, deps.now);
+  const limits = createLimits(db, settings, deps.extensions, now);
   const app = new Hono<AppBindings>();
+
+  const uploadHits = new Map<string, number[]>();
+  function allowUploadRequest(callerKey: string): number | null {
+    const t = now().getTime();
+    const recent = (uploadHits.get(callerKey) ?? []).filter((ts) => t - ts < UPLOAD_RATE_WINDOW_MS);
+    if (recent.length >= UPLOAD_RATE_MAX) {
+      uploadHits.set(callerKey, recent);
+      return Math.max(1, Math.ceil((recent[0]! + UPLOAD_RATE_WINDOW_MS - t) / 1000));
+    }
+    recent.push(t);
+    uploadHits.set(callerKey, recent);
+    if (uploadHits.size > 5_000) {
+      for (const [key, timestamps] of uploadHits) {
+        if (timestamps.every((ts) => t - ts >= UPLOAD_RATE_WINDOW_MS)) uploadHits.delete(key);
+      }
+    }
+    return null;
+  }
 
   app.post("/api/blobs/uploads", async (c) => {
     const body = await c.req.json<{ sha256?: unknown; size?: unknown; reportId?: unknown }>().catch(() => null);
     const size = body?.size;
-    if (!body || typeof body.sha256 !== "string" || !SHA256_PATTERN.test(body.sha256) || typeof size !== "number" || !Number.isInteger(size) || size < 0) {
+    if (!body || typeof body.sha256 !== "string" || !SHA256_PATTERN.test(body.sha256) || typeof size !== "number" || !Number.isInteger(size) || size <= 0) {
       return c.json({ error: "Expected { sha256, size }" }, 400);
     }
     const { reportId } = body;
     if (reportId !== undefined && typeof reportId !== "string") return c.json({ error: "reportId must be a string" }, 400);
     const scope = reportId === undefined ? await guard.workspace(c) : await guard.report(c, reportId);
     if (!scope || !allows(scope.access, "edit")) return c.json(FORBIDDEN, 403);
+    const principal = c.get("principal");
+    const callerKey = principal?.kind === "user" ? `user:${principal.userId}` : `ip:${clientKey(c, proxyHeader)}`;
+    const retryAfter = allowUploadRequest(callerKey);
+    if (retryAfter !== null) {
+      c.header("retry-after", String(retryAfter));
+      return c.json({ error: "Too many upload requests. Wait a moment and try again." }, 429);
+    }
     const tooBig = await limits.refuseUploadSize(scope.workspaceId, size);
     if (tooBig) return c.json(tooBig.body, tooBig.status);
     const key = { workspaceId: scope.workspaceId, sha256: body.sha256 };

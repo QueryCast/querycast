@@ -204,11 +204,15 @@ function securityHeaders(settings: AppDeps["settings"]): MiddlewareHandler {
     headers.set("x-content-type-options", "nosniff");
     headers.set("referrer-policy", "strict-origin-when-cross-origin");
     if (https) headers.set("strict-transport-security", "max-age=31536000");
+    if (c.req.path.startsWith("/api/") && c.req.path !== "/api/config" && !headers.has("cache-control")) {
+      headers.set("cache-control", "private, no-store");
+    }
     if (!headers.get("content-type")?.startsWith("text/html")) return;
     const policy = [
       `script-src 'self' ${EARLY_BOOT_CSP_HASH} https://accounts.google.com https://apis.google.com`,
       "object-src 'none'",
       "base-uri 'none'",
+      "form-action 'self'",
       ...(c.req.path.startsWith("/s/") ? [] : ["frame-ancestors 'self'"]),
     ];
     headers.set("content-security-policy", policy.join("; "));
