@@ -27,7 +27,7 @@ export type EffectiveLimits = {
 export type WorkspaceUsage = EffectiveLimits & { reports: number; storageUsedBytes: number };
 
 /** `limit` tells the client to show `error` as it is. */
-export type Refusal = { status: 403 | 413; body: { error: string; limit: true; limitMb?: number; upgradeUrl?: string } };
+export type Refusal = { status: 403 | 413 | 429; body: { error: string; limit: true; limitMb?: number; upgradeUrl?: string } };
 
 /**
  * Runs `write` inside the caller's transaction, which already holds the workspace row, and can roll it back by
@@ -271,6 +271,21 @@ export function createLimits(db: Db, settings: Pick<Settings, "maxSnapshotMb">, 
           const before = await storageUsed(workspaceId, trx);
           // The same bytes asked for again with a smaller size: the first signed URL still takes them all.
           const existing = await trx.selectFrom("pending_uploads").select("size").where("id", "=", id).executeTakeFirst();
+          if (!existing) {
+            const pendingCount = Number(
+              (
+                await trx
+                  .selectFrom("pending_uploads")
+                  .select((eb) => eb.fn.countAll().as("n"))
+                  .where("workspace_id", "=", workspaceId)
+                  .where("id", "like", UPLOAD_PATTERN)
+                  .executeTakeFirstOrThrow()
+              ).n,
+            );
+            if (pendingCount >= 100) {
+              throw new LimitExceeded(refusal(429, "Too many unfinished uploads in this workspace. Finish or retry later."));
+            }
+          }
           const reserved = Math.max(size, Number(existing?.size ?? 0));
           await trx
             .insertInto("pending_uploads")

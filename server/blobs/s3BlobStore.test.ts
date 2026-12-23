@@ -134,6 +134,15 @@ describe("S3 blob store against scripted bucket answers", () => {
     await store.touch(KEY);
     expect(seen.map((request) => request.method)).toEqual(["HEAD"]);
   });
+
+  it("forces safe octet-stream attachment headers in presigned download URLs", async () => {
+    const { store } = scripted(() => new Response(null, { status: 200 }));
+    const signed = await store.signDownload(KEY);
+    const params = new URL(signed.url).searchParams;
+    expect(params.get("response-content-type")).toBe("application/octet-stream");
+    expect(params.get("response-content-disposition")).toBe("attachment");
+    expect(params.get("X-Amz-Signature")).toMatch(/^[0-9a-f]{64}$/);
+  });
 });
 
 describe.skipIf(!options)("S3 blob store (set TEST_S3_ENDPOINT, TEST_S3_BUCKET, TEST_S3_ACCESS_KEY_ID, TEST_S3_SECRET_ACCESS_KEY)", () => {

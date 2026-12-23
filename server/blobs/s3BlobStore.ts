@@ -145,11 +145,11 @@ export function createS3BlobStore(options: S3BlobStoreOptions): BlobStore {
     return copyObject(key, key, at, `touching ${key.workspaceId}/${key.sha256}`);
   }
 
-  const presign = (method: "PUT" | "GET", key: BlobKey, headers: Record<string, string>, expiresInSeconds: number | undefined): SignedRequest => {
+  const presign = (method: "PUT" | "GET", url: URL, headers: Record<string, string>, expiresInSeconds: number | undefined): SignedRequest => {
     const expires = expiresInSeconds ?? DEFAULT_SIGNED_URL_SECONDS;
     const date = new Date();
     return {
-      url: presignUrl({ method, url: objectUrl(key), headers, expiresInSeconds: expires, date, credentials }),
+      url: presignUrl({ method, url, headers, expiresInSeconds: expires, date, credentials }),
       method,
       // `content-length` is signed but not handed out: the caller's fetch sets it from the body (browsers refuse to).
       headers: Object.fromEntries(Object.entries(headers).filter(([name]) => name !== "content-length")),
@@ -171,12 +171,16 @@ export function createS3BlobStore(options: S3BlobStoreOptions): BlobStore {
     async signUpload(key, opts) {
       assertKey(key);
       if (!Number.isSafeInteger(opts.size) || opts.size < 0) throw new Error("The size to sign an upload for must be a whole number of bytes");
-      return presign("PUT", key, { "content-length": String(opts.size), "x-amz-checksum-sha256": hexToBase64(key.sha256) }, opts.expiresInSeconds);
+      return presign("PUT", objectUrl(key), { "content-length": String(opts.size), "x-amz-checksum-sha256": hexToBase64(key.sha256) }, opts.expiresInSeconds);
     },
 
     async signDownload(key, opts) {
       assertKey(key);
-      return presign("GET", key, {}, opts?.expiresInSeconds);
+      const url = objectUrl(key);
+      // Force non-executable download headers on the bucket origin so uploaded bytes can never render as active HTML/SVG.
+      url.searchParams.set("response-content-type", "application/octet-stream");
+      url.searchParams.set("response-content-disposition", "attachment");
+      return presign("GET", url, {}, opts?.expiresInSeconds);
     },
 
     head,

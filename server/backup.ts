@@ -8,7 +8,7 @@
 import { Database as BunDatabase } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
 import { createWriteStream, existsSync } from "node:fs";
-import { mkdir, rename, rm, stat } from "node:fs/promises";
+import { chmod, mkdir, rename, rm, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -107,7 +107,7 @@ async function ensureDirectory(dir: string): Promise<void> {
     }
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") {
-      await mkdir(dir, { recursive: true });
+      await mkdir(dir, { recursive: true, mode: 0o700 });
       return;
     }
     throw err;
@@ -178,11 +178,11 @@ async function copyBlob(store: BlobStore, key: BlobKey, destBlobsDir: string): P
   const bytes = await store.stream(key);
   if (!bytes) return false;
   const dir = join(destBlobsDir, key.workspaceId);
-  await mkdir(dir, { recursive: true });
+  await mkdir(dir, { recursive: true, mode: 0o700 });
   const final = join(dir, key.sha256);
   const partial = `${final}.${randomBytes(6).toString("hex")}.partial`;
   try {
-    await pipeline(Readable.fromWeb(bytes as unknown as import("node:stream/web").ReadableStream<Uint8Array>), createWriteStream(partial));
+    await pipeline(Readable.fromWeb(bytes as unknown as import("node:stream/web").ReadableStream<Uint8Array>), createWriteStream(partial, { mode: 0o600 }));
     await rename(partial, final);
   } catch (err) {
     await rm(partial, { force: true }).catch(() => undefined);
@@ -255,7 +255,7 @@ export async function runBackup(
   const extraTables = await checkMigrations(target, settings, log, options.extensions);
   const blobSource = blobs.description.replace(/^Blob store: /, "");
   log.info(`Backing up blobs from ${blobSource} to ${destBlobsDir}`);
-  await mkdir(destBlobsDir, { recursive: true });
+  await mkdir(destBlobsDir, { recursive: true, mode: 0o700 });
   const copied = new Set<string>();
   for (const blob of await blobs.store.list()) {
     if (await copyBlob(blobs.store, blob, destBlobsDir)) copied.add(`${blob.workspaceId}/${blob.sha256}`);
@@ -272,6 +272,7 @@ export async function runBackup(
       backupSqliteDatabase(target.path, tempPath);
     }
     await backfillBlobs(blobs.store, tempPath, destBlobsDir, copied);
+    await chmod(tempPath, 0o600).catch(() => undefined);
     await rename(tempPath, destDbPath);
   } catch (err) {
     for (const path of [tempPath, `${tempPath}-wal`, `${tempPath}-shm`]) await rm(path, { force: true }).catch(() => undefined);

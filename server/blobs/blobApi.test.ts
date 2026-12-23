@@ -61,6 +61,7 @@ describe("POST /api/blobs/uploads", () => {
   it("rejects a malformed request", async () => {
     const server = await start();
     expect((await server.request("/api/blobs/uploads", json({ sha256: "nope", size: 1 }))).status).toBe(400);
+    expect((await server.request("/api/blobs/uploads", json({ sha256: "a".repeat(64), size: 0 }))).status).toBe(400);
     expect((await server.request("/api/blobs/uploads", json({ sha256: "a".repeat(64), size: -1 }))).status).toBe(400);
     expect((await server.request("/api/blobs/uploads", { method: "POST", body: "not json" })).status).toBe(400);
   });
