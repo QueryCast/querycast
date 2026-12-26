@@ -220,7 +220,14 @@ export function createHttpFileRepository(options: HttpRepositoryOptions = {}): F
 
   // Naming the report stores blobs in the report's workspace, which differs for shared-with-me edits.
   async function upload(reportId: string, bytes: Uint8Array, sha256: string, what: string): Promise<void> {
-    const asked = await request("/api/blobs/uploads", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ sha256, size: bytes.byteLength, reportId }) });
+    let asked: Response;
+    for (let attempt = 0; ; attempt++) {
+      asked = await request("/api/blobs/uploads", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ sha256, size: bytes.byteLength, reportId }) });
+      if (asked.status !== 429 || attempt >= 3) break;
+      const retryAfter = Number(asked.headers.get("retry-after"));
+      const delayMs = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter * 1000, 60_000) : 1000;
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
     if (!asked.ok) throw await failure(asked, what);
     const answer = (await asked.json()) as UploadAnswer;
     if (answer.exists) return;

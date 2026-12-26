@@ -4,6 +4,7 @@ import { readCachedFile, reportSession } from "./library";
 const urls = new Map<string, string>();
 const inflight = new Map<string, Promise<string | null>>();
 let activeScope: string | null = null;
+const SAFE_IMAGE_TYPES: ReadonlySet<string> = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 
 function scopeFor(reportId: string): string {
   return reportSession.activeId() ?? reportId;
@@ -39,7 +40,7 @@ export function loadImageUrl(reportId: string, fileId: string): Promise<string |
 
   const task = readCachedFile({ id: reportId }, fileId)
     .then((file) => {
-      if (!file) return null;
+      if (!file || !SAFE_IMAGE_TYPES.has(file.type.toLowerCase())) return null;
       const already = urls.get(key);
       if (already) return already;
       const url = URL.createObjectURL(file);

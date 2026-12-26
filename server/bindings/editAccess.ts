@@ -2,6 +2,7 @@
  * A bound source spends its credential owner's Google access, so it stops once that user could no longer edit the
  * report: a grant that expired, or removal from the sign-in allow-list.
  */
+import { isRemoved, isSuspended } from "../abuse";
 import { allows, createAuthorise } from "../access";
 import type { Db } from "../db/schema";
 import { SERVER_CREDENTIAL_OWNER } from "../google/credentials";
@@ -38,7 +39,9 @@ export async function credentialStillEdits(
     .where("users.id", "=", target.credentialOwner)
     .executeTakeFirst();
   if (!row) return false;
+  if (await isSuspended(db, row.id)) return false;
   if (deps.admits && !deps.admits(row.email)) {
+    if (await isRemoved(db, target.workspaceId, target.reportId)) return false;
     return hasGrant(db, row.id, target.reportId, deps.now());
   }
   if (row.member_role) return true;

@@ -4,6 +4,7 @@ import { AccountError, removeAccount } from "./accounts";
 import { createEmptyReport } from "../src/document/factory";
 import { serializeReport } from "../src/document/serialize";
 import { restoreReport, suspendAccount, takeDownReport, unsuspendAccount } from "./abuseCommands";
+import { credentialStillEdits } from "./bindings/editAccess";
 import type { ServerExtensions, WorkspaceLimits } from "./extensions";
 import { GC_GRACE_MS, PENDING_UPLOAD_EXPIRY_MS, collectGarbage } from "./jobs/gc";
 import { LimitExceeded, createLimits } from "./limits";
@@ -200,7 +201,7 @@ describe("workspace limits", () => {
     const otherSha = sha256(new TextEncoder().encode(other));
 
     // A smaller claim for the same bytes never frees room.
-    await server.request("/api/blobs/uploads", { method: "POST", headers: json, body: JSON.stringify({ sha256: sha256(new TextEncoder().encode(kept)), size: 0 }) });
+    await server.request("/api/blobs/uploads", { method: "POST", headers: json, body: JSON.stringify({ sha256: sha256(new TextEncoder().encode(kept)), size: 1 }) });
     expect((await askUpload(server, ada, other)).status).toBe(413);
 
     // Another write cannot steal the room reserved by the pending upload, and registering the reserved upload succeeds.
@@ -383,17 +384,23 @@ describe("abuse", () => {
     expect((await server.request(`/api/reports/${id}`, { headers: bea })).status).toBe(404);
     expect(await sharedNames(server, bea)).toEqual([]);
 
-    // A failing post-suspension hook still commits suspension and revokes sessions for an active account.
+    // A failing post-suspension hook still commits suspension and revokes sessions and collaborator credentials for an active account.
+    const adaId = (await db.selectFrom("users").select("id").where("email", "=", "ada@example.com").executeTakeFirstOrThrow()).id;
+    const beaId = (await db.selectFrom("users").select("id").where("email", "=", "bea@example.com").executeTakeFirstOrThrow()).id;
+    const editDeps = { auth: "accounts" as const, now: () => new Date() };
+    await unsuspendAccount(db, "ada@example.com");
+    expect(await credentialStillEdits(db, editDeps, { credentialOwner: beaId, reportId: id, workspaceId: adaId })).toBe(true);
     const warned = await suspendAccount(db, "bea@example.com", new Date(), async () => {
       throw new Error("extension unavailable");
     });
     expect(warned).toContain("Suspended bea@example.com");
     expect(warned).toContain("extension unavailable");
     expect((await server.request("/api/me", { headers: bea })).status).toBe(401);
+    expect(await credentialStillEdits(db, editDeps, { credentialOwner: beaId, reportId: id, workspaceId: adaId })).toBe(false);
     await unsuspendAccount(db, "bea@example.com");
+    expect(await credentialStillEdits(db, editDeps, { credentialOwner: beaId, reportId: id, workspaceId: adaId })).toBe(true);
     const beaAgain = await server.signIn("bea@example.com");
 
-    await unsuspendAccount(db, "ada@example.com");
     const again = await server.signIn("ada@example.com");
     expect(await names(server, again)).toEqual(["Shared"]);
     expect(await shareStatus(server, view)).toBe(200);
