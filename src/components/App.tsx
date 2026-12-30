@@ -1,6 +1,7 @@
 import { useEffectEvent, useLayoutEffect } from "react";
 import { bootApp } from "../app/boot";
-import { parseShareRouteToken, parseVersionRoute, type InitialReportLoad } from "../app/earlyStart";
+import { isEmbedRoute, parseShareRouteToken, parseVersionRoute, type InitialReportLoad } from "../app/earlyStart";
+import { viewLinkBaseUrl } from "../app/shareLinks";
 import { useHistoryShortcuts } from "../hooks/useHistoryShortcuts";
 import { useImagePaste } from "../hooks/useImagePaste";
 import { usePanelLayout } from "../hooks/usePanelLayout";
@@ -9,9 +10,11 @@ import { useDocumentStore } from "../document/store";
 import { serializeReport } from "../document/serialize";
 import { useLiveQueryStore } from "../data/liveQuery";
 import { useDataStatus } from "../data/status";
+import { buildUrlWithPresets } from "../query/urlPresets";
 import { usePrintStore } from "../ui/print";
 import { useUiStore } from "../ui/store";
 import { Canvas } from "./Canvas";
+import { FilterSummary } from "./canvas/FilterBar";
 import { ReportColumn } from "./ReportColumn";
 import { PrintView } from "./canvas/PrintView";
 import { ConflictDialog } from "./ConflictDialog";
@@ -22,6 +25,7 @@ import { WorkbookSheetDialog } from "./WorkbookSheetDialog";
 import { PropertyPanel } from "./panel/PropertyPanel";
 import { ReplaceGoogleAccountPrompt } from "./ReplaceGoogleAccountPrompt";
 import { TopBar } from "./TopBar";
+import { Icon } from "./ui/Icon";
 import { themeVars } from "./themeVars";
 
 type AppProps = {
@@ -31,6 +35,8 @@ type AppProps = {
   madeWithBadge?: boolean;
   /** Set by the server's operator; view links show a "Report abuse" link to it. */
   abuseEmail?: string | null;
+  /** A view link's embed page: no top bar, and one bar at the bottom for pages and a link to the full report. */
+  embedded?: boolean;
 };
 
 function reportAbuseHref(email: string): string {
@@ -39,7 +45,7 @@ function reportAbuseHref(email: string): string {
   return `mailto:${email}?subject=${subject}&body=${body}`;
 }
 
-export function App({ initialReport, shareViewOnly = false, madeWithBadge = false, abuseEmail = null }: AppProps = {}) {
+export function App({ initialReport, shareViewOnly = false, madeWithBadge = false, abuseEmail = null, embedded = false }: AppProps = {}) {
   useWidgetShortcuts();
   usePanelLayout();
   useImagePaste();
@@ -79,16 +85,16 @@ export function App({ initialReport, shareViewOnly = false, madeWithBadge = fals
         ...(editing ? null : { background: "var(--qc-bg)", color: "var(--qc-text)", fontFamily: "var(--qc-font)" }),
       }}
     >
-      <TopBar />
+      {!embedded && <TopBar />}
       <div className="relative flex min-h-0 flex-1">
-        <Canvas key={`canvas:${reportId}`} />
+        <Canvas key={`canvas:${reportId}`} embedBar={embedded ? <EmbedBarActions madeWithBadge={madeWithBadge} /> : undefined} />
         {editing && hasSource && inspectorOpen && <PropertyPanel />}
       </div>
       {editing && <EditorActions />}
       {printing && <PrintView />}
       <ConflictDialog />
       {!shareViewOnly && <ReplaceGoogleAccountPrompt />}
-      {shareViewOnly && (madeWithBadge || abuseEmail) && (
+      {shareViewOnly && !embedded && (madeWithBadge || abuseEmail) && (
         <div className="fixed right-3 bottom-3 z-10 flex items-center gap-2 rounded-full border border-zinc-200 bg-white/90 px-2.5 py-1 text-xs font-medium text-zinc-600 shadow-xs backdrop-blur-sm">
           {madeWithBadge && (
             <a href="/" target="_blank" rel="noopener" className="inline-flex items-center gap-1.5 hover:text-foreground">
@@ -105,6 +111,52 @@ export function App({ initialReport, shareViewOnly = false, madeWithBadge = fals
         </div>
       )}
     </div>
+  );
+}
+
+function EmbedBarActions({ madeWithBadge }: { madeWithBadge: boolean }) {
+  const report = useDocumentStore((s) => s.report);
+  const filters = useUiStore((s) => s.filters);
+  const fullReport = buildUrlWithPresets(viewLinkBaseUrl(window.location), report, filters);
+  return (
+    <>
+      <FilterSummary />
+      {madeWithBadge && (
+        <a
+          href="/"
+          target="_blank"
+          rel="noopener"
+          aria-label="Made with QueryCast"
+          className="inline-flex items-center gap-1.5 whitespace-nowrap font-medium text-[var(--qc-text)] hover:underline"
+        >
+          <QueryCastMark />
+          <span>
+            <span className="hidden sm:inline">Made with </span>QueryCast
+          </span>
+        </a>
+      )}
+      <a
+        href={fullReport}
+        target="_blank"
+        rel="noopener"
+        title="Open the full report in a new tab"
+        className="inline-flex items-center gap-1.5 text-[var(--qc-muted)] transition-colors hover:text-[var(--qc-text)]"
+      >
+        <Icon name="external" size={13} />
+        <span className="sr-only">Open full report</span>
+      </a>
+    </>
+  );
+}
+
+// public/icon.svg with its ring in the text colour, so the mark shows on dark report themes too.
+function QueryCastMark() {
+  return (
+    <svg viewBox="0 0 64 64" fill="currentColor" aria-hidden className="size-3.5">
+      <path fill="#4F39F6" transform="translate(3 -2)" d="M43.253 6.477A27 27 0 0 1 56.953 28.400L43.405 28.400A13.5 13.5 0 0 0 37.314 18.653Z" />
+      <path d="M56.953 31.600A27 27 0 0 1 52.644 44.705L63 58H46L43.500 53.383A27 27 0 0 1 31.600 56.953L31.600 43.405A13.5 13.5 0 0 0 43.405 31.600Z" />
+      <path d="M28.400 56.953A27 27 0 1 1 40.377 5.074L34.438 17.250A13.5 13.5 0 1 0 28.400 43.405Z" />
+    </svg>
   );
 }
 
@@ -131,7 +183,7 @@ export function ReportLoadingShell() {
   return (
     <div className="flex h-full flex-col" aria-busy="true">
       <span className="sr-only">Loading report</span>
-      {view ? (
+      {isEmbedRoute(pathname) ? null : view ? (
         <header className="h-11 shrink-0 border-b border-zinc-200 bg-white" aria-hidden="true">
           <ReportColumn className="h-full justify-between gap-2 sm:gap-3">
             <div className={`h-4 w-32 ${BONE} bg-zinc-200`} />

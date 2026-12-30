@@ -45,10 +45,10 @@ export async function unsuspendAccount(db: Db, email: string): Promise<string> {
   return Number(result.numDeletedRows) > 0 ? `${address} can sign in again, and their links and grants work again.` : `${address} wasn't suspended.`;
 }
 
-/** A report id, a share link (`…/s/<token>`) or a bare token. */
+/** A report id, a share link (`…/s/<token>`, or its embed page `…/e/<token>`) or a bare token. */
 async function reportIdFor(db: Db, reference: string): Promise<{ id: string; name: string }> {
   const trimmed = reference.trim();
-  const token = trimmed.match(/\/s\/([^/?#]+)/)?.[1] ?? trimmed;
+  const token = trimmed.match(/\/[se]\/([^/?#]+)/)?.[1] ?? trimmed;
   const link = await db.selectFrom("share_links").select("report_id").where("token_hash", "=", hashShareToken(token)).executeTakeFirst();
   const id = link?.report_id ?? trimmed;
   const report = await db.selectFrom("reports").select(["id", "name"]).where("id", "=", id).executeTakeFirst();

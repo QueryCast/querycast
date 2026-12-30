@@ -13,7 +13,7 @@ export const EARLY_BOOT_SCRIPT = `(() => {
   };
   start("config", "/api/config");
   const path = window.location.pathname;
-  const share = /^\\/s\\/([^/]+)\\/?$/.exec(path);
+  const share = /^\\/[se]\\/([^/]+)\\/?$/.exec(path);
   const report = /^\\/r\\/([^/]+)\\/?$/.exec(path);
   const version = /^\\/r\\/([^/]+)\\/versions\\/([^/]+)\\/?$/.exec(path);
   if (share) {

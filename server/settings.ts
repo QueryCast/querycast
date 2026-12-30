@@ -65,6 +65,8 @@ export type Settings = {
   allowedDomains: string[];
   workspaces: WorkspaceMode;
   abuseEmail: string | null;
+  /** Sites that may frame view links whose owner allowed embedding; `*` is any site. Empty: embedding is off. */
+  embedOrigins: string[];
   blobStore: BlobStoreKind;
   /** Browsers reach this origin too: presigned URLs point at it. */
   s3Endpoint: string | null;
@@ -96,6 +98,14 @@ const BOOLEAN = (value: string) => (/^(true|false)$/i.test(value) ? null : "must
 const DOMAIN = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/;
 /** Any verified email may sign in: open sign-up has to be asked for out loud. */
 export const ANY_DOMAIN = "*";
+/** Goes into a `frame-ancestors` header as is, so nothing but a scheme, a host (optionally `*.`) and a port. */
+const ORIGIN = /^https?:\/\/(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)*(:(?<port>\d{1,5}))?$/;
+const ANY_ORIGIN = "*";
+const originsOf = (value: string | undefined) => listOf(value).map((entry) => entry.replace(/(.)\/$/, "$1"));
+const isOrigin = (entry: string) => {
+  const port = ORIGIN.exec(entry)?.groups?.port;
+  return entry === ANY_ORIGIN || (ORIGIN.test(entry) && (port === undefined || (Number(port) >= 1 && Number(port) <= 65535)));
+};
 
 type SettingDef = {
   key: keyof Settings;
@@ -405,6 +415,18 @@ export const SETTINGS: readonly SettingDef[] = [
     validate: (value) => (/^[^\s@?&#/:]+@[^\s@?&#/:]+$/.test(value) ? null : "must be an email address"),
   },
   {
+    key: "embedOrigins",
+    flag: "embed-origins",
+    env: "QUERYCAST_EMBED_ORIGINS",
+    defaultText: "unset (embedding off)",
+    description:
+      "With --auth accounts: sites that may embed view links whose owner allowed it, separated by commas, e.g. https://intranet.example.com,https://*.example.org. * lets any site embed them.",
+    validate: (value) => {
+      const bad = originsOf(value).find((entry) => !isOrigin(entry));
+      return bad === undefined ? null : `has "${bad}", which is not an origin such as https://intranet.example.com`;
+    },
+  },
+  {
     key: "blobStore",
     flag: "blob-store",
     env: "QUERYCAST_BLOB_STORE",
@@ -550,7 +572,8 @@ export function resolveSettings(argv: readonly string[], env: Record<string, str
   const allowedEmails = listOf(raw.allowedEmails);
   const allowedDomains = listOf(raw.allowedDomains, true);
   const workspaces = (raw.workspaces as WorkspaceMode | undefined) ?? "shared";
-  const authProblems = accountSettingsProblems({ auth, baseUrl, workspaces, googleClientId, googleClientSecret, allowedEmails, allowedDomains, ...signIn });
+  const embedOrigins = originsOf(raw.embedOrigins);
+  const authProblems = accountSettingsProblems({ auth, baseUrl, workspaces, googleClientId, googleClientSecret, allowedEmails, allowedDomains, embedOrigins, ...signIn });
   if (authProblems.length > 0) return { ok: false, help: false, errors: authProblems };
   const settings: Settings = {
     host: raw.host ?? (auth === "none" ? "127.0.0.1" : "0.0.0.0"),
@@ -583,6 +606,7 @@ export function resolveSettings(argv: readonly string[], env: Record<string, str
     allowedDomains,
     workspaces,
     abuseEmail: raw.abuseEmail ?? null,
+    embedOrigins,
     blobStore,
     ...s3,
     s3Region: raw.s3Region ?? "us-east-1",
@@ -682,7 +706,8 @@ type AccountSettings = Pick<
   | "oidcIssuer"
   | "oidcClientId"
   | "oidcClientSecret"
->;
+> &
+  Partial<Pick<Settings, "embedOrigins">>;
 
 /** Google, Microsoft and OpenID Connect: sign-in through someone else, where anyone with an account there could arrive. */
 export const hasIdentityProvider = (settings: Partial<Pick<Settings, "googleSignIn" | "microsoftClientId" | "oidcIssuer">>): boolean =>
@@ -699,6 +724,7 @@ export function accountSettingsProblems(settings: AccountSettings): string[] {
     ...(settings.oidcIssuer ? ["QUERYCAST_OIDC_ISSUER"] : []),
     ...(settings.allowedEmails.length > 0 ? ["QUERYCAST_ALLOWED_EMAILS"] : []),
     ...(settings.allowedDomains.length > 0 ? ["QUERYCAST_ALLOWED_DOMAINS"] : []),
+    ...(settings.embedOrigins?.length ? ["QUERYCAST_EMBED_ORIGINS"] : []),
   ];
   if (settings.auth === "none") {
     const problems = providerSettings.length > 0 ? [`${providerSettings.join(", ")} ${providerSettings.length === 1 ? "is" : "are"} set, but sign-in is off: set QUERYCAST_AUTH=accounts.`] : [];

@@ -533,6 +533,11 @@ const migrations: Record<string, Migration> = {
         .execute();
     },
   },
+  "020_share_link_embed": {
+    async up(db: Kysely<any>) {
+      await db.schema.alterTable("share_links").addColumn("embed", "integer", (col) => col.notNull().defaultTo(0)).execute();
+    },
+  },
 };
 
 const provider: MigrationProvider = {

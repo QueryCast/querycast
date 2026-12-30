@@ -24,6 +24,7 @@ export type ShareLinkSummary = {
   expiresAt: string | null;
   createdAt: string;
   expired: boolean;
+  embed: boolean;
 };
 
 /** `token` is `null` for a link made before tokens were kept. */
@@ -69,6 +70,7 @@ function summaryOf(row: ShareLinksTable, nowMs: number): ShareLinkSummary {
     expiresAt: row.expires_at,
     createdAt: row.created_at,
     expired: isExpired(row.expires_at, nowMs),
+    embed: row.embed === 1,
   };
 }
 
@@ -91,6 +93,7 @@ export async function lookupToken(db: Db, token: string, now: Date): Promise<Tok
       "share_links.expires_at",
       "share_links.created_by",
       "share_links.created_at",
+      "share_links.embed",
       "reports.taken_down_at",
       "suspensions.user_id as suspended_user",
     ])
@@ -161,6 +164,7 @@ export function createShareLinkStore(db: Db, options: ShareLinkStoreOptions = {}
           expires_at: input.expiresAt ?? null,
           created_by: input.createdBy ?? null,
           created_at: nowDate.toISOString(),
+          embed: 0,
         };
         await trx.insertInto("share_links").values(row).execute();
         return { ok: true, link: summaryOf(row, nowDate.getTime()), token };
@@ -192,6 +196,22 @@ export function createShareLinkStore(db: Db, options: ShareLinkStoreOptions = {}
         await removeLinkGrants(trx, linkId);
         return { link: summaryOf(updated, now().getTime()), token };
       });
+    },
+
+    /** Only a view link can be embedded: an edit link opens the editor, which no other site may frame. */
+    async setEmbed(reportId: string, linkId: string, embed: boolean): Promise<"ok" | "edit-link" | "expired" | null> {
+      const existing = await db
+        .selectFrom("share_links")
+        .select(["role", "expires_at"])
+        .where("workspace_id", "=", workspaceId)
+        .where("report_id", "=", reportId)
+        .where("id", "=", linkId)
+        .executeTakeFirst();
+      if (!existing) return null;
+      if (existing.role !== "view") return "edit-link";
+      if (embed && isExpired(existing.expires_at, now().getTime())) return "expired";
+      await db.updateTable("share_links").set({ embed: embed ? 1 : 0 }).where("id", "=", linkId).execute();
+      return "ok";
     },
 
     /** Removes its grants and the grantees' bindings too. */

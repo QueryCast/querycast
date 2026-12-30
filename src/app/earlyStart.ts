@@ -20,7 +20,8 @@ export type InitialReportLoad = {
 };
 
 const REPORT_ROUTE_RE = /^\/r\/([^/]+)\/?$/;
-const SHARE_ROUTE_RE = /^\/s\/([^/]+)\/?$/;
+// `/s/<token>` is a view link's own page; `/e/<token>` is the same link's embed page, the one other sites may frame.
+const SHARE_ROUTE_RE = /^\/[se]\/([^/]+)\/?$/;
 const VERSION_ROUTE_RE = /^\/r\/([^/]+)\/versions\/([^/]+)\/?$/;
 
 export function versionPreviewPath(reportId: string, versionId: string): string {
@@ -55,6 +56,10 @@ export function parseShareRouteToken(pathname: string): string | null {
   } catch {
     return null;
   }
+}
+
+export function isEmbedRoute(pathname: string): boolean {
+  return pathname.startsWith("/e/") && parseShareRouteToken(pathname) !== null;
 }
 
 export function reportHasECharts(report: Report): boolean {

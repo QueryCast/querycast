@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { canvasWidgets, resolvePage } from "../../document/selectors";
 import { useDocumentStore } from "../../document/store";
@@ -30,7 +30,7 @@ function moveTabFocus(e: React.KeyboardEvent<HTMLElement>, vertical: boolean) {
 const TAB_ACTIVE = "bg-[color-mix(in_srgb,var(--qc-text)_9%,transparent)] text-[var(--qc-text)]";
 const TAB_IDLE = "text-[var(--qc-muted)] hover:bg-[color-mix(in_srgb,var(--qc-text)_5%,transparent)] hover:text-[var(--qc-text)]";
 
-export function PageTabs({ placement = "bottom" }: { placement?: PageTabsPlacement }) {
+export function PageTabs({ placement = "bottom", trailing }: { placement?: PageTabsPlacement; trailing?: ReactNode }) {
   const pages = useDocumentStore((s) => s.report.pages);
   const activeId = useUiStore((s) => s.activePageId);
   const editing = useUiStore((s) => s.mode === "edit");
@@ -55,7 +55,8 @@ export function PageTabs({ placement = "bottom" }: { placement?: PageTabsPlaceme
 
   const closeMenu = () => setMenu(null);
 
-  if (!editing && shownPages.length < 2) return null;
+  const showTabs = editing || shownPages.length > 1;
+  if (!showTabs && !trailing) return null;
 
   if (!editing && placement === "left") {
     return (
@@ -130,36 +131,40 @@ export function PageTabs({ placement = "bottom" }: { placement?: PageTabsPlaceme
     : [];
 
   const borderClass = placement === "top" ? "border-b" : "border-t";
+  const barClass = showTabs ? `${borderClass} border-[var(--qc-border)] bg-[var(--qc-surface)]` : "bg-[var(--qc-bg)]";
 
   return (
     <nav
       aria-label="Pages"
       data-page-nav={placement}
-      className={`h-9 shrink-0 overflow-x-auto pointer-coarse:h-11 ${borderClass} border-[var(--qc-border)] bg-[var(--qc-surface)]`}
+      className={`h-9 shrink-0 overflow-x-auto pointer-coarse:h-11 ${barClass}`}
     >
       <ReportColumn className="h-full gap-0.5">
-        <div role="tablist" aria-label="Pages" className="flex h-full items-center gap-0.5" onKeyDown={(e) => moveTabFocus(e, false)}>
-          {shownPages.map((p) => (
-            <Tab
-              key={p.id}
-              page={p}
-              editing={editing}
-              active={p.id === active.id}
-              renaming={editing && renaming === p.id}
-              canDelete={editing && pages.length > 1}
-              onSelect={() => setActivePage(p.id)}
-              onStartRename={editing ? () => setRenaming(p.id) : undefined}
-              onEndRename={() => setRenaming(null)}
-              onDelete={() => (canvasWidgets(p).length > 0 ? setConfirming(p) : remove(p))}
-              onOpenMenu={editing ? (x, y) => setMenu({ pageId: p.id, x, y }) : undefined}
-            />
-          ))}
-        </div>
+        {showTabs && (
+          <div role="tablist" aria-label="Pages" className={`flex h-full items-center gap-0.5 ${trailing ? "min-w-16 overflow-x-auto" : ""}`} onKeyDown={(e) => moveTabFocus(e, false)}>
+            {shownPages.map((p) => (
+              <Tab
+                key={p.id}
+                page={p}
+                editing={editing}
+                active={p.id === active.id}
+                renaming={editing && renaming === p.id}
+                canDelete={editing && pages.length > 1}
+                onSelect={() => setActivePage(p.id)}
+                onStartRename={editing ? () => setRenaming(p.id) : undefined}
+                onEndRename={() => setRenaming(null)}
+                onDelete={() => (canvasWidgets(p).length > 0 ? setConfirming(p) : remove(p))}
+                onOpenMenu={editing ? (x, y) => setMenu({ pageId: p.id, x, y }) : undefined}
+              />
+            ))}
+          </div>
+        )}
         {editing && (
           <IconButton label="Add page" tone="report" size="sm" onClick={() => setActivePage(addPage())}>
             <Icon name="plus" size={14} />
           </IconButton>
         )}
+        {trailing && <div className="ml-auto flex shrink-0 items-center gap-2 pl-2 text-xs md:gap-3 md:pl-3">{trailing}</div>}
       </ReportColumn>
       {editing && menu && menuPage && (
         <PageTabMenu x={menu.x} y={menu.y} items={menuItems} onClose={closeMenu} />

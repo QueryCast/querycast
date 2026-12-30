@@ -132,6 +132,8 @@ export interface ShareLinksTable {
   expires_at: string | null;
   created_by: string | null;
   created_at: string;
+  /** 1: other sites may frame the link's embed page. Only ever set on a view link. */
+  embed: number;
 }
 
 /** Not membership: the grantee can save and upload, but not rename, delete, duplicate in place or manage links. */
