@@ -68,8 +68,8 @@ it goes through the server, which has to read it.
 
 ## DuckDB
 
-Files and sheets are read and queried by DuckDB inside the server (`server/duckdb/engine.ts`). It starts on the first such
-request and closes after a minute without queries or builds. One instance answers every report within `--query-memory-mb`,
+Files and sheets are read and queried by DuckDB inside the server (`server/duckdb/engine.ts`). It starts with the
+server, before any request is answered, closes after a minute without queries or builds, and reopens on the next. One instance answers every report within `--query-memory-mb`,
 with one thread per 256 MB up to the number of cores. Building a typed table takes a second, short-lived
 one under the same limit, and reading an uploaded file a third under half of it, one of each at a time, so DuckDB can
 briefly use two and a half times the setting.
@@ -80,7 +80,7 @@ briefly use two and a half times the setting.
   by one job. Each workspace is capped to a share of statement connections and the waiting line, so one gets "busy"
   before filling the line for the rest. One person's unfinished uploads can take half the room for uploads, and one that stalls is dropped.
 - `<data dir>/query-cache` holds each data snapshot in use and one DuckDB file per snapshot and set of field types.
-  It is only a cache: emptied when the server first uses it, kept while an idle instance is closed, rebuilt from the
+  It is only a cache: emptied when the server starts, kept while an idle instance is closed, rebuilt from the
   blob store on demand, and trimmed to `--query-cache-mb`, least recently used first.
   A build's own files and spilled queries come on top, each within the same limit again. A typed table that takes two
   minutes to build is refused until the server restarts. Two servers can't share a data directory.
@@ -90,7 +90,7 @@ briefly use two and a half times the setting.
 - Statements come only from the planner and `server/duckdb/`. The instance also has no access to the network, to extensions or to files
   outside the cache, as a second barrier.
 - `scripts/compile-server.mjs` puts DuckDB's native library inside the compiled binary, which unpacks it into the cache
-  folder on first use. `bun build --compile` alone makes a binary that can't read or query any file, so anything that compiles its own
+  folder at startup. `bun build --compile` alone makes a binary that can't read or query any file, so anything that compiles its own
   entry point uses the script too.
 
 ## Garbage collection
