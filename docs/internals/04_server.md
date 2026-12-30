@@ -68,8 +68,8 @@ it goes through the server, which has to read it.
 
 ## DuckDB
 
-Files and sheets are read and queried by DuckDB inside the server (`server/duckdb/engine.ts`). It starts on the first such
-request and closes after a minute without queries or builds. One instance answers every report within `--query-memory-mb`,
+Files and sheets are read and queried by DuckDB inside the server (`server/duckdb/engine.ts`). It starts with the
+server, before any request is answered, closes after a minute without queries or builds, and reopens on the next. One instance answers every report within `--query-memory-mb`,
 with one thread per 256 MB up to the number of cores. Building a typed table takes a second, short-lived
 one under the same limit, and reading an uploaded file a third under half of it, one of each at a time, so DuckDB can
 briefly use two and a half times the setting.
@@ -90,7 +90,7 @@ briefly use two and a half times the setting.
 - Statements come only from the planner and `server/duckdb/`. The instance also has no access to the network, to extensions or to files
   outside the cache, as a second barrier.
 - `scripts/compile-server.mjs` puts DuckDB's native library inside the compiled binary, which unpacks it into the cache
-  folder on first use. `bun build --compile` alone makes a binary that can't read or query any file, so anything that compiles its own
+  folder at startup. `bun build --compile` alone makes a binary that can't read or query any file, so anything that compiles its own
   entry point uses the script too.
 
 ## Garbage collection
