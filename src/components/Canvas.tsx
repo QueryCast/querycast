@@ -40,7 +40,7 @@ function advanceFieldsFeedback(feedback: FieldsFeedback, statuses: Record<string
   return next;
 }
 
-/** `embedBar`: on a view link's embed page, page navigation always sits in one bottom bar that ends with this. */
+/** `embedBar`: on a view link's embed page, page navigation and active filters sit in one bottom bar that ends with this. */
 export function Canvas({ embedBar }: { embedBar?: ReactNode }) {
   const sources = useDocumentStore((s) => s.report.dataSources);
   const pages = useDocumentStore((s) => s.report.pages);
@@ -98,7 +98,7 @@ export function Canvas({ embedBar }: { embedBar?: ReactNode }) {
   return (
     <main ref={mainRef} className="flex min-w-0 flex-1 flex-col">
       {editing && <CanvasToolbar />}
-      <FilterBar />
+      {!embedBar && <FilterBar />}
       {snapshotSources.length > 0 && (
         <div
           aria-label="Data snapshot timestamps"

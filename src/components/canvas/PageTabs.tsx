@@ -131,12 +131,13 @@ export function PageTabs({ placement = "bottom", trailing }: { placement?: PageT
     : [];
 
   const borderClass = placement === "top" ? "border-b" : "border-t";
+  const barClass = showTabs ? `${borderClass} border-[var(--qc-border)] bg-[var(--qc-surface)]` : "bg-[var(--qc-bg)]";
 
   return (
     <nav
       aria-label="Pages"
       data-page-nav={placement}
-      className={`h-9 shrink-0 overflow-x-auto pointer-coarse:h-11 ${borderClass} border-[var(--qc-border)] bg-[var(--qc-surface)]`}
+      className={`h-9 shrink-0 overflow-x-auto pointer-coarse:h-11 ${barClass}`}
     >
       <ReportColumn className="h-full gap-0.5">
         {showTabs && (

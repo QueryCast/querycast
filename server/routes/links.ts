@@ -62,7 +62,7 @@ export function linkRoutes(
         return link.role === "edit" ? { ...listed, members: members.get(link.id) ?? [] } : listed;
       }),
       maxLinks,
-      // Only here, for the owner: the public config would tell anyone which intranet sites the operator embeds on.
+      // Not in the public config, which would show the operator's intranet sites to people without a link.
       embedOrigins,
     });
   });

@@ -1,6 +1,6 @@
 import { useEffectEvent, useLayoutEffect } from "react";
 import { bootApp } from "../app/boot";
-import { parseShareRouteToken, parseVersionRoute, type InitialReportLoad } from "../app/earlyStart";
+import { isEmbedRoute, parseShareRouteToken, parseVersionRoute, type InitialReportLoad } from "../app/earlyStart";
 import { viewLinkBaseUrl } from "../app/shareLinks";
 import { useHistoryShortcuts } from "../hooks/useHistoryShortcuts";
 import { useImagePaste } from "../hooks/useImagePaste";
@@ -14,6 +14,7 @@ import { buildUrlWithPresets } from "../query/urlPresets";
 import { usePrintStore } from "../ui/print";
 import { useUiStore } from "../ui/store";
 import { Canvas } from "./Canvas";
+import { FilterSummary } from "./canvas/FilterBar";
 import { ReportColumn } from "./ReportColumn";
 import { PrintView } from "./canvas/PrintView";
 import { ConflictDialog } from "./ConflictDialog";
@@ -113,17 +114,30 @@ export function App({ initialReport, shareViewOnly = false, madeWithBadge = fals
   );
 }
 
-// Opens the link's full page with the controls as the viewer has set them, outside the frame. It carries the QueryCast
-// mark only where the server's extensions show view links the badge.
 function EmbedBarActions({ madeWithBadge, abuseEmail }: { madeWithBadge: boolean; abuseEmail: string | null }) {
   const report = useDocumentStore((s) => s.report);
   const filters = useUiStore((s) => s.filters);
   const fullReport = buildUrlWithPresets(viewLinkBaseUrl(window.location), report, filters);
   return (
     <>
+      <FilterSummary />
       {abuseEmail && (
-        <a href={reportAbuseHref(abuseEmail)} target="_blank" rel="noopener" className="text-[var(--qc-muted)] transition-colors hover:text-[var(--qc-text)]">
+        <a href={reportAbuseHref(abuseEmail)} target="_blank" rel="noopener" className="hidden text-[var(--qc-muted)] transition-colors hover:text-[var(--qc-text)] sm:inline">
           Report abuse
+        </a>
+      )}
+      {madeWithBadge && (
+        <a
+          href="/"
+          target="_blank"
+          rel="noopener"
+          aria-label="Made with QueryCast"
+          className="inline-flex items-center gap-1.5 whitespace-nowrap font-medium text-[var(--qc-text)] hover:underline"
+        >
+          <QueryCastMark />
+          <span>
+            <span className="hidden sm:inline">Made with </span>QueryCast
+          </span>
         </a>
       )}
       <a
@@ -133,7 +147,7 @@ function EmbedBarActions({ madeWithBadge, abuseEmail }: { madeWithBadge: boolean
         title="Open the full report in a new tab"
         className="inline-flex items-center gap-1.5 text-[var(--qc-muted)] transition-colors hover:text-[var(--qc-text)]"
       >
-        {madeWithBadge ? <QueryCastMark /> : <Icon name="external" size={13} />}
+        <Icon name="external" size={13} />
         <span className="sr-only sm:not-sr-only">Open full report</span>
       </a>
     </>
@@ -174,7 +188,7 @@ export function ReportLoadingShell() {
   return (
     <div className="flex h-full flex-col" aria-busy="true">
       <span className="sr-only">Loading report</span>
-      {view ? (
+      {isEmbedRoute(pathname) ? null : view ? (
         <header className="h-11 shrink-0 border-b border-zinc-200 bg-white" aria-hidden="true">
           <ReportColumn className="h-full justify-between gap-2 sm:gap-3">
             <div className={`h-4 w-32 ${BONE} bg-zinc-200`} />
