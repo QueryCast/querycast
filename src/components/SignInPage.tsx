@@ -8,11 +8,15 @@ import { Spinner } from "./ui/Spinner";
 
 function SignInCard({ title, subtitle, children }: { title: string; subtitle: ReactNode; children: ReactNode }) {
   return (
-    <div className="flex min-h-full flex-col items-center justify-center bg-zinc-50 px-4 py-6 text-zinc-900">
-      <main className="w-full max-w-sm rounded-2xl border border-zinc-200 bg-white p-6 shadow-[0_1px_2px_rgb(24_24_27/0.05),0_8px_24px_-8px_rgb(24_24_27/0.08)] sm:p-8">
-        <img src="/wordmark.svg" alt="QueryCast" className="mb-6 h-7 w-auto" />
-        <h1 className="text-xl font-semibold tracking-tight text-balance">{title}</h1>
-        <p className="mt-1 text-sm text-zinc-500 text-pretty">{subtitle}</p>
+    <div className="flex min-h-full flex-col bg-background text-foreground">
+      <header className="flex h-12 shrink-0 items-center border-b border-border-subtle bg-background">
+        <div className="mx-auto flex w-full max-w-4xl items-center px-4 sm:px-6">
+          <img src="/wordmark.svg" alt="QueryCast" className="h-7 w-auto" />
+        </div>
+      </header>
+      <main className="mx-auto flex w-full max-w-sm flex-1 flex-col justify-center px-5 pt-10 pb-20 sm:px-6">
+        <h1 className="text-[28px] leading-[1.12] font-semibold tracking-[-0.03em] text-foreground text-balance">{title}</h1>
+        <p className="mt-2 text-[15px] leading-relaxed text-muted-foreground text-pretty">{subtitle}</p>
         {children}
       </main>
     </div>
@@ -67,8 +71,8 @@ function useLeavingAction() {
 }
 
 const INPUT_CLASS =
-  "block h-10 w-full rounded-lg border border-input bg-white px-3 text-sm text-zinc-900 outline-none transition-[border-color,box-shadow] duration-200 hover:border-ghost-foreground focus:border-ring focus:ring-3 focus:ring-primary-soft aria-invalid:border-red-300 motion-reduce:transition-none";
-const LABEL_CLASS = "mb-2 block text-sm font-medium text-zinc-700";
+  "block h-11 w-full rounded-lg border border-border-strong bg-background px-3.5 text-sm text-foreground outline-none transition-[border-color,box-shadow] duration-200 hover:border-ghost-foreground focus:border-ring focus:ring-3 focus:ring-primary-soft aria-invalid:border-invalid-border motion-reduce:transition-none";
+const LABEL_CLASS = "mb-2 block text-sm font-medium text-secondary-foreground";
 
 function GoogleMark() {
   return (
@@ -105,7 +109,7 @@ function ProviderButtons({ methods }: { methods: ServerSignIn }) {
   const offered = PROVIDERS.filter((provider) => methods[provider.id]);
   if (offered.length === 0) return null;
   return (
-    <div className="mt-6 flex flex-col gap-2">
+    <div className="mt-7 flex flex-col gap-2.5">
       {error && <Alert tone="error" title={error} detail="Check your connection and try again." />}
       {offered.map((provider) => {
         const leaving = busy && chosen === provider.id;
@@ -157,7 +161,7 @@ function PasswordForm() {
   };
   const failed = refused ?? (action.outcome?.kind === "error" ? action.outcome.message : null);
   return (
-    <form className="mt-6" onSubmit={submit}>
+    <form className="mt-7" onSubmit={submit}>
       {failed && (
         <div id="signin-error" className="-mt-2 mb-4">
           <Alert tone="error" title={failed} />
@@ -202,10 +206,10 @@ export function SignInPage({
 }) {
   const subtitle =
     editing === undefined ? (
-      "Sign in to open your reports."
+      "Open your reports."
     ) : (
       <>
-        Someone shared <span className="font-medium text-zinc-700">{editing}</span> with you. Sign in to edit it.
+        Someone shared <span className="font-medium text-foreground">{editing}</span> with you. Sign in to edit it.
       </>
     );
   const both = methods.password && (methods.google || methods.microsoft || methods.oidc);
@@ -215,10 +219,10 @@ export function SignInPage({
       {error && <Alert tone="error" title={error} />}
       <ProviderButtons methods={methods} />
       {both && (
-        <div className="mt-6 flex items-center gap-3 text-xs text-zinc-400" role="separator">
-          <span className="h-px flex-1 bg-zinc-200" />
+        <div className="mt-6 flex items-center gap-3 text-xs text-subtle-foreground" role="separator">
+          <span className="h-px flex-1 bg-border" />
           or
-          <span className="h-px flex-1 bg-zinc-200" />
+          <span className="h-px flex-1 bg-border" />
         </div>
       )}
       {methods.password && <PasswordForm />}
@@ -311,7 +315,7 @@ export function NotAllowedPage({ email }: { email: string | null }) {
   return (
     <SignInCard
       title="Can't open QueryCast"
-      subtitle={email ? <>You're signed in as <span className="font-medium text-zinc-700">{email}</span>.</> : "You're signed in."}
+      subtitle={email ? <>You're signed in as <span className="font-medium text-foreground">{email}</span>.</> : "You're signed in."}
     >
       <Alert
         tone="warning"

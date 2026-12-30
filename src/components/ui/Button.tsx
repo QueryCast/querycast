@@ -36,7 +36,7 @@ export const buttonVariants = cva(
         "lg-xs": "h-8 px-3 text-xs",
         "lg-sm": "h-8 px-3 text-sm",
         xl: "h-9 px-4 text-sm font-semibold",
-        "2xl": "h-10 px-4 text-sm font-semibold",
+        "2xl": "h-11 gap-2.5 rounded-lg px-4 text-sm font-semibold",
         icon: "size-7 px-0",
         "lg-icon": "h-8 px-1.5",
       },
