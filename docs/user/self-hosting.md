@@ -144,7 +144,7 @@ With `QUERYCAST_WORKSPACES=personal`, each person's first sign-in creates a work
 
 #### Handling abuse
 
-Set `QUERYCAST_ABUSE_EMAIL` and every view link shows a "Report abuse" link that starts an email to that address with the report's link in it. To act on a report:
+Set `QUERYCAST_ABUSE_EMAIL` and every view link shows a "Report abuse" link that starts an email to that address with the report's link in it. An embedded report shows it on the full report, which its bar opens. To act on a report:
 
 - `querycast report takedown <report id or share link>` takes one report down. Its view links show "This report has been removed", and people it was shared with lose it. Its owner still sees it, marked as taken down, and can't make new links for it. `querycast report restore` undoes it.
 - `querycast user suspend <email>` signs the person out and stops them signing in. With personal workspaces it also takes down all of their reports the same way; in a shared workspace, take reports down one by one. `querycast user unsuspend <email>` undoes it.

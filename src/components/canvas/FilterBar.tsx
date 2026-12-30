@@ -104,7 +104,7 @@ export function FilterBar() {
   );
 }
 
-/** The embed page's stand-in for the filter bar: one button in its bottom bar, only while something is filtered. */
+/** The embed page's stand-in for the filter bar: one icon button in its bottom bar, only while something is filtered. */
 export function FilterSummary() {
   const filters = useUiStore((s) => s.filters);
   const sources = useDocumentStore((s) => s.report.dataSources);
@@ -119,10 +119,9 @@ export function FilterSummary() {
       onClick={clearAllFilters}
       title={`Clear filters (${full})`}
       aria-label={`Clear filters: ${full}`}
-      className="flex h-6 max-w-40 items-center gap-1 rounded-md px-1.5 text-[var(--qc-text)] hover:bg-[color-mix(in_srgb,var(--qc-text)_9%,transparent)]"
+      className="flex h-6 items-center gap-1 rounded-md px-1.5 hover:bg-[color-mix(in_srgb,var(--qc-text)_9%,transparent)]"
     >
       <Icon name="filter" size={13} className="shrink-0 text-[var(--qc-accent)]" />
-      <span className="hidden truncate md:inline">{parts.length === 1 ? `${parts[0]!.field}: ${parts[0]!.text}` : `${parts.length} filters`}</span>
       <Icon name="x" size={12} className="shrink-0 text-[var(--qc-muted)]" />
     </button>
   );

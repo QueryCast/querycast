@@ -87,7 +87,7 @@ export function App({ initialReport, shareViewOnly = false, madeWithBadge = fals
     >
       {!embedded && <TopBar />}
       <div className="relative flex min-h-0 flex-1">
-        <Canvas key={`canvas:${reportId}`} embedBar={embedded ? <EmbedBarActions madeWithBadge={madeWithBadge} abuseEmail={abuseEmail} /> : undefined} />
+        <Canvas key={`canvas:${reportId}`} embedBar={embedded ? <EmbedBarActions madeWithBadge={madeWithBadge} /> : undefined} />
         {editing && hasSource && inspectorOpen && <PropertyPanel />}
       </div>
       {editing && <EditorActions />}
@@ -114,25 +114,13 @@ export function App({ initialReport, shareViewOnly = false, madeWithBadge = fals
   );
 }
 
-function EmbedBarActions({ madeWithBadge, abuseEmail }: { madeWithBadge: boolean; abuseEmail: string | null }) {
+function EmbedBarActions({ madeWithBadge }: { madeWithBadge: boolean }) {
   const report = useDocumentStore((s) => s.report);
   const filters = useUiStore((s) => s.filters);
   const fullReport = buildUrlWithPresets(viewLinkBaseUrl(window.location), report, filters);
   return (
     <>
       <FilterSummary />
-      {abuseEmail && (
-        <a
-          href={reportAbuseHref(abuseEmail)}
-          target="_blank"
-          rel="noopener"
-          title="Report abuse"
-          className="text-[var(--qc-muted)] transition-colors hover:text-[var(--qc-text)]"
-        >
-          <Icon name="warning" size={13} className="md:hidden" />
-          <span className="sr-only md:not-sr-only">Report abuse</span>
-        </a>
-      )}
       {madeWithBadge && (
         <a
           href="/"
@@ -143,7 +131,7 @@ function EmbedBarActions({ madeWithBadge, abuseEmail }: { madeWithBadge: boolean
         >
           <QueryCastMark />
           <span>
-            <span className="hidden md:inline">Made with </span>QueryCast
+            <span className="hidden sm:inline">Made with </span>QueryCast
           </span>
         </a>
       )}
@@ -155,7 +143,7 @@ function EmbedBarActions({ madeWithBadge, abuseEmail }: { madeWithBadge: boolean
         className="inline-flex items-center gap-1.5 text-[var(--qc-muted)] transition-colors hover:text-[var(--qc-text)]"
       >
         <Icon name="external" size={13} />
-        <span className="sr-only md:not-sr-only">Open full report</span>
+        <span className="sr-only">Open full report</span>
       </a>
     </>
   );
