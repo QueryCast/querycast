@@ -17,9 +17,10 @@ test.describe("embedding a view link on another site", () => {
   const email = "owner@example.com";
   const password = "embed-e2e-password";
   let server: AccountsServer;
-  // Stands in for other websites, serving the page in its `body` parameter. It is on loopback like the test server,
+  // Stands in for other websites, serving `sitePages` by index. It is on loopback like the test server,
   // because Chromium never lets a public page frame a loopback one; `localhost` and `127.0.0.1` are two origins on it.
   let otherSites: Server;
+  const sitePages: string[] = [];
   let allowedSite = "";
   let otherSite = "";
 
@@ -27,7 +28,7 @@ test.describe("embedding a view link on another site", () => {
     const port = await freePort();
     otherSites = createServer((req, res) => {
       res.writeHead(200, { "content-type": "text/html" });
-      res.end(new URL(req.url ?? "/", "http://localhost").searchParams.get("body") ?? "");
+      res.end(sitePages[Number(req.url?.slice(1))] ?? "");
     });
     await new Promise<void>((resolve) => otherSites.listen(port, "127.0.0.1", resolve));
     allowedSite = `http://localhost:${port}`;
@@ -43,7 +44,8 @@ test.describe("embedding a view link on another site", () => {
 
   async function openOn(visitor: BrowserContext, site: string, html: string): Promise<Page> {
     const page = await visitor.newPage();
-    await page.goto(`${site}/?body=${encodeURIComponent(`<!doctype html><title>Intranet</title>${html}`)}`);
+    const index = sitePages.push(`<!doctype html><title>Intranet</title>${html}`) - 1;
+    await page.goto(`${site}/${index}`);
     return page;
   }
 
