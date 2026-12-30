@@ -113,15 +113,24 @@ export async function startServer(settings: Settings, log: Logger, assets: Asset
   const refresher = refresherFor({ db: database.db, settings, blobs, log, googleConnect, importer, sheetFetch: overrides.sheetFetch, ...(extensions && { extensions }) });
   const liveCacheWrites = new Set<Promise<unknown>>();
   const app = createApp({ db: database.db, settings, log, assets, auth, blobs, googleConnect, postgres, snapshots, importer, refresher, liveCacheWrites, sheetFetch: overrides.sheetFetch, ...(extensions && { extensions }) });
+  const warmed = Promise.withResolvers<void>();
   let server;
   try {
     // Bun refuses request bodies over 128 MB by default, which is too little for an uploaded file.
     const maxRequestBodySize = Math.max(128, Math.ceil(settings.maxSnapshotMb * UNPACKED_PER_SNAPSHOT) + 1) * 1024 * 1024;
-    server = Bun.serve({ hostname: settings.host, port: settings.port, fetch: (request, bunServer) => app.fetch(request, { clientAddress: bunServer.requestIP(request)?.address } satisfies AppEnv), maxRequestBodySize, idleTimeout: SERVER_IDLE_TIMEOUT_SECONDS });
+    server = Bun.serve({ hostname: settings.host, port: settings.port, fetch: async (request, bunServer) => {
+      const env = { clientAddress: bunServer.requestIP(request)?.address } satisfies AppEnv;
+      await warmed.promise;
+      return app.fetch(request, env);
+    }, maxRequestBodySize, idleTimeout: SERVER_IDLE_TIMEOUT_SECONDS });
   } catch (err) {
     await database.close();
     throw err;
   }
+  // Health checks wait too, so a deploy pays for this and no one's first report does. It empties the cache folder, which
+  // a server already running on this port may be using, so it comes after taking the port.
+  await snapshots.warm().catch((err: unknown) => log.warn(`The query engine could not start: ${err instanceof Error ? err.message : String(err)}`));
+  warmed.resolve();
   const gcController = new AbortController();
   const runGc = () => collectIfDue(database.db, blobs, Date.now(), gcController.signal).catch((err: unknown) => log.warn(`Garbage collection failed: ${String(err)}`));
   let gc = runGc();

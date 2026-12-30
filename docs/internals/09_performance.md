@@ -31,6 +31,9 @@ Breaking any of these shows up in `perf:1m`, most of them only with `--delay`:
 - **The first query pays for the table.** It copies the data snapshot from the blob store, then casts and sorts it.
   Everyone after that shares the table until it is evicted, the data changes or the server restarts. Changing a column's
   type makes a new table; changing a formula doesn't.
+- **The engine is loaded before the server answers anything.** Some hosts give a virtual machine memory only as it is
+  first touched: on ours 96 MB took up to 8 s the first time and 0.1 s after. Loading DuckDB on the first query put
+  that on whoever opened a report first.
 - **No result cache on the server.** Looking one up would cost about as much as the query.
 - **Superseded queries are cancelled.** A drag sends many, and the ones nobody waits for must not hold up the last.
 - **Workspaces and reports take turns.** The workspace with the fewest statements running goes next, then its data

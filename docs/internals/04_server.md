@@ -80,7 +80,7 @@ briefly use two and a half times the setting.
   by one job. Each workspace is capped to a share of statement connections and the waiting line, so one gets "busy"
   before filling the line for the rest. One person's unfinished uploads can take half the room for uploads, and one that stalls is dropped.
 - `<data dir>/query-cache` holds each data snapshot in use and one DuckDB file per snapshot and set of field types.
-  It is only a cache: emptied when the server first uses it, kept while an idle instance is closed, rebuilt from the
+  It is only a cache: emptied when the server starts, kept while an idle instance is closed, rebuilt from the
   blob store on demand, and trimmed to `--query-cache-mb`, least recently used first.
   A build's own files and spilled queries come on top, each within the same limit again. A typed table that takes two
   minutes to build is refused until the server restarts. Two servers can't share a data directory.

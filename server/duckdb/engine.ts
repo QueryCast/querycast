@@ -4,7 +4,7 @@
  * memory limit. The files are a cache: the folder is emptied on first use, and kept while an idle instance is closed.
  */
 import { statSync } from "node:fs";
-import { mkdir, rename, rm, stat } from "node:fs/promises";
+import { copyFile, mkdir, rename, rm, stat } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import { join, resolve } from "node:path";
 import type { DuckDBConnection, DuckDBInstance, DuckDBResult } from "@duckdb/node-api";
@@ -62,6 +62,11 @@ export type SnapshotTable = {
 export type RunningQuery = { result: Promise<QueryResult>; cancel(): void };
 
 export type SnapshotEngine = {
+  /**
+   * Loads DuckDB and answers one small query, so the first person's doesn't wait for it. A compiled server unpacks a
+   * 96 MB library first, and a virtual machine that grows its memory on demand can take many seconds over that.
+   */
+  warm(): Promise<void>;
   query(table: SnapshotTable, sql: string): RunningQuery;
   /** Queries the data snapshot's text columns; `sql` gets what to select from. */
   queryRaw(snapshot: Snapshot, sql: (from: string) => string): RunningQuery;
@@ -458,6 +463,24 @@ export function createSnapshotEngine(options: SnapshotEngineOptions): SnapshotEn
   }
 
   return {
+    async warm() {
+      const folder = await this.scratch();
+      const file = join(folder, "warm.parquet");
+      try {
+        await this.toParquet(folder, "SELECT '2024-01-01' AS day, '1' AS amount", file, MB);
+        const table: SnapshotTable = {
+          key: "warm table",
+          snapshot: { key: "warm", workspaceId: "warm", download: (path) => copyFile(file, path).then(() => true) },
+          columns: [],
+          rawTable: "warm_raw",
+          createSql: "CREATE TABLE warm AS SELECT day::DATE AS day, amount::DOUBLE AS amount FROM warm_raw ORDER BY day",
+        };
+        await this.query(table, "SELECT day, sum(amount) FROM warm GROUP BY day ORDER BY day").result;
+      } finally {
+        await rm(folder, { recursive: true, force: true });
+      }
+    },
+
     query: (table, sql) =>
       startStatement(table.snapshot, (current, ticket, run) => withCached(table.key, ticket, () => buildTable(current, table), (entry) => run(sql, entry.alias))),
 
