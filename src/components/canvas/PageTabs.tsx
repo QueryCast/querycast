@@ -141,7 +141,7 @@ export function PageTabs({ placement = "bottom", trailing }: { placement?: PageT
     >
       <ReportColumn className="h-full gap-0.5">
         {showTabs && (
-          <div role="tablist" aria-label="Pages" className={`flex h-full items-center gap-0.5 ${trailing ? "min-w-0 overflow-x-auto" : ""}`} onKeyDown={(e) => moveTabFocus(e, false)}>
+          <div role="tablist" aria-label="Pages" className={`flex h-full items-center gap-0.5 ${trailing ? "min-w-16 overflow-x-auto" : ""}`} onKeyDown={(e) => moveTabFocus(e, false)}>
             {shownPages.map((p) => (
               <Tab
                 key={p.id}
@@ -164,7 +164,7 @@ export function PageTabs({ placement = "bottom", trailing }: { placement?: PageT
             <Icon name="plus" size={14} />
           </IconButton>
         )}
-        {trailing && <div className="ml-auto flex shrink-0 items-center gap-3 pl-3 text-xs">{trailing}</div>}
+        {trailing && <div className="ml-auto flex shrink-0 items-center gap-2 pl-2 text-xs md:gap-3 md:pl-3">{trailing}</div>}
       </ReportColumn>
       {editing && menu && menuPage && (
         <PageTabMenu x={menu.x} y={menu.y} items={menuItems} onClose={closeMenu} />

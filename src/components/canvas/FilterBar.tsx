@@ -119,10 +119,10 @@ export function FilterSummary() {
       onClick={clearAllFilters}
       title={`Clear filters (${full})`}
       aria-label={`Clear filters: ${full}`}
-      className="flex h-6 max-w-64 items-center gap-1 rounded-md px-1.5 text-[var(--qc-text)] hover:bg-[color-mix(in_srgb,var(--qc-text)_9%,transparent)]"
+      className="flex h-6 max-w-40 items-center gap-1 rounded-md px-1.5 text-[var(--qc-text)] hover:bg-[color-mix(in_srgb,var(--qc-text)_9%,transparent)]"
     >
       <Icon name="filter" size={13} className="shrink-0 text-[var(--qc-accent)]" />
-      <span className="hidden truncate sm:inline">{parts.length === 1 ? `${parts[0]!.field}: ${parts[0]!.text}` : `${parts.length} filters`}</span>
+      <span className="hidden truncate md:inline">{parts.length === 1 ? `${parts[0]!.field}: ${parts[0]!.text}` : `${parts.length} filters`}</span>
       <Icon name="x" size={12} className="shrink-0 text-[var(--qc-muted)]" />
     </button>
   );

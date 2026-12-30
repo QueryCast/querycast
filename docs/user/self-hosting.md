@@ -177,7 +177,7 @@ A report's owner can let a view link be embedded in other websites, such as an i
 QUERYCAST_EMBED_ORIGINS=https://intranet.example.com,https://*.example.org
 ```
 
-Each entry is an origin: `https://` or `http://`, a host (`*.` allows every subdomain) and an optional port, with no path. `*` lets any site embed them. Only the embed page of a view link whose owner turned embedding on may be framed by these sites; every other page, including the editor, sign-in and the link's own full view, may be framed only by QueryCast itself. Removing a site (and restarting) stops it at once. A proxy in front of the server must not add its own `X-Frame-Options` or `Content-Security-Policy` header, or embeds stop loading.
+Each entry is an origin: `https://` or `http://`, a host (`*.` allows every subdomain) and an optional port, with no path. `*` lets any site embed them. Only the embed page of a view link whose owner turned embedding on may be framed by these sites; every other page, including the editor, sign-in and the link's own full view, may be framed only by QueryCast itself. After you remove a site and restart, embeds there stop the next time their page loads. A proxy in front of the server must not add its own `X-Frame-Options` or `Content-Security-Policy` header, or embeds stop loading.
 
 The list says where reports may appear, not who can see them: anyone who can see a page with an embed can read the link from it and open the report.
 

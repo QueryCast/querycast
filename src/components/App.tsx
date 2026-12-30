@@ -122,8 +122,15 @@ function EmbedBarActions({ madeWithBadge, abuseEmail }: { madeWithBadge: boolean
     <>
       <FilterSummary />
       {abuseEmail && (
-        <a href={reportAbuseHref(abuseEmail)} target="_blank" rel="noopener" className="hidden text-[var(--qc-muted)] transition-colors hover:text-[var(--qc-text)] sm:inline">
-          Report abuse
+        <a
+          href={reportAbuseHref(abuseEmail)}
+          target="_blank"
+          rel="noopener"
+          title="Report abuse"
+          className="text-[var(--qc-muted)] transition-colors hover:text-[var(--qc-text)]"
+        >
+          <Icon name="warning" size={13} className="md:hidden" />
+          <span className="sr-only md:not-sr-only">Report abuse</span>
         </a>
       )}
       {madeWithBadge && (
@@ -136,7 +143,7 @@ function EmbedBarActions({ madeWithBadge, abuseEmail }: { madeWithBadge: boolean
         >
           <QueryCastMark />
           <span>
-            <span className="hidden sm:inline">Made with </span>QueryCast
+            <span className="hidden md:inline">Made with </span>QueryCast
           </span>
         </a>
       )}
@@ -148,7 +155,7 @@ function EmbedBarActions({ madeWithBadge, abuseEmail }: { madeWithBadge: boolean
         className="inline-flex items-center gap-1.5 text-[var(--qc-muted)] transition-colors hover:text-[var(--qc-text)]"
       >
         <Icon name="external" size={13} />
-        <span className="sr-only sm:not-sr-only">Open full report</span>
+        <span className="sr-only md:not-sr-only">Open full report</span>
       </a>
     </>
   );
