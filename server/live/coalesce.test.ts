@@ -127,16 +127,23 @@ describe("coalesceLiveSql", () => {
 
   it("orders merged statements only by columns they select when a widget uses a dimension twice", () => {
     const month = { fieldId: "event_ts", granularity: "month" as const };
-    const sqls = ["revenue", "units"].map((fieldId, i) =>
-      buildChartQueryBundle(
-        makeWidget(`t${i}`, "table", { dimensions: [month, month], metrics: [{ fieldId, agg: "sum" }], filters: [], sort: [] }),
-        pgSource,
-        emptyInteraction,
-      ).queries!.main,
-    );
-    const plans = coalesceLiveSql(sqls);
-    expect(plans.length).toBe(1);
-    expect(plans[0]!.sql).toMatch(/ AS d0, SUM\("revenue"\) AS __c0, SUM\("units"\) AS __c1 .* ORDER BY d0 ASC NULLS LAST$/);
+    const plansSortedBy = (sort: DataWidget["query"]["sort"]) =>
+      coalesceLiveSql(
+        ["revenue", "units"].map((fieldId, i) =>
+          buildChartQueryBundle(
+            makeWidget(`t${i}`, "table", { dimensions: [month, month], metrics: [{ fieldId, agg: "sum" }], filters: [], sort }),
+            pgSource,
+            emptyInteraction,
+          ).queries!.main,
+        ),
+      );
+    const merged = plansSortedBy([]);
+    expect(merged.length).toBe(1);
+    expect(merged[0]!.sql).toMatch(/ AS d0, SUM\("revenue"\) AS __c0, SUM\("units"\) AS __c1 .* ORDER BY d0 ASC NULLS LAST$/);
+
+    const separate = plansSortedBy([{ column: "d1", dir: "desc" }]);
+    expect(separate.length).toBe(2);
+    for (const { sql } of separate) expect(sql).toMatch(/ AS d1, .* ORDER BY d1 DESC NULLS LAST, d0 ASC NULLS LAST$/);
   });
 
   it("leaves complex queries (LIMIT, HAVING, OVER, CTEs, subqueries, metric ORDER BY) untouched", () => {

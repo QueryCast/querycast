@@ -304,7 +304,8 @@ export function parseSimpleAggregate(sql: string, opts: CoalesceOptions = {}): S
   }
 
   if (groupBy.length > 0 && orderBy !== null) {
-    const dimAliases = new Set(items.filter((it) => groupSet.has(it.expr)).map((it) => it.alias));
+    // Merging selects a repeated dimension under its first alias only.
+    const dimAliases = new Set(groupBy.map((expr) => items.find((it) => it.expr === expr)!.alias));
     for (const term of splitTopLevelCommas(orderBy, bs)) {
       const m = /^([A-Za-z_][A-Za-z0-9_]*)(?:\s+(?:ASC|DESC))?(?:\s+NULLS\s+(?:FIRST|LAST))?$/i.exec(term);
       if (!m || !dimAliases.has(m[1]!)) return null;
