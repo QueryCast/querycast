@@ -28,7 +28,14 @@ function BrokenSourcesList({ sources }: { sources: BrokenSource[] }) {
     <section aria-labelledby="google-broken-sources" className="flex flex-col gap-1.5" data-testid="google-broken-sources">
       <h3 id="google-broken-sources" className="flex items-center gap-1.5 text-xs font-semibold text-zinc-900">
         <span aria-hidden className="size-2 shrink-0 rounded-full bg-amber-500" />
-        {sources.length} {sources.length === 1 ? "data source isn't" : "data sources aren't"} refreshing
+        {sources.length}{" "}
+        {sources.some((s) => s.kind === "bigquery")
+          ? sources.length === 1
+            ? "data source needs attention"
+            : "data sources need attention"
+          : sources.length === 1
+            ? "data source isn't refreshing"
+            : "data sources aren't refreshing"}
       </h3>
       <ul className="max-h-48 divide-y divide-zinc-100 overflow-y-auto rounded-lg border border-zinc-200">
         {sources.map((source) => (
@@ -108,15 +115,24 @@ export function GoogleConnectionDialog({
           if (!result) return null;
           const connected = result.email ? `Connected as ${result.email}.` : "Google is connected.";
           if (!result.broke) return connected;
-          return `${connected} ${result.broke} ${result.broke === 1 ? "data source needs its sheet" : "data sources need their sheets"} picked again.`;
+          return `${connected} ${result.broke} ${result.broke === 1 ? "data source needs" : "data sources need"} reconnecting.`;
         },
         formatError: (err) => (err instanceof Error ? err.message : "Couldn't connect Google. Try again."),
       },
     );
   };
 
+  const hasSheets = Boolean(connection?.connected && connection.scopes.includes(DRIVE_FILE_SCOPE));
+  const hasBigQuery = Boolean(connection?.connected && connection.scopes.includes(BIGQUERY_READONLY_SCOPE));
+
   const confirmAndDisconnect = () => {
     connect.clearOutcome();
+    const successMessage =
+      hasBigQuery && !hasSheets
+        ? "Google disconnected. BigQuery sources need reconnecting."
+        : hasBigQuery
+          ? "Google disconnected. Saved Sheet snapshots were kept; BigQuery sources need reconnecting."
+          : "Google disconnected. Saved snapshots were kept.";
     void disconnect.run(
       async () => {
         await disconnectGoogle(googleConnectionDeps());
@@ -127,7 +143,7 @@ export function GoogleConnectionDialog({
         setConfirmDisconnect(false);
       },
       {
-        successMessage: "Google disconnected. Existing data snapshots were kept.",
+        successMessage,
         formatError: (err) => (err instanceof Error ? err.message : "Couldn't disconnect Google. Try again."),
       },
     );
@@ -165,10 +181,7 @@ export function GoogleConnectionDialog({
         </div>
 
         <div className="flex flex-col gap-4 px-5 py-4 text-[13px] leading-5 text-zinc-600">
-          <p className="text-pretty">
-            Connect a Google account once so the server can keep private Google Sheets up to date, even when nobody has the report open. QueryCast only
-            gets access to the sheets you pick, never the rest of your Drive.
-          </p>
+          <p className="text-pretty">Connect Google so the server can refresh your private Sheets and run BigQuery queries.</p>
 
           {connection === null && !loadError && (
             <div aria-busy="true" className="flex h-14 items-center gap-2 rounded-lg border border-zinc-200 px-3 text-zinc-500">
@@ -193,31 +206,47 @@ export function GoogleConnectionDialog({
           )}
 
           {connection?.connected && (
-            <div className="flex items-center gap-3 rounded-lg border border-zinc-200 px-3 py-2.5" data-testid="google-connected-account">
-              <span
-                aria-hidden
-                className="flex size-8 shrink-0 items-center justify-center rounded-full bg-indigo-50 text-xs font-semibold uppercase text-indigo-700 ring-1 ring-inset ring-indigo-200/80"
-              >
-                {connection.email?.[0] ?? "G"}
-              </span>
-              <div className="min-w-0 flex-1">
-                <span title={connection.email} className="block truncate text-sm font-medium text-zinc-900">
-                  {connection.email || "Google account"}
+            <div className="flex flex-col gap-2.5 rounded-lg border border-zinc-200 px-3 py-2.5" data-testid="google-connected-account">
+              <div className="flex items-center gap-3">
+                <span
+                  aria-hidden
+                  className="flex size-8 shrink-0 items-center justify-center rounded-full bg-indigo-50 text-xs font-semibold uppercase text-indigo-700 ring-1 ring-inset ring-indigo-200/80"
+                >
+                  {connection.email?.[0] ?? "G"}
                 </span>
-                <span className="block text-xs text-zinc-500">
-                  {broken ? "Google connection expired" : `Connected${connection.connectedAt ? ` ${formatDate(connection.connectedAt)}` : ""}`}
-                </span>
+                <div className="min-w-0 flex-1">
+                  <span title={connection.email} className="block truncate text-sm font-medium text-zinc-900">
+                    {connection.email || "Google account"}
+                  </span>
+                  <span className="block text-xs text-zinc-500">
+                    {broken ? "Google connection expired" : `Connected${connection.connectedAt ? ` ${formatDate(connection.connectedAt)}` : ""}`}
+                  </span>
+                </div>
+                {broken ? (
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800 ring-1 ring-inset ring-amber-200">
+                    <Icon name="warning" size={12} className="shrink-0" />
+                    Expired
+                  </span>
+                ) : (
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200">
+                    <Icon name="check" size={12} className="shrink-0" />
+                    Connected
+                  </span>
+                )}
               </div>
-              {broken ? (
-                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800 ring-1 ring-inset ring-amber-200">
-                  <Icon name="warning" size={12} className="shrink-0" />
-                  Expired
-                </span>
-              ) : (
-                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200">
-                  <Icon name="check" size={12} className="shrink-0" />
-                  Connected
-                </span>
+              {(hasSheets || hasBigQuery) && (
+                <div className="flex flex-wrap gap-1.5 border-t border-zinc-100 pt-2">
+                  {hasSheets && (
+                    <span className="inline-flex items-center rounded-md border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-[11px] font-medium text-zinc-600">
+                      Sheets · picked files
+                    </span>
+                  )}
+                  {hasBigQuery && (
+                    <span className="inline-flex items-center rounded-md border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-[11px] font-medium text-zinc-600">
+                      BigQuery · read-only
+                    </span>
+                  )}
+                </div>
               )}
             </div>
           )}
@@ -227,7 +256,7 @@ export function GoogleConnectionDialog({
           {connection && shared && (
             <p className="flex items-start gap-2 text-xs leading-snug text-zinc-500">
               <Icon name="lock" size={14} className="mt-px shrink-0 text-zinc-400" />
-              This server has no user accounts, so everyone who uses it shares this one Google connection and can change which sheets it reads.
+              This server has no user accounts, so everyone who uses it shares this Google connection and can change which Sheets and BigQuery tables it reads.
             </p>
           )}
 
@@ -289,9 +318,12 @@ export function GoogleConnectionDialog({
           onConfirm={confirmAndDisconnect}
           onCancel={() => setConfirmDisconnect(false)}
         >
-          Disconnect{connection?.connected && connection.email ? <> <span className="font-medium text-zinc-900">{connection.email}</span></> : " Google"}?
-          Automatic refreshes for connected Google Sheets will stop and affected data sources will show Reconnect. Existing data snapshots stay, so reports
-          keep showing their last saved data.
+          Disconnect{connection?.connected && connection.email ? <> <span className="font-medium text-zinc-900">{connection.email}</span></> : " Google"}?{" "}
+          {hasBigQuery && !hasSheets
+            ? "BigQuery sources will stop querying until you reconnect."
+            : hasBigQuery
+              ? "Private Sheets will stop refreshing (saved snapshots stay), and BigQuery sources will stop querying until you reconnect."
+              : "Private Sheets will stop refreshing, but saved snapshots stay in your reports."}
         </ConfirmDialog>
       )}
     </>
