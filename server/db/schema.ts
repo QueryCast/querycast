@@ -212,17 +212,28 @@ export interface SheetBindingsTable {
   updated_at: string;
 }
 
-/** The authoritative table path. Freshness `0` = live, no cache; `maximumBytesBilled` `null` = no limit. */
-export interface BigQueryBindingsTable {
+/** A server someone connected with their own login. Its address, user and password are sealed in `secret`. */
+export interface LiveConnectionsTable {
+  id: string;
+  connector: string;
+  /** The user id, or `server` with `none`: like Google credentials, a connection belongs to a person. */
+  owner: string;
+  secret: string;
+  created_at: string;
+  updated_at: string;
+}
+
+/** The authoritative table a live source reads, whichever connector it uses. Freshness `0` = live, no cache. */
+export interface LiveBindingsTable {
   report_id: string;
   data_source_id: string;
+  connector: string;
+  /** `null` for a connector that runs on its owner's Google account. */
+  connection_id: string | null;
+  /** With a connection, its owner, kept here for the edit-access checks. */
   credential_owner: string;
-  project_id: string;
-  dataset_id: string;
-  table_id: string;
-  billing_project_id: string | null;
-  location: string | null;
-  max_bytes_billed: number | null;
+  /** JSON only its connector reads: the table, and settings such as a byte cap. */
+  target: string;
   freshness_seconds: number;
   revision: number;
   last_synced_at: string | null;
@@ -232,7 +243,7 @@ export interface BigQueryBindingsTable {
   updated_at: string;
 }
 
-export interface BigQueryQueryCacheTable {
+export interface LiveQueryCacheTable {
   report_id: string;
   data_source_id: string;
   binding_revision: number;
@@ -242,35 +253,6 @@ export interface BigQueryQueryCacheTable {
   created_at: string;
   expires_at: string;
 }
-
-/** A Postgres server someone connected. Host, user and password are sealed in `secret`; nothing else names them. */
-export interface PostgresConnectionsTable {
-  id: string;
-  /** The user id, or `server` with `none`: like Google credentials, a connection belongs to a person. */
-  owner: string;
-  secret: string;
-  created_at: string;
-  updated_at: string;
-}
-
-/** The authoritative table. `credential_owner` is the connection's owner, kept here for the edit-access checks. */
-export interface PostgresBindingsTable {
-  report_id: string;
-  data_source_id: string;
-  connection_id: string;
-  credential_owner: string;
-  schema_name: string;
-  table_name: string;
-  freshness_seconds: number;
-  revision: number;
-  last_synced_at: string | null;
-  last_error_reason: string | null;
-  last_error_at: string | null;
-  created_at: string;
-  updated_at: string;
-}
-
-export type PostgresQueryCacheTable = BigQueryQueryCacheTable;
 
 export interface GcScheduleTable {
   id: number;
@@ -293,11 +275,9 @@ export interface Schema {
   google_credentials: GoogleCredentialsTable;
   google_pending_credentials: GooglePendingCredentialsTable;
   sheet_bindings: SheetBindingsTable;
-  bigquery_bindings: BigQueryBindingsTable;
-  bigquery_query_cache: BigQueryQueryCacheTable;
-  postgres_connections: PostgresConnectionsTable;
-  postgres_bindings: PostgresBindingsTable;
-  postgres_query_cache: PostgresQueryCacheTable;
+  live_connections: LiveConnectionsTable;
+  live_bindings: LiveBindingsTable;
+  live_query_cache: LiveQueryCacheTable;
   gc_schedule: GcScheduleTable;
   suspensions: SuspensionsTable;
 }

@@ -18,8 +18,8 @@ export type ServerConfig = {
   maxSnapshotMb: number | null;
   google?: ServerGoogleConfig;
   googleConnect?: true;
-  /** PostgreSQL tables can be added as live sources. */
-  postgres?: true;
+  /** The kinds of live source this server is set up for. */
+  liveConnectors: string[];
   signIn?: ServerSignIn;
 };
 
@@ -55,6 +55,7 @@ export async function detectServer(fetcher: Fetcher = (url) => fetch(url)): Prom
   const base = {
     server: true as const,
     auth: body.auth === "accounts" ? body.auth : ("none" as const),
+    liveConnectors: Array.isArray(body.liveConnectors) ? body.liveConnectors.filter((id) => typeof id === "string") : [],
     maxSnapshotMb: typeof limit === "number" && Number.isFinite(limit) && limit > 0 ? limit : null,
   };
   const signIn = base.auth === "accounts" ? readSignIn(body.signIn) : undefined;
@@ -63,7 +64,6 @@ export async function detectServer(fetcher: Fetcher = (url) => fetch(url)): Prom
     ...base,
     ...(google ? { google } : {}),
     ...(googleConnect ? { googleConnect: true as const } : {}),
-    ...(body.postgres === true ? { postgres: true as const } : {}),
     ...(signIn ? { signIn } : {}),
   };
 }

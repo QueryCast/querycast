@@ -8,6 +8,7 @@ describe("detectServer", () => {
   it("returns the server's config when it answers with its JSON", async () => {
     expect(await detectServer(respond(JSON.stringify({ server: true, auth: "none", maxSnapshotMb: 50 }), json))).toEqual({
       server: true,
+      liveConnectors: [],
       auth: "none",
       maxSnapshotMb: 50,
     });
@@ -35,6 +36,7 @@ describe("detectServer", () => {
       ),
     ).toEqual({
       server: true,
+      liveConnectors: [],
       auth: "none",
       maxSnapshotMb: null,
       google: { clientId: "123-abc.apps.googleusercontent.com", apiKey: "picker-key" },
@@ -46,6 +48,7 @@ describe("detectServer", () => {
       ),
     ).toEqual({
       server: true,
+      liveConnectors: [],
       auth: "none",
       maxSnapshotMb: null,
       google: { clientId: "123-abc" },
@@ -56,7 +59,7 @@ describe("detectServer", () => {
       await detectServer(
         respond(JSON.stringify({ server: true, auth: "none", google: { clientId: "   ", apiKey: "picker-key" }, googleConnect: true }), json),
       ),
-    ).toEqual({ server: true, auth: "none", maxSnapshotMb: null });
+    ).toEqual({ server: true, auth: "none", maxSnapshotMb: null, liveConnectors: [] });
   });
 
   it("reads whether the server can connect Google, only alongside the Google client config", async () => {
@@ -78,6 +81,7 @@ describe("detectServer", () => {
     const body = { server: true, auth: "accounts", maxSnapshotMb: 500, signIn: { password: true, google: "yes", oidc: true, workspaces: "personal" } };
     expect(await detectServer(respond(JSON.stringify(body), json))).toEqual({
       server: true,
+      liveConnectors: [],
       auth: "accounts",
       maxSnapshotMb: 500,
       signIn: { password: true, google: false, microsoft: false, oidc: true, workspaces: "personal" },
@@ -85,6 +89,6 @@ describe("detectServer", () => {
   });
 
   it("treats an unknown sign-in mode as none", async () => {
-    expect(await detectServer(respond(JSON.stringify({ server: true, auth: "password" }), json))).toEqual({ server: true, auth: "none", maxSnapshotMb: null });
+    expect(await detectServer(respond(JSON.stringify({ server: true, auth: "password" }), json))).toEqual({ server: true, auth: "none", maxSnapshotMb: null, liveConnectors: [] });
   });
 });

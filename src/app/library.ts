@@ -1,5 +1,5 @@
 import { setPickerTokenSource, setRuntimeGoogleConfig } from "../data/googleDrive";
-import type { Report } from "../document/types";
+import type { LiveSourceKind, Report } from "../document/types";
 import { createHttpFileRepository, createHttpReportRepository } from "../persistence/httpRepositories";
 import { takeEarlyFetch } from "../persistence/earlyFetch";
 import { createIdbStore } from "../persistence/kvStore";
@@ -68,7 +68,7 @@ export const getActiveShareToken = (): string | null => activeShareToken;
 export const isShareViewSession = (): boolean => activeShareToken !== null;
 export const serverAuthMode = (): ServerConfig["auth"] | null => config?.auth ?? null;
 export const googleConnectOffered = (): boolean => config?.googleConnect === true && !isShareViewSession();
-export const postgresOffered = (): boolean => config?.postgres === true && !isShareViewSession();
+export const liveConnectorOffered = (kind: LiveSourceKind): boolean => config?.liveConnectors.includes(kind) === true && !isShareViewSession();
 export const googleConnectionDeps = (): GoogleConnectionDeps => ({ fetch: (url, init) => fetch(url, init) });
 export const bindingStatusDeps = (): BindingStatusDeps => ({
   fetch: (url, init) => fetch(url, init),

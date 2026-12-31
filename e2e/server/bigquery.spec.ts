@@ -26,10 +26,10 @@ async function ordersTable(who: Person) {
   return ref;
 }
 
-function watchBigQueryRequests(page: Page): Request[] {
+function watchLiveRequests(page: Page): Request[] {
   const seen: Request[] = [];
   page.on("request", (req) => {
-    if (req.url().includes("/bigquery/")) seen.push(req);
+    if (/\/api\/reports\/[^/]+\/live/.test(req.url())) seen.push(req);
   });
   return seen;
 }
@@ -46,7 +46,7 @@ test("an author grants BigQuery access, connects a table with a billing project,
   const ada = person("ada");
   const ref = await ordersTable(ada);
   const browser = await installGoogleBrowser(page, ada);
-  const requests = watchBigQueryRequests(page);
+  const requests = watchLiveRequests(page);
   await signIn(page, ada);
 
   await page.getByRole("button", { name: "New report" }).click();
@@ -94,11 +94,11 @@ test("an author grants BigQuery access, connects a table with a billing project,
   await expect(editor.getByText("channel").first()).toBeVisible();
 
   const api = await apiAs(ada);
-  const listed = (await (await api.get(`/api/reports/${encodeURIComponent(reportId)}/bigquery/bindings`)).json()) as {
-    bindings: Record<string, { freshnessSeconds: number; maxBytesBilled: number | null; billingProjectId: string | null; revision: number }>;
+  const listed = (await (await api.get(`/api/reports/${encodeURIComponent(reportId)}/live-bindings`)).json()) as {
+    bindings: Record<string, { revision: number }>;
   };
   const [binding] = Object.values(listed.bindings);
-  expect(binding).toMatchObject({ freshnessSeconds: 0, maxBytesBilled: null, billingProjectId: `${ref.projectId}-bi` });
+  expect(binding).toMatchObject({ freshnessSeconds: 0, details: { maxBytesBilled: null, billingProjectId: `${ref.projectId}-bi` } });
   expect(Number.isInteger(binding!.revision)).toBe(true);
   for (const req of requests) expect(req.postData() ?? "").not.toMatch(/\bSELECT\b/i);
 });
@@ -140,7 +140,7 @@ async function bigQueryReport(api: APIRequestContext, ref: { projectId: string; 
   const created = await api.post("/api/reports", { headers: { "content-type": "application/json" }, data: serializeReport(report) });
   expect(created.status()).toBe(201);
   const { id } = (await created.json()) as { id: string };
-  const bound = await api.post(`/api/reports/${encodeURIComponent(id)}/bigquery/bind`, { data: { dataSourceId: dsId, ...ref } });
+  const bound = await api.post(`/api/reports/${encodeURIComponent(id)}/live-bindings`, { data: { connector: "bigquery", dataSourceId: dsId, ...ref } });
   expect(bound.status(), await bound.text()).toBe(200);
   return id;
 }
@@ -154,7 +154,7 @@ test("charts and controls on a BigQuery table run live through the server, filte
   const ref = await ordersTable(ada);
   const id = await bigQueryReport(api, ref);
   await installGoogleBrowser(page, ada);
-  const requests = watchBigQueryRequests(page);
+  const requests = watchLiveRequests(page);
   await signIn(page, ada, `/r/${encodeURIComponent(id)}`);
 
   await expect(cell(page, "w_score")).toContainText("650", { timeout: 30_000 });
@@ -184,7 +184,7 @@ test("charts and controls on a BigQuery table run live through the server, filte
 
   const link = await viewLink(api, id);
   const viewer = await freshPage(browser);
-  const viewerRequests = watchBigQueryRequests(viewer.page);
+  const viewerRequests = watchLiveRequests(viewer.page);
   await viewer.page.route(/^https:\/\/(accounts|apis|bigquery)\.google(apis)?\.com\//, (route) => route.abort());
   await viewer.page.goto(link);
   await expect(cell(viewer.page, "w_score")).toContainText("650", { timeout: 30_000 });

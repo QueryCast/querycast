@@ -12,10 +12,11 @@ import {
   type GoogleConnection,
 } from "../app/googleConnection";
 import { failureNotice } from "../app/refreshFailure";
-import { bigQueryFailureText, useBigQueryBindings } from "../app/bigqueryBindings";
+import { useLiveBindings } from "../app/liveBindings";
 import { useBoundSources } from "../app/sheetBindings";
 import { clearGoogleToken } from "../data/googleDrive";
 import { useAsyncAction } from "../hooks/useAsyncAction";
+import { bigQueryFailureText } from "./connectors/live";
 import { ModalShell } from "./datasource/ModalShell";
 import { Button, IconButton } from "./ui/Button";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
@@ -106,7 +107,7 @@ export function GoogleConnectionDialog({
         if (!result) return null;
         // Connected again: the server cleared the connection failures of every source on it.
         useBoundSources.getState().clearReconnected();
-        useBigQueryBindings.getState().clearReconnected();
+        useLiveBindings.getState().clearReconnected("bigquery");
         setConnection(await loadGoogleConnection(googleConnectionDeps()));
         return result;
       },
@@ -138,7 +139,7 @@ export function GoogleConnectionDialog({
         await disconnectGoogle(googleConnectionDeps());
         clearGoogleToken();
         useBoundSources.getState().clearOwned();
-        useBigQueryBindings.getState().clearOwned();
+        useLiveBindings.getState().clearOwned("bigquery");
         setConnection({ connected: false, shared });
         setConfirmDisconnect(false);
       },

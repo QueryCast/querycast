@@ -30,11 +30,9 @@ const TABLES: readonly TableSpec[] = [
   ["google_credentials", ["user_id"]],
   ["google_pending_credentials", ["user_id"]],
   ["sheet_bindings", ["id"]],
-  ["bigquery_bindings", ["report_id", "data_source_id"]],
-  ["bigquery_query_cache", ["report_id", "data_source_id", "binding_revision", "sql_hash"]],
-  ["postgres_connections", ["id"]],
-  ["postgres_bindings", ["report_id", "data_source_id"]],
-  ["postgres_query_cache", ["report_id", "data_source_id", "binding_revision", "sql_hash"]],
+  ["live_connections", ["id"]],
+  ["live_bindings", ["report_id", "data_source_id"]],
+  ["live_query_cache", ["report_id", "data_source_id", "binding_revision", "sql_hash"]],
 ];
 
 const BATCH = 50;

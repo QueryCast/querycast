@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useBigQueryBindings } from "../app/bigqueryBindings";
+import { useLiveBindings } from "../app/liveBindings";
 import { markSourcesReady } from "../app/boot";
 import { useDocumentStore } from "../document/store";
 import type { DataSource, DataWidget, Report } from "../document/types";
@@ -260,8 +260,8 @@ describe("liveQuery runner, cache, polling, cancellation, and HTTP transport", (
   });
 
   it("marks the binding not_editor when the server refuses a query because its Google account can no longer edit", async () => {
-    useBigQueryBindings.getState().reset({
-      [rangeReq.dataSourceId]: { freshnessSeconds: 900, maxBytesBilled: null, billingProjectId: null, location: null, revision: 1, lastSyncedAt: null, canRebind: false, owner: "ada@example.com" },
+    useLiveBindings.getState().reset({
+      [rangeReq.dataSourceId]: { freshnessSeconds: 900, details: {}, revision: 1, lastSyncedAt: null, canRebind: false, owner: "ada@example.com" },
     });
     setLiveQueryTransport({
       start: vi.fn(async () => {
@@ -270,8 +270,8 @@ describe("liveQuery runner, cache, polling, cancellation, and HTTP transport", (
       poll: vi.fn(),
     });
     await expect(runLiveQuery(rangeReq)).rejects.toMatchObject({ code: "not_editor" });
-    expect(useBigQueryBindings.getState().bindings[rangeReq.dataSourceId]?.failure).toMatchObject({ kind: "broken", reason: "not_editor" });
-    useBigQueryBindings.getState().reset();
+    expect(useLiveBindings.getState().bindings[rangeReq.dataSourceId]?.failure).toMatchObject({ kind: "broken", reason: "not_editor" });
+    useLiveBindings.getState().reset();
   });
 
   it("waits Retry-After plus up to half again as jitter, capped at 30 s", () => {

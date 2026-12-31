@@ -1,26 +1,4 @@
 /** Imported by the server too: no browser-only code. */
-import { SEMANTIC_TYPE } from "../document/fieldSemantics";
-import type { Field } from "../document/types";
-import { isCalculatedField } from "../query/formula";
-
-/** 0 = Live (no cache). */
-export const BIGQUERY_FRESHNESS_CHOICES = [0, 900, 3600, 14_400, 43_200, 86_400] as const;
-export type BigQueryFreshnessChoice = (typeof BIGQUERY_FRESHNESS_CHOICES)[number];
-
-export const DEFAULT_BIGQUERY_FRESHNESS_SECONDS: BigQueryFreshnessChoice = 900;
-
-export const isBigQueryFreshnessChoice = (value: unknown): value is BigQueryFreshnessChoice =>
-  (BIGQUERY_FRESHNESS_CHOICES as readonly unknown[]).includes(value);
-
-export const BIGQUERY_FRESHNESS_OPTIONS: readonly { seconds: BigQueryFreshnessChoice; label: string }[] = [
-  { seconds: 0, label: "Live (no cache)" },
-  { seconds: 900, label: "15 minutes" },
-  { seconds: 3600, label: "1 hour" },
-  { seconds: 14_400, label: "4 hours" },
-  { seconds: 43_200, label: "12 hours" },
-  { seconds: 86_400, label: "24 hours" },
-];
-
 export const GIB = 1024 * 1024 * 1024;
 
 /** Enforced by BigQuery itself as `maximumBytesBilled`. */
@@ -101,77 +79,16 @@ export function parseBigQueryTablePath(raw: string, billingProjectId?: string | 
   return validateBigQueryParts({ projectId, datasetId, tableId, billingProjectId });
 }
 
-export type MergeBigQueryFieldsResult = {
-  fields: Field[];
-  added: number;
-  removed: number;
-  updated: number;
-};
+export type BigQueryDetails = { maxBytesBilled: number | null; billingProjectId: string | null; location: string | null };
 
-/** Keeps the author's edits to existing fields and every calculated field. */
-export function mergeBigQueryFields(
-  existing: readonly Field[],
-  synced: readonly Field[],
-): MergeBigQueryFieldsResult {
-  const existingPhysical = new Map<string, Field>();
-  const calculated: Field[] = [];
-  for (const field of existing) {
-    if (isCalculatedField(field)) calculated.push(field);
-    else existingPhysical.set(field.id, field);
-  }
-
-  const syncedIds = new Set<string>();
-  const mergedPhysical: Field[] = [];
-  let added = 0;
-  let updated = 0;
-
-  for (const next of synced) {
-    syncedIds.add(next.id);
-    const prev = existingPhysical.get(next.id);
-    if (!prev) {
-      mergedPhysical.push(next);
-      added++;
-      continue;
-    }
-
-    const typeChanged = prev.type !== next.type;
-    const nativeChanged = prev.nativeType !== next.nativeType;
-    if (typeChanged || nativeChanged) updated++;
-
-    const merged: Field = {
-      id: next.id,
-      sourceName: next.sourceName,
-      name: prev.name,
-      type: next.type,
-      role: typeChanged ? next.role : prev.role,
-      ...(next.nativeType !== undefined && { nativeType: next.nativeType }),
-      ...(prev.description !== undefined
-        ? { description: prev.description }
-        : next.description !== undefined
-          ? { description: next.description }
-          : {}),
-      ...(prev.numberFormat !== undefined && next.type === "number" && { numberFormat: prev.numberFormat }),
-      ...(prev.currency !== undefined && next.type === "number" && { currency: prev.currency }),
-      ...(prev.semantic !== undefined && SEMANTIC_TYPE[prev.semantic] === next.type && { semantic: prev.semantic }),
-      ...(next.type === "number"
-        ? { defaultAgg: prev.defaultAgg ?? next.defaultAgg ?? "sum" }
-        : prev.defaultAgg !== undefined && !typeChanged
-          ? { defaultAgg: prev.defaultAgg }
-          : {}),
-    };
-    mergedPhysical.push(merged);
-  }
-
-  let removed = 0;
-  for (const id of existingPhysical.keys()) {
-    if (!syncedIds.has(id)) removed++;
-  }
-
+/** A BigQuery binding's own settings, as the server sends them to editors. */
+export function readBigQueryDetails(details: Record<string, unknown>): BigQueryDetails {
+  const text = (value: unknown) => (typeof value === "string" && value ? value : null);
+  const max = details.maxBytesBilled;
   return {
-    fields: [...mergedPhysical, ...calculated],
-    added,
-    removed,
-    updated,
+    maxBytesBilled: max === null || (typeof max === "number" && max > 0) ? max : DEFAULT_BIGQUERY_MAX_BYTES_BILLED,
+    billingProjectId: text(details.billingProjectId),
+    location: text(details.location),
   };
 }
 

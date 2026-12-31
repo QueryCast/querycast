@@ -1,15 +1,14 @@
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { CalculatedFieldDialog } from "./datasource/CalculatedFieldDialog";
-import { isLiveSource, type DataSource } from "../document/types";
+import type { DataSource } from "../document/types";
 import { useUiStore } from "../ui/store";
 import { refreshLiveSource, refreshSheet, removeDataSource } from "../data/actions";
 import { useDataStatus } from "../data/status";
-import { bigQueryFailureText, useBigQueryBindings } from "../app/bigqueryBindings";
-import { postgresFailureText, usePostgresBindings } from "../app/postgresBindings";
+import { useLiveBindings } from "../app/liveBindings";
 import { useBoundSources } from "../app/sheetBindings";
-import { bigQueryTablePath } from "../query/liveProtocol";
 import { writeDraggedField } from "./canvas/fieldDrag";
+import { liveSourceUi } from "./connectors/live";
 import { FieldTypeIcon } from "./FieldTypeIcon";
 import { semanticOf, TYPE_OPTION_LABELS, typeOptionOf } from "../document/fieldSemantics";
 import { ReattachButton } from "./ReattachButton";
@@ -19,15 +18,6 @@ import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { Icon } from "./ui/Icon";
 import { Notice } from "./ui/Notice";
 import { Spinner } from "./ui/Spinner";
-
-const LIVE_BADGES: Partial<Record<DataSource["kind"], string>> = { bigquery: "BQ", postgres: "PG" };
-
-/** Where a live source's rows live, as its editors know it. */
-function livePath(ds: DataSource): string | undefined {
-  if (ds.bigquery) return bigQueryTablePath(ds.bigquery);
-  if (ds.postgres) return `${ds.postgres.schema}.${ds.postgres.table}`;
-  return undefined;
-}
 
 export function DataSourceItem({ ds }: { ds: DataSource }) {
   const [open, setOpen] = useState(true);
@@ -41,24 +31,19 @@ export function DataSourceItem({ ds }: { ds: DataSource }) {
   const sheetBusy = refreshingSheet || state === "loading";
   // Kept up to date by the server: its refresh goes through the server.
   const bound = useBoundSources((s) => Boolean(s.bound[ds.id]));
-  const bqBinding = useBigQueryBindings((s) => (ds.kind === "bigquery" ? s.bindings[ds.id] : undefined));
-  const pgBinding = usePostgresBindings((s) => (ds.kind === "postgres" ? s.bindings[ds.id] : undefined));
+  const binding = useLiveBindings((s) => s.bindings[ds.id]);
   const shareViewOnly = useUiStore((s) => s.shareViewOnly);
-  const live = isLiveSource(ds);
-  const bqFailure = shareViewOnly
-    ? undefined
-    : bqBinding?.failure
-      ? bigQueryFailureText(bqBinding.failure, { ownConnection: bqBinding.canRebind, ...(bqBinding.owner && { owner: bqBinding.owner }) })
-      : pgBinding?.failure
-        ? postgresFailureText(pgBinding.failure, { ownConnection: pgBinding.canRebind, ...(pgBinding.owner && { owner: pgBinding.owner }) })
-        : undefined;
+  const live = liveSourceUi(ds);
+  const liveFailure =
+    live && binding?.failure && !shareViewOnly
+      ? live.failureText(binding.failure, { ownConnection: binding.canRebind, ...(binding.owner && { owner: binding.owner }) })
+      : undefined;
   // Editors only: a lasting failure stopped its refresh (the data editor and the banner say why).
-  const cantRefresh = Boolean(useBoundFailure(ds.id)?.lasting || bqFailure);
+  const cantRefresh = Boolean(useBoundFailure(ds.id)?.lasting || liveFailure);
   const prompt = useSourcePrompt(ds);
   const reconnect = useReconnect(ds.id);
   const refreshLabel = bound || live ? "Refresh now" : "Refresh sheet";
-  const bqPath = livePath(ds);
-  const badge = LIVE_BADGES[ds.kind];
+  const livePath = live?.path(ds);
 
   return (
     <div className="mb-1">
@@ -70,13 +55,13 @@ export function DataSourceItem({ ds }: { ds: DataSource }) {
           aria-expanded={open}
         >
           <Icon name="chevron" size={12} className={`shrink-0 text-zinc-400 transition-transform ${open ? "rotate-90" : ""}`} />
-          <Icon name={ds.kind === "bigquery" ? "layers" : ds.kind === "postgres" ? "server" : "table"} size={14} className={`shrink-0 ${live ? "text-indigo-500" : "text-zinc-500"}`} />
-          <span className="truncate text-[13px] font-medium text-zinc-800" title={bqPath ?? ds.name}>
+          <Icon name={live?.icon ?? "table"} size={14} className={`shrink-0 ${live ? "text-indigo-500" : "text-zinc-500"}`} />
+          <span className="truncate text-[13px] font-medium text-zinc-800" title={livePath ?? ds.name}>
             {ds.name}
           </span>
-          {badge && (
+          {live && (
             <span className="shrink-0 rounded bg-indigo-50 px-1 py-px text-[10px] font-semibold uppercase tracking-wide text-indigo-700 ring-1 ring-inset ring-indigo-200/80">
-              {badge}
+              {live.badge}
             </span>
           )}
           {cantRefresh && (
@@ -115,14 +100,14 @@ export function DataSourceItem({ ds }: { ds: DataSource }) {
           </IconButton>
         </div>
       </div>
-      {bqPath && (
-        <div className="mx-2 mb-1 truncate font-mono text-[11px] text-zinc-400" title={bqPath}>
-          {bqPath}
+      {livePath && (
+        <div className="mx-2 mb-1 truncate font-mono text-[11px] text-zinc-400" title={livePath}>
+          {livePath}
         </div>
       )}
-      {bqFailure && (
-        <Notice tone="warning" className="mx-2 mb-1" data-testid="sidebar-bigquery-failure">
-          {bqFailure}
+      {liveFailure && (
+        <Notice tone="warning" className="mx-2 mb-1" data-testid="sidebar-live-failure">
+          {liveFailure}
         </Notice>
       )}
       {refreshingSheet && (

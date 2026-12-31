@@ -114,7 +114,7 @@
       }
     },
     {
-      "files": ["server/routes/**"],
+      "files": ["server/routes/**", "server/*/connector.ts"],
       "rules": {
         "querycast/no-raw-error-to-client": "error"
       }

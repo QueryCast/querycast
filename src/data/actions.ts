@@ -5,32 +5,18 @@ import { bigQueryTablePath, liveQuerySchemaSignature } from "../query/liveProtoc
 import { initInteractionState } from "../ui/interaction";
 import { useUiStore } from "../ui/store";
 import { chooseWorkbookSheet } from "../ui/workbookSheetPrompt";
-import { isLiveSource, type DataSource, type Report } from "../document/types";
-import { mergeBigQueryFields, type ParsedBigQueryRef } from "./bigquery";
+import { isLiveSource, type DataSource, type LiveSourceKind, type Report } from "../document/types";
+import { readBigQueryDetails, type ParsedBigQueryRef } from "./bigquery";
+import { mergeLiveFields } from "./liveSources";
 import { clearLiveQueryCache, invalidateLiveSource } from "./liveQuery";
-import {
-  bindBigQueryTable,
-  deleteBigQueryBinding,
-  refreshBigQueryBinding,
-  updateBigQueryBinding,
-  useBigQueryBindings,
-  type SkippedColumn,
-  type UpdateBigQueryPatch,
-} from "../app/bigqueryBindings";
-import {
-  bindPostgresTable,
-  deletePostgresBinding,
-  refreshPostgresBinding,
-  updatePostgresFreshness,
-  usePostgresBindings,
-  type PostgresRelation,
-} from "../app/postgresBindings";
+import { bindLiveTable, deleteLiveBinding, refreshLiveBinding, updateLiveBinding, useLiveBindings, type BoundLiveTable } from "../app/liveBindings";
+import type { PostgresRelation } from "../app/postgresConnections";
 import {
   flushAutosave,
   googleConnectFlow,
   googleConnectOffered,
   googleConnectionDeps,
-  postgresOffered,
+  liveConnectorOffered,
   reportSession as librarySession,
 } from "../app/library";
 import { BIGQUERY_READONLY_SCOPE, connectGoogle, loadGoogleConnection, pickerAccessToken } from "../app/googleConnection";
@@ -789,13 +775,9 @@ export function removeDataSource(dsId: string): void {
   unbindFromServer(dsId);
   if (ds && isLiveSource(ds)) {
     const reportId = librarySession.activeId();
-    useBigQueryBindings.getState().remove(dsId);
-    usePostgresBindings.getState().remove(dsId);
+    useLiveBindings.getState().remove(dsId);
     invalidateLiveSource(dsId);
-    if (reportId && !useUiStore.getState().shareViewOnly) {
-      const unbind = ds.kind === "postgres" ? deletePostgresBinding : deleteBigQueryBinding;
-      void unbind(googleConnectionDeps(), reportId, dsId).catch(() => undefined);
-    }
+    if (reportId && !useUiStore.getState().shareViewOnly) void deleteLiveBinding(googleConnectionDeps(), reportId, dsId);
   }
   doc().removeDataSource(dsId);
   if (useUiStore.getState().activeDataSourceId === dsId) useUiStore.getState().closeDataSource();
@@ -804,55 +786,50 @@ export function removeDataSource(dsId: string): void {
 const refreshLiveGuard = createInFlightGuard();
 const reconnectBigQueryGuard = createInFlightGuard();
 
-export type AddBigQueryOutcome = {
-  id: string;
-  skipped: SkippedColumn[];
-};
+type BoundLive = Extract<BoundLiveTable, { ok: true }>;
 
-export async function addBigQuerySource(
-  ref: ParsedBigQueryRef,
-  opts: { name?: string; openEditor?: boolean } = {},
-): Promise<AddBigQueryOutcome> {
-  if (!googleConnectOffered()) {
-    throw new Error("BigQuery requires a server with Google connection enabled.");
-  }
+/** Connects a table on the server, then adds it to the report as a source. */
+async function addLiveSource(
+  kind: LiveSourceKind,
+  table: Record<string, unknown>,
+  source: (bound: BoundLive) => Pick<DataSource, "name" | "fileName" | "bigquery" | "postgres">,
+): Promise<void> {
   const stillOpen = sameReport();
-  const reportId = await savedReportId("Could not save the report before connecting BigQuery.");
-
+  const reportId = await savedReportId("Could not save the report before connecting the table.");
   const id = newId("");
-  const result = await bindBigQueryTable(googleConnectionDeps(), reportId, {
-    dataSourceId: id,
-    projectId: ref.projectId,
-    datasetId: ref.datasetId,
-    tableId: ref.tableId,
-    ...(ref.billingProjectId && { billingProjectId: ref.billingProjectId }),
-  });
-  if (!result.ok) throw new Error(result.error);
-  if (!stillOpen()) return { id, skipped: result.skipped };
-
-  const tablePath = bigQueryTablePath(ref);
-  const ds: DataSource = {
-    id,
-    name: opts.name?.trim() || ref.tableId,
-    kind: "bigquery",
-    fileName: tablePath,
-    ...(result.rowCount !== null && { rowCount: result.rowCount }),
-    fields: result.fields,
-    bigquery: {
-      projectId: ref.projectId,
-      datasetId: ref.datasetId,
-      tableId: ref.tableId,
-      ...(ref.billingProjectId && { billingProjectId: ref.billingProjectId }),
-      ...(result.location && { location: result.location }),
-    },
-  };
-
-  useBigQueryBindings.getState().set(id, result.binding);
-  doc().addDataSource(ds);
+  const bound = await bindLiveTable(googleConnectionDeps(), reportId, { connector: kind, dataSourceId: id, table });
+  if (!bound.ok) throw new Error(bound.error);
+  if (!stillOpen()) return;
+  useLiveBindings.getState().set(id, bound.binding);
+  doc().addDataSource({ id, kind, ...source(bound), ...(bound.rowCount !== null && { rowCount: bound.rowCount }), fields: bound.fields });
   status().setSource(id, { state: "ready", error: undefined, phase: undefined });
   flushAutosave();
-  if (opts.openEditor && useUiStore.getState().mode === "edit") useUiStore.getState().openDataSource(id);
-  return { id, skipped: result.skipped };
+}
+
+/** Takes what the server read about a source's table. Keeps the author's own field settings. */
+function applyBoundTable(ds: DataSource, bound: BoundLive) {
+  const merged = mergeLiveFields(ds.fields, bound.fields);
+  if (merged.added + merged.removed + merged.updated > 0) doc().replaceFields(ds.id, merged.fields);
+  if (bound.rowCount !== null) doc().setDataSourceRowCount(ds.id, bound.rowCount);
+  if (ds.bigquery) {
+    const location = readBigQueryDetails(bound.binding.details).location;
+    if (location !== (ds.bigquery.location ?? null)) doc().setBigQueryRef(ds.id, { location });
+  }
+  useLiveBindings.getState().set(ds.id, bound.binding);
+  invalidateLiveSource(ds.id);
+  flushAutosave();
+  return merged;
+}
+
+export function addBigQuerySource(ref: ParsedBigQueryRef): Promise<void> {
+  return addLiveSource("bigquery", ref, ({ binding }) => {
+    const { location } = readBigQueryDetails(binding.details);
+    return { name: ref.tableId, fileName: bigQueryTablePath(ref), bigquery: { ...ref, ...(location && { location }) } };
+  });
+}
+
+export function addPostgresSource(connectionId: string, { schema, name: table }: PostgresRelation): Promise<void> {
+  return addLiveSource("postgres", { connectionId, schema, table }, () => ({ name: table, fileName: `${schema}.${table}`, postgres: { schema, table } }));
 }
 
 export type RefreshLiveOutcome =
@@ -864,7 +841,6 @@ export type RefreshLiveOutcome =
 export function refreshLiveSource(dsId: string): Promise<RefreshLiveOutcome> {
   const ds = doc().report.dataSources.find((d) => d.id === dsId);
   if (!ds || !isLiveSource(ds)) return Promise.resolve(null);
-  const postgres = ds.kind === "postgres";
   return refreshLiveGuard.run(dsId, async () => {
     const stillOpen = sameReport();
     const reportId = librarySession.activeId();
@@ -889,26 +865,17 @@ export function refreshLiveSource(dsId: string): Promise<RefreshLiveOutcome> {
       return { ok: false, error };
     }
     try {
-      const res = postgres
-        ? await refreshPostgresBinding(googleConnectionDeps(), reportId, dsId)
-        : await refreshBigQueryBinding(googleConnectionDeps(), reportId, dsId);
+      const res = await refreshLiveBinding(googleConnectionDeps(), reportId, dsId);
       if (!stillOpen()) return null;
       if (!res.ok) {
-        if (res.code === "not_editor") (postgres ? usePostgresBindings.getState() : useBigQueryBindings.getState()).markNotEditor(dsId);
+        if (res.code === "not_editor") useLiveBindings.getState().markNotEditor(dsId);
         finish({ kind: "error", message: res.error });
         return { ok: false, error: res.error };
       }
       const current = doc().report.dataSources.find((d) => d.id === dsId);
       if (!current) return null;
-      const merged = mergeBigQueryFields(current.fields, res.fields);
+      const merged = applyBoundTable(current, res);
       const changed = merged.added + merged.removed + merged.updated;
-      if (changed > 0) doc().replaceFields(dsId, merged.fields);
-      if (res.rowCount !== null) doc().setDataSourceRowCount(dsId, res.rowCount);
-      if ("location" in res && res.location !== (current.bigquery?.location ?? null)) doc().setBigQueryRef(dsId, { location: res.location });
-      if ("location" in res) useBigQueryBindings.getState().set(dsId, res.binding);
-      else usePostgresBindings.getState().set(dsId, res.binding);
-      invalidateLiveSource(dsId);
-      flushAutosave();
       const summary =
         changed > 0
           ? `Refreshed · ${changed} ${changed === 1 ? "field" : "fields"} updated`
@@ -926,86 +893,32 @@ export function refreshLiveSource(dsId: string): Promise<RefreshLiveOutcome> {
   });
 }
 
-export async function updateBigQuerySourceSettings(dsId: string, patch: UpdateBigQueryPatch): Promise<void> {
+/** Data freshness, or one of the connector's own settings. */
+export async function updateLiveSourceSettings(dsId: string, patch: Record<string, unknown>): Promise<void> {
   const reportId = librarySession.activeId();
-  if (!reportId) throw new Error("Save the report before changing BigQuery settings.");
+  if (!reportId) throw new Error("Save the report before changing this data source.");
   const stillOpen = sameReport();
-  const res = await updateBigQueryBinding(googleConnectionDeps(), reportId, dsId, patch);
+  const res = await updateLiveBinding(googleConnectionDeps(), reportId, dsId, patch);
   if (!res.ok) throw new Error(res.error);
   if (!stillOpen()) return;
-  useBigQueryBindings.getState().set(dsId, res.binding);
+  useLiveBindings.getState().set(dsId, res.binding);
   if ("billingProjectId" in patch) {
-    doc().setBigQueryRef(dsId, { billingProjectId: res.binding.billingProjectId });
+    doc().setBigQueryRef(dsId, { billingProjectId: readBigQueryDetails(res.binding.details).billingProjectId });
     flushAutosave();
   }
-  // Re-run live queries when the billing project or byte cap changed (clearing a prior billing/bytes error), or when
-  // switching to Live so charts don't keep showing stale cached results.
-  if ("billingProjectId" in patch || "maxBytesBilled" in patch || patch.freshnessSeconds === 0) {
-    invalidateLiveSource(dsId);
-  }
-}
-
-export async function addPostgresSource(connectionId: string, relation: PostgresRelation): Promise<AddBigQueryOutcome> {
-  if (!postgresOffered()) throw new Error("PostgreSQL sources need a QueryCast server.");
-  const stillOpen = sameReport();
-  let reportId = librarySession.activeId();
-  if (!reportId) {
-    const saved = await librarySession.save(doc().report);
-    reportId = saved.ok ? librarySession.activeId() : null;
-    if (!reportId) throw new Error((!saved.ok && saved.error) || "Could not save the report before connecting the table.");
-  }
-  const id = newId("");
-  const result = await bindPostgresTable(googleConnectionDeps(), reportId, {
-    dataSourceId: id,
-    connectionId,
-    schema: relation.schema,
-    table: relation.name,
-  });
-  if (!result.ok) throw new Error(result.error);
-  if (!stillOpen()) return { id, skipped: result.skipped };
-  const ds: DataSource = {
-    id,
-    name: relation.name,
-    kind: "postgres",
-    fileName: `${relation.schema}.${relation.name}`,
-    ...(result.rowCount !== null && { rowCount: result.rowCount }),
-    fields: result.fields,
-    postgres: { schema: relation.schema, table: relation.name },
-  };
-  usePostgresBindings.getState().set(id, result.binding);
-  doc().addDataSource(ds);
-  status().setSource(id, { state: "ready", error: undefined, phase: undefined });
-  flushAutosave();
-  return { id, skipped: result.skipped };
+  // A connector's own setting may clear an error its charts show, and charts on Live must not keep a cached result.
+  if (Object.keys(patch).some((key) => key !== "freshnessSeconds") || patch.freshnessSeconds === 0) invalidateLiveSource(dsId);
 }
 
 /** Binds an existing source's table on the caller's own connection, as when its owner can no longer edit the report. */
-export async function rebindPostgresSource(dsId: string, connectionId: string, relation: PostgresRelation): Promise<void> {
+export async function rebindPostgresSource(dsId: string, connectionId: string, { schema, name: table }: PostgresRelation): Promise<void> {
   const reportId = librarySession.activeId();
   if (!reportId) throw new Error("Save the report before connecting the table.");
   const stillOpen = sameReport();
-  const res = await bindPostgresTable(googleConnectionDeps(), reportId, { dataSourceId: dsId, connectionId, schema: relation.schema, table: relation.name });
+  const res = await bindLiveTable(googleConnectionDeps(), reportId, { connector: "postgres", dataSourceId: dsId, table: { connectionId, schema, table } });
   if (!res.ok) throw new Error(res.error);
-  if (!stillOpen()) return;
-  const current = doc().report.dataSources.find((d) => d.id === dsId);
-  if (!current) return;
-  const merged = mergeBigQueryFields(current.fields, res.fields);
-  if (merged.added + merged.removed + merged.updated > 0) doc().replaceFields(dsId, merged.fields);
-  if (res.rowCount !== null) doc().setDataSourceRowCount(dsId, res.rowCount);
-  usePostgresBindings.getState().set(dsId, res.binding);
-  invalidateLiveSource(dsId);
-  flushAutosave();
-}
-
-export async function setPostgresFreshness(dsId: string, freshnessSeconds: number): Promise<void> {
-  const reportId = librarySession.activeId();
-  if (!reportId) throw new Error("Save the report before changing how long results are cached.");
-  const stillOpen = sameReport();
-  const res = await updatePostgresFreshness(googleConnectionDeps(), reportId, dsId, freshnessSeconds);
-  if (!res.ok) throw new Error(res.error);
-  if (!stillOpen()) return;
-  usePostgresBindings.getState().set(dsId, res.binding);
-  if (freshnessSeconds === 0) invalidateLiveSource(dsId);
+  const current = stillOpen() && doc().report.dataSources.find((d) => d.id === dsId);
+  if (current) applyBoundTable(current, res);
 }
 
 export function reconnectBigQuerySource(dsId: string): Promise<{ ok: true } | { ok: false; error: string } | null> {
@@ -1013,7 +926,7 @@ export function reconnectBigQuerySource(dsId: string): Promise<{ ok: true } | { 
     const stillOpen = sameReport();
     const ds = doc().report.dataSources.find((d) => d.id === dsId);
     const reportId = librarySession.activeId();
-    if (!ds?.bigquery || !reportId || !googleConnectOffered()) return null;
+    if (!ds?.bigquery || !reportId || !liveConnectorOffered("bigquery")) return null;
     try {
       const conn = await loadGoogleConnection(googleConnectionDeps());
       const hasScope = conn.connected && conn.status === "active" && conn.scopes.includes(BIGQUERY_READONLY_SCOPE);
@@ -1023,17 +936,13 @@ export function reconnectBigQuerySource(dsId: string): Promise<{ ok: true } | { 
         const connected = await connectGoogle(googleConnectionDeps(), flow, { purpose: "bigquery" });
         if (!connected || !stillOpen()) return null;
       }
-      const bound = await bindBigQueryTable(googleConnectionDeps(), reportId, {
-        dataSourceId: dsId,
-        projectId: ds.bigquery.projectId,
-        datasetId: ds.bigquery.datasetId,
-        tableId: ds.bigquery.tableId,
-        ...(ds.bigquery.billingProjectId && { billingProjectId: ds.bigquery.billingProjectId }),
-      });
+      const { projectId, datasetId, tableId, billingProjectId } = ds.bigquery;
+      const table = { projectId, datasetId, tableId, billingProjectId };
+      const bound = await bindLiveTable(googleConnectionDeps(), reportId, { connector: "bigquery", dataSourceId: dsId, table });
       if (!stillOpen()) return null;
       if (!bound.ok) return { ok: false, error: bound.error };
-      useBigQueryBindings.getState().clearReconnected();
-      useBigQueryBindings.getState().set(dsId, bound.binding);
+      useLiveBindings.getState().clearReconnected("bigquery");
+      useLiveBindings.getState().set(dsId, bound.binding);
       invalidateLiveSource(dsId);
       return { ok: true };
     } catch (e) {

@@ -9,20 +9,16 @@ import {
 import { allows, type Principal } from "../access";
 import type { AppBindings, AppDeps } from "../app";
 import { admitsEmail, sessionCookieName } from "../auth";
-import { createBigQueryApi } from "../bigquery/client";
 import { createBigQueryRateLimiter } from "../bigquery/rateLimit";
-import { bigqueryBackend } from "../bigquery/service";
 import type { EditAccessDeps } from "../bindings/editAccess";
-import { createCredentials } from "../google/credentials";
-import { createTokenMinter } from "../google/tokenCache";
 import { snapshotBackend } from "../duckdb/service";
 import { SHARE_TOKEN_HEADER } from "../links/store";
+import type { LiveConnector } from "../live/connector";
 import { createQueryRequestLimiter, type QueryRequestLimiter } from "../live/requestLimit";
 import { createLiveService, type LiveBackend, type LiveCaller } from "../live/service";
-import { postgresBackend } from "../postgres/service";
 import { parseAcceptEncoding } from "./assets";
 import { createGuard } from "./guard";
-import { CROSS_SITE, crossSite, googleConnectEnabled } from "./google";
+import { CROSS_SITE, crossSite } from "./google";
 
 const NOT_FOUND = { error: "Report not found" } as const;
 const PREFIX = "/api/reports/:reportId/live/*";
@@ -108,6 +104,7 @@ export function callerOf(principal: Principal, canEdit: boolean, reportId: strin
 /** Every chart and control query, for live and local sources alike. */
 export function liveRoutes(
   deps: AppDeps,
+  connectors: readonly LiveConnector[],
   requestLimiter: QueryRequestLimiter = createQueryRequestLimiter(deps.queryRequestLimits, () => (deps.now ?? (() => new Date()))().getTime()),
   bodySizeLimit?: MiddlewareHandler,
 ): Hono<AppBindings> {
@@ -115,14 +112,7 @@ export function liveRoutes(
   const { db, settings, log, googleConnect } = deps;
   const nowFn = deps.now ?? (() => new Date());
 
-  const backends: LiveBackend[] = [];
-  if (googleConnect && googleConnectEnabled(deps)) {
-    const { api, cipher, tokenCache } = googleConnect;
-    const credentials = createCredentials(db, cipher, nowFn, (owner) => tokenCache?.invalidate(owner));
-    const minter = createTokenMinter({ credentials, api, cache: tokenCache, log });
-    backends.push(bigqueryBackend({ db, bq: googleConnect.bigqueryApi ?? createBigQueryApi(), minter }));
-  }
-  if (deps.postgres) backends.push(postgresBackend({ db, cipher: deps.postgres.cipher, pools: deps.postgres.pools }));
+  const backends: LiveBackend[] = connectors.map((connector) => connector.backend);
   if (deps.snapshots) backends.push(snapshotBackend({ db, blobs: deps.blobs, engine: deps.snapshots, now: nowFn }));
   if (backends.length === 0) {
     app.all(PREFIX, (c) => c.json({ error: "Live data sources are not set up on this server" }, 404));

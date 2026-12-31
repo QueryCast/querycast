@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { googleConnectOffered, postgresOffered } from "../../app/library";
+import { liveConnectorOffered } from "../../app/library";
 import type { Connector, ConnectorEnv } from "./registry";
 
 /** The open "Add data" gallery, or the connector whose setup dialog is open, and whether picked files are loading. */
@@ -9,8 +9,7 @@ export const useConnectorStore = create<{ open: "gallery" | Connector | null; fi
 }));
 
 export const connectorEnv = (): ConnectorEnv => ({
-  googleConnect: googleConnectOffered(),
-  postgres: postgresOffered(),
+  offers: liveConnectorOffered,
 });
 
 let pickFiles: (() => void) | null = null;

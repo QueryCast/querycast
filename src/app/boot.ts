@@ -17,8 +17,7 @@ import { reportHasECharts, resolveBootReport, type InitialReportLoad } from "./e
 import { releaseImageUrlsExcept } from "./imageUrls";
 import { createInFlightGuard } from "./inFlight";
 import { bindingStatusDeps, fileRepository, notifyReportClosed, readCachedFile, registerAutosaveFlush, reportRepository, reportSession, warmGoogleConnect } from "./library";
-import { loadBigQueryBindingsFor, useBigQueryBindings } from "./bigqueryBindings";
-import { loadPostgresBindingsFor, usePostgresBindings } from "./postgresBindings";
+import { loadLiveBindingsFor, useLiveBindings } from "./liveBindings";
 import { startUrlPresetSync } from "./urlPresetSync";
 import { startBoundPolling } from "./boundPolling";
 import { isBoundSource, useBoundSources } from "./sheetBindings";
@@ -31,15 +30,13 @@ function activate(stored: StoredReport | null): void {
 
 function loadLiveBindingsOf(stored: StoredReport | null): void {
   if (!stored) {
-    useBigQueryBindings.getState().reset();
-    usePostgresBindings.getState().reset();
+    useLiveBindings.getState().reset();
     return;
   }
   const reportId = stored.id;
   const report = { id: reportId, dataSources: stored.report.dataSources };
   const stillOpen = () => reportSession.activeId() === reportId;
-  loadBigQueryBindingsFor(bindingStatusDeps(), report, stillOpen);
-  loadPostgresBindingsFor(bindingStatusDeps(), report, stillOpen);
+  loadLiveBindingsFor(bindingStatusDeps(), report, stillOpen);
 }
 
 const LINKED_SOURCE_HASH = /^#source=([^&#]+)$/;

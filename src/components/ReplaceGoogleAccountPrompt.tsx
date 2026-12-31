@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { discardGoogleReplacement, replaceGoogleAccount, setReplaceAccountConfirm } from "../app/googleConnection";
 import { googleConnectionDeps, serverConfig } from "../app/library";
 import { askToReplaceAccount, useReplaceAccountPrompt } from "../app/replaceGoogleAccount";
-import { useBigQueryBindings } from "../app/bigqueryBindings";
+import { useLiveBindings } from "../app/liveBindings";
 import { useBoundSources } from "../app/sheetBindings";
 import { useAsyncAction } from "../hooks/useAsyncAction";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
@@ -30,7 +30,7 @@ export function ReplaceGoogleAccountPrompt() {
         const result = await replaceGoogleAccount(googleConnectionDeps());
         const at = new Date().toISOString();
         useBoundSources.getState().markAccountReplaced(at);
-        useBigQueryBindings.getState().markAccountReplaced(at);
+        useLiveBindings.getState().markAccountReplaced("bigquery", at);
         replace.clearOutcome();
         settle(result);
       },

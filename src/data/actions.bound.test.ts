@@ -3,7 +3,7 @@ import { createEmptyReport, createPage } from "../document/factory";
 import { useDocumentStore } from "../document/store";
 import type { DataSource } from "../document/types";
 import { canRebindSource, fetchBindingStatus, isBoundSource, useBoundSources } from "../app/sheetBindings";
-import { useBigQueryBindings } from "../app/bigqueryBindings";
+import { useLiveBindings } from "../app/liveBindings";
 import { startInteractionSync } from "../ui/interaction";
 import { useUiStore } from "../ui/store";
 import {
@@ -12,7 +12,7 @@ import {
   changeSheetTab,
   reconnectBoundSheet,
   refreshSheet,
-  updateBigQuerySourceSettings,
+  updateLiveSourceSettings,
 } from "./actions";
 import { useLiveQueryStore } from "./liveQuery";
 import { useDataStatus } from "./status";
@@ -261,7 +261,7 @@ describe("rebind guard and reconnect", () => {
   });
 });
 
-describe("updateBigQuerySourceSettings", () => {
+describe("updateLiveSourceSettings", () => {
   it("invalidates live queries when maxBytesBilled changes or freshness switches to Live, and saves the doc only for billingProjectId", async () => {
     const report = createEmptyReport("BigQuery");
     report.dataSources = [
@@ -275,19 +275,18 @@ describe("updateBigQuerySourceSettings", () => {
       },
     ];
     useDocumentStore.getState().loadReport(report);
-    useBigQueryBindings.getState().reset({});
+    useLiveBindings.getState().reset({});
     flushAutosaveMock.mockClear();
 
     const reply = (overrides: Record<string, unknown>) =>
       answer(200, {
         binding: {
+          connector: "bigquery",
           freshnessSeconds: 900,
-          maxBytesBilled: 10_737_418_240,
-          billingProjectId: null,
-          location: "US",
           revision: 1,
           lastSyncedAt: "2026-12-01T00:00:00.000Z",
           canRebind: true,
+          details: { maxBytesBilled: 10_737_418_240, billingProjectId: null, location: "US" },
           ...overrides,
         },
       });
@@ -296,26 +295,26 @@ describe("updateBigQuerySourceSettings", () => {
     const start = epoch();
 
     // Raising the byte cap invalidates live queries so charts showing a bytes-limit error refresh, without saving the doc.
-    fetchMock.mockResolvedValueOnce(reply({ maxBytesBilled: null }));
-    await updateBigQuerySourceSettings("ds_bq", { maxBytesBilled: null });
+    fetchMock.mockResolvedValueOnce(reply({ details: { maxBytesBilled: null } }));
+    await updateLiveSourceSettings("ds_bq", { maxBytesBilled: null });
     expect(epoch()).toBe(start + 1);
     expect(flushAutosaveMock).not.toHaveBeenCalled();
 
     // Switching to Live (freshnessSeconds: 0) invalidates live queries without saving the doc.
     fetchMock.mockResolvedValueOnce(reply({ freshnessSeconds: 0 }));
-    await updateBigQuerySourceSettings("ds_bq", { freshnessSeconds: 0 });
+    await updateLiveSourceSettings("ds_bq", { freshnessSeconds: 0 });
     expect(epoch()).toBe(start + 2);
     expect(flushAutosaveMock).not.toHaveBeenCalled();
 
     // Switching to a cached freshness interval does not invalidate live queries or save the doc.
     fetchMock.mockResolvedValueOnce(reply({ freshnessSeconds: 3600 }));
-    await updateBigQuerySourceSettings("ds_bq", { freshnessSeconds: 3600 });
+    await updateLiveSourceSettings("ds_bq", { freshnessSeconds: 3600 });
     expect(epoch()).toBe(start + 2);
     expect(flushAutosaveMock).not.toHaveBeenCalled();
 
     // Changing the billing project invalidates live queries, updates the report's ref, and flushes autosave.
-    fetchMock.mockResolvedValueOnce(reply({ billingProjectId: "billing-proj" }));
-    await updateBigQuerySourceSettings("ds_bq", { billingProjectId: "billing-proj" });
+    fetchMock.mockResolvedValueOnce(reply({ details: { billingProjectId: "billing-proj" } }));
+    await updateLiveSourceSettings("ds_bq", { billingProjectId: "billing-proj" });
     expect(epoch()).toBe(start + 3);
     expect(useDocumentStore.getState().report.dataSources[0]!.bigquery?.billingProjectId).toBe("billing-proj");
     expect(flushAutosaveMock).toHaveBeenCalledTimes(1);

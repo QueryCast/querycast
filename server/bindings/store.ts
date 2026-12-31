@@ -14,6 +14,9 @@ import type { Db, SheetBindingsTable, SheetBindingStatus } from "../db/schema";
 import { holdWorkspace } from "../db/workspaceLock";
 import { uuidv7 } from "../ids";
 
+/** The live connector whose bindings run on a Google credential, so they break and go with it. */
+const GOOGLE_CONNECTOR = "bigquery";
+
 /** Stands in for a credential's user on a sheet anyone can open, which is read without one and is any editor's to change. */
 export const PUBLIC_SHEET = "public";
 export const isPublicSheet = (binding: Pick<Binding, "credentialUserId">): boolean => binding.credentialUserId === PUBLIC_SHEET;
@@ -140,19 +143,14 @@ export async function dropRemovedSourceBindings(trx: Db, reportId: string, previ
   const removed = [...dataSourceIdsOf(previousJson)].filter((id) => !kept.has(id));
   if (removed.length === 0) return 0;
   if (restoredAt !== undefined) {
-    for (const table of ["sheet_bindings", "bigquery_bindings", "postgres_bindings"] as const) {
+    for (const table of ["sheet_bindings", "live_bindings"] as const) {
       await trx.updateTable(table).set({ updated_at: restoredAt }).where("report_id", "=", reportId).where("data_source_id", "in", removed).execute();
     }
     return 0;
   }
   const delSheets = trx.deleteFrom("sheet_bindings").where("report_id", "=", reportId).where("data_source_id", "in", removed);
-  const delBq = trx.deleteFrom("bigquery_bindings").where("report_id", "=", reportId).where("data_source_id", "in", removed);
-  const delPg = trx.deleteFrom("postgres_bindings").where("report_id", "=", reportId).where("data_source_id", "in", removed);
-  return (
-    Number((await delSheets.executeTakeFirst()).numDeletedRows) +
-    Number((await delBq.executeTakeFirst()).numDeletedRows) +
-    Number((await delPg.executeTakeFirst()).numDeletedRows)
-  );
+  const delLive = trx.deleteFrom("live_bindings").where("report_id", "=", reportId).where("data_source_id", "in", removed);
+  return Number((await delSheets.executeTakeFirst()).numDeletedRows) + Number((await delLive.executeTakeFirst()).numDeletedRows);
 }
 
 export async function bindingFor(db: Db, reportId: string, dataSourceId: string): Promise<Binding | null> {
@@ -267,8 +265,9 @@ export async function clearCredentialBreaks(db: Db, credentialUserId: string, no
     .where("broken_reason", "in", [...CREDENTIAL_BROKEN_REASONS])
     .executeTakeFirst();
   const bigquery = await db
-    .updateTable("bigquery_bindings")
+    .updateTable("live_bindings")
     .set({ last_error_reason: null, last_error_at: null, updated_at: at })
+    .where("connector", "=", GOOGLE_CONNECTOR)
     .where("credential_owner", "=", credentialUserId)
     .where("last_error_reason", "in", [...CREDENTIAL_BROKEN_REASONS])
     .executeTakeFirst();
@@ -288,11 +287,12 @@ async function liveBindingsOfCredential(db: Db, credentialUserId: string, option
   if (options.brokenOnly) sheetQuery = sheetQuery.where("sheet_bindings.status", "=", "broken");
 
   let bqQuery = db
-    .selectFrom("bigquery_bindings")
-    .innerJoin("reports", "reports.id", "bigquery_bindings.report_id")
-    .select(["bigquery_bindings.report_id as reportId", "bigquery_bindings.data_source_id as dataSourceId", "reports.json as json"])
-    .where("bigquery_bindings.credential_owner", "=", credentialUserId);
-  if (options.brokenOnly) bqQuery = bqQuery.where("bigquery_bindings.last_error_reason", "in", [...BROKEN_REASONS]);
+    .selectFrom("live_bindings")
+    .innerJoin("reports", "reports.id", "live_bindings.report_id")
+    .select(["live_bindings.report_id as reportId", "live_bindings.data_source_id as dataSourceId", "reports.json as json"])
+    .where("live_bindings.connector", "=", GOOGLE_CONNECTOR)
+    .where("live_bindings.credential_owner", "=", credentialUserId);
+  if (options.brokenOnly) bqQuery = bqQuery.where("live_bindings.last_error_reason", "in", [...BROKEN_REASONS]);
 
   const [sheetRows, bqRows] = await Promise.all([sheetQuery.execute(), bqQuery.execute()]);
   const sources = new Map<string, Set<string>>();
@@ -319,22 +319,20 @@ export async function dropOrphanBindings(db: Db, before: Date): Promise<number> 
     deleted += Number((await del.executeTakeFirst()).numDeletedRows);
   }
 
-  for (const table of ["bigquery_bindings", "postgres_bindings"] as const) {
-    const liveRows = await db
-      .selectFrom(table)
-      .innerJoin("reports", "reports.id", `${table}.report_id`)
-      .select([`${table}.report_id as reportId`, `${table}.data_source_id as dataSourceId`, "reports.json as json"])
-      .where(`${table}.updated_at`, "<", cutoff)
-      .execute();
-    for (const orphan of liveRows.filter((row) => !dataSourceIdsOf(row.json).has(row.dataSourceId))) {
-      const del = await db
-        .deleteFrom(table)
-        .where("report_id", "=", orphan.reportId)
-        .where("data_source_id", "=", orphan.dataSourceId)
-        .where("updated_at", "<", cutoff)
-        .executeTakeFirst();
-      deleted += Number(del.numDeletedRows);
-    }
+  const liveRows = await db
+    .selectFrom("live_bindings")
+    .innerJoin("reports", "reports.id", "live_bindings.report_id")
+    .select(["live_bindings.report_id as reportId", "live_bindings.data_source_id as dataSourceId", "reports.json as json"])
+    .where("live_bindings.updated_at", "<", cutoff)
+    .execute();
+  for (const orphan of liveRows.filter((row) => !dataSourceIdsOf(row.json).has(row.dataSourceId))) {
+    const del = await db
+      .deleteFrom("live_bindings")
+      .where("report_id", "=", orphan.reportId)
+      .where("data_source_id", "=", orphan.dataSourceId)
+      .where("updated_at", "<", cutoff)
+      .executeTakeFirst();
+    deleted += Number(del.numDeletedRows);
   }
   return deleted;
 }
@@ -351,8 +349,9 @@ export async function breakBindingsForReplacedAccount(db: Db, credentialUserId: 
     .where("credential_user_id", "=", credentialUserId)
     .executeTakeFirst();
   const bigquery = await db
-    .updateTable("bigquery_bindings")
+    .updateTable("live_bindings")
     .set({ last_error_reason: "account_replaced", last_error_at: at, updated_at: at })
+    .where("connector", "=", GOOGLE_CONNECTOR)
     .where("credential_owner", "=", credentialUserId)
     .executeTakeFirst();
   return Number(sheets.numUpdatedRows) + Number(bigquery.numUpdatedRows);
@@ -399,18 +398,19 @@ export async function brokenSourcesOf(db: Db, credentialUserId: string): Promise
   if (!credentialBroken) sheetQuery = sheetQuery.where("sheet_bindings.status", "=", "broken");
 
   let bqQuery = db
-    .selectFrom("bigquery_bindings")
-    .innerJoin("reports", "reports.id", "bigquery_bindings.report_id")
+    .selectFrom("live_bindings")
+    .innerJoin("reports", "reports.id", "live_bindings.report_id")
     .select([
-      "bigquery_bindings.report_id as reportId",
-      "bigquery_bindings.data_source_id as dataSourceId",
-      "bigquery_bindings.last_error_reason as brokenReason",
+      "live_bindings.report_id as reportId",
+      "live_bindings.data_source_id as dataSourceId",
+      "live_bindings.last_error_reason as brokenReason",
       "reports.name as reportName",
       "reports.json as json",
       "reports.updated_at as updatedAt",
     ])
-    .where("bigquery_bindings.credential_owner", "=", credentialUserId);
-  if (!credentialBroken) bqQuery = bqQuery.where("bigquery_bindings.last_error_reason", "in", [...BROKEN_REASONS]);
+    .where("live_bindings.connector", "=", GOOGLE_CONNECTOR)
+    .where("live_bindings.credential_owner", "=", credentialUserId);
+  if (!credentialBroken) bqQuery = bqQuery.where("live_bindings.last_error_reason", "in", [...BROKEN_REASONS]);
 
   const [sheetRows, bqRows] = await Promise.all([sheetQuery.execute(), bqQuery.execute()]);
   const combined = [
@@ -543,7 +543,7 @@ export async function deleteBindingsForCredential(trx: Db, credentialUserId: str
     deleted += removed.length;
     await preserveBindingSnapshots(trx, removed.map(bindingOf));
   }
-  let delBq = trx.deleteFrom("bigquery_bindings").where("credential_owner", "=", credentialUserId);
+  let delBq = trx.deleteFrom("live_bindings").where("connector", "=", GOOGLE_CONNECTOR).where("credential_owner", "=", credentialUserId);
   if (opts.workspaceId !== undefined) {
     delBq = delBq.where("report_id", "in", trx.selectFrom("reports").select("id").where("workspace_id", "=", opts.workspaceId));
   }
@@ -565,11 +565,8 @@ export async function deleteBindingsForReportUser(trx: Db, reportId: string, cre
     deleted += removed.length;
     await preserveBindingSnapshots(trx, removed.map(bindingOf));
   }
-  for (const table of ["bigquery_bindings", "postgres_bindings"] as const) {
-    const result = await trx.deleteFrom(table).where("report_id", "=", reportId).where("credential_owner", "=", credentialUserId).executeTakeFirst();
-    deleted += Number(result.numDeletedRows);
-  }
-  return deleted;
+  const live = await trx.deleteFrom("live_bindings").where("report_id", "=", reportId).where("credential_owner", "=", credentialUserId).executeTakeFirst();
+  return deleted + Number(live.numDeletedRows);
 }
 
 function normalizedRange(value: string | undefined): string {

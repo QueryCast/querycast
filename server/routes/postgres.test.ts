@@ -50,7 +50,7 @@ describe("PostgreSQL connections", () => {
     try {
       const ada = headers(await server.signIn("ada@example.com"));
       expect((await server.request("/api/postgres/connections", { headers: ada })).status).toBe(404);
-      expect((await server.request("/api/reports/r1/postgres/bindings", { headers: ada })).status).toBe(404);
+      expect((await server.request("/api/reports/r1/live-bindings", { headers: ada })).status).toBe(404);
     } finally {
       await server.close();
     }
@@ -138,10 +138,10 @@ describe.skipIf(!sourceUrl)("PostgreSQL as a live source, against a real databas
     const base = createEmptyReport("Orders");
     const created = (await (await server.request("/api/reports", { method: "POST", headers: ada, body: serializeReport(base) })).json()) as { id: string; rev: number };
     const reportId = created.id;
-    const bindRes = await server.request(`/api/reports/${reportId}/postgres/bind`, {
+    const bindRes = await server.request(`/api/reports/${reportId}/live-bindings`, {
       method: "POST",
       headers: ada,
-      body: JSON.stringify({ dataSourceId: "ds_pg", connectionId: connected.connection.id, schema: SOURCE_SCHEMA, table: "orders" }),
+      body: JSON.stringify({ connector: "postgres", dataSourceId: "ds_pg", connectionId: connected.connection.id, schema: SOURCE_SCHEMA, table: "orders" }),
     });
     expect(bindRes.status).toBe(200);
     const bound = (await bindRes.json()) as { fields: DataSource["fields"]; skipped: { name: string }[] };
@@ -223,7 +223,7 @@ describe.skipIf(!sourceUrl)("PostgreSQL as a live source, against a real databas
     const cached = (await (await query(widgetQuery)).json()) as { cached: boolean; results: { main: { rows: unknown[][] } } };
     expect(cached.cached).toBe(true);
     expect(cached.results.main.rows[0]).toEqual(["AMER", 300]);
-    expect((await server.request(`/api/reports/${reportId}/postgres/bindings/ds_pg/refresh`, { method: "POST", headers: ada, body: "{}" })).status).toBe(200);
+    expect((await server.request(`/api/reports/${reportId}/live-bindings/ds_pg/refresh`, { method: "POST", headers: ada, body: "{}" })).status).toBe(200);
     const fresh = (await (await query(widgetQuery)).json()) as { cached: boolean; results: { main: { rows: unknown[][] } } };
     expect(fresh.cached).toBe(false);
     expect(fresh.results.main.rows[0]).toEqual(["AMER", 3000]);
@@ -232,7 +232,7 @@ describe.skipIf(!sourceUrl)("PostgreSQL as a live source, against a real databas
       await server.request(`/api/reports/${reportId}/links`, { method: "POST", headers: ada, body: JSON.stringify({ label: "View", role: "view" }) })
     ).json()) as { token: string };
     const viewer = headers({ [SHARE_TOKEN_HEADER]: link.token });
-    const viewerBindings = (await (await server.request(`/api/reports/${reportId}/postgres/bindings`, { headers: viewer })).json()) as {
+    const viewerBindings = (await (await server.request(`/api/reports/${reportId}/live-bindings`, { headers: viewer })).json()) as {
       bindings: Record<string, unknown>;
     };
     expect(viewerBindings.bindings.ds_pg).toEqual({ freshnessSeconds: 900, revision: expect.any(Number), lastSyncedAt: expect.any(String) });

@@ -11,7 +11,7 @@ import type { Authorise } from "../access";
 import { createImporter } from "../duckdb/importer";
 import type { SheetFetch } from "../google/publicSheet";
 import { createApp, refresherFor, type AppEnv } from "../app";
-import type { PostgresDeps } from "../routes/postgres";
+import type { PostgresDeps } from "../postgres/connector";
 import { createAccessTokenCache } from "../google/tokenCache";
 import type { ServerExtensions } from "../extensions";
 import type { QueryRequestLimits } from "../live/requestLimit";

@@ -8,7 +8,7 @@ import {
   type PostgresConnection,
   type PostgresConnectionRequest,
   type PostgresRelation,
-} from "../app/postgresBindings";
+} from "../app/postgresConnections";
 import { addPostgresSource, rebindPostgresSource } from "../data/actions";
 import { DEFAULT_POSTGRES_SSL_MODE, POSTGRES_SSL_MODE_LABELS, POSTGRES_SSL_MODES, type PostgresSslMode } from "../data/postgres";
 import { useAsyncAction } from "../hooks/useAsyncAction";

@@ -18,7 +18,7 @@ import { createGoogleApi } from "./google/google";
 import type { SheetFetch } from "./google/publicSheet";
 import { createAccessTokenCache } from "./google/tokenCache";
 import type { GoogleConnectDeps } from "./routes/google";
-import type { PostgresDeps } from "./routes/postgres";
+import type { PostgresDeps } from "./postgres/connector";
 import { createPostgresPools } from "./postgres/client";
 import { serverRefreshConfigured, type Settings } from "./settings";
 

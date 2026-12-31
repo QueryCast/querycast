@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
-import { fetchBigQueryPreview, useBigQueryBindings } from "../../app/bigqueryBindings";
-import { fetchPostgresPreview, usePostgresBindings } from "../../app/postgresBindings";
+import { fetchLivePreview, useLiveBindings } from "../../app/liveBindings";
 import { googleConnectionDeps } from "../../app/library";
 import { semanticOf } from "../../document/fieldSemantics";
 import { isLiveSource, type DataSource } from "../../document/types";
@@ -20,10 +19,7 @@ function formatCell(v: unknown): { text: string; muted?: boolean; right?: boolea
 
 function useLivePreviewRows(ds: DataSource): { preview: QueryResult | null; error: string | null; loading: boolean } {
   const live = isLiveSource(ds);
-  const postgres = ds.kind === "postgres";
-  const bqRevision = useBigQueryBindings((s) => (live && !postgres ? (s.bindings[ds.id]?.revision ?? 0) : 0));
-  const pgRevision = usePostgresBindings((s) => (postgres ? (s.bindings[ds.id]?.revision ?? 0) : 0));
-  const revision = postgres ? pgRevision : bqRevision;
+  const revision = useLiveBindings((s) => s.bindings[ds.id]?.revision ?? 0);
   const [state, setState] = useState<{ key: string; preview: QueryResult | null; error: string | null }>({
     key: "",
     preview: null,
@@ -36,22 +32,18 @@ function useLivePreviewRows(ds: DataSource): { preview: QueryResult | null; erro
   useEffect(() => {
     if (!key || !reportId) return;
     let cancelled = false;
-    const fetchPreview = postgres ? fetchPostgresPreview : fetchBigQueryPreview;
-    void fetchPreview(googleConnectionDeps(), reportId, ds.id).then((res) => {
+    void fetchLivePreview(googleConnectionDeps(), reportId, ds.id).then((res) => {
       if (cancelled) return;
       if (res.ok) setState({ key, preview: res.result, error: null });
       else {
-        if (res.code === "not_editor") {
-          if (postgres) usePostgresBindings.getState().markNotEditor(ds.id);
-          else useBigQueryBindings.getState().markNotEditor(ds.id);
-        }
+        if (res.code === "not_editor") useLiveBindings.getState().markNotEditor(ds.id);
         setState({ key, preview: null, error: res.error });
       }
     });
     return () => {
       cancelled = true;
     };
-  }, [key, reportId, ds.id, postgres]);
+  }, [key, reportId, ds.id]);
 
   if (!live) return { preview: null, error: null, loading: false };
   if (!key) return { preview: null, error: "Connect this report to a server to preview its rows.", loading: false };
@@ -61,25 +53,25 @@ function useLivePreviewRows(ds: DataSource): { preview: QueryResult | null; erro
 
 export function PreviewTable({ ds }: { ds: DataSource }) {
   const duckPreview = usePreviewRows(ds);
-  const bq = useLivePreviewRows(ds);
+  const live = useLivePreviewRows(ds);
 
   if (isLiveSource(ds)) {
-    if (bq.loading) {
+    if (live.loading) {
       return (
         <div className="flex items-center gap-2 px-4 py-6 text-xs text-zinc-400">
           <Spinner size={12} className="text-indigo-600" /> Loading preview…
         </div>
       );
     }
-    if (bq.error) {
+    if (live.error) {
       return (
         <div role="alert" className="px-4 py-4 text-xs text-zinc-500">
-          {bq.error}
+          {live.error}
         </div>
       );
     }
-    if (!bq.preview) return <div className="px-4 py-6 text-xs text-zinc-400">No preview rows available.</div>;
-    return <PreviewGrid ds={ds} preview={bq.preview} />;
+    if (!live.preview) return <div className="px-4 py-6 text-xs text-zinc-400">No preview rows available.</div>;
+    return <PreviewGrid ds={ds} preview={live.preview} />;
   }
 
   if (!duckPreview) return <div className="px-4 py-6 text-xs text-zinc-400">Loading preview…</div>;
