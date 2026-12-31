@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode } from "react";
+import type { CSSProperties, ReactNode, Ref } from "react";
 import { resolveColor } from "../../document/colors";
 import { isSafeHref } from "../../document/richText";
 import type { HeadingLevel, TextBlock, TextContent, TextRun, Theme } from "../../document/types";
@@ -122,18 +122,20 @@ export function RichTextView({
   placeholder,
   interactiveLinks = true,
   className = "",
+  contentRef,
 }: {
   content: TextContent;
   theme: Theme;
   placeholder?: string;
   interactiveLinks?: boolean;
   className?: string;
+  contentRef?: Ref<HTMLDivElement>;
 }) {
   const empty = isRichTextEmpty(content);
   return (
     <div
       data-text-view
-      className={`h-full w-full overflow-auto break-words px-3 py-2 space-y-1 ${className}`}
+      className={`h-full w-full overflow-auto break-words ${className}`}
       style={{
         fontFamily: theme.fontFamily,
         color: resolveColor(content.color ?? "text", theme),
@@ -141,13 +143,17 @@ export function RichTextView({
         borderRadius: content.background && content.background !== "transparent" ? theme.radius : undefined,
       }}
     >
-      {empty && placeholder ? (
-        <p className="text-[13px] leading-relaxed" style={{ color: theme.mutedText }}>
-          {placeholder}
-        </p>
-      ) : (
-        <RichTextBlocks blocks={content.blocks} theme={theme} interactiveLinks={interactiveLinks} />
-      )}
+      <div ref={contentRef}>
+        <div className="space-y-1 px-3 py-2">
+          {empty && placeholder ? (
+            <p className="text-[13px] leading-relaxed" style={{ color: theme.mutedText }}>
+              {placeholder}
+            </p>
+          ) : (
+            <RichTextBlocks blocks={content.blocks} theme={theme} interactiveLinks={interactiveLinks} />
+          )}
+        </div>
+      </div>
     </div>
   );
 }

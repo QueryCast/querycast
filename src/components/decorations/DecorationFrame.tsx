@@ -1,4 +1,4 @@
-import { use, useEffect, useRef, useState } from "react";
+import { use, useEffect, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
 import { getCachedImageUrl, imageUrlKey, loadImageUrl } from "../../app/imageUrls";
 import { resolveColor } from "../../document/colors";
 import { DEFAULT_TEXT, lineOf, shapeOf, textOf } from "../../document/decorations";
@@ -113,7 +113,8 @@ function DecorationContent({
       );
     }
     return (
-      <RichTextView
+      <MeasuredText
+        widgetId={widget.id}
         content={content}
         theme={theme}
         placeholder={editing ? "Double-click to edit text" : undefined}
@@ -139,6 +140,17 @@ function DecorationContent({
   if (widget.kind === "line") return <LineContentView line={lineOf(widget)} theme={theme} />;
   if (widget.kind === "image") return <ImageContentView image={widget.image} />;
   return null;
+}
+
+// Text wraps onto more lines as the page narrows, so PageView grows a reflowed text box to the height reported here.
+function MeasuredText({ widgetId, ...props }: { widgetId: string } & ComponentProps<typeof RichTextView>) {
+  const [contentRef, { height }] = useElementSize<HTMLDivElement>();
+  const setTextHeight = useViewportStore((s) => s.setTextHeight);
+  const printing = use(PrintTheme) !== null;
+  useLayoutEffect(() => {
+    if (!printing) setTextHeight(widgetId, height);
+  }, [widgetId, height, printing, setTextHeight]);
+  return <RichTextView {...props} contentRef={contentRef} />;
 }
 
 const OBJECT_FIT: Record<ImageFit, "contain" | "cover" | "fill"> = { fit: "contain", fill: "cover", stretch: "fill" };

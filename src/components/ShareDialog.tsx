@@ -276,7 +276,7 @@ export function ShareDialog({
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-[1fr_auto]">
             <div className="flex flex-col gap-1">
               <label htmlFor="share-link-label" className="text-xs font-medium text-zinc-700">
-                Label
+                Label (required)
               </label>
               <input
                 id="share-link-label"

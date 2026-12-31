@@ -25,7 +25,8 @@ export function breakpointFor(width: number, t: Thresholds): Breakpoint {
 }
 
 export type FlowType = WidgetType | "text" | "image";
-export type LayoutItem = { id: string; type: FlowType; layout: WidgetLayout };
+/** `contentRows` is the height a text box needs at its current width; it is measured, so absent until rendered. */
+export type LayoutItem = { id: string; type: FlowType; layout: WidgetLayout; contentRows?: number };
 
 const NON_CHART_RESPONSIVE: Record<Exclude<FlowType, ChartType>, ChartMeta["responsive"]> = {
   image: { kind: "block", medium: [4, 24], narrow: [4, 18] },
@@ -104,7 +105,7 @@ export function deriveLayout(items: readonly LayoutItem[], bp: Breakpoint): Reco
   let rowH = 0;
   order.forEach((item, i) => {
     const w = spans[i]!;
-    const h = clamp(item.layout.h, responsive(item.type)[bp]);
+    const h = Math.max(clamp(item.layout.h, responsive(item.type)[bp]), item.contentRows ?? 0);
     if (x + w > cols) {
       y += rowH;
       x = 0;

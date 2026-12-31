@@ -7,11 +7,11 @@ Pushing a stable version tag such as `v1.0.0` runs `.github/workflows/release.ym
    x64 and arm64, macOS arm64, Windows x64.
 2. **Smoke tests.** Each binary runs `scripts/smoke-release.sh` on a runner of its own platform: start, serve the app, back
    up and restore, gc, and the loopback-only default.
-3. **Publish.** The binaries, offline license files and `SHA256SUMS` are attached to a GitHub release, and a Docker image (`Dockerfile`, Linux x64) is pushed to
-   GitHub Container Registry as the tag and `latest`.
+3. **Publish.** The binaries, offline license files and `SHA256SUMS` are attached to a GitHub release, and a Docker image (`Dockerfile`, Linux x64 and
+   arm64) is pushed to GitHub Container Registry as the tag and `latest`.
 
 Ready pull requests that touch `server/**`, the `Dockerfile` or the release scripts run steps 1 and 2, and build and
-smoke-test the Docker image, without publishing anything. Draft PRs skip them, because the macOS and Windows runners
+smoke-test the Docker image on both platforms, without publishing anything. Draft PRs skip them, because the macOS and Windows runners
 are billed at a multiple of Linux minutes.
 
 `.github/workflows/smoke.yml` builds and smoke-tests the Linux binary on every ready PR and every push to `main`, as a
