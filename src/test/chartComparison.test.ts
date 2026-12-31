@@ -69,6 +69,12 @@ describe("comparison series on line and bar charts", () => {
     expect(result.comparison?.rows).toEqual([["2024-02-03", 10, 1], ["2024-02-10", 20, 2], ["2024-02-15", 5, 1], ["2024-02-20", 100, 9]]);
   });
 
+  it("compares the current top region even when a different region led last month", async () => {
+    const result = await run(chart("bar", { dimensions: [{ fieldId: "region" }], limit: 1 }));
+    expect(result.main.rows).toEqual([["North", 50]]);
+    expect(result.comparison?.rows).toEqual([["North", 10]]);
+  });
+
   it("keeps every earlier date for a running total, past the category limit", async () => {
     const result = await run(chart("bar", { metrics: [{ fieldId: "revenue", agg: "sum", showAs: "runningTotal" }], limit: 2 }));
     expect(result.main.rows).toEqual([["2024-03-03", 30], ["2024-03-10", 70]]);
@@ -99,6 +105,12 @@ describe("comparison series on line and bar charts", () => {
         ["2024-02-03", "North", 10],
         ["2024-02-10", "South", 20],
       ]);
+    });
+
+    it("compares the winning day and series even when last month's peak fell on a different day", async () => {
+      const result = await run(withBreakdown(1, { limit: 1, sort: [{ column: "m0", dir: "desc" }], breakdownOthers: true }));
+      expect(result.main.rows).toEqual([["2024-03-10", "South", 40, false]]);
+      expect(result.comparison?.rows).toEqual([["2024-02-10", "South", 20, false]]);
     });
 
     it("groups the rest of the previous period as Others when Others is on", async () => {

@@ -133,7 +133,7 @@ export const duckdbDialect: SqlDialect = {
     return `${expr} ${op} ${literal}`;
   },
 
-  addInterval: (expr, n, unit) => `(${expr} + INTERVAL ${n} ${unit})`,
+  addInterval: (expr, n, unit) => `(${expr} ${n < 0 ? "-" : "+"} INTERVAL ${Math.abs(n)} ${unit})`,
   asTimestamp: (column) => column,
   materializedCte: (name, body) => `${name} AS MATERIALIZED (${body})`,
   qualify: (select, condition) => `${select} QUALIFY ${condition}`,

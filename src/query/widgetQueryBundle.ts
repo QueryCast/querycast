@@ -11,7 +11,7 @@ import { matchNamedPeriod } from "./namedPeriods";
 import { buildPivotQuery } from "./pivotQuery";
 import type { SavedFilterPredicate } from "./savedFilters";
 import { planSparkline, type SparklineMeta } from "./sparkline";
-import { buildBreakdownQuery, buildPieQuery, buildQuery, buildRangeQuery, buildRowCountQuery, buildTableComparisonQuery, hasBreakdown, ROW_COUNT_COLUMN, type FilterPredicate, type QueryPage, type SqlSource } from "./sql";
+import { buildBreakdownQuery, buildPieQuery, buildQuery, buildRangeQuery, buildRowCountQuery, buildTableComparisonQuery, hasBreakdown, onComparisonAxis, ROW_COUNT_COLUMN, type FilterPredicate, type QueryPage, type SqlSource } from "./sql";
 import { activeDateRangeControl, widgetDateClause, type DateRangeAnchors } from "./widgetDateRange";
 
 export type { SparklineMeta } from "./sparkline";
@@ -178,10 +178,16 @@ export function buildChartQueryBundle(
         const throughDates =
           plan.spec.metrics.some((m) => m.showAs === "runningTotal") &&
           source.fields.find((f) => f.id === plan.spec.dimensions[0]?.fieldId)?.type === "date";
-        // Both periods show the current period's Top N breakdown values, so the comparison ranks them over the current rows.
-        comparison = breakdown
-          ? buildBreakdownQuery(plan.spec, source, prevFilters, filters, throughDates)
-          : buildQuery(throughDates ? { ...plan.spec, limit: undefined } : plan.spec, source, prevFilters);
+        const dim = plan.spec.dimensions[0];
+        const alignment = dim && plan.spec.limit !== undefined && !throughDates
+          ? { fieldId: plan.dateFieldId, offset: plan.offset }
+          : undefined;
+        if (breakdown) {
+          comparison = buildBreakdownQuery(plan.spec, source, prevFilters, filters, alignment);
+        } else {
+          comparison = buildQuery({ ...plan.spec, limit: undefined }, source, prevFilters);
+          if (comparison && dim && alignment) comparison = onComparisonAxis(comparison, main, dim, alignment, source);
+        }
         comparisonStatus = { state: "on", offset: plan.offset, dateFieldId: plan.dateFieldId };
       }
     }

@@ -377,9 +377,7 @@ function applyAction(state: InteractionState, report: Report, action: Interactio
 }
 
 function resetChangedTablePages(state: InteractionState, next: InteractionState, before: Report, after: Report): InteractionState {
-  const oldSort = state.mode === "view" ? state.tableSort : undefined;
-  const newSort = next.mode === "view" ? next.tableSort : undefined;
-  if (before === after && state.filters === next.filters && state.drill === next.drill && oldSort === newSort && state.metricChoice === next.metricChoice) return next;
+  if (before === after && state.filters === next.filters && state.drill === next.drill && state.tableSort === next.tableSort && state.metricChoice === next.metricChoice) return next;
 
   let tablePage = next.tablePage;
   for (const id of Object.keys(tablePage)) {
@@ -387,8 +385,8 @@ function resetChangedTablePages(state: InteractionState, next: InteractionState,
     const newWidget = before === after ? oldWidget : findDataWidget(after, id);
     if (!oldWidget || !newWidget) continue;
     if (oldWidget.type !== "table" || newWidget.type !== "table" ||
-      tableViewKey(oldWidget, state.filters, state.drill, oldSort, state.metricChoice, before.namedPeriods) !==
-        tableViewKey(newWidget, next.filters, next.drill, newSort, next.metricChoice, after.namedPeriods)) {
+      tableViewKey(oldWidget, state.filters, state.drill, state.tableSort, state.metricChoice, before.namedPeriods) !==
+        tableViewKey(newWidget, next.filters, next.drill, next.tableSort, next.metricChoice, after.namedPeriods)) {
       tablePage = withoutKey(tablePage, id);
     }
   }
@@ -494,6 +492,7 @@ export function reconcileInteraction(state: InteractionState, before: Report, af
     }
     if (querySig(widget) !== querySig(old)) next = resetWidgetInteraction(next, id);
     if (Object.hasOwn(next.metricChoice, id)) {
+      if (widget.optionalMetrics !== old.optionalMetrics) next = clearTableSort(next, id);
       if (widget.dataSourceId !== old.dataSourceId || !hasOptionalMetrics(widget)) {
         next = clearMetricChoice(next, id);
       } else if (

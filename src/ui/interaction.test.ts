@@ -310,6 +310,22 @@ describe("table header sorting", () => {
     ]);
   });
 
+  it("sorts a temporary metric selection in edit mode without changing the saved column at that position", () => {
+    load([table({ optionalMetrics: [{ fieldId: "cost", agg: "sum" }], style: { pageSize: 10 } })]);
+    const ui = useUiStore.getState();
+    ui.setMode("edit");
+    ui.toggleMetricChoice("tbl", "o0");
+    ui.toggleMetricChoice("tbl", "m0");
+    ui.setTablePage("tbl", 2);
+    const before = useDocumentStore.getState().report;
+    handleTableSort("tbl", "m0", false);
+    expect(useDocumentStore.getState().report).toBe(before);
+    expect(tableSort().tbl).toEqual([{ column: "m0", dir: "desc" }]);
+    expect(useUiStore.getState().tablePage).toEqual({});
+    ui.resetMetricChoice("tbl");
+    expect(tableSort()).toEqual({});
+  });
+
   it("clears view-mode tableSort on report load, widget removal, and query change (not style edits)", () => {
     load([table()]);
     handleTableSort("tbl", "d0", false);
