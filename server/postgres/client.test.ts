@@ -102,4 +102,21 @@ describe("PostgreSQL connections", () => {
       listener.close();
     }
   });
+
+  it("can't freeze this server with an error that has no end", async () => {
+    const listener = createServer((socket) => {
+      socket.on("error", () => undefined);
+      socket.once("data", () => socket.write(message("E", Buffer.from("SERROR"))));
+    });
+    await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
+    const pools = createPostgresPools({ privateNetworks: "allow" });
+    try {
+      const port = (listener.address() as AddressInfo).port;
+      const connection = { host: "127.0.0.1", port, database: "d", user: "u", password: "p", sslmode: "disable" as const };
+      await expect(pools.run("k", connection, "SELECT 1").result).rejects.toMatchObject({ detail: expect.stringContaining("ended early") });
+    } finally {
+      await pools.close();
+      listener.close();
+    }
+  });
 });

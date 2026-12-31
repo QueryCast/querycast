@@ -13,6 +13,7 @@ import { LIVE_RESULT_ROWS, finiteOrNull, type QueryResult } from "../../src/quer
 import { blockedHostError, ConnectionError } from "../live/connectionError";
 import { BlockedHost, resolveAllowedAddress, type PrivateNetworks, type Resolve } from "../live/network";
 import { createReceiver } from "../live/receiveBudget";
+import "./protocol";
 
 export const STATEMENT_TIMEOUT_MS = 60_000;
 export const MAX_ROWS = LIVE_RESULT_ROWS;
