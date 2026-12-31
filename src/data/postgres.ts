@@ -19,6 +19,8 @@ export type PostgresConnectionInput = {
   user: string;
   password: string;
   sslmode: PostgresSslMode;
+  /** PEM. The only authority `verify-full` then trusts, instead of the public ones. */
+  caCert?: string;
 };
 
 export type PostgresConnectionValidation = { ok: true; connection: PostgresConnectionInput } | { ok: false; error: string };
@@ -47,7 +49,8 @@ export function validatePostgresConnection(raw: Partial<Record<keyof PostgresCon
     return { ok: false, error: "The database, user and password must each be shorter than 256 characters." };
   }
   if (!isSslMode(sslmode)) return { ok: false, error: `SSL must be one of ${POSTGRES_SSL_MODES.join(", ")}.` };
-  return { ok: true, connection: { host, port, database, user, password, sslmode } };
+  const caCert = text(raw.caCert);
+  return { ok: true, connection: { host, port, database, user, password, sslmode, ...(caCert && { caCert }) } };
 }
 
 const URL_SSL_MODES: Readonly<Record<string, PostgresSslMode>> = {

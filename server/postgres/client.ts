@@ -62,7 +62,7 @@ function mapError(error: unknown): ConnectionError {
     return new ConnectionError("ssl", "This server doesn't accept encrypted connections. Only if the database is on a network you trust, set SSL to Disable, or end the connection URL with ?sslmode=disable.", detail);
   }
   if (/self[-_ ]signed|unable[_ ]to[_ ](?:verify|get)|cert(?:ificate)?[_ ]has[_ ]expired|altname/i.test(`${code} ${detail}`)) {
-    return new ConnectionError("ssl", "The server's certificate couldn't be verified. Check the host name. If your host signs its own certificates, set SSL to Encrypt only, or end the connection URL with ?sslmode=require.", detail);
+    return new ConnectionError("ssl", "The server's certificate couldn't be verified. Check the host name. If your host signs its own certificates, add the right CA certificate. If you can't get it, set SSL to Encrypt only, or end the connection URL with ?sslmode=require.", detail);
   }
   if (/ssl|certificate/i.test(detail)) {
     return new ConnectionError("ssl", "The encrypted connection failed. Check the SSL setting (sslmode in a connection URL), or the server's certificate.", detail);
@@ -261,7 +261,11 @@ export function createPostgresPools(options: PoolOptions): PostgresPools {
       ssl:
         connection.sslmode === "disable"
           ? false
-          : { rejectUnauthorized: connection.sslmode === "verify-full", ...(isIP(connection.host) === 0 && { servername: connection.host }) },
+          : {
+              rejectUnauthorized: connection.sslmode === "verify-full",
+              ...(connection.caCert && { ca: connection.caCert }),
+              ...(isIP(connection.host) === 0 && { servername: connection.host }),
+            },
       application_name: "querycast",
     };
     const pool = new pg.Pool({ ...config, Client: ConnectingClient, connectionTimeoutMillis: QUEUE_WAIT_MS, max: POOL_MAX, idleTimeoutMillis: POOL_IDLE_MS });

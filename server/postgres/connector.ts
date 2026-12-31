@@ -1,4 +1,5 @@
 /** PostgreSQL's setup: what a connection holds, and reading a table with it. */
+import { X509Certificate } from "node:crypto";
 import { isPostgresIdentifier, parsePostgresUrl, postgresConnectionLabel, validatePostgresConnection, type PostgresConnectionInput, type PostgresConnectionValidation } from "../../src/data/postgres";
 import type { PostgresTableRef } from "../../src/document/types";
 import { postgresDialect, postgresTablePath } from "../../src/query/dialect";
@@ -11,11 +12,40 @@ import { postgresBackend } from "./service";
 
 export type PostgresDeps = { cipher: Cipher; pools: PostgresPools };
 
-/** `stored`: a blank password or a missing SSL mode keeps the stored one. */
-function readConnection(body: Record<string, unknown>, stored?: PostgresConnectionInput): PostgresConnectionValidation {
-  if (typeof body.url === "string" && body.url.trim()) return parsePostgresUrl(body.url, stored?.sslmode);
-  const password = typeof body.password === "string" && body.password !== "" ? body.password : (stored?.password ?? "");
-  return validatePostgresConnection({ ...(stored && { sslmode: stored.sslmode }), ...body, password });
+/** Room for a cloud provider's bundle of every region's authorities. */
+const MAX_CA_CERT_LENGTH = 256 * 1024;
+
+/** Only the certificates in a PEM file, so a private key pasted along with them is never stored. Null when one can't be read. */
+function readCaCert(pem: string): string | null {
+  const certificates = pem.match(/-----BEGIN CERTIFICATE-----[^-]+-----END CERTIFICATE-----/g);
+  if (!certificates) return null;
+  try {
+    for (const certificate of certificates) new X509Certificate(certificate);
+  } catch {
+    return null;
+  }
+  return certificates.join("\n");
+}
+
+/** `stored`: a blank password, or a missing SSL mode or CA certificate, keeps the stored one. A blank CA certificate removes it. */
+export function readConnection(body: Record<string, unknown>, stored?: PostgresConnectionInput): PostgresConnectionValidation {
+  const { caCert: sentCaCert, ...login } = body;
+  const password = typeof login.password === "string" && login.password !== "" ? login.password : (stored?.password ?? "");
+  const parsed =
+    typeof login.url === "string" && login.url.trim()
+      ? parsePostgresUrl(login.url, stored?.sslmode)
+      : validatePostgresConnection({ ...(stored && { sslmode: stored.sslmode }), ...login, password });
+  if (!parsed.ok) return parsed;
+  if (sentCaCert === undefined) return { ok: true, connection: { ...parsed.connection, ...(stored?.caCert && { caCert: stored.caCert }) } };
+  if (sentCaCert === "") return parsed;
+
+  if (parsed.connection.sslmode !== "verify-full") {
+    return { ok: false, error: "A CA certificate is only used when the certificate is verified. End the connection URL with ?sslmode=verify-full, or remove the CA certificate." };
+  }
+  if (typeof sentCaCert === "string" && sentCaCert.length > MAX_CA_CERT_LENGTH) return { ok: false, error: "The CA certificate must be smaller than 256 KB." };
+  const caCert = typeof sentCaCert === "string" ? readCaCert(sentCaCert) : null;
+  if (!caCert) return { ok: false, error: "That CA certificate couldn't be read. It must be a PEM file, which starts with -----BEGIN CERTIFICATE-----." };
+  return { ok: true, connection: { ...parsed.connection, caCert } };
 }
 
 /** Null without a credentials key, which seals the connections. */
@@ -31,8 +61,8 @@ export function postgresConnector(deps: AppDeps): LiveConnector<PostgresTableRef
     },
     read: readConnection,
     view: (details) => {
-      const { host, port, database, user, sslmode } = details;
-      return { label: postgresConnectionLabel(details), host, port, database, user, sslmode };
+      const { host, port, database, user, sslmode, caCert } = details;
+      return { label: postgresConnectionLabel(details), host, port, database, user, sslmode, hasCaCert: Boolean(caCert) };
     },
     listTables: ({ poolKey, details }) => pools.withSession(poolKey, details, listRelations),
     discard: pools.discard,

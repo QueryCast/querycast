@@ -1,11 +1,18 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { cn } from "cn";
 import { DEFAULT_POSTGRES_SSL_MODE, POSTGRES_SSL_MODE_LABELS, POSTGRES_SSL_MODES, type PostgresConnectionInput, type PostgresSslMode } from "../data/postgres";
 import type { PostgresTableRef } from "../document/types";
 import { CONNECTION_INPUT, ConnectionField, ConnectionForm, LiveConnectDialog, type ConnectionFormProps, type ConnectionUi } from "./LiveConnectDialog";
 import { Notice } from "./ui/Notice";
 import { Select } from "./ui/Select";
 
-type PostgresDetails = Omit<PostgresConnectionInput, "password">;
+type PostgresDetails = Omit<PostgresConnectionInput, "password" | "caCert"> & { hasCaCert: boolean };
+
+/** Leaves the certificate on the server as it is; the browser never receives it. */
+const KEEP_SAVED = null;
+type CaCert = string | typeof KEEP_SAVED;
+
+const LINK_BUTTON = "text-xs font-medium text-indigo-600 hover:text-indigo-700 disabled:opacity-50";
 
 const SSL_OPTIONS = POSTGRES_SSL_MODES.map((mode) => ({ value: mode, label: POSTGRES_SSL_MODE_LABELS[mode] }));
 
@@ -18,6 +25,7 @@ const POSTGRES: ConnectionUi<PostgresDetails> = {
     database: String(raw.database ?? ""),
     user: String(raw.user ?? ""),
     sslmode: raw.sslmode === "disable" || raw.sslmode === "verify-full" ? raw.sslmode : "require",
+    hasCaCert: raw.hasCaCert === true,
   }),
   Form: PostgresForm,
 };
@@ -36,13 +44,20 @@ function PostgresForm(props: ConnectionFormProps<PostgresDetails>) {
   const [user, setUser] = useState(saved?.user ?? "");
   const [password, setPassword] = useState("");
   const [sslmode, setSslmode] = useState<PostgresSslMode>(saved?.sslmode ?? DEFAULT_POSTGRES_SSL_MODE);
+  const [caCert, setCaCert] = useState<CaCert>(saved?.hasCaCert ? KEEP_SAVED : "");
+  const caCertRequest = { ...(caCert !== KEEP_SAVED && { caCert: caCert.trim() }) };
+  const caCertField = (saving: boolean) => <CaCertField value={caCert} hasSaved={saved?.hasCaCert ?? false} disabled={saving} onChange={setCaCert} />;
 
   return (
     <ConnectionForm
       {...props}
       source={POSTGRES}
       // A blank password on an edit keeps the stored one.
-      request={useUrl ? { url } : { host, port: Number(port), database, user, password, sslmode }}
+      request={
+        useUrl
+          ? { url, ...caCertRequest }
+          : { host, port: Number(port), database, user, password, sslmode, ...((sslmode === "verify-full" || !caCert) && caCertRequest) }
+      }
       ready={useUrl ? Boolean(url.trim()) : Boolean(host.trim() && database.trim() && user.trim())}
       notice={
         <Notice tone="info" size="md" data-testid="postgres-owner-notice">
@@ -55,7 +70,7 @@ function PostgresForm(props: ConnectionFormProps<PostgresDetails>) {
           type="button"
           disabled={saving}
           onClick={() => setUseUrl((v) => !v)}
-          className="text-xs font-medium text-indigo-600 hover:text-indigo-700 disabled:opacity-50"
+          className={LINK_BUTTON}
         >
           {useUrl ? "Enter details separately" : "Paste a connection URL"}
         </button>
@@ -63,19 +78,22 @@ function PostgresForm(props: ConnectionFormProps<PostgresDetails>) {
     >
       {(saving) =>
         useUrl ? (
-          <ConnectionField id="pg-url" label="Connection URL">
-            <input
-              id="pg-url"
-              autoFocus
-              disabled={saving}
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              placeholder="postgres://user:password@host:5432/database"
-              autoComplete="off"
-              spellCheck={false}
-              className={`${CONNECTION_INPUT} font-mono`}
-            />
-          </ConnectionField>
+          <>
+            <ConnectionField id="pg-url" label="Connection URL">
+              <input
+                id="pg-url"
+                autoFocus
+                disabled={saving}
+                value={url}
+                onChange={(e) => setUrl(e.target.value)}
+                placeholder="postgres://user:password@host:5432/database"
+                autoComplete="off"
+                spellCheck={false}
+                className={`${CONNECTION_INPUT} font-mono`}
+              />
+            </ConnectionField>
+            {caCertField(saving)}
+          </>
         ) : (
           <>
             <div className="grid grid-cols-[1fr_6rem] gap-2">
@@ -110,9 +128,64 @@ function PostgresForm(props: ConnectionFormProps<PostgresDetails>) {
               <span className="text-[11px] font-medium text-zinc-600">SSL</span>
               <Select ariaLabel="SSL" value={sslmode} options={SSL_OPTIONS} disabled={saving} onChange={setSslmode} className="w-44" />
             </div>
+            {sslmode === "verify-full" && caCertField(saving)}
           </>
         )
       }
     </ConnectionForm>
+  );
+}
+
+function CaCertField({ value, hasSaved, disabled, onChange }: { value: CaCert; hasSaved: boolean; disabled: boolean; onChange: (value: CaCert) => void }) {
+  const [open, setOpen] = useState(hasSaved || value !== "");
+  const file = useRef<HTMLInputElement>(null);
+
+  if (!open) {
+    return (
+      <button type="button" disabled={disabled} onClick={() => setOpen(true)} className={`self-start ${LINK_BUTTON}`}>
+        Add CA certificate
+      </button>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex items-center justify-between gap-2">
+        <label htmlFor="pg-ca-cert" className="text-[11px] font-medium text-zinc-600">
+          CA certificate
+        </label>
+        <div className="flex items-center gap-3">
+          {hasSaved && !value && (
+            <button type="button" disabled={disabled} onClick={() => onChange(value === KEEP_SAVED ? "" : KEEP_SAVED)} className={LINK_BUTTON}>
+              {value === KEEP_SAVED ? "Remove" : "Keep saved"}
+            </button>
+          )}
+          <button type="button" disabled={disabled} onClick={() => file.current?.click()} className={LINK_BUTTON}>
+            Choose file
+          </button>
+        </div>
+      </div>
+      <input
+        ref={file}
+        type="file"
+        accept=".pem,.crt,.cer"
+        hidden
+        aria-label="Choose CA certificate file"
+        onChange={async (e) => {
+          const chosen = e.target.files?.[0];
+          e.target.value = "";
+          if (chosen) onChange(await chosen.text());
+        }}
+      />
+      <textarea
+        id="pg-ca-cert"
+        disabled={disabled}
+        value={value ?? ""}
+        onChange={(e) => onChange(e.target.value || (hasSaved ? KEEP_SAVED : ""))}
+        placeholder={value === KEEP_SAVED ? "Unchanged" : hasSaved ? "The saved certificate will be removed" : "-----BEGIN CERTIFICATE-----"}
+        autoComplete="off"
+        spellCheck={false}
+        className={cn(CONNECTION_INPUT, "h-14 resize-none py-1.5 font-mono")}
+      />
+    </div>
   );
 }
