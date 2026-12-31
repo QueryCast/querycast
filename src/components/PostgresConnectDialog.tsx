@@ -139,6 +139,7 @@ function PostgresForm(props: ConnectionFormProps<PostgresDetails>) {
 function CaCertField({ value, hasSaved, disabled, onChange }: { value: CaCert; hasSaved: boolean; disabled: boolean; onChange: (value: CaCert) => void }) {
   const [open, setOpen] = useState(hasSaved || value !== "");
   const file = useRef<HTMLInputElement>(null);
+  const enter = (text: string) => onChange(text.trim() ? text : hasSaved ? KEEP_SAVED : "");
 
   if (!open) {
     return (
@@ -173,14 +174,14 @@ function CaCertField({ value, hasSaved, disabled, onChange }: { value: CaCert; h
         onChange={async (e) => {
           const chosen = e.target.files?.[0];
           e.target.value = "";
-          if (chosen) onChange(await chosen.text());
+          if (chosen) enter(await chosen.text());
         }}
       />
       <textarea
         id="pg-ca-cert"
         disabled={disabled}
         value={value ?? ""}
-        onChange={(e) => onChange(e.target.value || (hasSaved ? KEEP_SAVED : ""))}
+        onChange={(e) => enter(e.target.value)}
         placeholder={value === KEEP_SAVED ? "Unchanged" : hasSaved ? "The saved certificate will be removed" : "-----BEGIN CERTIFICATE-----"}
         autoComplete="off"
         spellCheck={false}

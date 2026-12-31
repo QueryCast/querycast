@@ -31,17 +31,17 @@ function readCaCert(pem: string): string | null {
 export function readConnection(body: Record<string, unknown>, stored?: PostgresConnectionInput): PostgresConnectionValidation {
   const { caCert: sentCaCert, ...login } = body;
   const password = typeof login.password === "string" && login.password !== "" ? login.password : (stored?.password ?? "");
-  const parsed =
-    typeof login.url === "string" && login.url.trim()
-      ? parsePostgresUrl(login.url, stored?.sslmode)
-      : validatePostgresConnection({ ...(stored && { sslmode: stored.sslmode }), ...login, password });
+  const url = typeof login.url === "string" ? login.url.trim() : "";
+  const parsed = url
+    ? parsePostgresUrl(url, stored?.sslmode)
+    : validatePostgresConnection({ ...(stored && { sslmode: stored.sslmode }), ...login, password });
   if (!parsed.ok) return parsed;
-  if (sentCaCert === undefined) return { ok: true, connection: { ...parsed.connection, ...(stored?.caCert && { caCert: stored.caCert }) } };
-  if (sentCaCert === "") return parsed;
-
-  if (parsed.connection.sslmode !== "verify-full") {
+  // Providers hand out URLs with sslmode=require, which would silently stop checking a saved certificate too.
+  if (parsed.connection.sslmode !== "verify-full" && (sentCaCert ?? (url && stored?.caCert))) {
     return { ok: false, error: "A CA certificate is only used when the certificate is verified. End the connection URL with ?sslmode=verify-full, or remove the CA certificate." };
   }
+  if (sentCaCert === undefined) return { ok: true, connection: { ...parsed.connection, ...(stored?.caCert && { caCert: stored.caCert }) } };
+  if (sentCaCert === "") return parsed;
   if (typeof sentCaCert === "string" && sentCaCert.length > MAX_CA_CERT_LENGTH) return { ok: false, error: "The CA certificate must be smaller than 256 KB." };
   const caCert = typeof sentCaCert === "string" ? readCaCert(sentCaCert) : null;
   if (!caCert) return { ok: false, error: "That CA certificate couldn't be read. It must be a PEM file, which starts with -----BEGIN CERTIFICATE-----." };
