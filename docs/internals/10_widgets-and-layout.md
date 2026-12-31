@@ -58,7 +58,7 @@ resize, nudge or field drop.
 - Items reflow in reading order (`y`, `x`, then `id`). On narrow, every item takes the full width except consecutive
   scorecards, which pair up so a row of KPIs doesn't fill a phone screen. On medium, wide and block items take a full
   row, and runs of compact items of the same family (controls with controls, scorecards with scorecards) share rows.
-  Heights clamp to each type's row bounds.
+  Heights clamp to each type's row bounds, except that a text box grows to fit its wrapped text.
 - Below wide, background shapes and lines are hidden, and text boxes and images join the foreground grid in reading
   order ([02_document-model.md](02_document-model.md#layers)).
 - On wide, [`PageView`](../../src/components/canvas/PageView.tsx) resolves drops and resizes itself

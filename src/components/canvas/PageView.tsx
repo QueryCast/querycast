@@ -139,7 +139,10 @@ function reportControlHiddenReasons(pages: Page[], page: Page): Map<string, stri
   return out;
 }
 
-function gridLayout(widgets: DataWidget[], flowing: DecorationWidget[], bp: Breakpoint): Layout {
+// The height is rounded to whole pixels, so allow one more.
+const rowsFor = (height: number) => Math.ceil((height + 1 + GRID_MARGIN) / (GRID_ROW_HEIGHT + GRID_MARGIN));
+
+function gridLayout(widgets: DataWidget[], flowing: DecorationWidget[], bp: Breakpoint, textHeights: Record<string, number>): Layout {
   if (bp === "wide") {
     return widgets.map((w) => {
       const min = minSizeFor(w.type);
@@ -157,7 +160,12 @@ function gridLayout(widgets: DataWidget[], flowing: DecorationWidget[], bp: Brea
   }
   const items: LayoutItem[] = [
     ...widgets,
-    ...flowing.map((d) => ({ id: d.id, type: (d.kind === "image" ? "image" : "text") as LayoutItem["type"], layout: d.layout })),
+    ...flowing.map((d) => ({
+      id: d.id,
+      type: (d.kind === "image" ? "image" : "text") as LayoutItem["type"],
+      layout: d.layout,
+      contentRows: rowsFor(textHeights[d.id] ?? 0),
+    })),
   ];
   const derived = deriveLayout(items, bp);
   return items.map((w) => ({ i: w.id, ...derived[w.id]!, static: true }));
@@ -185,6 +193,7 @@ type MoveState = {
 // which React Compiler can memoize across PageView's later hooks.
 export function usePageGrid(page: Page, editing: boolean, bp: Breakpoint) {
   const pages = useDocumentStore((s) => s.report.pages);
+  const textHeights = useViewportStore((s) => s.textHeights);
   // Data widgets never overlap; decorations live in a background grid that allows overlap. Below the wide breakpoint,
   // shapes and lines are hidden while text boxes and images flow in reading order with data widgets.
   const hiddenReasons = reportControlHiddenReasons(pages, page);
@@ -206,7 +215,7 @@ export function usePageGrid(page: Page, editing: boolean, bp: Breakpoint) {
     ...(d.locked ? { isDraggable: false, isResizable: false } : {}),
   }));
   // Wide is the saved layout (the only editable one); the others are derived from it and never written back.
-  const layout = gridLayout(widgets, flowing, bp);
+  const layout = gridLayout(widgets, flowing, bp, textHeights);
   // Tab and screen readers follow the DOM, so cells render in the reading order every breakpoint lays them out in.
   const cells = readingOrder([...widgets, ...flowing].map((w, i) => ({ id: w.id, layout: w.layout, decoration: i >= widgets.length })));
   return { hiddenReasons, allWidgets, widgets, background, flowing, bgLayout, layout, cells };

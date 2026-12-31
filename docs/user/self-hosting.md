@@ -14,17 +14,49 @@ docker run --rm -p 127.0.0.1:8080:8080 -v querycast-data:/data -e QUERYCAST_AUTH
 Open http://127.0.0.1:8080. This trial disables sign-in, so keep the port bound to loopback. The `querycast-data`
 volume keeps reports between runs. For bind mounts, give UID 10001 write access to the data directory.
 
-For a permanent installation, pin a release tag such as `ghcr.io/querycast/querycast:v0.2.0` so that upgrades happen
-when you choose, and replace `-e QUERYCAST_AUTH=none` with `-e QUERYCAST_BASE_URL=https://reports.example.com` using
-your own origin. Sign-in is on by default in the image. See [Signing in](#signing-in), and set up
-[backups](#backups-and-restoring). The image is Linux x64 only; on arm64, use the executable.
+For a permanent installation, use Docker Compose, below. The image runs on Linux x64 and arm64.
+
+### Docker Compose
+
+Save this as `compose.yaml`:
+
+```yaml
+services:
+  querycast:
+    image: ghcr.io/querycast/querycast:latest
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      QUERYCAST_BASE_URL: http://localhost:8080
+    volumes:
+      - querycast-data:/data
+
+volumes:
+  querycast-data:
+    name: querycast-data
+```
+
+Start it, then make your account. The second command prints a link where you choose a password:
+
+```sh
+docker compose up -d
+docker compose exec querycast querycast user add you@example.com
+```
+
+Open http://localhost:8080 and sign in. Before other people use it, put it [behind a proxy](#behind-a-proxy) with HTTPS
+and set `QUERYCAST_BASE_URL` to the address they open, such as `https://reports.example.com`. To choose when you
+upgrade, replace `latest` with a version tag from the
+[releases page](https://github.com/querycast/querycast/releases). See [Signing in](#signing-in) for other ways to sign
+in, and set up [backups](#backups-and-restoring).
 
 ### Executable
 
 Download the executable for your platform and `SHA256SUMS` from the
 [latest release](https://github.com/querycast/querycast/releases/latest). Compare the digest for your file with its
 entry using `sha256sum` on Linux, `shasum -a 256` on macOS or `Get-FileHash` in PowerShell. These checksums detect
-corruption but do not authenticate the publisher. On Linux or macOS, make it executable, then run it:
+corruption but do not authenticate the publisher. On Linux or macOS, make it executable, then run it, using the name of the file you
+downloaded:
 
 ```sh
 chmod +x querycast-linux-x64
@@ -45,7 +77,7 @@ bun run server --data-dir "$(mktemp -d)"
 ```
 
 This starts a temporary SQLite library without sign-in. To build the Docker image yourself, compile the Linux
-executable into the repository root first:
+executable into the repository root first (on arm64, use `arm64` in place of `x64`):
 
 ```sh
 scripts/build-release.sh bun-linux-x64 querycast-linux-x64
@@ -302,10 +334,23 @@ querycast backup /path/to/backup
 
 Give it the same settings as the server (`--data-dir`, `QUERYCAST_DATABASE_URL`, the bucket settings). It writes the database to `querycast.db` and every stored file to `blobs/` in `/path/to/backup`, then exits. A backup has the same layout whatever the server runs on: a Postgres database is copied into `querycast.db` too, and files come from the `blobs/` folder or the bucket.
 
-With Docker, mount your data volume and a host backup directory writable by UID 10001.
+With Docker, make a backup directory that UID 10001, the image's user, can write to:
 
 ```bash
-docker run --rm -e QUERYCAST_AUTH=none -v querycast-data:/data -v "$PWD/backup:/backup" ghcr.io/querycast/querycast:v0.2.0 backup /backup --data-dir /data
+mkdir backup
+sudo chown 10001:10001 backup
+```
+
+With Docker Compose, this uses the server's own image, settings and data:
+
+```bash
+docker compose run --rm -v "$PWD/backup:/backup" querycast backup /backup
+```
+
+With `docker run`, mount your data volume, and use the image tag your server runs:
+
+```bash
+docker run --rm -e QUERYCAST_AUTH=none -v querycast-data:/data -v "$PWD/backup:/backup" ghcr.io/querycast/querycast backup /backup
 ```
 
 To restore, stop the server and run `querycast restore` with the settings of the server you are restoring to:

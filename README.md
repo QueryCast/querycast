@@ -21,11 +21,18 @@ docker run --rm -p 127.0.0.1:8080:8080 -v querycast-data:/data -e QUERYCAST_AUTH
 ```
 
 **Download.** Get the executable for Linux, macOS or Windows from the
-[latest release](https://github.com/querycast/querycast/releases/latest) and run it.
+[latest release](https://github.com/querycast/querycast/releases/latest). On Linux or macOS, make it executable, then
+run it, using the name of the file you downloaded:
+
+```sh
+chmod +x querycast-linux-x64
+./querycast-linux-x64
+```
 
 Then open [localhost on port 8080](http://127.0.0.1:8080), select **Try a sample report**, switch to **View** and
 select a category to see how it affects weekly revenue. Before anyone else uses your server, turn on sign-in and
-backups with the [self-hosting guide](docs/user/self-hosting.md).
+backups with the [self-hosting guide](docs/user/self-hosting.md), which has a
+[Docker Compose example](docs/user/self-hosting.md#docker-compose).
 
 **From source.** With [Bun](https://bun.sh/) and [Node.js 26](https://nodejs.org/) installed:
 
