@@ -55,7 +55,8 @@ in, and set up [backups](#backups-and-restoring).
 Download the executable for your platform and `SHA256SUMS` from the
 [latest release](https://github.com/querycast/querycast/releases/latest). Compare the digest for your file with its
 entry using `sha256sum` on Linux, `shasum -a 256` on macOS or `Get-FileHash` in PowerShell. These checksums detect
-corruption but do not authenticate the publisher. On Linux or macOS, make it executable, then run it:
+corruption but do not authenticate the publisher. On Linux or macOS, make it executable, then run it, using the name of the file you
+downloaded:
 
 ```sh
 chmod +x querycast-linux-x64

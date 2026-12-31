@@ -22,7 +22,7 @@ docker run --rm -p 127.0.0.1:8080:8080 -v querycast-data:/data -e QUERYCAST_AUTH
 
 **Download.** Get the executable for Linux, macOS or Windows from the
 [latest release](https://github.com/querycast/querycast/releases/latest). On Linux or macOS, make it executable, then
-run it:
+run it, using the name of the file you downloaded:
 
 ```sh
 chmod +x querycast-linux-x64
