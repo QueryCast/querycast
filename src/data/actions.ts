@@ -7,10 +7,9 @@ import { useUiStore } from "../ui/store";
 import { chooseWorkbookSheet } from "../ui/workbookSheetPrompt";
 import { isLiveSource, type DataSource, type LiveSourceKind, type Report } from "../document/types";
 import { readBigQueryDetails, type ParsedBigQueryRef } from "./bigquery";
-import { mergeLiveFields } from "./liveSources";
+import { liveRelationPath, mergeLiveFields, type LiveRelation } from "./liveSources";
 import { clearLiveQueryCache, invalidateLiveSource } from "./liveQuery";
 import { bindLiveTable, deleteLiveBinding, refreshLiveBinding, updateLiveBinding, useLiveBindings, type BoundLiveTable } from "../app/liveBindings";
-import type { PostgresRelation } from "../app/postgresConnections";
 import {
   flushAutosave,
   googleConnectFlow,
@@ -792,7 +791,7 @@ type BoundLive = Extract<BoundLiveTable, { ok: true }>;
 async function addLiveSource(
   kind: LiveSourceKind,
   table: Record<string, unknown>,
-  source: (bound: BoundLive) => Pick<DataSource, "name" | "fileName" | "bigquery" | "postgres">,
+  source: (bound: BoundLive) => Pick<DataSource, "name" | "fileName" | "bigquery" | "postgres" | "liveTable">,
 ): Promise<void> {
   const stillOpen = sameReport();
   const reportId = await savedReportId("Could not save the report before connecting the table.");
@@ -828,8 +827,15 @@ export function addBigQuerySource(ref: ParsedBigQueryRef): Promise<void> {
   });
 }
 
-export function addPostgresSource(connectionId: string, { schema, name: table }: PostgresRelation): Promise<void> {
-  return addLiveSource("postgres", { connectionId, schema, table }, () => ({ name: table, fileName: `${schema}.${table}`, postgres: { schema, table } }));
+/** A table on one of the caller's saved connections. */
+export function addConnectedSource(kind: LiveSourceKind, connectionId: string, relation: LiveRelation): Promise<void> {
+  const { catalog, schema, name: table } = relation;
+  const ref = { ...(catalog !== undefined && { catalog }), schema, table };
+  return addLiveSource(kind, { connectionId, ...ref }, () => ({
+    name: table,
+    fileName: liveRelationPath(relation),
+    ...(kind === "postgres" ? { postgres: { schema, table } } : { liveTable: ref }),
+  }));
 }
 
 export type RefreshLiveOutcome =
@@ -911,11 +917,11 @@ export async function updateLiveSourceSettings(dsId: string, patch: Record<strin
 }
 
 /** Binds an existing source's table on the caller's own connection, as when its owner can no longer edit the report. */
-export async function rebindPostgresSource(dsId: string, connectionId: string, { schema, name: table }: PostgresRelation): Promise<void> {
+export async function rebindConnectedSource(dsId: string, kind: LiveSourceKind, connectionId: string, { catalog, schema, name: table }: LiveRelation): Promise<void> {
   const reportId = librarySession.activeId();
   if (!reportId) throw new Error("Save the report before connecting the table.");
   const stillOpen = sameReport();
-  const res = await bindLiveTable(googleConnectionDeps(), reportId, { connector: "postgres", dataSourceId: dsId, table: { connectionId, schema, table } });
+  const res = await bindLiveTable(googleConnectionDeps(), reportId, { connector: kind, dataSourceId: dsId, table: { connectionId, ...(catalog !== undefined && { catalog }), schema, table } });
   if (!res.ok) throw new Error(res.error);
   const current = stillOpen() && doc().report.dataSources.find((d) => d.id === dsId);
   if (current) applyBoundTable(current, res);

@@ -48,8 +48,8 @@ describe("server-side query planner import in Bun", () => {
   it("runs without browser globals", () => {
     expect(typeof globalThis.window).toBe("undefined");
     expect(typeof globalThis.document).toBe("undefined");
-    expect(fieldDateKind(fields[0]!)).toBe("DATE");
-    expect(fieldDateKind(fields[1]!)).toBe("TIMESTAMP");
+    expect(fieldDateKind(fields[0]!, bigqueryDialect)).toBe("DATE");
+    expect(fieldDateKind(fields[1]!, bigqueryDialect)).toBe("TIMESTAMP");
   });
 
   it("compiles core SQL builders for both DuckDB and BigQuery", () => {

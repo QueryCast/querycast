@@ -83,6 +83,18 @@ export type PostgresTableRef = {
   table: string;
 };
 
+/** A table or view on a server-side connection, for every live source without a reference of its own above. */
+export type LiveTableRef = {
+  /** Only on a database that has them. */
+  catalog?: string;
+  schema: string;
+  table: string;
+};
+
+/** The server's own check too. Any other text is a valid quoted name. */
+export const isLiveTableName = (value: unknown): value is string =>
+  typeof value === "string" && value.length > 0 && value.length <= 255 && !value.includes("\0");
+
 export type DataSource = {
   id: string;
   name: string;
@@ -96,11 +108,12 @@ export type DataSource = {
   workbookSheet?: string;
   bigquery?: BigQueryTableRef;
   postgres?: PostgresTableRef;
+  liveTable?: LiveTableRef;
   snapshot?: DataSnapshot;
   parameters?: Parameter[];
 };
 
-const LIVE_SOURCE_KINDS = ["bigquery", "postgres"] as const satisfies readonly DataSource["kind"][];
+export const LIVE_SOURCE_KINDS = ["bigquery", "postgres"] as const satisfies readonly DataSource["kind"][];
 export type LiveSourceKind = (typeof LIVE_SOURCE_KINDS)[number];
 
 export const isLiveSource = (ds: Pick<DataSource, "kind"> | undefined): boolean => ds !== undefined && (LIVE_SOURCE_KINDS as readonly string[]).includes(ds.kind);

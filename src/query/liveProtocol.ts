@@ -322,7 +322,7 @@ const parsing = (f: Field) => ({
 
 /** Only what affects SQL generation, so cosmetic edits never invalidate live caches or re-query BigQuery. */
 export function liveQuerySchemaSignature(
-  ds: Pick<DataSource, "fields" | "parameters" | "bigquery" | "postgres" | "snapshot"> | undefined,
+  ds: Pick<DataSource, "fields" | "parameters" | "bigquery" | "postgres" | "liveTable" | "snapshot"> | undefined,
 ): string {
   if (!ds) return "";
   const fields = [...ds.fields]
@@ -355,9 +355,12 @@ export function liveQuerySchemaSignature(
       }
     : undefined;
   const postgres = ds.postgres ? { schema: ds.postgres.schema, table: ds.postgres.table } : undefined;
+  const liveTable = ds.liveTable
+    ? { ...(ds.liveTable.catalog !== undefined && { catalog: ds.liveTable.catalog }), schema: ds.liveTable.schema, table: ds.liveTable.table }
+    : undefined;
   // A refreshed data snapshot is new data under the same schema, so its answers must not be reused.
   const snapshot = ds.snapshot?.hash;
-  const canonical = canonicalJson({ fields, ...(parameters && { parameters }), ...(bigquery && { bigquery }), ...(postgres && { postgres }), ...(snapshot && { snapshot }) });
+  const canonical = canonicalJson({ fields, ...(parameters && { parameters }), ...(bigquery && { bigquery }), ...(postgres && { postgres }), ...(liveTable && { liveTable }), ...(snapshot && { snapshot }) });
   return sha256HexFallback(utf8Encoder.encode(canonical));
 }
 

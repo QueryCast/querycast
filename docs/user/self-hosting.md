@@ -118,7 +118,7 @@ Run `querycast --help` for current options. Flags take precedence over environme
 | `--google-api-key` | `QUERYCAST_GOOGLE_API_KEY` | unset |
 | `--google-client-secret` | `QUERYCAST_GOOGLE_CLIENT_SECRET` | unset (server refresh of private sheets off; see below) |
 | `--credentials-key` | `QUERYCAST_CREDENTIALS_KEY` | unset (server refresh of private sheets and PostgreSQL sources off; 32 bytes as base64 or hex, or the path of a file outside the data dir holding them) |
-| `--postgres-private-networks` | `QUERYCAST_POSTGRES_PRIVATE_NETWORKS` | `deny` with `--workspaces personal`, otherwise `allow` (whether PostgreSQL sources may connect to loopback and private network addresses; see [PostgreSQL sources](#postgresql-sources)) |
+| `--private-networks` | `QUERYCAST_PRIVATE_NETWORKS` | `deny` with `--workspaces personal`, otherwise `allow` (whether data sources such as PostgreSQL may connect to loopback and private network addresses; see [PostgreSQL sources](#postgresql-sources). The variable's earlier name, `QUERYCAST_POSTGRES_PRIVATE_NETWORKS`, still works) |
 | `--oidc-issuer` | `QUERYCAST_OIDC_ISSUER` | unset (sign in with any OpenID Connect provider; exactly as the provider's tokens name it) |
 | `--oidc-client-id` | `QUERYCAST_OIDC_CLIENT_ID` | unset (required with `--oidc-issuer`) |
 | `--oidc-client-secret` | `QUERYCAST_OIDC_CLIENT_SECRET` | unset (leave unset for a public client) |
@@ -262,7 +262,7 @@ With a credentials key set (step 3 above; no Google setup needed), editors can a
 - **Use a read-only role** that can read only what reports should show: every viewer of a report sees what that role can read in the table. QueryCast itself runs each query read-only, with a 60-second timeout and at most 10,000 rows back, and never runs SQL you type.
 - **The connection stays on the server.** Its password is encrypted with the credentials key, it belongs to the editor who added it, and viewers never see it. Only that editor can change the table a source uses or switch it to Live; a co-editor can reconnect the source with their own connection once that editor can no longer edit the report.
 - **SSL**: `verify-full` (the default) encrypts and checks the certificate against the public certificate authorities, `require` encrypts without checking it, and `disable` sends everything, password included, in the clear. Servers that use their own certificate authority need `require` for now.
-- **Network**: allow connections from the QueryCast server to the database. `QUERYCAST_POSTGRES_PRIVATE_NETWORKS=deny` (the default with personal workspaces) refuses loopback and private addresses, so people who sign up on a hosted server can't use the connection form to probe the network QueryCast runs in. Link-local and cloud metadata addresses are always refused.
+- **Network**: allow connections from the QueryCast server to the database. `QUERYCAST_PRIVATE_NETWORKS=deny` (the default with personal workspaces) refuses loopback and private addresses, so people who sign up on a hosted server can't use the connection form to probe the network QueryCast runs in. Link-local and cloud metadata addresses are always refused.
 
 ### Storing files in a bucket (MinIO, S3, R2)
 
@@ -425,7 +425,7 @@ obvious:
   `QUERYCAST_AUTH_SECRET`, the key that signs sessions is generated in the data directory. Set it to the same value
   when you move to a new data directory.
 - **A PostgreSQL source cannot connect.** The server must reach the database, not your browser. On a server with
-  personal workspaces, private network addresses are refused unless `QUERYCAST_POSTGRES_PRIVATE_NETWORKS=allow`. See
+  personal workspaces, private network addresses are refused unless `QUERYCAST_PRIVATE_NETWORKS=allow`. See
   [PostgreSQL sources](#postgresql-sources).
 - **Adding a file fails behind a proxy.** The proxy must accept request bodies as large as the files people add, and pass
   the response on as it arrives. nginx refuses bodies over 1 MB unless you raise `client_max_body_size`.

@@ -25,7 +25,8 @@ import type {
 import { drillLevels } from "../../src/query/effectiveSpec";
 import { isIsoDate, resolveCalendar, todayIso, toIsoDate } from "../../src/query/calendar";
 import type { ComparisonStatus } from "../../src/query/comparisonSpec";
-import { DialectError, type SqlDialect } from "../../src/query/dialect";
+import type { SqlDialect } from "../../src/query/dialect";
+import { DialectError } from "../../src/query/dialectError";
 import { rawValueSlot } from "../../src/query/histogramQuery";
 import { isControlType } from "../../src/query/interaction";
 import { dateRangeField } from "../../src/query/widgetDateRange";

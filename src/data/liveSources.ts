@@ -5,6 +5,11 @@ import { isCalculatedField } from "../query/formula";
 
 export type SkippedColumn = { name: string; type: string };
 
+/** A table a saved connection can read. `catalog`: only on a database that has them. */
+export type LiveRelation = { catalog?: string; schema: string; name: string; kind: "table" | "view" };
+
+export const liveRelationPath = ({ catalog, schema, name }: Omit<LiveRelation, "kind">) => [catalog, schema, name].filter((part) => part !== undefined).join(".");
+
 /** 0 = Live (no cache). */
 export const LIVE_FRESHNESS_CHOICES = [0, 900, 3600, 14_400, 43_200, 86_400] as const;
 export type LiveFreshnessChoice = (typeof LIVE_FRESHNESS_CHOICES)[number];

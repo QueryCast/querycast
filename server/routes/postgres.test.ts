@@ -12,7 +12,8 @@ import type { SqlSource } from "../../src/query/sql";
 import { restoreReport, suspendAccount, takeDownReport } from "../abuseCommands";
 import { createAesGcmCipher } from "../google/credentials";
 import { SHARE_TOKEN_HEADER } from "../links/store";
-import { createPostgresPools, PostgresError, type PostgresPools } from "../postgres/client";
+import { ConnectionError } from "../live/connectionError";
+import { createPostgresPools, type PostgresPools } from "../postgres/client";
 import { ORIGIN, startTestServer, testDatabaseUrl, type TestServer } from "../test/harness";
 
 const SOURCE_SCHEMA = "querycast_test_source";
@@ -287,10 +288,10 @@ describe.skipIf(!sourceUrl)("PostgreSQL as a live source, against a real databas
     const attempt = (sql: string) => pools.run("k", connection, sql).result.then(() => null, (error: unknown) => error);
     try {
       expect(await attempt(`DELETE FROM ${table}`)).toMatchObject({ kind: "invalid_query" });
-      expect(await attempt(`SELECT 1; DELETE FROM ${table}`)).toBeInstanceOf(PostgresError);
-      expect(await attempt(`WITH gone AS (DELETE FROM ${table} RETURNING *) SELECT * FROM gone`)).toBeInstanceOf(PostgresError);
-      expect(await attempt(`SELECT * FROM ${table} FOR UPDATE`)).toBeInstanceOf(PostgresError);
-      expect(await attempt(`SELECT 1) AS x; COMMIT; DELETE FROM ${table}; SELECT (1`)).toBeInstanceOf(PostgresError);
+      expect(await attempt(`SELECT 1; DELETE FROM ${table}`)).toBeInstanceOf(ConnectionError);
+      expect(await attempt(`WITH gone AS (DELETE FROM ${table} RETURNING *) SELECT * FROM gone`)).toBeInstanceOf(ConnectionError);
+      expect(await attempt(`SELECT * FROM ${table} FOR UPDATE`)).toBeInstanceOf(ConnectionError);
+      expect(await attempt(`SELECT 1) AS x; COMMIT; DELETE FROM ${table}; SELECT (1`)).toBeInstanceOf(ConnectionError);
       const count = await pools.run("k", connection, `SELECT count(*) FROM ${table}`).result;
       expect(count.rows).toEqual([[ROWS.length]]);
     } finally {

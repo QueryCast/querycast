@@ -2,6 +2,10 @@
  * A feature one dialect cannot express throws `DialectError` while compiling; it never falls back to another query.
  */
 import type { CalendarSettings, Field, Granularity, ScalarValue } from "../document/types";
+import { DialectError } from "./dialectError";
+import { bigqueryFormula } from "./formula/bigquery";
+import type { FormulaDialect } from "./formula/calls";
+import { postgresFormula } from "./formula/postgres";
 import { LIVE_RESULT_ROWS } from "./result";
 import { quoteIdent as duckdbQuoteIdent, sqlLiteral as duckdbLiteral } from "./sqlValues";
 
@@ -15,14 +19,6 @@ export type DateKind = "DATE" | "DATETIME" | "TIMESTAMP";
 export type DateComparison = ">=" | ">" | "<" | "<=";
 
 export type IntervalUnit = "DAY" | "MONTH";
-
-/** Thrown when the query needs something the dialect cannot express. Shown to the author as the widget's error. */
-export class DialectError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "DialectError";
-  }
-}
 
 export type SqlDialect = {
   readonly id: "duckdb" | "bigquery" | "postgres";
@@ -75,6 +71,9 @@ export type SqlDialect = {
     median(value: string): string;
     percentile(value: string, fraction: number): string;
   };
+  readonly formula: FormulaDialect;
+  /** The date type of a column its database calls `nativeType`. Undefined when unknown. */
+  dateKind(nativeType: string): DateKind | undefined;
 };
 
 const ISO_DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -156,6 +155,14 @@ export const duckdbDialect: SqlDialect = {
     median: (value) => `MEDIAN(${value})`,
     percentile: (value, fraction) => `quantile_cont(${value}, ${fraction})`,
   },
+  formula: {
+    functions: new Map(),
+    numberColumn: (column) => column,
+    negatable: (value) => value,
+    leftOperand: (value) => value,
+    remainder: (left, right) => `(${left} % NULLIF(${right}, 0))`,
+  },
+  dateKind: () => undefined,
 };
 
 function bigqueryQuoteIdent(name: string): string {
@@ -219,6 +226,8 @@ function bigqueryDateLiteral(date: string, time: string | undefined, kind: DateK
 function asDate(col: string, kind: DateKind): string {
   return kind === "DATE" ? col : `DATE(${col})`;
 }
+
+const BIGQUERY_DATE_KINDS = { DATE: "DATE", DATETIME: "DATETIME", TIMESTAMP: "TIMESTAMP" } as const;
 
 const BIGQUERY_WEEK = { monday: "WEEK(MONDAY)", sunday: "WEEK(SUNDAY)", saturday: "WEEK(SATURDAY)" } as const;
 
@@ -336,6 +345,8 @@ export const bigqueryDialect: SqlDialect = {
       throw new DialectError("Percentile isn't available on BigQuery sources yet: BigQuery computes percentiles only as window functions.");
     },
   },
+  formula: bigqueryFormula,
+  dateKind: (nativeType) => own(BIGQUERY_DATE_KINDS, nativeType.toUpperCase()),
 };
 
 /** `"schema"."table"`, quoted once by `postgresTablePath`: names may hold dots, so a dotted path can't be split again. */
@@ -372,6 +383,13 @@ function postgresInterval(n: number, unit: IntervalUnit): string {
   if (!Number.isSafeInteger(n)) throw new DialectError(`Interval must be a whole number, got ${String(n)}`);
   return `INTERVAL '${n} ${unit === "DAY" ? "days" : "months"}'`;
 }
+
+/** As `format_type` writes them. */
+const POSTGRES_DATE_KINDS = {
+  date: "DATE",
+  "timestamp without time zone": "DATETIME",
+  "timestamp with time zone": "TIMESTAMP",
+} as const;
 
 /**
  * PostgreSQL 16 or later (unaliased subqueries, ANY_VALUE). Literals assume `standard_conforming_strings`, which the
@@ -461,22 +479,12 @@ export const postgresDialect: SqlDialect = {
     median: (value) => `percentile_cont(0.5) WITHIN GROUP (ORDER BY ${value})`,
     percentile: (value, fraction) => `percentile_cont(${fraction}) WITHIN GROUP (ORDER BY ${value})`,
   },
+  formula: postgresFormula,
+  dateKind: (nativeType) => own(POSTGRES_DATE_KINDS, nativeType),
 };
 
-/** BigQuery's own type names, and Postgres's as `format_type` writes them. */
-const NATIVE_DATE_KINDS: Readonly<Record<string, DateKind>> = {
-  DATE: "DATE",
-  DATETIME: "DATETIME",
-  TIMESTAMP: "TIMESTAMP",
-  "TIMESTAMP WITHOUT TIME ZONE": "DATETIME",
-  "TIMESTAMP WITH TIME ZONE": "TIMESTAMP",
-};
-
-/**
- * The date type a field's values have in SQL. Calculated date fields are TIMESTAMPs (the formula compiler's date type);
- * columns use the type their database recorded (`Field.nativeType`); DuckDB columns are TIMESTAMPs.
- */
-export function fieldDateKind(field: Pick<Field, "nativeType" | "formula">): DateKind {
-  if (field.formula !== undefined) return "TIMESTAMP";
-  return (field.nativeType && NATIVE_DATE_KINDS[field.nativeType.toUpperCase()]) || "TIMESTAMP";
+/** Calculated date fields are TIMESTAMPs (the formula compiler's date type), as are columns of no known type. */
+export function fieldDateKind(field: Pick<Field, "nativeType" | "formula">, dialect: SqlDialect): DateKind {
+  if (field.formula !== undefined || !field.nativeType) return "TIMESTAMP";
+  return dialect.dateKind(field.nativeType) ?? "TIMESTAMP";
 }

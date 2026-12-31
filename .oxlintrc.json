@@ -114,7 +114,7 @@
       }
     },
     {
-      "files": ["server/routes/**", "server/*/connector.ts"],
+      "files": ["server/routes/**", "server/*/connector.ts", "server/live/savedConnections.ts"],
       "rules": {
         "querycast/no-raw-error-to-client": "error"
       }

@@ -1,15 +1,19 @@
 /**
  * Talks to an editor's Postgres server. Every statement runs in a READ ONLY transaction with a statement timeout and the
  * UTC time zone, through the extended protocol (one statement, never a `;`-joined list), and only through a cursor that
- * stops after `MAX_ROWS`. Connections go to the address `network.ts` allowed. The server at that address may be hostile
- * and ignore all of it, so this side also closes a connection that takes too long or sends too much.
+ * stops after `MAX_ROWS`. Connections go to the address `live/network.ts` allowed. The server at that address may be
+ * hostile and ignore all of it, so this side also closes a connection that takes too long or sends too much.
  */
 import { connect, isIP } from "node:net";
 import pg from "pg";
 import type { Field, FieldType } from "../../src/document/types";
+import type { LiveRelation, SkippedColumn } from "../../src/data/liveSources";
 import type { PostgresConnectionInput } from "../../src/data/postgres";
 import { LIVE_RESULT_ROWS, finiteOrNull, type QueryResult } from "../../src/query/result";
-import { BlockedHost, resolveAllowedAddress, type PrivateNetworks, type Resolve } from "./network";
+import { blockedHostError, ConnectionError } from "../live/connectionError";
+import { BlockedHost, resolveAllowedAddress, type PrivateNetworks, type Resolve } from "../live/network";
+import { createReceiver } from "../live/receiveBudget";
+import { closeOnMalformed } from "./protocol";
 
 export const STATEMENT_TIMEOUT_MS = 60_000;
 export const MAX_ROWS = LIVE_RESULT_ROWS;
@@ -17,10 +21,6 @@ export const PREVIEW_ROWS = 20;
 const CONNECT_TIMEOUT_MS = 10_000;
 /** A server that enforces the statement timeout answers before this. */
 const ANSWER_TIMEOUT_MS = STATEMENT_TIMEOUT_MS + CONNECT_TIMEOUT_MS;
-const MB = 1024 * 1024;
-const MAX_RESULT_BYTES = 32 * MB;
-/** Over every connection at once. Past it, the one that has sent the most is closed. */
-const MAX_RECEIVING_BYTES = 256 * MB;
 /** Per connection: the most statements one Postgres server sees from this instance at once. The rest queue. */
 const POOL_MAX = 5;
 /** A queued statement waits for a free connection at most this long: long enough for a running one to time out. */
@@ -31,80 +31,46 @@ const POOL_TTL_MS = 5 * 60_000;
 const MAX_POOLS = 50;
 const MIN_SERVER_VERSION = 160_000;
 
-export type PostgresErrorKind =
-  | "blocked_host"
-  | "unreachable"
-  | "auth_failed"
-  | "ssl"
-  | "version"
-  | "no_access"
-  | "not_found"
-  | "timeout"
-  | "too_large"
-  | "cancelled"
-  | "busy"
-  | "unavailable"
-  | "invalid_query"
-  | "error";
-
-/** `message` is ours, never the server's: the server's own text goes to the log only. */
-export class PostgresError extends Error {
-  constructor(
-    readonly kind: PostgresErrorKind,
-    message: string,
-    readonly detail?: string,
-  ) {
-    super(message);
-    this.name = "PostgresError";
-  }
-}
-
-const BLOCKED_MESSAGES: Readonly<Record<BlockedHost["reason"], string>> = {
-  unresolved: "That host name couldn't be found.",
-  blocked: "QueryCast can't connect to that address.",
-  private: "This server doesn't allow connections to private network addresses. Use the database's public address.",
-};
-
 const TIMED_OUT = `The query took longer than ${STATEMENT_TIMEOUT_MS / 1000} seconds. Narrow your filters or show fewer rows.`;
 const TOO_LARGE = "This result is too large to show. Narrow your filters, or show fewer rows, or fewer or shorter fields.";
 
 /** SQLSTATE classes and codes we tell apart; everything else is a generic failure. */
-function mapError(error: unknown): PostgresError {
-  if (error instanceof PostgresError) return error;
-  if (error instanceof BlockedHost) return new PostgresError("blocked_host", BLOCKED_MESSAGES[error.reason]);
+function mapError(error: unknown): ConnectionError {
+  if (error instanceof ConnectionError) return error;
+  if (error instanceof BlockedHost) return blockedHostError(error);
   const e = error as { code?: unknown; message?: unknown };
   const code = typeof e?.code === "string" ? e.code : "";
   const detail = typeof e?.message === "string" ? e.message : String(error);
   if (code === "28P01" || code === "28000" || /client password must be a non-empty string/i.test(detail)) {
-    return new PostgresError("auth_failed", "The server refused the user name or password.", detail);
+    return new ConnectionError("auth_failed", "The server refused the user name or password.", detail);
   }
-  if (code === "3D000") return new PostgresError("not_found", "That database doesn't exist on the server.", detail);
-  if (code === "42P01" || code === "3F000") return new PostgresError("not_found", "The table or view could not be found.", detail);
-  if (code === "42501") return new PostgresError("no_access", "The connected user isn't allowed to read this table.", detail);
+  if (code === "3D000") return new ConnectionError("not_found", "That database doesn't exist on the server.", detail);
+  if (code === "42P01" || code === "3F000") return new ConnectionError("not_found", "The table or view could not be found.", detail);
+  if (code === "42501") return new ConnectionError("no_access", "The connected user isn't allowed to read this table.", detail);
   if (code === "57014") {
     return /statement timeout/i.test(detail)
-      ? new PostgresError("timeout", TIMED_OUT, detail)
-      : new PostgresError("cancelled", "The query was cancelled.", detail);
+      ? new ConnectionError("timeout", TIMED_OUT, detail)
+      : new ConnectionError("cancelled", "The query was cancelled.", detail);
   }
-  if (code === "53300" || code === "53400") return new PostgresError("busy", "The database has no free connections. Try again in a moment.", detail);
-  if (code === "57P03") return new PostgresError("unreachable", "The database is starting up or shutting down. Try again in a moment.", detail);
+  if (code === "53300" || code === "53400") return new ConnectionError("busy", "The database has no free connections. Try again in a moment.", detail);
+  if (code === "57P03") return new ConnectionError("unreachable", "The database is starting up or shutting down. Try again in a moment.", detail);
   if (/timeout exceeded when trying to connect/i.test(detail)) {
-    return new PostgresError("busy", "The database is busy with other queries from this report. Try again in a moment.", detail);
+    return new ConnectionError("busy", "The database is busy with other queries from this report. Try again in a moment.", detail);
   }
-  if (code.startsWith("42") || code.startsWith("22")) return new PostgresError("invalid_query", "The database couldn't run this query.", detail);
+  if (code.startsWith("42") || code.startsWith("22")) return new ConnectionError("invalid_query", "The database couldn't run this query.", detail);
   if (/does not support SSL/i.test(detail)) {
-    return new PostgresError("ssl", "This server doesn't accept encrypted connections. Only if the database is on a network you trust, set SSL to Disable, or end the connection URL with ?sslmode=disable.", detail);
+    return new ConnectionError("ssl", "This server doesn't accept encrypted connections. Only if the database is on a network you trust, set SSL to Disable, or end the connection URL with ?sslmode=disable.", detail);
   }
   if (/self[-_ ]signed|unable[_ ]to[_ ](?:verify|get)|cert(?:ificate)?[_ ]has[_ ]expired|altname/i.test(`${code} ${detail}`)) {
-    return new PostgresError("ssl", "The server's certificate couldn't be verified. Check the host name. If your host signs its own certificates, set SSL to Encrypt only, or end the connection URL with ?sslmode=require.", detail);
+    return new ConnectionError("ssl", "The server's certificate couldn't be verified. Check the host name. If your host signs its own certificates, set SSL to Encrypt only, or end the connection URL with ?sslmode=require.", detail);
   }
   if (/ssl|certificate/i.test(detail)) {
-    return new PostgresError("ssl", "The encrypted connection failed. Check the SSL setting (sslmode in a connection URL), or the server's certificate.", detail);
+    return new ConnectionError("ssl", "The encrypted connection failed. Check the SSL setting (sslmode in a connection URL), or the server's certificate.", detail);
   }
   if (/ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ECONNRESET|timeout|terminated|Connection terminated/i.test(detail) || code === "08006" || code === "08001") {
-    return new PostgresError("unreachable", "Couldn't reach the database server. Check the host and port, and that it accepts connections from QueryCast.", detail);
+    return new ConnectionError("unreachable", "Couldn't reach the database server. Check the host and port, and that it accepts connections from QueryCast.", detail);
   }
-  return new PostgresError("error", "The database couldn't complete this request.", detail);
+  return new ConnectionError("error", "The database couldn't complete this request.", detail);
 }
 
 const NUMERIC_TYPES = new Set([20, 21, 23, 26, 700, 701, 1700]);
@@ -174,29 +140,14 @@ export type PostgresSession = {
   query(text: string, values?: unknown[]): Promise<QueryResult>;
 };
 
-/** What each connection has sent for its current statement, or while connecting, and their running sum. */
-const received = new Map<ConnectingClient, number>();
-let totalReceived = 0;
-
-function forget(client: ConnectingClient): void {
-  const sent = received.get(client);
-  if (sent === undefined) return;
-  received.delete(client);
-  totalReceived -= sent;
-}
-
-function reset(client: ConnectingClient): void {
-  const sent = received.get(client);
-  if (sent === undefined) return;
-  totalReceived -= sent;
-  received.set(client, 0);
-}
-
 const MESSAGE_OVERHEAD_BYTES = 256;
 const FIELD_OVERHEAD_BYTES = 16;
 
 class ConnectingClient extends pg.Client {
-  private closedFor: PostgresError | null = null;
+  private closedFor: ConnectionError | null = null;
+  private readonly receiver = createReceiver((reason) =>
+    this.close(reason === "too_large" ? new ConnectionError("too_large", TOO_LARGE) : new ConnectionError("busy", "The server is busy with other large results. Try again in a moment.")),
+  );
 
   constructor(config?: pg.ClientConfig) {
     // pg-pool hides the password from spreads (it isn't enumerable). A function, because pg replaces an empty password
@@ -205,46 +156,27 @@ class ConnectingClient extends pg.Client {
     super({ ...config, password: () => (typeof password === "string" ? password : ""), connectionTimeoutMillis: CONNECT_TIMEOUT_MS });
     // The statement's own promise reports it. Unhandled, a connection lost while in use would end the process.
     this.on("error", () => undefined);
-    received.set(this, 0);
     const { connection } = this;
-    const count = () => connection.stream.on("data", (chunk: Buffer) => this.receive(chunk.byteLength));
+    closeOnMalformed(connection);
+    const count = () => connection.stream.on("data", (chunk: Buffer) => this.receiver.receive(chunk.byteLength));
     if (config?.ssl) connection.once("sslconnect", count);
     else count();
     // Tiny rows take far more memory here than on the wire.
-    connection.on("message", ({ fields }: { fields?: unknown[] }) => this.receive(MESSAGE_OVERHEAD_BYTES + (fields?.length ?? 0) * FIELD_OVERHEAD_BYTES));
-    connection.once("end", () => forget(this));
+    connection.on("message", ({ fields }: { fields?: unknown[] }) => this.receiver.receive(MESSAGE_OVERHEAD_BYTES + (fields?.length ?? 0) * FIELD_OVERHEAD_BYTES));
+    connection.once("end", () => this.receiver.end());
   }
 
-  private receive(bytes: number): void {
-    const before = received.get(this);
-    if (before === undefined) return;
-    const total = before + bytes;
-    received.set(this, total);
-    totalReceived += bytes;
-    if (total > MAX_RESULT_BYTES) return this.close(new PostgresError("too_large", TOO_LARGE));
-    if (totalReceived <= MAX_RECEIVING_BYTES) return;
-    let largest: ConnectingClient | undefined;
-    let most = -1;
-    for (const [client, sent] of received) {
-      if (sent > most) {
-        most = sent;
-        largest = client;
-      }
-    }
-    largest?.close(new PostgresError("busy", "The server is busy with other large results. Try again in a moment."));
-  }
-
-  private close(reason: PostgresError): void {
+  private close(reason: ConnectionError): void {
     this.closedFor ??= reason;
-    forget(this);
+    this.receiver.end();
     this.connection.stream.destroy();
   }
 
   /** Runs `use` on this connection, and closes it if the server doesn't answer in time. */
   async limited<T>(use: () => Promise<T>, timeoutMs = ANSWER_TIMEOUT_MS): Promise<T> {
-    // A closed connection still gets a ROLLBACK; `reset` ignores it so its buffers aren't held for good.
-    reset(this);
-    const timer = setTimeout(() => this.close(new PostgresError("timeout", TIMED_OUT)), timeoutMs);
+    // A closed connection still gets a ROLLBACK; its receiver has ended, so that isn't counted.
+    this.receiver.reset();
+    const timer = setTimeout(() => this.close(new ConnectionError("timeout", TIMED_OUT)), timeoutMs);
     try {
       const result = await use();
       // The last of what was too much can arrive with the end of the answer.
@@ -254,7 +186,7 @@ class ConnectingClient extends pg.Client {
       throw this.closedFor ?? error;
     } finally {
       clearTimeout(timer);
-      reset(this);
+      this.receiver.reset();
     }
   }
 }
@@ -360,7 +292,7 @@ export function createPostgresPools(options: PoolOptions): PostgresPools {
     await client.query(READ_ONLY_TRANSACTION);
     const version = await client.query<{ v: string }>("SELECT current_setting('server_version_num') AS v");
     if (Number(version.rows[0]?.v) < MIN_SERVER_VERSION) {
-      throw new PostgresError("version", "QueryCast needs PostgreSQL 16 or later.");
+      throw new ConnectionError("version", "QueryCast needs PostgreSQL 16 or later.");
     }
   }
 
@@ -381,7 +313,7 @@ export function createPostgresPools(options: PoolOptions): PostgresPools {
       let cancelled = false;
       let active: { client: pg.PoolClient; config: ClientConfig } | null = null;
       const result = (async () => {
-        if (!/^\s*(SELECT|WITH)\b/i.test(sql)) throw new PostgresError("invalid_query", "Only queries QueryCast builds can run.");
+        if (!/^\s*(SELECT|WITH)\b/i.test(sql)) throw new ConnectionError("invalid_query", "Only queries QueryCast builds can run.");
         const checkedOut = await checkout(key, connection).catch((e: unknown) => {
           throw mapError(e);
         });
@@ -389,7 +321,7 @@ export function createPostgresPools(options: PoolOptions): PostgresPools {
         try {
           return await client.limited(async () => {
             await begin(client);
-            if (cancelled) throw new PostgresError("cancelled", "The query was cancelled.");
+            if (cancelled) throw new ConnectionError("cancelled", "The query was cancelled.");
             active = checkedOut;
             await client.query(single(`DECLARE querycast_rows NO SCROLL CURSOR FOR ${sql}`));
             const res = await client.query(single(`FETCH FORWARD ${MAX_ROWS + 1} FROM querycast_rows`, { rowMode: "array", types: RAW_TEXT }));
@@ -441,12 +373,10 @@ export function createPostgresPools(options: PoolOptions): PostgresPools {
   };
 }
 
-export type PostgresRelation = { schema: string; name: string; kind: "table" | "view" };
-
-const RELATION_KINDS: Readonly<Record<string, PostgresRelation["kind"]>> = { r: "table", p: "table", f: "table", v: "view", m: "view" };
+const RELATION_KINDS: Readonly<Record<string, LiveRelation["kind"]>> = { r: "table", p: "table", f: "table", v: "view", m: "view" };
 
 /** Tables and views the user may read, outside the system schemas. */
-export async function listRelations(session: PostgresSession): Promise<PostgresRelation[]> {
+export async function listRelations(session: PostgresSession): Promise<LiveRelation[]> {
   const res = await session.query(
     "SELECT n.nspname, c.relname, c.relkind FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace " +
       "WHERE c.relkind IN ('r', 'p', 'f', 'v', 'm') AND NOT c.relispartition " +
@@ -456,8 +386,6 @@ export async function listRelations(session: PostgresSession): Promise<PostgresR
   );
   return res.rows.map(([schema, name, kind]) => ({ schema: String(schema), name: String(name), kind: RELATION_KINDS[String(kind)] ?? "table" }));
 }
-
-export type SkippedPostgresColumn = { name: string; type: string };
 
 /** By the base type's category (`pg_type.typcategory`); a domain counts as its base type. */
 function fieldTypeOf(category: string, typeName: string): FieldType | null {
@@ -469,7 +397,7 @@ function fieldTypeOf(category: string, typeName: string): FieldType | null {
   return "text";
 }
 
-export type PostgresTableColumns = { fields: Field[]; skipped: SkippedPostgresColumn[]; rowEstimate: number | null; kind: PostgresRelation["kind"] };
+export type PostgresTableColumns = { fields: Field[]; skipped: SkippedColumn[]; rowEstimate: number | null; kind: LiveRelation["kind"] };
 
 export async function describeRelation(session: PostgresSession, schema: string, table: string): Promise<PostgresTableColumns> {
   const relation = await session.query(
@@ -478,7 +406,7 @@ export async function describeRelation(session: PostgresSession, schema: string,
     [schema, table],
   );
   const row = relation.rows[0];
-  if (!row) throw new PostgresError("not_found", "The table or view could not be found.");
+  if (!row) throw new ConnectionError("not_found", "The table or view could not be found.");
   const [oid, relkind, reltuples] = row;
   const columns = await session.query(
     "SELECT a.attname, format_type(b.oid, NULL), b.typcategory, col_description(a.attrelid, a.attnum) " +
@@ -488,7 +416,7 @@ export async function describeRelation(session: PostgresSession, schema: string,
     [oid],
   );
   const fields: Field[] = [];
-  const skipped: SkippedPostgresColumn[] = [];
+  const skipped: SkippedColumn[] = [];
   for (const [rawName, rawType, rawCategory, rawDescription] of columns.rows) {
     const name = String(rawName);
     const nativeType = String(rawType);

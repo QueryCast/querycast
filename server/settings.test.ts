@@ -104,7 +104,7 @@ describe("settings", () => {
       googleApiKey: null,
       googleClientSecret: null,
       credentialsKey: null,
-      postgresPrivateNetworks: "allow",
+      privateNetworks: "allow",
       oidcIssuer: null,
       oidcClientId: null,
       oidcClientSecret: null,
@@ -148,6 +148,11 @@ describe("settings", () => {
     expect(ok(["--port=7001"], env).settings.port).toBe(7001);
     expect(ok(["--data-dir", "/flag"], env).settings.dataDir).toBe("/flag");
     expect(ok(["--log-level=warn"]).settings.logLevel).toBe("warn");
+  });
+
+  it("keeps a private network policy set under its earlier name", () => {
+    expect(ok([], { QUERYCAST_POSTGRES_PRIVATE_NETWORKS: "deny" }).settings.privateNetworks).toBe("deny");
+    expect(ok([], { QUERYCAST_POSTGRES_PRIVATE_NETWORKS: "deny", QUERYCAST_PRIVATE_NETWORKS: "allow" }).settings.privateNetworks).toBe("allow");
   });
 
   it("honours PORT and DATABASE_URL as fallbacks below the QUERYCAST_ names", () => {

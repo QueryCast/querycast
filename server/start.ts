@@ -67,8 +67,8 @@ export function googleConnectFrom(settings: Settings, log: Logger): GoogleConnec
 export function postgresFrom(settings: Settings, log: Logger): PostgresDeps | undefined {
   const key = loadCredentialsKey(settings);
   if (!key) return undefined;
-  log.info(`PostgreSQL sources: on (private network addresses ${settings.postgresPrivateNetworks === "allow" ? "allowed" : "refused"})`);
-  return { cipher: createAesGcmCipher(key), pools: createPostgresPools({ privateNetworks: settings.postgresPrivateNetworks }) };
+  log.info(`PostgreSQL sources: on (private network addresses ${settings.privateNetworks === "allow" ? "allowed" : "refused"})`);
+  return { cipher: createAesGcmCipher(key), pools: createPostgresPools({ privateNetworks: settings.privateNetworks }) };
 }
 
 /**
