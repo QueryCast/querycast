@@ -15,7 +15,7 @@ import type {
 
 import { CHART_META, isChartType, supportsBreakdown } from "../widgets/meta";
 import type { PeriodOffset } from "./calendar";
-import { duckdbDialect, fieldDateKind, type DateComparison, type DateKind, type SqlDialect } from "./dialect";
+import { duckdbDialect, fieldDateKind, orderedBy, type DateComparison, type DateKind, type SqlDialect } from "./dialect";
 import { compileFormula, isCalculatedField } from "./formula";
 import type { ParameterBinding } from "./parameters";
 import type { SavedFilterPredicate } from "./savedFilters";
@@ -70,14 +70,25 @@ function findField(fieldId: string, source: SqlSource): Field {
 
 function fieldExpr(field: Field, source: SqlSource): { sql: string; aggregated: boolean } {
   if (!isCalculatedField(field)) return { sql: dialectOf(source).quoteIdent(field.id), aggregated: false };
-  const { sql, aggregated } = compileFormula(field.formula, source.fields, {
+  const { sql, aggregated, type } = compileFormula(field.formula, source.fields, {
     fieldId: field.id,
     parameters: source.parameters,
     ...(source.dialect && { dialect: source.dialect }),
   });
   if (source.formulaBudget && (source.formulaBudget.left -= sql.length) < 0) throw new Error("This uses too many calculated fields at once.");
-  return { sql, aggregated };
+  return { sql: type === "boolean" ? asBoolean(sql, source) : sql, aggregated };
 }
+
+const asBoolean = (condition: string, source: SqlSource) => dialectOf(source).asBoolean?.(condition) ?? condition;
+
+/** A field as a filter or a group sees it. */
+function dimensionColumn(sql: string, field: Field, source: SqlSource): string {
+  if (isCalculatedField(field) || field.nativeType === undefined) return sql;
+  return dialectOf(source).dimensionColumn?.(sql, field.nativeType) ?? sql;
+}
+
+const addend = (sql: string, agg: "sum" | "avg", field: Field, source: SqlSource) =>
+  dialectOf(source).addend?.(sql, agg, isCalculatedField(field) ? undefined : field.nativeType) ?? sql;
 
 function dimensionDateKind(dim: DimensionRef, field: Field, source: SqlSource): DateKind {
   return dim.granularity !== undefined ? "DATE" : fieldDateKind(field, dialectOf(source));
@@ -101,7 +112,7 @@ export function dimensionExpr(dim: DimensionRef, source: SqlSource): string {
     return dialectOf(source).dateBucket(dim.granularity, col, source.calendar, fieldDateKind(field, dialectOf(source)));
   }
 
-  return col;
+  return dimensionColumn(col, field, source);
 }
 
 export type Reaggregation = { agg: "sum" | "avg" | "min" | "max" | "count"; col: string };
@@ -112,9 +123,10 @@ export type Reaggregation = { agg: "sum" | "avg" | "min" | "max" | "count"; col:
  */
 export function reaggregation(m: MetricRef, source: SqlSource): Reaggregation | null {
   if (m.fieldId === "*") return { agg: "count", col: "*" };
-  const { sql: col, aggregated } = fieldExpr(findField(m.fieldId, source), source);
+  const field = findField(m.fieldId, source);
+  const { sql: col, aggregated } = fieldExpr(field, source);
   if (aggregated || m.agg === undefined || m.agg === "count_distinct" || !VALID_AGGREGATIONS.has(m.agg)) return null;
-  return { agg: m.agg, col };
+  return { agg: m.agg, col: m.agg === "avg" ? addend(col, "avg", field, source) : col };
 }
 
 export function metricExpr(m: MetricRef, source: SqlSource): string {
@@ -136,9 +148,9 @@ export function metricExpr(m: MetricRef, source: SqlSource): string {
 
   switch (m.agg) {
     case "sum":
-      return `SUM(${col})`;
+      return `SUM(${addend(col, "sum", field, source)})`;
     case "avg":
-      return `AVG(${col})`;
+      return `AVG(${addend(col, "avg", field, source)})`;
     case "min":
       return `MIN(${col})`;
     case "max":
@@ -217,7 +229,8 @@ function conditionExpr(cond: FilterCondition, filterName: string, source: SqlSou
   if (!field) {
     throw new Error(`Filter “${filterName}” uses a field that no longer exists`);
   }
-  const { sql: expr, aggregated } = fieldExpr(field, source);
+  const { sql, aggregated } = fieldExpr(field, source);
+  const expr = dimensionColumn(sql, field, source);
   if (aggregated) {
     throw new Error(`Filter “${filterName}” uses an aggregated field`);
   }
@@ -534,6 +547,8 @@ export function buildQuery(
     if (page) columns.push(ROW_COUNT_COLUMN);
     sql = `SELECT ${columns.join(", ")} FROM (${sql}) AS __base${totals.join}`;
   }
+  // Only then: merged live queries need the plain shape.
+  if (dialectOf(source).ordered && source.fields.some((f) => validAliases.has(f.id))) sql = `SELECT * FROM (${sql})`;
   return [sql, ...orderAndWindowParts(spec, order, page)].join(" ");
 }
 
@@ -608,6 +623,8 @@ function tableJoinCondition(
     return `__cur.${alias} IS NOT DISTINCT FROM ${shifted}`;
   }
   const shifted = dialect.addInterval(`__prev.${alias}`, validateLimit(-offset.months), "MONTH", kind);
+  const own = dialect.sameDayJoin?.(`__cur.${alias}`, `__prev.${alias}`, shifted);
+  if (own !== undefined) return own;
   return `((__cur.${alias} IS NULL AND __prev.${alias} IS NULL) OR (__cur.${alias} = ${shifted} AND EXTRACT(DAY FROM __cur.${alias}) = EXTRACT(DAY FROM __prev.${alias})))`;
 }
 
@@ -733,7 +750,7 @@ export function buildPieQuery(
   return [
     `WITH pie_g AS (${grouped}),`,
     "pie_r AS (SELECT d0 AS __d0, m0 AS __m0, ROW_NUMBER() OVER (ORDER BY m0 DESC, d0 ASC NULLS LAST) AS __rk FROM pie_g WHERE m0 > 0)",
-    `SELECT CASE WHEN __rk <= ${n} THEN __d0 END AS d0, SUM(__m0) AS m0, __rk > ${n} AS ${PIE_OTHER_COLUMN}`,
+    `SELECT CASE WHEN __rk <= ${n} THEN __d0 END AS d0, SUM(__m0) AS m0, ${asBoolean(`__rk > ${n}`, source)} AS ${PIE_OTHER_COLUMN}`,
     "FROM pie_r GROUP BY 1, 3",
     `ORDER BY ${PIE_OTHER_COLUMN} ASC${orderTerms}`,
   ].join(" ");
@@ -809,7 +826,7 @@ export function buildBreakdownQuery(
       return `WITH ${ctes} ${rows}`;
     };
     const select = `SELECT bd_cats.__d0 AS d0, bd_top.__d1 AS d1, ${values.join(", ")}` +
-      (others ? ", bd_top.__brk IS NULL AS other" : "");
+      (others ? `, ${asBoolean("bd_top.__brk IS NULL", source)} AS other` : "");
     const group = `${from} GROUP BY bd_cats.__d0, bd_cats.__crk, bd_top.__d1, bd_top.__brk`;
     if (!calculate) return finish(`${select} ${group} ORDER BY bd_cats.__crk, bd_top.__brk NULLS LAST`);
 
@@ -919,10 +936,7 @@ export function buildDistinctValuesQuery(
   }
 
   parts.push(`GROUP BY ${expr}`);
-  parts.push("ORDER BY count DESC, value ASC NULLS LAST");
-  parts.push(`LIMIT ${validLimit}`);
-
-  return parts.join(" ");
+  return `${orderedBy(dialectOf(source), parts.join(" "), "count DESC, value ASC NULLS LAST")} LIMIT ${validLimit}`;
 }
 
 export function buildRangeQuery(

@@ -47,7 +47,7 @@ is another site's.
 
 Everything on the server belongs to a workspace. Tables looked up by workspace carry `workspace_id`; rows that hang off a
 report (grants, live-source bindings and their cache) take the report's workspace, and users, Google credentials and
-PostgreSQL connections belong to a person across workspaces. A server with shared workspaces has one default workspace. Personal workspaces (hosted) give each user their own on
+saved database connections belong to a person across workspaces. A server with shared workspaces has one default workspace. Personal workspaces (hosted) give each user their own on
 first sign-in.
 A user reaches a workspace through a membership with a role (owner or editor).
 

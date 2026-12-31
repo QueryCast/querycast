@@ -29,7 +29,7 @@ like other widgets.
 - **SQL.** Queries are built from the document at run time, so a planner change applies to every saved report.
 - **Runtime state.** Active filters, drill paths, parameter values and optional-metric choices live in the UI store.
   Controls can store a default value so a reopened report starts from the same state.
-- **Anything the server trusts.** Sheet ids, BigQuery and PostgreSQL tables, connections and credentials the server acts on live in server-side
+- **Anything the server trusts.** Sheet ids, live tables, connections and credentials the server acts on live in server-side
   bindings. See [06_google-credentials.md](06_google-credentials.md).
 - **Images, on a server.** Saved to a server, images move out of the JSON into the blob store. Local export keeps them
   embedded so a report file stays self-contained.

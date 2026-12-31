@@ -82,14 +82,14 @@ export function builtin(name: string, type: FieldType, required: readonly Parame
 }
 
 export function sameType(name: string, min: number, max = Infinity): CompileCall {
-  return (node, compile) => {
+  return (node, compile, dialect) => {
     checkArity(node, min, max);
     let type: ExpressionType = "null";
     const args = node.args.map((expression) => {
       const value = compile(expression);
       requireType(value.type, type, expression.position);
       if (type === "null") type = value.type;
-      return value.sql;
+      return dialect.formula.commonType?.(value.sql, value.type) ?? value.sql;
     });
     return { sql: `${name}(${args.join(", ")})`, type };
   };
@@ -153,8 +153,12 @@ export type FormulaDialect = {
   negatable(value: string): string;
   /** The left side of `+ - * /`: whole numbers must divide and overflow as doubles do. */
   leftOperand(value: string): string;
+  /** The right one, where the engine can't combine every pair of number types. Absent = as it is. */
+  rightOperand?(value: string): string;
   /** NULL when `right` is 0. */
   remainder(left: string, right: string): string;
+  /** One of several values that give one result, such as `if`'s, where the engine can't settle on their type itself. */
+  commonType?(value: string, type: ExpressionType): string;
 };
 
 export function functionsByName(functions: Record<string, CompileCall | string>): FormulaDialect["functions"] {
