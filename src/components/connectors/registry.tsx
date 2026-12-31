@@ -4,6 +4,7 @@ import type { LiveSourceKind } from "../../document/types";
 import { BigQueryConnectDialog } from "../BigQueryConnectDialog";
 import { ClickHouseConnectDialog } from "../ClickHouseConnectDialog";
 import { MysqlConnectDialog } from "../MysqlConnectDialog";
+import { SqlserverConnectDialog } from "../SqlserverConnectDialog";
 import { PostgresConnectDialog } from "../PostgresConnectDialog";
 import type { IconName } from "../ui/Icon";
 import { SampleDataDialog } from "./SampleDataDialog";
@@ -87,6 +88,17 @@ export const CONNECTORS: readonly Connector[] = [
     keywords: "mysql sql database",
     unavailable: (env) => (env.offers("mysql") ? null : NOT_SET_UP),
     start: { kind: "dialog", Dialog: MysqlConnectDialog },
+  },
+  {
+    id: "sqlserver",
+    name: "SQL Server",
+    description: "Tables and views",
+    category: "databases",
+    icon: "server",
+    live: true,
+    keywords: "sql server sqlserver mssql microsoft azure tsql database",
+    unavailable: (env) => (env.offers("sqlserver") ? null : NOT_SET_UP),
+    start: { kind: "dialog", Dialog: SqlserverConnectDialog },
   },
   {
     id: "bigquery",

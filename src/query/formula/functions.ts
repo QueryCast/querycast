@@ -147,7 +147,8 @@ const aggregateFunctions: Record<string, CompileCall> = {
 
 const allFunctions = { ...scalarFunctions, ...aggregateFunctions };
 const aggregateFunctionNames = new Set(Object.keys(aggregateFunctions).map((name) => name.toLowerCase()));
-const byName = new Map(Object.entries(allFunctions).map(([name, compile]) => [name.toLowerCase(), compile]));
+/** As DuckDB runs them, by lower-cased name. */
+export const defaultFunctions: ReadonlyMap<string, CompileCall> = new Map(Object.entries(allFunctions).map(([name, compile]) => [name.toLowerCase(), compile]));
 export const formulaFunctionNames: readonly string[] = Object.keys(allFunctions);
 
 export function isAggregateFunctionName(name: string): boolean {
@@ -155,7 +156,7 @@ export function isAggregateFunctionName(name: string): boolean {
 }
 
 export function compileScalarCall(node: Call, compile: CompileExpression, dialect: SqlDialect = duckdbDialect): CompiledExpression {
-  const handler = byName.get(node.name);
+  const handler = defaultFunctions.get(node.name);
   if (!handler) throw new FormulaError(`Unknown function ${node.name}`, node.position);
   const override = dialect.formula.functions.get(node.name);
   try {

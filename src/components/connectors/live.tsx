@@ -9,6 +9,7 @@ import { bigQueryTablePath } from "../../query/liveProtocol";
 import { BigQuerySettings } from "../datasource/BigQuerySettings";
 import { ClickHouseConnectDialog } from "../ClickHouseConnectDialog";
 import { MysqlConnectDialog } from "../MysqlConnectDialog";
+import { SqlserverConnectDialog } from "../SqlserverConnectDialog";
 import { PostgresConnectDialog } from "../PostgresConnectDialog";
 import type { IconName } from "../ui/Icon";
 
@@ -132,6 +133,23 @@ const LIVE_SOURCES: Record<LiveSourceKind, LiveSourceUi> = {
       label: "Connect again",
       fixesOwn: false,
       Dialog: ({ ds, onClose }) => <MysqlConnectDialog onClose={onClose} {...(ds.liveTable && { rebind: { dataSourceId: ds.id, table: ds.liveTable } })} />,
+    },
+  },
+  sqlserver: {
+    kind: "sqlserver",
+    name: "SQL Server",
+    badge: "MS",
+    icon: "server",
+    path: (ds) => (ds.liveTable ? liveRelationPath({ schema: ds.liveTable.schema, name: ds.liveTable.table }) : ds.name),
+    tag: (_ds, binding) => (typeof binding?.details.connection === "string" ? { text: binding.details.connection, title: "Connection" } : null),
+    credential: "database user",
+    failureText: databaseFailureText,
+    unboundText: "This table isn't connected on the server. Connect it again with one of your connections.",
+    reconnect: {
+      kind: "dialog",
+      label: "Connect again",
+      fixesOwn: false,
+      Dialog: ({ ds, onClose }) => <SqlserverConnectDialog onClose={onClose} {...(ds.liveTable && { rebind: { dataSourceId: ds.id, table: ds.liveTable } })} />,
     },
   },
 };

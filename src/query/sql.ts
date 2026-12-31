@@ -74,13 +74,16 @@ function fieldExpr(field: Field, source: SqlSource): { sql: string; aggregated: 
     const column = dialect.quoteIdent(field.id);
     return { sql: field.type === "boolean" && dialect.booleanColumn ? dialect.booleanColumn(column) : column, aggregated: false };
   }
-  const { sql, aggregated, type } = compileFormula(field.formula, source.fields, {
+  const dialect = dialectOf(source);
+  const { sql, aggregated, type, constant } = compileFormula(field.formula, source.fields, {
     fieldId: field.id,
     parameters: source.parameters,
     ...(source.dialect && { dialect: source.dialect }),
   });
   if (source.formulaBudget && (source.formulaBudget.left -= sql.length) < 0) throw new Error("This uses too many calculated fields at once.");
-  return { sql: type === "boolean" ? asBoolean(sql, source) : sql, aggregated };
+  const value = type === "boolean" ? asBoolean(sql, source) : sql;
+  const anyColumn = constant && dialect.perRow ? source.fields.find((f) => !isCalculatedField(f)) : undefined;
+  return { sql: anyColumn ? dialect.perRow!(value, dialect.quoteIdent(anyColumn.id)) : value, aggregated };
 }
 
 const asBoolean = (condition: string, source: SqlSource) => dialectOf(source).asBoolean?.(condition) ?? condition;
@@ -93,6 +96,13 @@ function dimensionColumn(sql: string, field: Field, source: SqlSource): string {
 
 const addend = (sql: string, agg: "sum" | "avg", field: Field, source: SqlSource) =>
   dialectOf(source).addend?.(sql, agg, isCalculatedField(field) ? undefined : field.nativeType) ?? sql;
+
+export const anyValue = (dialect: SqlDialect, value: string): string => dialect.aggregates.anyValue?.(value) ?? `ANY_VALUE(${value})`;
+
+const orderedCte = (dialect: SqlDialect, select: string): string => dialect.orderedCte?.(select) ?? select;
+
+export const limitClause = (dialect: SqlDialect, count: number, offset?: number, ordered = true): string =>
+  dialect.limit?.(count, offset ?? 0, ordered) ?? `LIMIT ${count}${offset === undefined ? "" : ` OFFSET ${offset}`}`;
 
 function dimensionDateKind(dim: DimensionRef, field: Field, source: SqlSource): DateKind {
   return dim.granularity !== undefined ? "DATE" : fieldDateKind(field, dialectOf(source));
@@ -185,11 +195,11 @@ function dateBoundExpr(
 }
 
 function inExpr(expr: string, values: readonly ScalarValue[], source: SqlSource): string {
+  const dialect = dialectOf(source);
   if (values.length === 0) {
-    return "FALSE";
+    return dialect.booleans?.never ?? "FALSE";
   }
 
-  const dialect = dialectOf(source);
   let hasNull = false;
   const seenLiterals = new Set<string>();
   const nonNullLiterals: string[] = [];
@@ -300,6 +310,9 @@ function savedFilterExpr(filter: SavedFilter, source: SqlSource): string {
   if (filter.conditions.length === 0) return "TRUE";
   const joiner = filter.match === "any" ? " OR " : " AND ";
   const body = filter.conditions.map((c) => conditionExpr(c, filter.name, source)).join(joiner);
+  const { booleans } = dialectOf(source);
+  // In a WHERE a condition that is NULL already keeps no row.
+  if (booleans) return filter.mode === "exclude" ? booleans.notTrue(body) : `(${body})`;
   const coalesced = `COALESCE((${body}), FALSE)`;
   return filter.mode === "exclude" ? `NOT ${coalesced}` : coalesced;
 }
@@ -410,7 +423,7 @@ function buildOrderByClause(
   source: SqlSource,
   validAliases: ReadonlySet<string>,
   basePrefix = "",
-  /** What a grouped column is computed from, where the same SELECT names it. */
+  /** What a column is computed from, where the same SELECT names it. */
   columnSource: (column: string, dimension: string | undefined) => string | undefined = () => undefined,
 ): string {
   const validSorts = sortKeys(spec, source.fields, validAliases);
@@ -421,7 +434,7 @@ function buildOrderByClause(
   });
   const terms = validSorts.map(({ column, dir }) => {
     const prefix = isBaseColumn(column) ? basePrefix : "";
-    const grouped = isBaseColumn(column) ? columnSource(column, column.startsWith("d") ? exprs[Number(column.slice(1))] : undefined) : undefined;
+    const grouped = columnSource(column, column.startsWith("d") ? exprs[Number(column.slice(1))] : undefined);
     return dialectOf(source).orderTerm(`${prefix}${column}`, dir === "asc" ? "ASC NULLS LAST" : "DESC NULLS LAST", grouped);
   });
   return terms.length ? `ORDER BY ${terms.join(", ")}` : "";
@@ -435,12 +448,12 @@ export function ordersRowsByMetric(spec: QuerySpec, fields: readonly Field[], br
   return sortKeys(spec, fields, aliases).some((s) => s.column.startsWith("m"));
 }
 
-function orderAndWindowParts(spec: QuerySpec, order: string, page: QueryPage | undefined): string[] {
+function orderAndWindowParts(spec: QuerySpec, order: string, page: QueryPage | undefined, dialect: SqlDialect): string[] {
   const parts = order ? [order] : [];
   if (page) {
-    parts.push(`LIMIT ${validateLimit(page.limit)} OFFSET ${validateLimit(page.offset)}`);
+    parts.push(limitClause(dialect, validateLimit(page.limit), validateLimit(page.offset), Boolean(order)));
   } else if (spec.limit !== undefined) {
-    parts.push(`LIMIT ${validateLimit(spec.limit)}`);
+    parts.push(limitClause(dialect, validateLimit(spec.limit), undefined, Boolean(order)));
   }
   return parts;
 }
@@ -563,7 +576,7 @@ export function buildQuery(
   }
   // Only then: merged live queries need the plain shape. A calculated chart names its columns by subquery already.
   if (!calculate && dialectOf(source).ordered && source.fields.some((f) => validAliases.has(f.id))) sql = `SELECT * FROM (${sql})`;
-  return [sql, ...orderAndWindowParts(spec, order, page)].join(" ");
+  return [sql, ...orderAndWindowParts(spec, order, page, dialectOf(source))].join(" ");
 }
 
 export type QueryPage = { limit: number; offset: number };
@@ -602,8 +615,9 @@ function previousBucket(expr: string, dim: DimensionRef, offset: PeriodOffset, s
 /** Limit the finished comparison to the current axis, after each period's window calculations. */
 export function onComparisonAxis(previous: string, axis: string, dim: DimensionRef, alignment: DateAlignment, source: SqlSource): string {
   const dialect = dialectOf(source);
+  const rows = orderedCte(dialect, previous);
   if (dim.fieldId !== alignment.fieldId) {
-    return `SELECT p.* FROM (${previous}) AS p JOIN (${axis}) AS c ON ${dialect.nullSafeEq("p", "c", ["d0"])}`;
+    return `SELECT p.* FROM (${rows}) AS p JOIN (${axis}) AS c ON ${dialect.nullSafeEq("p", "c", ["d0"])}`;
   }
   // Charts match dates without a granularity by day.
   const kind = dimensionDateKind(dim, findField(dim.fieldId, source), source);
@@ -613,7 +627,7 @@ export function onComparisonAxis(previous: string, axis: string, dim: DimensionR
   const start = previousBucket(bucket("MIN(d0)"), bucketed, alignment.offset, source);
   const end = previousBucket(bucket("MAX(d0)"), bucketed, alignment.offset, source);
   const bounds = `SELECT ${start} AS lo, ${end} AS hi FROM (${axis}) AS c`;
-  return `SELECT p.* FROM (${previous}) AS p CROSS JOIN (${bounds}) AS dates WHERE ${bucket("p.d0")} BETWEEN dates.lo AND dates.hi`;
+  return `SELECT p.* FROM (${rows}) AS p CROSS JOIN (${bounds}) AS dates WHERE ${bucket("p.d0")} BETWEEN dates.lo AND dates.hi`;
 }
 
 function tableJoinCondition(
@@ -665,6 +679,8 @@ export function buildTableComparisonQuery(
   const outerSelect: string[] = [];
   const validAliases = new Set<string>();
   const joinConditions: string[] = [];
+  /** What a comparison column is computed from, where ORDER BY can't name one in an expression. */
+  const comparisonSource = new Map<string, string>();
 
   for (let i = 0; i < spec.dimensions.length; i++) {
     const dim = spec.dimensions[i]!;
@@ -692,12 +708,10 @@ export function buildTableComparisonQuery(
     const prevVal = `CAST(__prev.${shown} AS ${dialect.types.double})`;
 
     cteSelect.push(`${expr} AS ${alias}`);
-    outerSelect.push(
-      `__cur.${shown} AS ${alias}`,
-      `__prev.${shown} AS ${prevAlias}`,
-      `(${curVal} - ${prevVal}) AS ${deltaAlias}`,
-      `CASE WHEN __cur.${shown} IS NULL OR __prev.${shown} IS NULL OR __prev.${shown} = 0 THEN NULL ELSE (${curVal} - ${prevVal}) / ABS(${prevVal}) END AS ${pctAlias}`,
-    );
+    const delta = `(${curVal} - ${prevVal})`;
+    const pct = `CASE WHEN __cur.${shown} IS NULL OR __prev.${shown} IS NULL OR __prev.${shown} = 0 THEN NULL ELSE (${curVal} - ${prevVal}) / ABS(${prevVal}) END`;
+    outerSelect.push(`__cur.${shown} AS ${alias}`, `__prev.${shown} AS ${prevAlias}`, `${delta} AS ${deltaAlias}`, `${pct} AS ${pctAlias}`);
+    if (dialect.groupsByExpression) comparisonSource.set(prevAlias, `__prev.${shown}`).set(deltaAlias, delta).set(pctAlias, pct);
     validAliases.add(alias);
     validAliases.add(prevAlias);
     validAliases.add(deltaAlias);
@@ -736,8 +750,8 @@ export function buildTableComparisonQuery(
       : `FROM __cur LEFT JOIN __prev ON ${joinConditions.join(" AND ")}`,
   ];
 
-  const order = buildOrderByClause(spec, source, validAliases, calculate ? "__cur." : "", (column) => `__cur.${column}`);
-  parts.push(...orderAndWindowParts(spec, order, page));
+  const order = buildOrderByClause(spec, source, validAliases, calculate ? "__cur." : "", (column) => (isBaseColumn(column) ? `__cur.${column}` : comparisonSource.get(column)));
+  parts.push(...orderAndWindowParts(spec, order, page, dialect));
 
   return parts.join(" ");
 }
@@ -758,13 +772,17 @@ export function buildPieQuery(
   const grouped = buildQuery({ ...spec, sort: [], limit: undefined }, source, extraFilters);
   if (grouped === null) return null;
   const n = validateLimit(maxSlices);
-  const order = buildOrderByClause(spec, source, new Set(["d0", "m0"]));
+  const dialect = dialectOf(source);
+  const slice = `CASE WHEN __rk <= ${n} THEN __d0 END`;
+  const selected = dialect.groupsByExpression ? (column: string) => (column === "d0" ? slice : "SUM(__m0)") : undefined;
+  const order = buildOrderByClause(spec, source, new Set(["d0", "m0"]), "", selected);
   const orderTerms = order.replace(/^ORDER BY /, ", ");
+  const other = asBoolean(`__rk > ${n}`, source);
   return [
-    `WITH pie_g AS (${grouped}),`,
-    `pie_r AS (SELECT d0 AS __d0, m0 AS __m0, ROW_NUMBER() OVER (ORDER BY m0 DESC, ${dialectOf(source).orderTerm("d0", "ASC NULLS LAST")}) AS __rk FROM pie_g WHERE m0 > 0)`,
-    `SELECT CASE WHEN __rk <= ${n} THEN __d0 END AS d0, SUM(__m0) AS m0, ${asBoolean(`__rk > ${n}`, source)} AS ${PIE_OTHER_COLUMN}`,
-    "FROM pie_r GROUP BY 1, 3",
+    `WITH pie_g AS (${orderedCte(dialect, grouped)}),`,
+    `pie_r AS (SELECT d0 AS __d0, m0 AS __m0, ROW_NUMBER() OVER (ORDER BY m0 DESC, ${dialect.orderTerm("d0", "ASC NULLS LAST")}) AS __rk FROM pie_g WHERE m0 > 0)`,
+    `SELECT ${slice} AS d0, SUM(__m0) AS m0, ${other} AS ${PIE_OTHER_COLUMN}`,
+    `FROM pie_r GROUP BY ${dialect.groupsByExpression ? `${slice}, ${other}` : "1, 3"}`,
     `ORDER BY ${PIE_OTHER_COLUMN} ASC${orderTerms}`,
   ].join(" ");
 }
@@ -845,7 +863,7 @@ export function buildBreakdownQuery(
     if (!calculate) return finish(`${select} ${group} ORDER BY bd_cats.__crk, ${dialect.orderTerm("bd_top.__brk", "NULLS LAST")}`);
 
     // Each series runs along its categories; the series rank tells a real NULL breakdown value from Others (no rank).
-    const totals = shares.map((i) => `, ANY_VALUE(${shareTotals}.__t${i}) AS __t${i}`).join("");
+    const totals = shares.map((i) => `, ${anyValue(dialect, `${shareTotals}.__t${i}`)} AS __t${i}`).join("");
     const grouped = `${select}, bd_cats.__crk, bd_top.__brk${totals} ${group}`;
     const metrics = spec.metrics.map((m, i) => `${shownMetric(m, i, source, "ORDER BY __crk", "PARTITION BY __brk", `__t${i}`)} AS m${i}`);
     return finish(`SELECT d0, d1, ${metrics.join(", ")}${others ? ", other" : ""} FROM (${grouped}) AS __base ORDER BY __crk, ${dialect.orderTerm("__brk", "NULLS LAST")}`);
@@ -898,8 +916,8 @@ export function buildBreakdownQuery(
     // A shown breakdown value is a single bd_g row, so it keeps the value aggregated from its raw rows; Others combines.
     const values = metricExprs.map((_, i) =>
       others
-        ? `CASE WHEN bd_top.__brk IS NULL THEN ${combine(i, "bd_g")} ELSE ANY_VALUE(bd_g.__m${i}) END AS m${i}`
-        : `ANY_VALUE(bd_g.__m${i}) AS m${i}`,
+        ? `CASE WHEN bd_top.__brk IS NULL THEN ${combine(i, "bd_g")} ELSE ${anyValue(dialect, `bd_g.__m${i}`)} END AS m${i}`
+        : `${anyValue(dialect, `bd_g.__m${i}`)} AS m${i}`,
     );
     return selectSeries(
       ctes.join(", "),
@@ -952,7 +970,7 @@ export function buildDistinctValuesQuery(
   }
 
   parts.push(`GROUP BY ${expr}`);
-  return `${orderedBy(dialectOf(source), parts.join(" "), `count DESC, ${dialectOf(source).orderTerm("value", "ASC NULLS LAST", expr)}`)} LIMIT ${validLimit}`;
+  return `${orderedBy(dialectOf(source), parts.join(" "), `count DESC, ${dialectOf(source).orderTerm("value", "ASC NULLS LAST", expr)}`)} ${limitClause(dialectOf(source), validLimit)}`;
 }
 
 export function buildRangeQuery(

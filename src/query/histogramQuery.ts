@@ -1,5 +1,6 @@
 import type { QuerySpec } from "../document/types";
 import {
+  anyValue,
   buildWhereClause,
   DEFAULT_BREAKDOWN_LIMIT,
   dialectOf,
@@ -74,17 +75,20 @@ export function buildHistogramQuery(
   const baseWhere = buildWhereClause([...spec.filters, ...extraFilters], source);
   const baseWhereSql = baseWhere ? ` ${baseWhere}` : "";
   // x - x = 0 is false for NULL, NaN and ±Infinity in every dialect; those values count as blanks.
-  const finite = `${v} - ${v} = 0`;
+  const finite = dialect.finite?.(v) ?? `${v} - ${v} = 0`;
   const finiteWhere = baseWhere ? ` ${baseWhere} AND ${finite}` : ` WHERE ${finite}`;
   const capDbl = `CAST(${MAX_HISTOGRAM_COMPUTED_BINS + 1}.0 AS ${dbl})`;
   const maxDbl = `CAST(${MAX_HISTOGRAM_COMPUTED_BINS}.0 AS ${dbl})`;
   const capBi = `CAST(${MAX_HISTOGRAM_COMPUTED_BINS + 1} AS ${bi})`;
   const clampBins = (expr: string) => `GREATEST(CAST(1 AS ${bi}), CAST(LEAST(${expr}, ${capDbl}) AS ${bi}))`;
 
+  const ceil = (value: string) => dialect.ceil?.(value) ?? `CEIL(${value})`;
+  const round = (value: string) => dialect.round?.(value) ?? `ROUND(${value})`;
   const once = dialect.oneRowSuffix ?? "";
+  const params = dialect.computedOnce ? "hist_row" : "hist_params";
   const ctes: string[] = [
     `hist_stats AS (SELECT MIN(__x) AS __min, MAX(__x) AS __max, COUNT(__x) AS __n, COUNT(*) - COUNT(__x) AS __nulls, ` +
-      `CASE WHEN COUNT(__x) > 0 AND MAX(ABS(__x - ROUND(__x))) = 0 THEN 1 ELSE 0 END AS __whole ` +
+      `CASE WHEN COUNT(__x) > 0 AND MAX(ABS(__x - ${round("__x")})) = 0 THEN 1 ELSE 0 END AS __whole ` +
       `FROM (SELECT CASE WHEN ${finite} THEN ${v} END AS __x FROM ${table}${baseWhereSql}) AS __hs)`,
   ];
 
@@ -93,12 +97,12 @@ export function buildHistogramQuery(
     const originExpr = `FLOOR(__min / ${stepLit}) * ${stepLit}`;
     const tooMany = `(__max - __min) / ${stepLit} > ${maxDbl}`;
     ctes.push(
-      `hist_params AS (SELECT __min, __max, __n, __nulls, __whole, ` +
+      `${params} AS (SELECT __min, __max, __n, __nulls, __whole, ` +
         `CASE WHEN __n > 0 AND __max > __min THEN ${stepLit} ELSE CAST(0.0 AS ${dbl}) END AS __step, ` +
         `CASE WHEN __n = 0 THEN CAST(0.0 AS ${dbl}) WHEN __max <= __min OR ${tooMany} THEN __min ELSE ${originExpr} END AS __origin, ` +
         `CASE WHEN __n = 0 THEN CAST(0 AS ${bi}) WHEN __max <= __min THEN CAST(1 AS ${bi}) WHEN ${tooMany} THEN ${capBi} ` +
         (options.binWidth === 1 ? `WHEN __whole = 1 THEN ${clampBins(`FLOOR(__max - ${originExpr}) + 1.0`)} ` : "") +
-        `ELSE ${clampBins(`CEIL(LEAST((__max - ${originExpr}) / ${stepLit} - 1e-12, ${capDbl}))`)} END AS __bins ` +
+        `ELSE ${clampBins(ceil(`LEAST((__max - ${originExpr}) / ${stepLit} - 1e-12, ${capDbl})`))} END AS __bins ` +
         `FROM hist_stats${once})`,
     );
   } else if (options.binCount !== undefined) {
@@ -106,18 +110,18 @@ export function buildHistogramQuery(
     ctes.push(
       `hist_step AS (SELECT __min, __max, __n, __nulls, __whole, ` +
         `CASE WHEN __n = 0 OR __max <= __min THEN CAST(0.0 AS ${dbl}) ` +
-        `WHEN __whole = 1 THEN GREATEST(CAST(1.0 AS ${dbl}), CEIL((__max - __min) / CAST(${k} AS ${dbl}))) ` +
+        `WHEN __whole = 1 THEN GREATEST(CAST(1.0 AS ${dbl}), ${ceil(`(__max - __min) / CAST(${k} AS ${dbl})`)}) ` +
         `ELSE (__max - __min) / CAST(${k} AS ${dbl}) END AS __step FROM hist_stats)`,
-      `hist_params AS (SELECT __min, __max, __n, __nulls, __whole, __step, ` +
+      `${params} AS (SELECT __min, __max, __n, __nulls, __whole, __step, ` +
         `CASE WHEN __n = 0 THEN CAST(0.0 AS ${dbl}) ELSE __min END AS __origin, ` +
         `CASE WHEN __n = 0 THEN CAST(0 AS ${bi}) WHEN __max <= __min THEN CAST(1 AS ${bi}) ` +
         `WHEN __whole = 1 AND __step = 1.0 THEN ${clampBins(`FLOOR(__max - __min) + 1.0`)} ` +
-        `WHEN __whole = 1 THEN ${clampBins(`CEIL(LEAST((__max - __min) / NULLIF(__step, 0) - 1e-12, ${capDbl}))`)} ` +
+        `WHEN __whole = 1 THEN ${clampBins(ceil(`LEAST((__max - __min) / NULLIF(__step, 0) - 1e-12, ${capDbl})`))} ` +
         `ELSE CAST(${k} AS ${bi}) END AS __bins ` +
         `FROM hist_step${once})`,
     );
   } else {
-    const target = `LEAST(CAST(20.0 AS ${dbl}), GREATEST(CAST(5.0 AS ${dbl}), CEIL(LOG10(CAST(GREATEST(__n, 1) AS ${dbl})) / LOG10(CAST(2.0 AS ${dbl})) + 1.0)))`;
+    const target = `LEAST(CAST(20.0 AS ${dbl}), GREATEST(CAST(5.0 AS ${dbl}), ${ceil(`LOG10(CAST(GREATEST(__n, 1) AS ${dbl})) / LOG10(CAST(2.0 AS ${dbl})) + 1.0`)}))`;
     const mag = `POWER(CAST(10.0 AS ${dbl}), FLOOR(LOG10(__raw)))`;
     const nice = `(CASE WHEN __raw / ${mag} <= 1.5 THEN 1.0 WHEN __raw / ${mag} <= 3.0 THEN 2.0 WHEN __raw / ${mag} <= 7.0 THEN 5.0 ELSE 10.0 END) * ${mag}`;
     const originExpr = `FLOOR(__min / NULLIF(__step, 0)) * __step`;
@@ -128,13 +132,17 @@ export function buildHistogramQuery(
       `hist_step AS (SELECT __min, __max, __n, __nulls, __whole, ` +
         `CASE WHEN __n = 0 OR __max <= __min THEN CAST(0.0 AS ${dbl}) ` +
         `WHEN __whole = 1 THEN GREATEST(CAST(1.0 AS ${dbl}), ${nice}) ELSE ${nice} END AS __step FROM hist_raw)`,
-      `hist_params AS (SELECT __min, __max, __n, __nulls, __whole, __step, ` +
+      `${params} AS (SELECT __min, __max, __n, __nulls, __whole, __step, ` +
         `CASE WHEN __n = 0 THEN CAST(0.0 AS ${dbl}) WHEN __max > __min THEN ${originExpr} ELSE __min END AS __origin, ` +
         `CASE WHEN __n = 0 THEN CAST(0 AS ${bi}) WHEN __max <= __min THEN CAST(1 AS ${bi}) ` +
         `WHEN __whole = 1 AND __step = 1.0 THEN ${clampBins(`FLOOR((__max - ${originExpr}) / NULLIF(__step, 0)) + 1.0`)} ` +
-        `ELSE ${clampBins(`CEIL(LEAST((__max - ${originExpr}) / NULLIF(__step, 0) - 1e-12, ${capDbl}))`)} END AS __bins ` +
+        `ELSE ${clampBins(ceil(`LEAST((__max - ${originExpr}) / NULLIF(__step, 0) - 1e-12, ${capDbl})`))} END AS __bins ` +
         `FROM hist_step${once})`,
     );
+  }
+
+  if (dialect.computedOnce) {
+    ctes.push(`hist_params AS (${dialect.computedOnce(params, ["__min", "__max", "__n", "__nulls", "__whole", "__step", "__origin", "__bins"])})`);
   }
 
   // Snap 1-ULP division rounding to the exact [origin + bin * step, origin + (bin + 1) * step) boundary so cross-filter
@@ -156,7 +164,7 @@ export function buildHistogramQuery(
     ctes.push(
       `hist_g AS (SELECT ${snappedBinExpr} AS __bin, __bins, COUNT(*) AS __m0 ` +
         `FROM (SELECT ${v} AS __v, hist_params.__origin, hist_params.__step, hist_params.__bins, ${rawBinExpr} AS __rb ` +
-        `FROM ${table} CROSS JOIN hist_params${rowGate}) AS __hb GROUP BY 1, 2)`,
+        `FROM ${table} CROSS JOIN hist_params${rowGate}) AS __hb GROUP BY ${dialect.groupsByExpression ? `${snappedBinExpr}, __bins` : "1, 2"})`,
     );
     return (
       `WITH ${ctes.join(", ")} ` +
@@ -185,7 +193,7 @@ export function buildHistogramQuery(
       "hist_g",
       `SELECT ${snappedBinExpr} AS __bin, __d1, __bins, COUNT(*) AS __m0 ` +
         `FROM (SELECT ${v} AS __v, ${e1} AS __d1, hist_params.__origin, hist_params.__step, hist_params.__bins, ${rawBinExpr} AS __rb ` +
-        `FROM ${table} CROSS JOIN hist_params${rowGate}) AS __hb GROUP BY 1, 2, 3`,
+        `FROM ${table} CROSS JOIN hist_params${rowGate}) AS __hb GROUP BY ${dialect.groupsByExpression ? `${snappedBinExpr}, __d1, __bins` : "1, 2, 3"}`,
     ),
     dialect.materializedCte(
       "hist_top",
@@ -195,7 +203,7 @@ export function buildHistogramQuery(
         `__brk <= ${topN}`,
       ),
     ),
-    `hist_out AS (SELECT hist_g.__bin AS __bin, hist_g.__bins AS __bins, hist_top.__brk AS __brk, ANY_VALUE(hist_top.__d1) AS __d1, ` +
+    `hist_out AS (SELECT hist_g.__bin AS __bin, hist_g.__bins AS __bins, hist_top.__brk AS __brk, ${anyValue(dialect, "hist_top.__d1")} AS __d1, ` +
       `CAST(SUM(hist_g.__m0) AS ${bi}) AS __m0` +
       (others ? `, ${dialect.asBoolean?.("hist_top.__brk IS NULL") ?? "hist_top.__brk IS NULL"} AS __other` : "") +
       ` FROM hist_g ${others ? "LEFT JOIN" : "JOIN"} hist_top ON ${dialect.notDistinct("hist_g.__d1", "hist_top.__d1")} ` +

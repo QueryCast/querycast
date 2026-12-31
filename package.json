@@ -38,6 +38,7 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-grid-layout": "^2.4.0",
+    "tedious": "20.6.0",
     "zustand": "^5.0.3"
   },
   "devDependencies": {

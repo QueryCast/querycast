@@ -1,6 +1,6 @@
 import { orderedBy } from "./dialect";
 import type { QuerySpec } from "../document/types";
-import { buildWhereClause, dialectOf, dimensionExpr, metricExpr, reaggregation, validateLimit, type FilterPredicate, type SqlSource } from "./sql";
+import { anyValue, buildWhereClause, dialectOf, dimensionExpr, metricExpr, reaggregation, validateLimit, type FilterPredicate, type SqlSource } from "./sql";
 
 export const DEFAULT_PIVOT_COLUMN_LIMIT = 20;
 /** Metric values in the body: past this a table is slow to draw, and its result too large for the sources' byte limits. */
@@ -144,7 +144,7 @@ export function buildPivotQuery(
     const baseMetrics = rollups.flatMap((rg, i) =>
       rg.agg === "avg" ? [`SUM(CAST(${rg.col} AS ${dialect.types.double})) AS __s${i}`, `COUNT(${rg.col}) AS __n${i}`] : [`${metricExprs[i]} AS ${metricAliases[i]}`],
     );
-    ctes.push(dialect.materializedCte("pv_base", `SELECT ${[...baseDims, ...baseMetrics].join(", ")} ${from} GROUP BY ${baseAliases.join(", ")}`));
+    ctes.push(dialect.materializedCte("pv_base", `SELECT ${[...baseDims, ...baseMetrics].join(", ")} ${from} GROUP BY ${(dialect.groupsByExpression ? distinct : baseAliases).join(", ")}`));
   } else {
     const aggregate =
       distinct.length === 0
@@ -364,7 +364,7 @@ export function buildPivotQuery(
       const texts = metricAliases.map((m) => `COALESCE(${dialect.castText(`pv_cc.${m}`)}, '')`).join(", ',', ");
       const cell = `CASE WHEN pv_cc.__cn IS NOT NULL THEN CONCAT(${dialect.castText("pv_cc.__cn")}, ':'${texts && `, ${texts}`}) END`;
       parts.push(
-        `${select("row", [...rowDims.map((d) => `ANY_VALUE(${d})`), ...nulls(c)], metricsFrom("pv_rows").map((m) => `ANY_VALUE(${m})`), ["pv_rows.__rn", "NULL", "ANY_VALUE(pv_rows.__nrows)", "NULL", "ANY_VALUE(pv_rows.__lvl)"], dialect.aggregates.joinText(cell, "|"))} ` +
+        `${select("row", [...rowDims.map((d) => anyValue(dialect, d)), ...nulls(c)], metricsFrom("pv_rows").map((m) => anyValue(dialect, m)), ["pv_rows.__rn", "NULL", anyValue(dialect, "pv_rows.__nrows"), "NULL", anyValue(dialect, "pv_rows.__lvl")], dialect.aggregates.joinText(cell, "|"))} ` +
           `FROM pv_rows LEFT JOIN (${packedCellsJoin}) AS pv_cc ON pv_rows.__lvl = pv_cc.__lvl AND ${same("pv_rows", "pv_cc", rowAliases)} GROUP BY pv_rows.__rn`,
       );
     } else {

@@ -1,6 +1,6 @@
 import type { QuerySpec } from "../document/types";
 import { orderedBy } from "./dialect";
-import { buildWhereClause, dialectOf, dimensionExpr, validateLimit, type FilterPredicate, type SqlSource } from "./sql";
+import { anyValue, buildWhereClause, dialectOf, dimensionExpr, validateLimit, type FilterPredicate, type SqlSource } from "./sql";
 
 export const BOXPLOT_KIND_COLUMN = "__kind";
 export const BOXPLOT_POS_COLUMN = "__pos";
@@ -39,7 +39,7 @@ export function buildBoxplotQuery(
   const table = dialect.tableRef(source.table);
   const baseWhere = buildWhereClause([...spec.filters, ...extraFilters], source);
   // x - x = 0 is false for NULL, NaN and ±Infinity in every dialect, none of which has a place on the axis.
-  const finite = `${valExpr} - ${valExpr} = 0`;
+  const finite = dialect.finite?.(valExpr) ?? `${valExpr} - ${valExpr} = 0`;
   const nonNullWhere = baseWhere ? ` ${baseWhere} AND ${finite}` : ` WHERE ${finite}`;
 
   const d0Sort = spec.sort.find((s) => s.column === "d0" && (s.dir === "asc" || s.dir === "desc"));
@@ -66,16 +66,17 @@ export function buildBoxplotQuery(
     );
   }
 
+  const any = (value: string) => anyValue(dialect, value);
   const lowerFence = "bp_top.__q1 - 1.5 * (bp_top.__q3 - bp_top.__q1)";
   const upperFence = "bp_top.__q3 + 1.5 * (bp_top.__q3 - bp_top.__q1)";
 
   ctes.push(
     `bp_whiskers AS (` +
-      `SELECT ANY_VALUE(bp_top.__d0) AS __d0, ` +
-      `LEAST(COALESCE(MIN(CASE WHEN ${valExpr} >= ${lowerFence} THEN ${valExpr} END), ANY_VALUE(bp_top.__min)), ANY_VALUE(bp_top.__q1)) AS __low, ` +
-      `ANY_VALUE(bp_top.__q1) AS __q1, ANY_VALUE(bp_top.__med) AS __med, ANY_VALUE(bp_top.__q3) AS __q3, ` +
-      `GREATEST(COALESCE(MAX(CASE WHEN ${valExpr} <= ${upperFence} THEN ${valExpr} END), ANY_VALUE(bp_top.__max)), ANY_VALUE(bp_top.__q3)) AS __high, ` +
-      `ANY_VALUE(bp_top.__min) AS __min, ANY_VALUE(bp_top.__max) AS __max, ANY_VALUE(bp_top.__n) AS __n, bp_top.__pos AS __pos ` +
+      `SELECT ${any("bp_top.__d0")} AS __d0, ` +
+      `LEAST(COALESCE(MIN(CASE WHEN ${valExpr} >= ${lowerFence} THEN ${valExpr} END), ${any("bp_top.__min")}), ${any("bp_top.__q1")}) AS __low, ` +
+      `${any("bp_top.__q1")} AS __q1, ${any("bp_top.__med")} AS __med, ${any("bp_top.__q3")} AS __q3, ` +
+      `GREATEST(COALESCE(MAX(CASE WHEN ${valExpr} <= ${upperFence} THEN ${valExpr} END), ${any("bp_top.__max")}), ${any("bp_top.__q3")}) AS __high, ` +
+      `${any("bp_top.__min")} AS __min, ${any("bp_top.__max")} AS __max, ${any("bp_top.__n")} AS __n, bp_top.__pos AS __pos ` +
       `FROM ${table} JOIN bp_top ON ${dialect.notDistinct(catExpr, "bp_top.__d0")}${nonNullWhere} ` +
       `GROUP BY bp_top.__pos` +
     `)`,
@@ -97,5 +98,5 @@ export function buildBoxplotQuery(
     `CAST(NULL AS ${dbl}) AS median, CAST(NULL AS ${dbl}) AS q3, CAST(NULL AS ${dbl}) AS high, ` +
     `CAST(NULL AS ${dbl}) AS min, CAST(NULL AS ${dbl}) AS max, CAST(NULL AS ${bi}) AS n, __v AS outlier, __pos AS ${BOXPLOT_POS_COLUMN} ` +
     `FROM bp_out`;
-  return `WITH ${ctes.join(", ")} ${orderedBy(dialect, boxesAndOutliers, `${BOXPLOT_POS_COLUMN} ASC, ${BOXPLOT_KIND_COLUMN} ASC, ${dialect.orderTerm("outlier", "ASC NULLS LAST")}`)}`;
+  return `WITH ${ctes.join(", ")} ${orderedBy(dialect, boxesAndOutliers, `${BOXPLOT_POS_COLUMN} ASC, ${BOXPLOT_KIND_COLUMN} ASC, ${dialect.ordersUnionsByColumn ? "outlier ASC" : dialect.orderTerm("outlier", "ASC NULLS LAST")}`)}`;
 }

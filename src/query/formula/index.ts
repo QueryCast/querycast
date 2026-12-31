@@ -2,7 +2,7 @@ import type { Field, FieldType, Parameter } from "../../document/types";
 import { parameterBindings, type ParameterBinding } from "../parameters";
 import { duckdbDialect, fieldDateKind, type SqlDialect } from "../dialect";
 import { DialectError } from "../dialectError";
-import { MAX_SQL_LENGTH, requireType, type CompiledExpression } from "./calls";
+import { conditionOf, MAX_SQL_LENGTH, requireType, valueOf, type CompiledExpression } from "./calls";
 import { compileScalarCall, isAggregateFunctionName } from "./functions";
 import {
   FormulaError,
@@ -80,7 +80,7 @@ export function compileFormula(
   formula: string,
   fields: readonly Field[],
   options: CompileOptions = {},
-): { sql: string; type: FieldType; formula: string; aggregated: boolean } {
+): { sql: string; type: FieldType; formula: string; aggregated: boolean; constant: boolean } {
   const ast = parseFormula(formula);
   const active = new Set(options.fieldId === undefined ? [] : [options.fieldId]);
   const cache = new Map<string, CompiledExpression>();
@@ -115,7 +115,7 @@ export function compileFormula(
         const sql = dialect.literal(node.value);
         if (node.value === null) return { sql, type: "null" };
         if (typeof node.value === "number") return { sql: `CAST(${sql} AS ${dialect.types.double})`, type: "number", constant: node.value };
-        return { sql, type: typeof node.value === "string" ? "text" : "boolean" };
+        return typeof node.value === "string" ? { sql, type: "text" } : { sql: dialect.booleans?.condition(sql) ?? sql, type: "boolean" };
       }
       case "parameter": {
         const param = resolveParameter(node, parameters, allowDisplayNames);
@@ -123,7 +123,7 @@ export function compileFormula(
         if (param.type === "number") {
           return { sql: `CAST(${sql} AS ${dialect.types.double})`, type: "number", ...(typeof param.value === "number" && { constant: param.value }) };
         }
-        return { sql, type: param.type };
+        return { sql: param.type === "boolean" ? (dialect.booleans?.condition(sql) ?? sql) : sql, type: param.type };
       }
       case "reference": {
         const field = resolveReference(node, fields, allowDisplayNames);
@@ -146,6 +146,7 @@ export function compileFormula(
           field.type === "text" ? dialect.castText(column)
           : field.type === "date" ? dialect.asTimestamp(column, fieldDateKind(field, dialect))
           : field.type === "number" ? dialect.formula.numberColumn(column, field.nativeType)
+          : field.type === "boolean" && dialect.booleans ? dialect.booleans.condition(column)
           : field.type === "boolean" && dialect.booleanColumn ? dialect.booleanColumn(column)
           : column;
         return {
@@ -158,7 +159,7 @@ export function compileFormula(
         const operand = compileChild(node.operand);
         if (node.operator === "not") {
           requireType(operand.type, "boolean", node.operand.position);
-          return { sql: `(NOT (${operand.sql}))`, type: "boolean" };
+          return { sql: `(NOT (${conditionOf(operand, dialect)}))`, type: "boolean" };
         }
         requireType(operand.type, "number", node.operand.position);
         const sql = dialect.formula.negatable(operand.sql);
@@ -184,10 +185,10 @@ export function compileFormula(
         if (node.operator === "and" || node.operator === "or") {
           requireType(left.type, "boolean", node.left.position);
           requireType(right.type, "boolean", node.right.position);
-        } else {
-          requireType(right.type, left.type, node.right.position);
+          return { sql: `(${conditionOf(left, dialect)} ${node.operator} ${conditionOf(right, dialect)})`, type: "boolean" };
         }
-        return { sql: `(${left.sql} ${node.operator} ${right.sql})`, type: "boolean" };
+        requireType(right.type, left.type, node.right.position);
+        return { sql: `(${valueOf(left, dialect)} ${node.operator} ${valueOf(right, dialect)})`, type: "boolean" };
       }
       case "membership": {
         const operand = compileChild(node.operand);
@@ -196,9 +197,9 @@ export function compileFormula(
           const value = compileChild(expression);
           requireType(value.type, type, expression.position);
           if (type === "null") type = value.type;
-          return value.sql;
+          return valueOf(value, dialect);
         });
-        return { sql: `(${operand.sql} ${node.negated ? "NOT IN" : "IN"} (${values.join(", ")}))`, type: "boolean" };
+        return { sql: `(${valueOf(operand, dialect)} ${node.negated ? "NOT IN" : "IN"} (${values.join(", ")}))`, type: "boolean" };
       }
       case "call":
         return compileScalarCall(node, compileChild, dialect);
@@ -212,6 +213,7 @@ export function compileFormula(
     sql: result.sql,
     type: result.type === "null" ? "text" : result.type,
     aggregated,
+    constant: !aggregated && result.row === undefined,
     formula: options.allowDisplayNames
       ? mapFormulaReferences(
           formula,

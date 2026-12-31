@@ -2,8 +2,10 @@ import { describe, expect, it } from "bun:test";
 import type { DataWidget, Field } from "../../src/document/types";
 import { bigqueryDialect, postgresDialect } from "../../src/query/dialect";
 import { mysqlDialect } from "../../src/query/mysqlDialect";
+import { sqlserverDialect } from "../../src/query/sqlserverDialect";
+import type { SqlSource } from "../../src/query/sql";
 import { buildChartQueryBundle } from "../../src/query/widgetQueryBundle";
-import { coalesceLiveSql, parseSimpleAggregate, rewriteComparisonTable } from "./coalesce";
+import { coalesceLiveSql, parseSimpleAggregate, rewriteComparisonTable, type CoalesceOptions } from "./coalesce";
 
 const fields: Field[] = [
   { id: "event_ts", sourceName: "event_ts", name: "Event TS", type: "date", role: "dimension", nativeType: "TIMESTAMP" },
@@ -215,13 +217,6 @@ describe("coalesceLiveSql", () => {
     expect(rewritten!).not.toContain("LEFT JOIN");
   });
 
-  it("names every column of a rewritten comparison table, past the tenth metric", () => {
-    const metrics = Array.from({ length: 11 }, () => ({ fieldId: "revenue", agg: "sum" as const }));
-    const tbl = makeWidget("t", "table", { dimensions: [{ fieldId: "campaign" }], metrics, filters: [], sort: [] }, { dateRangeDimension: "event_ts", dateRange, comparison: "previousPeriod" });
-    const sql = buildChartQueryBundle(tbl, bqSource, emptyInteraction, { today: "2026-12-16" }).queries!.main;
-    expect(rewriteComparisonTable(sql, { backslashEscapes: true })).toContain("m10 AS m10, m10_prev AS m10_prev");
-  });
-
   it("merges MySQL widgets without reading keywords, quotes or comments inside their text and names", () => {
     const awkward = "it's \\' /* FROM */ -- ) ORDER BY `x` \\";
     const name = "region\\";
@@ -245,6 +240,39 @@ describe("coalesceLiveSql", () => {
     expect(plans[0]!.sql).toContain("SUM(`revenue`) AS __c0, SUM(`units`) AS __c1");
     const out = plans[0]!.split({ columns: ["d0", "__c0", "__c1"], rows: [["EMEA", 1, 2]] });
     expect(out.get(statements[1]!)).toEqual({ columns: ["d0", "m0"], rows: [["EMEA", 2]] });
+  });
+
+  it("merges SQL Server widgets without reading keywords, quotes or comments inside their text and names", () => {
+    const awkward = "it's \\' /* FROM */ -- ) ORDER BY [x] ]] é \\";
+    const name = "re]gion [FROM ' -- (";
+    const sqlserverSource = { table: "[a.b]].c].[ev'ents]", fields: fields.map((f) => (f.id === "region" ? { ...f, id: name } : f)), dialect: sqlserverDialect };
+    const statements = ["revenue", "units"].map((fieldId) =>
+      buildChartQueryBundle(
+        makeWidget(fieldId, "table", {
+          dimensions: [{ fieldId: name }],
+          metrics: [{ fieldId, agg: "sum" }],
+          filters: [{ kind: "in", dimension: { fieldId: "campaign" }, values: [awkward] }],
+          sort: [{ column: "d0", dir: "asc" }],
+        }),
+        sqlserverSource,
+        emptyInteraction,
+      ).queries!.main,
+    );
+    const plans = coalesceLiveSql(statements, { backslashEscapes: false, bracketIdentifiers: true });
+    expect(plans.map((plan) => plan.sql)).toEqual([
+      "SELECT [re]]gion [FROM ' -- (] AS d0, SUM(CAST([revenue] AS FLOAT)) AS __c0, SUM(CAST([units] AS FLOAT)) AS __c1 FROM [a.b]].c].[ev'ents] " +
+        `WHERE [campaign] IN (${sqlserverDialect.literal(awkward)}) GROUP BY [re]]gion [FROM ' -- (] ` +
+        "ORDER BY IIF([re]]gion [FROM ' -- (] IS NULL, 1, 0), d0 ASC",
+    ]);
+  });
+
+  it("names every column of a rewritten comparison table, past the tenth metric and in its sort", () => {
+    const metrics = Array.from({ length: 11 }, () => ({ fieldId: "revenue", agg: "sum" as const }));
+    const tbl = makeWidget("t", "table", { dimensions: [{ fieldId: "campaign" }], metrics, filters: [], sort: [{ column: "m10_prev", dir: "asc" }] }, { dateRangeDimension: "event_ts", dateRange, comparison: "previousPeriod" });
+    const rewritten = (source: SqlSource, options: CoalesceOptions) =>
+      rewriteComparisonTable(buildChartQueryBundle(tbl, source, emptyInteraction, { today: "2026-12-16" }).queries!.main, options);
+    expect(rewritten(bqSource, { backslashEscapes: true })).toContain("m10 AS m10, m10_prev AS m10_prev");
+    expect(rewritten({ table: "[dbo].[events]", fields, dialect: sqlserverDialect }, { bracketIdentifiers: true })).toMatch(/ORDER BY IIF\(m10_prev IS NULL, 1, 0\), m10_prev ASC, IIF\(d0 IS NULL, 1, 0\), d0 ASC$/);
   });
 
   it("refuses to rewrite compound aggregate expressions or unexpected comparison totals columns", () => {

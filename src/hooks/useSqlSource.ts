@@ -4,6 +4,7 @@ import { isLiveSource, type DataSource, type ParameterState, type Report } from 
 import { clickhouseDialect, clickhouseTablePath } from "../query/clickhouseDialect";
 import { bigqueryDialect, postgresDialect, postgresTablePath, type SqlDialect } from "../query/dialect";
 import { mysqlDialect, mysqlTablePath } from "../query/mysqlDialect";
+import { sqlserverDialect, sqlserverTablePath } from "../query/sqlserverDialect";
 import { bigQueryTablePath } from "../query/liveProtocol";
 import { parameterBindings } from "../query/parameters";
 import type { SqlSource } from "../query/sql";
@@ -17,6 +18,7 @@ function liveTarget(ds: DataSource): { table: string; dialect: SqlDialect } | nu
   if (ds.postgres) return { table: postgresTablePath(ds.postgres.schema, ds.postgres.table), dialect: postgresDialect };
   if (ds.kind === "clickhouse" && ds.liveTable) return { table: clickhouseTablePath(ds.liveTable.schema, ds.liveTable.table), dialect: clickhouseDialect };
   if (ds.kind === "mysql" && ds.liveTable) return { table: mysqlTablePath(ds.liveTable.schema, ds.liveTable.table), dialect: mysqlDialect };
+  if (ds.kind === "sqlserver" && ds.liveTable) return { table: sqlserverTablePath(ds.liveTable.schema, ds.liveTable.table), dialect: sqlserverDialect };
   return null;
 }
 
