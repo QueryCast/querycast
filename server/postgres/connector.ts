@@ -18,7 +18,8 @@ const MAX_CA_CERT_LENGTH = 256 * 1024;
 /** Only the certificates in a PEM file, so a private key pasted along with them is never stored. Null when one can't be read. */
 function readCaCert(pem: string): string | null {
   const certificates = pem.match(/-----BEGIN CERTIFICATE-----[^-]+-----END CERTIFICATE-----/g);
-  if (!certificates) return null;
+  // A block without its end was cut off when it was copied.
+  if (!certificates || certificates.length !== pem.split("-----BEGIN CERTIFICATE-----").length - 1) return null;
   try {
     for (const certificate of certificates) new X509Certificate(certificate);
   } catch {

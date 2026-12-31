@@ -203,6 +203,7 @@ describe("PostgreSQL connections", () => {
     expect(caCertOf({ caCert: `${TEST_KEY}\n${TEST_CERT}` }, saved)).toBe(TEST_CERT);
     expect(caCertOf({ caCert: TEST_KEY })).toContain("couldn't be read");
     expect(caCertOf({ caCert: TEST_CA.replace("MIIB", "AAAA") })).toContain("couldn't be read");
+    expect(caCertOf({ caCert: `${TEST_CA}\n${TEST_CERT.slice(0, 300)}` })).toContain("couldn't be read");
     expect(caCertOf({ url: "postgres://u:p@db.example.com/d?sslmode=require", caCert: TEST_CA })).toContain("sslmode=verify-full");
     expect(caCertOf({ url: "postgres://u:p@db.example.com/d?sslmode=require" }, saved)).toContain("sslmode=verify-full");
     expect(caCertOf({ sslmode: "require" }, saved)).toBe(TEST_CA);

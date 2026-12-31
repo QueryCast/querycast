@@ -90,8 +90,8 @@ certificate stays until you replace or remove it.
 
 If you can't get the CA certificate, **Encrypt only** encrypts without checking who is on the other end. Choose
 **Disable** only for a database on a network you trust. A pasted connection URL sets SSL with its `sslmode`:
-`?sslmode=verify-full` checks the certificate, as does a URL without one, `?sslmode=require` encrypts without the check,
-and `?sslmode=disable` turns SSL off.
+`?sslmode=verify-full` checks the certificate, `?sslmode=require` encrypts without the check, and `?sslmode=disable`
+turns SSL off. Without one, a new connection checks the certificate and an edited one keeps its setting.
 
 In the data source editor, the **PostgreSQL live** section sets **Data freshness**, as for BigQuery, and **Refresh
 now** re-reads the table's columns and clears cached results. The same query limits apply. Columns QueryCast can't
