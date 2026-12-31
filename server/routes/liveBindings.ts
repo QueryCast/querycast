@@ -171,11 +171,11 @@ export function liveBindingRoutes(deps: AppDeps, connectors: readonly LiveConnec
     if (freshnessSeconds !== undefined && !isLiveFreshnessChoice(freshnessSeconds)) return c.json(BAD_FRESHNESS, 400);
 
     const existing = await getLiveBinding(db, reportId, dataSourceId);
-    const read = await connector.readTarget(body, auth.owner, existing?.connector === connector.id ? existing : null);
+    const read = await connector.readTarget(body, auth.owner);
     if ("refusal" in read) return refused(c, read.refusal);
     if (await heldByAnother(existing, auth.owner, auth.workspaceId)) return forbidden(c, connector);
 
-    const { connectionId, target } = read;
+    const { connectionId, target, keep } = read;
     try {
       const { target: learned, ...described } = await connector.describe({ connectionId, credentialOwner: auth.owner, target });
       if (described.fields.length === 0) return c.json({ error: "That table has no columns QueryCast can chart.", code: "no_columns" }, 400);
@@ -188,6 +188,7 @@ export function liveBindingRoutes(deps: AppDeps, connectors: readonly LiveConnec
           connectionId,
           credentialOwner: auth.owner,
           target: { ...target, ...learned },
+          ...(keep && { keep }),
           ...(freshnessSeconds !== undefined && { freshnessSeconds }),
         },
         nowFn(),

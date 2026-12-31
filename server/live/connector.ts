@@ -37,12 +37,14 @@ export type LiveConnector<Target = any> = {
   readonly backend: LiveBackend;
   /** Why someone who didn't connect the source can't change it. */
   readonly rebindForbiddenMessage: string;
-  /** Checks a bind request's table, and that the caller owns any connection it names. */
+  /**
+   * Checks a bind request's table, and that the caller owns any connection it names. `keep`: settings the request left out,
+   * so connecting an existing source again leaves them as they are.
+   */
   readTarget(
     body: Record<string, unknown>,
     owner: string,
-    existing: LiveBindingRow<Target> | null,
-  ): Promise<{ connectionId: string | null; target: Target } | { refusal: Refusal }>;
+  ): Promise<{ connectionId: string | null; target: Target; keep?: readonly (keyof Target & string)[] } | { refusal: Refusal }>;
   /** Settings of its own a PATCH may change, besides data freshness. Null when the body names none. */
   readChange?(body: Record<string, unknown>, binding: LiveBindingRow<Target>): TargetChange | null | { refusal: Refusal };
   /** Reads the table's columns with the credential owner's access. */

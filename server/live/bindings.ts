@@ -73,7 +73,9 @@ export type LiveBindingInput = {
   connector: string;
   connectionId: string | null;
   credentialOwner: string;
-  target: unknown;
+  target: Record<string, unknown>;
+  /** Settings in `target` that only a new binding takes: an existing one of this connector keeps its own. */
+  keep?: readonly string[];
   freshnessSeconds?: number;
 };
 
@@ -84,16 +86,19 @@ export async function upsertLiveBinding(db: Db, input: LiveBindingInput, now: Da
     connector: input.connector,
     connection_id: input.connectionId,
     credential_owner: input.credentialOwner,
-    target: JSON.stringify(input.target),
     last_synced_at: at,
     last_error_reason: null,
     last_error_at: null,
     updated_at: at,
   };
   await db.transaction().execute(async (trx) => {
+    const current = input.keep && (await readBinding(trx, reportId, dataSourceId, lockRow(trx)));
+    const stored = current && current.connector === input.connector ? (current.target as Record<string, unknown>) : {};
+    const kept = Object.fromEntries((input.keep ?? []).filter((key) => key in stored).map((key) => [key, stored[key]]));
+    const target = JSON.stringify({ ...input.target, ...kept });
     const updated = await trx
       .updateTable("live_bindings")
-      .set((eb) => ({ ...bound, ...(input.freshnessSeconds !== undefined && { freshness_seconds: input.freshnessSeconds }), revision: nextRevision(eb) }))
+      .set((eb) => ({ ...bound, target, ...(input.freshnessSeconds !== undefined && { freshness_seconds: input.freshnessSeconds }), revision: nextRevision(eb) }))
       .where("report_id", "=", reportId)
       .where("data_source_id", "=", dataSourceId)
       .executeTakeFirst();
@@ -105,6 +110,7 @@ export async function upsertLiveBinding(db: Db, input: LiveBindingInput, now: Da
       .insertInto("live_bindings")
       .values({
         ...bound,
+        target,
         report_id: reportId,
         data_source_id: dataSourceId,
         freshness_seconds: input.freshnessSeconds ?? DEFAULT_LIVE_FRESHNESS_SECONDS,

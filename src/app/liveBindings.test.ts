@@ -1,9 +1,10 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   bindLiveTable,
   deleteLiveBinding,
   fetchLivePreview,
   loadLiveBindings,
+  loadLiveBindingsFor,
   refreshLiveBinding,
   updateLiveBinding,
   useLiveBindings,
@@ -152,6 +153,17 @@ describe("useLiveBindings store lifecycle", () => {
     const { bindings } = useLiveBindings.getState();
     expect(bindings.other?.failure).toMatchObject({ kind: "broken", reason: "not_editor" });
     expect(bindings.missing).toBeUndefined();
+  });
+
+  it("keeps a source connected while the report's bindings were loading", async () => {
+    let answer!: (res: Response) => void;
+    const pending = new Promise<Response>((resolve) => (answer = resolve));
+    const report = { id: "rep1", dataSources: [{ kind: "postgres" as const }] };
+    loadLiveBindingsFor({ fetch: () => pending }, report, () => true);
+    useLiveBindings.getState().set("added", SAMPLE_BINDING);
+    answer(jsonRes({ bindings: { ds1: SAMPLE_BINDING } }));
+    await vi.waitFor(() => expect(useLiveBindings.getState().loaded).toBe(true));
+    expect(Object.keys(useLiveBindings.getState().bindings).sort()).toEqual(["added", "ds1"]);
   });
 
   it("knows whether the server answered: a missing binding means unbound only once loaded", () => {

@@ -36,7 +36,7 @@ export function bigqueryConnector(deps: AppDeps): LiveConnector<BigQueryTarget> 
     rebindForbiddenMessage:
         "Only the person whose Google account is connected to this BigQuery source can change its table, billing project or byte cap, or switch it to Live.",
 
-    async readTarget(body, _owner, existing) {
+    async readTarget(body) {
       const text = (value: unknown) => (typeof value === "string" ? value : "");
       const parts = validateBigQueryParts({
         projectId: text(body.projectId),
@@ -47,7 +47,6 @@ export function bigqueryConnector(deps: AppDeps): LiveConnector<BigQueryTarget> 
       if (!parts.ok) return refuse(parts.error);
       const maxBytes = readMaxBytesBilled(body.maxBytesBilled);
       if ("refusal" in maxBytes) return maxBytes;
-      const kept = existing ? existing.target.maxBytesBilled : DEFAULT_BIGQUERY_MAX_BYTES_BILLED;
       return {
         connectionId: null,
         target: {
@@ -56,8 +55,9 @@ export function bigqueryConnector(deps: AppDeps): LiveConnector<BigQueryTarget> 
           tableId: parts.ref.tableId,
           billingProjectId: parts.ref.billingProjectId ?? null,
           location: null,
-          maxBytesBilled: maxBytes.value === undefined ? kept : maxBytes.value,
+          maxBytesBilled: maxBytes.value === undefined ? DEFAULT_BIGQUERY_MAX_BYTES_BILLED : maxBytes.value,
         },
+        ...(maxBytes.value === undefined && { keep: ["maxBytesBilled"] as const }),
       };
     },
 

@@ -156,7 +156,8 @@ export function loadLiveBindingsFor(
   useLiveBindings.getState().reset();
   if (!report.dataSources.some(isLiveSource)) return;
   void loadLiveBindings(deps, report.id).then((loaded) => {
-    if (loaded && stillOpen()) useLiveBindings.getState().reset(loaded);
+    // A source connected or changed while this loaded is newer than the answer.
+    if (loaded && stillOpen()) useLiveBindings.getState().reset({ ...loaded, ...useLiveBindings.getState().bindings });
   });
 }
 

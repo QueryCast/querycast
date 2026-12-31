@@ -37,8 +37,13 @@ async function exerciseLiveTables(db: Db, reportId: string) {
   const changed = (await getLiveBinding(db, reportId, "ds1"))!;
   expect(changed).toMatchObject({ revision: start + 2, target: { tableId: "orders", location: "EU", maxBytesBilled: oneTib, billingProjectId: "billing-proj" } });
   expect(await getBindingOf(db, "postgres", reportId, "ds1")).toBeNull();
-  binding.revision = (await upsertLiveBinding(db, input, now)).revision;
-  expect(binding.revision).toBe(start + 3);
+  // Connecting again without naming a cost cap keeps the one saved by then, and an explicit one replaces it.
+  const again = await upsertLiveBinding(db, { ...input, keep: ["maxBytesBilled"] }, now);
+  expect(again.target).toEqual({ tableId: "orders", billingProjectId: null, maxBytesBilled: oneTib });
+  const reset = await upsertLiveBinding(db, input, now);
+  expect(reset.target).toEqual(input.target);
+  binding.revision = reset.revision;
+  expect(binding.revision).toBe(start + 4);
 
   const key = { reportId, dataSourceId: "ds1", bindingRevision: binding.revision, sqlHash: hashLiveSql("SELECT 1"), freshnessSeconds: 900 };
   const result = { columns: ["n"], rows: [[42]] };
