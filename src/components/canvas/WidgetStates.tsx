@@ -4,11 +4,17 @@ import { Icon } from "../ui/Icon";
 
 function Message({ icon, title, detail, action }: { icon: React.ReactNode; title: string; detail?: string; action?: React.ReactNode }) {
   return (
-    <div className="flex h-full w-full flex-col items-center justify-center gap-1 px-4 text-center">
-      <div className="mb-1 text-[var(--qc-muted)] opacity-60">{icon}</div>
-      <div className="text-[13px] font-medium text-[var(--qc-text)]">{title}</div>
-      {detail && <div className="line-clamp-3 max-w-[32ch] text-xs text-[var(--qc-muted)]">{detail}</div>}
-      {action}
+    <div className="flex h-full w-full overflow-y-auto [container-type:size]">
+      <div className="m-auto flex min-w-0 flex-col items-center gap-1 px-1 text-center wrap-anywhere">
+        <div className="mb-1 text-[var(--qc-muted)] opacity-60 [@container(height<9rem)]:hidden">{icon}</div>
+        <div className="text-[13px] font-medium text-[var(--qc-text)]">{title}</div>
+        {detail && (
+          <div className="max-w-[32ch] text-xs text-[var(--qc-muted)]" title={detail}>
+            {detail}
+          </div>
+        )}
+        {action}
+      </div>
     </div>
   );
 }
