@@ -1,8 +1,8 @@
 /**
- * Which addresses a Postgres connection may reach. Link-local addresses (cloud metadata services) and unroutable ones
- * are never reachable. Loopback and private ranges are reachable only when the server allows private networks: on a
- * server where strangers sign in, they would let anyone probe the network the server runs in. The host is resolved
- * once and the connection opened to the address that was checked, so DNS can't change the answer in between.
+ * Which addresses a connection to a host someone typed may reach. Link-local addresses (cloud metadata services) and
+ * unroutable ones are never reachable. Loopback and private ranges are reachable only when the server allows private
+ * networks: on a server where strangers sign in, they would let anyone probe the network the server runs in. The host is
+ * resolved once and the connection opened to the address that was checked, so DNS can't change the answer in between.
  */
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";

@@ -1,7 +1,9 @@
 import type { Field, FieldType, Parameter } from "../../document/types";
 import { parameterBindings, type ParameterBinding } from "../parameters";
 import { duckdbDialect, fieldDateKind, type SqlDialect } from "../dialect";
-import { compileScalarCall, isAggregateFunctionName, MAX_SQL_LENGTH, postgresNumber, requireType, type CompiledExpression } from "./functions";
+import { DialectError } from "../dialectError";
+import { MAX_SQL_LENGTH, requireType, type CompiledExpression } from "./calls";
+import { compileScalarCall, isAggregateFunctionName } from "./functions";
 import {
   FormulaError,
   mapFormulaReferences,
@@ -62,6 +64,15 @@ function combine(result: CompiledExpression, operands: readonly CompiledExpressi
     throw new FormulaError("Row-level value used outside an aggregate function", row);
   }
   return { ...result, ...(aggregate && { aggregate }), ...(row !== undefined && { row }) };
+}
+
+function remainder(dialect: SqlDialect, left: string, right: string, position: number): string {
+  try {
+    return dialect.formula.remainder(left, right);
+  } catch (error) {
+    if (error instanceof DialectError) throw new FormulaError(error.message, position);
+    throw error;
+  }
 }
 
 /** An aggregated formula's SQL is valid only as a metric. */
@@ -131,12 +142,10 @@ export function compileFormula(
         }
         const column = dialect.quoteIdent(field.id);
         // Formula dates are one type in each dialect, so dates in a formula compare whatever the column's own type.
-        // A Postgres real is read through its text, as a local source reads the same value into a double: widening it
-        // directly would turn 0.1 into 0.10000000149011612.
         const sql =
           field.type === "text" ? dialect.castText(column)
-          : field.type === "date" ? dialect.asTimestamp(column, fieldDateKind(field))
-          : dialect.id === "postgres" && field.nativeType === "real" ? `CAST(CAST(${column} AS TEXT) AS DOUBLE PRECISION)`
+          : field.type === "date" ? dialect.asTimestamp(column, fieldDateKind(field, dialect))
+          : field.type === "number" ? dialect.formula.numberColumn(column, field.nativeType)
           : column;
         return {
           sql,
@@ -151,7 +160,7 @@ export function compileFormula(
           return { sql: `(NOT (${operand.sql}))`, type: "boolean" };
         }
         requireType(operand.type, "number", node.operand.position);
-        const sql = dialect.id === "postgres" ? postgresNumber(operand.sql) : operand.sql;
+        const sql = dialect.formula.negatable(operand.sql);
         const constant = operand.constant === undefined ? undefined : node.operator === "-" ? -operand.constant : operand.constant;
         return { sql: `(${node.operator}(${sql}))`, type: "number", ...(constant !== undefined && { constant }) };
       }
@@ -161,17 +170,9 @@ export function compileFormula(
         if ("+-*/%".includes(node.operator)) {
           requireType(left.type, "number", node.left.position);
           requireType(right.type, "number", node.right.position);
-          if (node.operator === "%" && dialect.id === "bigquery") {
-            throw new FormulaError("% isn't available on BigQuery sources yet: BigQuery's MOD takes whole numbers only.", node.position);
-          }
-          if (dialect.id === "postgres" && node.operator === "%") {
-            // Postgres has `%` for whole and NUMERIC values only.
-            return { sql: `CAST((CAST(${left.sql} AS NUMERIC) % NULLIF(CAST(${right.sql} AS NUMERIC), 0)) AS DOUBLE PRECISION)`, type: "number" };
-          }
-          // Postgres works integers out as integers: a division truncates and a SMALLINT product fails past 32,767.
-          // Widening the operator, not the column, keeps a column's own type for aggregates and index use.
-          const lhs = dialect.id === "postgres" ? `CAST(${left.sql} AS DOUBLE PRECISION)` : left.sql;
-          const rhs = node.operator === "/" || node.operator === "%" ? `NULLIF(${right.sql}, 0)` : right.sql;
+          if (node.operator === "%") return { sql: remainder(dialect, left.sql, right.sql, node.position), type: "number" };
+          const lhs = dialect.formula.leftOperand(left.sql);
+          const rhs = node.operator === "/" ? `NULLIF(${right.sql}, 0)` : right.sql;
           const [a, b] = [left.constant, right.constant];
           const constant = a === undefined || b === undefined ? undefined
             : node.operator === "+" ? a + b : node.operator === "-" ? a - b : node.operator === "*" ? a * b

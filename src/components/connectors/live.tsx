@@ -90,7 +90,7 @@ const LIVE_SOURCES: Record<LiveSourceKind, LiveSourceUi> = {
       kind: "dialog",
       label: "Connect again",
       fixesOwn: false,
-      Dialog: ({ ds, onClose }) => <PostgresConnectDialog onClose={onClose} {...(ds.postgres && { rebind: { dataSourceId: ds.id, ...ds.postgres } })} />,
+      Dialog: ({ ds, onClose }) => <PostgresConnectDialog onClose={onClose} {...(ds.postgres && { rebind: { dataSourceId: ds.id, table: ds.postgres } })} />,
     },
   },
 };

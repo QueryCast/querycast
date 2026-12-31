@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { BlockedHost, classifyAddress, resolveAllowedAddress } from "./network";
 
-describe("which addresses a PostgreSQL connection may reach", () => {
+describe("which addresses a live connection may reach", () => {
   it.each([
     ["8.8.8.8", "public"],
     ["2606:4700::1111", "public"],

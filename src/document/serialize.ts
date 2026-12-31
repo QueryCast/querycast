@@ -16,6 +16,7 @@ import { isValidUrlName } from "../query/urlNames";
 import type {
   Aggregation,
   BigQueryTableRef,
+  LiveTableRef,
   PostgresTableRef,
   CalendarSettings,
   ColorRef,
@@ -92,6 +93,7 @@ import type {
   WidgetStyle,
   WidgetType,
 } from "./types";
+import { isLiveSource, isLiveTableName, LIVE_SOURCE_KINDS } from "./types";
 
 export const CURRENT_VERSION = 3 as const;
 
@@ -374,7 +376,7 @@ function validateField(raw: unknown, path: string): Field {
   return field;
 }
 
-const DATA_SOURCE_KINDS: ReadonlySet<string> = new Set(["csv", "sheets", "bigquery", "postgres"]);
+const DATA_SOURCE_KINDS: ReadonlySet<string> = new Set(["csv", "sheets", ...LIVE_SOURCE_KINDS]);
 
 const SHEET_ID = /^[\w-]+$/;
 const BIGQUERY_PROJECT_ID = /^[\w.:-]+$/;
@@ -391,6 +393,16 @@ function validatePostgresRef(raw: unknown, path: string): PostgresTableRef {
     return value;
   };
   return { schema: name("schema"), table: name("table") };
+}
+
+function validateLiveTableRef(raw: unknown, path: string): LiveTableRef {
+  const obj = expectObject(raw, path);
+  const name = (key: "catalog" | "schema" | "table") => {
+    const value = expectString(obj[key], `${path}.${key}`, true);
+    if (!isLiveTableName(value)) fail(`${path}.${key}`, "expected a table, schema or catalog name of at most 255 characters");
+    return value;
+  };
+  return { ...(obj.catalog !== undefined && { catalog: name("catalog") }), schema: name("schema"), table: name("table") };
 }
 
 function validateBigQueryRef(raw: unknown, path: string): BigQueryTableRef {
@@ -540,6 +552,7 @@ function validateDataSource(raw: unknown, path: string, seenParameterIds: Set<st
   if (kind === "sheets" && obj.sheet !== undefined) ds.sheet = validateSheetRef(obj.sheet, `${path}.sheet`);
   if (kind === "bigquery") ds.bigquery = validateBigQueryRef(obj.bigquery, `${path}.bigquery`);
   if (kind === "postgres") ds.postgres = validatePostgresRef(obj.postgres, `${path}.postgres`);
+  if (isLiveSource({ kind }) && !ds.bigquery && !ds.postgres) ds.liveTable = validateLiveTableRef(obj.liveTable, `${path}.liveTable`);
   if (kind === "csv" && obj.workbookSheet !== undefined) ds.workbookSheet = expectString(obj.workbookSheet, `${path}.workbookSheet`, true);
 
   if (obj.rowCount !== undefined) {

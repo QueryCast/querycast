@@ -53,8 +53,8 @@ export type Settings = {
   googleClientSecret: string | null;
   /** The key itself, or the path of a file holding it. */
   credentialsKey: string | null;
-  /** Whether PostgreSQL sources may connect to loopback and private addresses. */
-  postgresPrivateNetworks: PrivateNetworkPolicy;
+  /** Whether data sources on a host someone typed may connect to loopback and private addresses. */
+  privateNetworks: PrivateNetworkPolicy;
   /** Exactly as its tokens' `iss` names it. */
   oidcIssuer: string | null;
   oidcClientId: string | null;
@@ -111,7 +111,7 @@ type SettingDef = {
   key: keyof Settings;
   flag: string;
   env: string;
-  /** Plain variable some platforms inject; used when `env` is unset. */
+  /** Used when `env` is unset: a plain variable some platforms inject, or an earlier name. */
   fallbackEnv?: string;
   defaultText: string;
   description: string;
@@ -313,12 +313,14 @@ export const SETTINGS: readonly SettingDef[] = [
       "The key that encrypts stored Google tokens and PostgreSQL connections: 32 bytes as base64 or hex (openssl rand -base64 32), or the path of a file holding it, outside the data dir. Never in the database or backups; changing it means everyone reconnects Google and re-adds their PostgreSQL connections.",
   },
   {
-    key: "postgresPrivateNetworks",
-    flag: "postgres-private-networks",
-    env: "QUERYCAST_POSTGRES_PRIVATE_NETWORKS",
+    key: "privateNetworks",
+    flag: "private-networks",
+    env: "QUERYCAST_PRIVATE_NETWORKS",
+    // Its name while PostgreSQL was the only source with one: a stored "deny" must keep denying.
+    fallbackEnv: "QUERYCAST_POSTGRES_PRIVATE_NETWORKS",
     defaultText: "deny with --workspaces personal, otherwise allow",
     description:
-      "Whether PostgreSQL sources may connect to private and loopback addresses (10.0.0.0/8, 192.168.0.0/16, 127.0.0.1 and so on). deny keeps people who sign up on a hosted server out of its own network. Link-local and cloud metadata addresses are always refused.",
+      "Whether data sources such as PostgreSQL may connect to private and loopback addresses (10.0.0.0/8, 192.168.0.0/16, 127.0.0.1 and so on). deny keeps people who sign up on a hosted server out of its own network. Link-local and cloud metadata addresses are always refused.",
     validate: (value) =>
       (PRIVATE_NETWORK_POLICIES as readonly string[]).includes(value) ? null : `must be one of ${PRIVATE_NETWORK_POLICIES.join(", ")}`,
   },
@@ -601,7 +603,7 @@ export function resolveSettings(argv: readonly string[], env: Record<string, str
     googleApiKey,
     googleClientSecret,
     credentialsKey,
-    postgresPrivateNetworks: (raw.postgresPrivateNetworks as PrivateNetworkPolicy | undefined) ?? (workspaces === "personal" ? "deny" : "allow"),
+    privateNetworks: (raw.privateNetworks as PrivateNetworkPolicy | undefined) ?? (workspaces === "personal" ? "deny" : "allow"),
     allowedEmails,
     allowedDomains,
     workspaces,

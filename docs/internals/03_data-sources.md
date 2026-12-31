@@ -128,11 +128,18 @@ a new one needs no table and no migration of its own.
   check and read a table, and its errors. What it keeps per source goes in the binding's `target`, whose changes merge, so
   two at once don't undo each other. Mark a change `ownerOnly` when it spends the credential owner's money.
 - **Browser:** a kind in `LIVE_SOURCE_KINDS`, which the compiler then asks for in `src/components/connectors/live.tsx`, and a tile
-  with its connect dialog in `registry.tsx`.
-- **SQL:** a dialect, if no existing one fits. See [above](#one-planner-several-dialects).
-- **Credentials:** a connector with its own login stores it in `live_connections` through `createConnectionStore()`, which seals
-  it. One on Google uses the owner's Google credential, and every store action that follows a Google account must name
-  its connector, or disconnecting Google would drop the others' bindings.
+  with its connect dialog in `registry.tsx`. A source on a saved connection uses `LiveConnectDialog` with a form of its own,
+  and the shared `liveTable` reference (PostgreSQL and BigQuery have older ones of their own).
+- **SQL:** a dialect, if no existing one fits, with its formula differences in `src/query/formula/`. Prove it by giving
+  `describeParity()` (`server/test/dialectParity.ts`) the engine: it compares every widget and formula with DuckDB over the
+  same rows. See [above](#one-planner-several-dialects).
+- **Credentials:** a connector with its own login uses `savedConnections()` (`server/live/savedConnections.ts`), which seals
+  the login, serves the dialog's routes and limits how often anyone may try a host. One on Google uses the owner's Google
+  credential, and every store action that follows a Google account must name its connector, or disconnecting Google would
+  drop the others' bindings.
+- **Safety:** a connector that opens a connection to a host someone typed must go through `resolveAllowedAddress()`
+  (`server/live/network.ts`) and count what arrives with `createReceiver()` (`server/live/receiveBudget.ts`). Its errors
+  are `ConnectionError`s, whose `detail` is the only place the database's own text may go.
 
 ### PostgreSQL
 
@@ -146,10 +153,10 @@ neither it nor its host reaches viewers or the report JSON.
   read-only database role anyway: the guard limits what QueryCast runs, not what the role may do.
 - **The server may be hostile.** Anyone who can add a source can point it at their own, which need not honour a timeout or
   a row cap. So QueryCast closes a connection that takes too long or sends more than 32 MB, and the one that has sent the
-  most when all of them together pass 256 MB.
-- **Where it may connect** (`server/postgres/network.ts`). The host is resolved once, every address checked, and the
+  most when all of them together, across every connector, pass 256 MB.
+- **Where it may connect** (`server/live/network.ts`). The host is resolved once, every address checked, and the
   connection opened to the checked address, so DNS can't swap it afterwards. Link-local and metadata addresses are always
-  refused. Loopback and private ranges follow `QUERYCAST_POSTGRES_PRIVATE_NETWORKS`, denied by default with personal
+  refused. Loopback and private ranges follow `QUERYCAST_PRIVATE_NETWORKS`, denied by default with personal
   workspaces: where strangers sign in, a connection form is otherwise a probe into the server's own network.
 - **PostgreSQL 16 or later.** The dialect relies on unaliased subqueries in `FROM` and `ANY_VALUE`. Postgres has no
   `QUALIFY`, so `dialect.qualify` wraps the query instead.

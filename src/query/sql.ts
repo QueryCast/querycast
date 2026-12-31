@@ -79,8 +79,8 @@ function fieldExpr(field: Field, source: SqlSource): { sql: string; aggregated: 
   return { sql, aggregated };
 }
 
-function dimensionDateKind(dim: DimensionRef, field: Field): DateKind {
-  return dim.granularity !== undefined ? "DATE" : fieldDateKind(field);
+function dimensionDateKind(dim: DimensionRef, field: Field, source: SqlSource): DateKind {
+  return dim.granularity !== undefined ? "DATE" : fieldDateKind(field, dialectOf(source));
 }
 
 function tableRef(source: SqlSource): string {
@@ -98,7 +98,7 @@ export function dimensionExpr(dim: DimensionRef, source: SqlSource): string {
     if (!VALID_GRANULARITIES.has(dim.granularity)) {
       throw new Error(`Invalid date granularity: "${String(dim.granularity)}"`);
     }
-    return dialectOf(source).dateBucket(dim.granularity, col, source.calendar, fieldDateKind(field));
+    return dialectOf(source).dateBucket(dim.granularity, col, source.calendar, fieldDateKind(field, dialectOf(source)));
   }
 
   return col;
@@ -222,7 +222,7 @@ function conditionExpr(cond: FilterCondition, filterName: string, source: SqlSou
     throw new Error(`Filter “${filterName}” uses an aggregated field`);
   }
   const dialect = dialectOf(source);
-  const kind = fieldDateKind(field);
+  const kind = fieldDateKind(field, dialect);
 
   switch (cond.op) {
     case "equals":
@@ -308,7 +308,7 @@ export function filterExpr(clause: FilterPredicate, source: SqlSource): string {
     const dialect = dialectOf(source);
 
     if (field.type === "date") {
-      const kind = dimensionDateKind(clause.dimension, field);
+      const kind = dimensionDateKind(clause.dimension, field, source);
       if (clause.from !== undefined) {
         parts.push(dateBoundExpr(expr, ">=", clause.from, "from", field.id, kind, source));
       }
@@ -573,7 +573,7 @@ function tableJoinCondition(
   const { offset } = alignment;
   const g = dim.granularity;
   const dialect = dialectOf(source);
-  const kind = dimensionDateKind(dim, findField(dim.fieldId, source));
+  const kind = dimensionDateKind(dim, findField(dim.fieldId, source), source);
   const prevShifted = (n: number, unit: "DAY" | "MONTH") => dialect.addInterval(`__prev.${alias}`, n, unit, kind);
   if ("days" in offset && offset.days < 0) {
     const n = validateLimit(-offset.days);
