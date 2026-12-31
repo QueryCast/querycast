@@ -48,20 +48,33 @@ const functions = functionsByName({
     `CAST(round(CAST(CAST(${value} AS TEXT) AS NUMERIC)${places === undefined ? "" : `, ${places}`}) AS DOUBLE PRECISION)`),
   abs: scalar("number", ["number"], ([value]) => `abs(${postgresNumber(value!)})`),
   safeDivide: scalar("number", ["number", "number"], ([left, right]) => `(CAST(${left} AS DOUBLE PRECISION) / NULLIF(${right}, 0))`),
-  // A negative start known while compiling counts from the end, as in DuckDB and BigQuery; Postgres's own is a position
-  // before the first. Each form writes the text once; a length from a field needs the slower reversed text. Postgres's
-  // text functions take an int4, and no text is longer than the clamp.
+  // A negative start counts from the end, as in DuckDB and BigQuery; Postgres's own is a position before the first, and
+  // it refuses a negative length, which DuckDB counts backwards. Each form writes every argument once. Postgres's text
+  // functions take an int4, and no text is longer than the clamps.
   substring: scalar("text", ["text", "integer"], ([value, start, length], _node, _dialect, [, first, count], aggregated) => {
-    if (first === undefined || first >= 0) return `substring(${[value, int4(start), int4(length)].filter((a) => a !== undefined).join(", ")})`;
-    const k = Math.min(-first, 2_147_483_646);
-    if (length === undefined || (count !== undefined && count >= k)) return `"right"(${value}, ${k})`;
-    if (count !== undefined && count >= 0) return `"right"("left"(${value}, ${count - k}), ${count})`;
-    if (count !== undefined) return `"right"("left"(${value}, ${-k}), ${Math.min(-count, 2_147_483_647)})`;
-    // VALUES would capture count(*) in its own scope. A closed numeric range preserves zero and rejects
-    // negative lengths, which would otherwise silently give empty text when slicing the reversed suffix.
-    if (aggregated) return `reverse(substring("left"(reverse(${value}), ${k}), ${k + 1} - CAST(upper(numrange(0, ${int4(length)}, '[]')) AS INTEGER)))`;
-    // In reversed text the slice ends at k for positive lengths and starts just after k for negative ones.
-    return `(SELECT reverse(substring(reverse(v), ${k + 1} - greatest(n, 0), abs(n))) FROM (VALUES (${value}, ${int4(length)})) AS slice(v, n))`;
+    const plain = `substring(${[value, int4(start), int4(length)].filter((a) => a !== undefined).join(", ")})`;
+    if (first !== undefined && first >= 0 && (length === undefined || (count !== undefined && count >= 0))) return plain;
+    if (first !== undefined && first < 0) {
+      const k = Math.min(-first, 2_147_483_646);
+      if (length === undefined || (count !== undefined && count >= k)) return `"right"(${value}, ${k})`;
+      if (count !== undefined && count >= 0) return `"right"("left"(${value}, ${count - k}), ${count})`;
+      if (count !== undefined) return `"right"("left"(${value}, ${-k}), ${Math.min(-count, 2_147_483_647)})`;
+      // A closed numeric range preserves zero and rejects negative lengths, which would otherwise silently give empty
+      // text when slicing the reversed suffix.
+      if (aggregated) return `reverse(substring("left"(reverse(${value}), ${k}), ${k + 1} - CAST(upper(numrange(0, ${int4(length)}, '[]')) AS INTEGER)))`;
+    }
+    // The subqueries below would capture count(*) in their own scope.
+    if (aggregated) return plain;
+    if (length === undefined) {
+      return `(SELECT substring(v, CAST(CASE WHEN p < 0 THEN length(v) + p + 1 ELSE p END AS INTEGER)) FROM (VALUES (${value}, ${start})) AS slice(v, p))`;
+    }
+    // DuckDB takes the characters between offsets a and a + n, in either order. GREATEST and LEAST skip NULLs.
+    return (
+      `(SELECT substring(v, CAST(least(lo, 2147483646) AS INTEGER) + 1, CAST(least(hi - lo, 2147483647) AS INTEGER)) ` +
+      `FROM (VALUES (${value}, ${start}, ${length})) AS slice(v, p, n), ` +
+      `LATERAL (SELECT CASE WHEN p > 0 THEN p - 1 WHEN p < 0 THEN length(v) + p ELSE -1 END AS a) AS origin, ` +
+      `LATERAL (SELECT greatest(least(a, a + n), 0) AS lo, greatest(a, a + n, 0) AS hi) AS bounds WHERE p IS NOT NULL AND n IS NOT NULL)`
+    );
   }, ["integer"]),
   left: scalar("text", ["text", "integer"], ([value, n]) => `"left"(${value}, ${int4(n)})`),
   right: scalar("text", ["text", "integer"], ([value, n]) => `"right"(${value}, ${int4(n)})`),

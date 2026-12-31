@@ -100,6 +100,8 @@ const FORMULAS: Record<string, string> = {
   substringBeforeStart: "substring([region], -9, 3)",
   substringBackwards: "substring([region], -2, -2)",
   substringFromEndForField: "substring([region], -2, [qty] % 4)",
+  substringFromField: "substring([region], [qty])",
+  substringFromFieldForField: "substring([region], [qty], [ratio])",
   substringFromBeyondInt4: "substring([region], -3000000000)",
   left: "left([region], 2)",
   right: "right([region], -2)",
