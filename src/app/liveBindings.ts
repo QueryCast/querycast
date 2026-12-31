@@ -148,16 +148,19 @@ export async function loadLiveBindings(deps: BindingStatusDeps, reportId: string
   }
 }
 
+let latestLoad = 0;
+
 export function loadLiveBindingsFor(
   deps: BindingStatusDeps,
   report: { id: string; dataSources: readonly Pick<DataSource, "kind">[] },
   stillOpen: () => boolean,
 ): void {
+  const load = ++latestLoad;
   useLiveBindings.getState().reset();
   if (!report.dataSources.some(isLiveSource)) return;
   void loadLiveBindings(deps, report.id).then((loaded) => {
     // A source connected or changed while this loaded is newer than the answer.
-    if (loaded && stillOpen()) useLiveBindings.getState().reset({ ...loaded, ...useLiveBindings.getState().bindings });
+    if (loaded && load === latestLoad && stillOpen()) useLiveBindings.getState().reset({ ...loaded, ...useLiveBindings.getState().bindings });
   });
 }
 
