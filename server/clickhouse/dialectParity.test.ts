@@ -113,6 +113,8 @@ describe.skipIf(!connection)("ClickHouse dialect parity", () => {
       const source = await tableOf("names", "d0 String, m0 Int32, value String, count Int32", "('b', 1, 'x', 9), ('a', 2, 'y', 8), ('a', 2, 'y', 8)");
       const byValue = { dimensions: [{ fieldId: "value" }], metrics: [{ fieldId: "count", agg: "sum" as const }] };
       expect(await rowsOf(source, { ...byValue, sort: [{ column: "m0", dir: "asc" }] })).toEqual([["x", 9], ["y", 16]]);
+      const running = { ...byValue, metrics: [{ fieldId: "count", agg: "sum" as const, showAs: "runningTotal" as const }], sort: [{ column: "m0", dir: "asc" as const }] };
+      expect(await rowsOf(source, running)).toEqual([["x", 9], ["y", 25]]);
       expect((await run(buildDistinctValuesQuery({ fieldId: "d0" }, source))).rows).toEqual([["a", 2], ["b", 1]]);
     });
 

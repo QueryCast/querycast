@@ -547,8 +547,8 @@ export function buildQuery(
     if (page) columns.push(ROW_COUNT_COLUMN);
     sql = `SELECT ${columns.join(", ")} FROM (${sql}) AS __base${totals.join}`;
   }
-  // Only then: merged live queries need the plain shape.
-  if (dialectOf(source).ordered && source.fields.some((f) => validAliases.has(f.id))) sql = `SELECT * FROM (${sql})`;
+  // Only then: merged live queries need the plain shape. A calculated chart names its columns by subquery already.
+  if (!calculate && dialectOf(source).ordered && source.fields.some((f) => validAliases.has(f.id))) sql = `SELECT * FROM (${sql})`;
   return [sql, ...orderAndWindowParts(spec, order, page)].join(" ");
 }
 

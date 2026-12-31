@@ -28,9 +28,9 @@ export function clickhouseBackend(deps: { db: Db; connections: Pick<SavedConnect
         binding,
         table: clickhouseTablePath(binding.target.schema, binding.target.table),
         runKey: binding.connectionId ?? "",
-        async run(sql) {
+        async run(sql, signal) {
           const { poolKey, details } = await connections.bound(binding);
-          return startWithin(servers.run(poolKey, details, sql));
+          return startWithin(servers.run(poolKey, details, sql), signal);
         },
       };
     },

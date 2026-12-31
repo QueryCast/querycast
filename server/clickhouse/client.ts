@@ -171,6 +171,12 @@ export function decodeResult(body: Buffer): QueryResult {
     lines.push(row);
     start = end + 1;
   }
+  // The rows past the cap aren't read, but an error can still end them.
+  const last = body.lastIndexOf(10, body.length - 2) + 1;
+  if (start < body.length && body[last] !== 0x5b) {
+    const end = body.toString("utf8", Math.max(start, body.length - 4000));
+    throw exceptionIn(end) ?? new ConnectionError("unreachable", NOT_CLICKHOUSE, end.slice(-200));
+  }
   const [names, types, ...rows] = lines;
   if (!names || !types) throw new ConnectionError("unreachable", NOT_CLICKHOUSE, "The response has no column names and types.");
   const decoders = types.map((type) => decoderFor(String(type)));

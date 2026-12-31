@@ -33,7 +33,7 @@ function ClickHouseForm(props: ConnectionFormProps<ClickHouseDetails>) {
       ready={Boolean(url.trim() && database.trim() && user.trim())}
       notice={
         <Notice tone="info" size="md" data-testid="clickhouse-owner-notice">
-          <span className="font-semibold text-zinc-900">Every viewer sees what this database user can read.</span> Use a user that can
+          <span className="font-semibold text-foreground">Every viewer sees what this database user can read.</span> Use a user that can
           only read the tables you want to chart. QueryCast only runs read-only queries, and keeps the password encrypted on the server.
         </Notice>
       }

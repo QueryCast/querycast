@@ -42,6 +42,7 @@ describe("A server that answers as ClickHouse would not", () => {
 
   it.each([
     ["an error in the body of a 200 response", `${HEADER}[1]\nCode: 241. DB::Exception: Memory limit exceeded: secret_table`, { kind: "too_large", detail: expect.stringContaining("secret_table") }],
+    ["an error after more rows than are kept", `${HEADER}${"[1]\n".repeat(MAX_ROWS + 1)}Code: 241. DB::Exception: Memory limit exceeded: secret_table`, { kind: "too_large" }],
     ["a page of another program", "<html>hello</html>", { kind: "unreachable" }],
     ["a row with the wrong number of values", `${HEADER}[1, 2]\n`, { kind: "unreachable" }],
     ["nothing", "", { kind: "unreachable" }],

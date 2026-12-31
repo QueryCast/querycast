@@ -25,7 +25,7 @@ function clickhouseRound(value: string, places?: string): string {
 function clickhouseSubstring(value: string, start: string, length: string | undefined): string {
   const from = "multiIf(o > 0, o - 1, o < 0, n + o, 0)";
   const n = "toInt64(lengthUTF8(s))";
-  if (length === undefined) return bind({ s: value, o: start }, bind({ n }, `substringUTF8(s, greatest(${from}, 0) + 1)`));
+  if (length === undefined) return bind({ s: value, o: start }, `if(isNull(o), NULL, ${bind({ n }, `substringUTF8(s, greatest(${from}, 0) + 1)`)})`);
   const cut = bind({ a: from, c: "if(o = 0, greatest(l - 1, 0), l)" }, bind({ f: "greatest(least(a, a + c), 0)" }, "substringUTF8(s, f + 1, greatest(greatest(a, a + c) - f, 0))"));
   return bind({ s: value, o: start, l: length }, `if(isNull(l) OR isNull(o), NULL, ${bind({ n }, cut)})`);
 }
