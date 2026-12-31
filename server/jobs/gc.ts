@@ -1,7 +1,7 @@
 import type { BlobStore } from "../blobs/blobStore";
 import { createBlobStore } from "../blobs/selectBlobStore";
 import { isReferenced } from "../blobs/refs";
-import { pruneExpiredLiveCaches } from "../live/cache";
+import { pruneExpiredLiveCache } from "../live/cache";
 import { dropOrphanBindings } from "../bindings/store";
 import { openDatabase, selectDatabase } from "../db";
 import { holdWorkspace } from "../db/workspaceLock";
@@ -20,7 +20,7 @@ export const PENDING_UPLOAD_EXPIRY_MS = 24 * 3600_000;
 export async function collectGarbage(db: Db, blobs: BlobStore, now = Date.now(), signal?: AbortSignal): Promise<number> {
   const cutoff = now - GC_GRACE_MS;
   const expiredIso = new Date(now - PENDING_UPLOAD_EXPIRY_MS).toISOString();
-  await pruneExpiredLiveCaches(db, new Date(now));
+  await pruneExpiredLiveCache(db, new Date(now));
   if (signal?.aborted) return 0;
   await pruneVersions(db, now);
   if (signal?.aborted) return 0;

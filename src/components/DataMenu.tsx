@@ -2,8 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from
 import { createPortal } from "react-dom";
 import { googleConnectOffered } from "../app/library";
 import { failureNotice } from "../app/refreshFailure";
-import { useBigQueryBindings } from "../app/bigqueryBindings";
-import { usePostgresBindings } from "../app/postgresBindings";
+import { useLiveBindings } from "../app/liveBindings";
 import { useBoundSources } from "../app/sheetBindings";
 import { useDataStatus } from "../data/status";
 import { useDocumentStore } from "../document/store";
@@ -31,8 +30,7 @@ function useDataAttention(): Attention {
   const sources = useDocumentStore((s) => s.report.dataSources);
   const statuses = useDataStatus((s) => s.sources);
   const bound = useBoundSources((s) => s.bound);
-  const bqBindings = useBigQueryBindings((s) => s.bindings);
-  const pgBindings = usePostgresBindings((s) => s.bindings);
+  const liveBindings = useLiveBindings((s) => s.bindings);
   const shareViewOnly = useUiStore((s) => s.shareViewOnly);
   const serverKeepsSheets = googleConnectOffered();
   const all = Object.values(statuses);
@@ -43,7 +41,7 @@ function useDataAttention(): Attention {
     if (!shareViewOnly && binding?.failure && failureNotice(binding.failure, { ownConnection: binding.canRebind, owner: binding.owner }).lasting) {
       return "warning";
     }
-    if (!shareViewOnly && (bqBindings[ds.id]?.failure || pgBindings[ds.id]?.failure)) {
+    if (!shareViewOnly && liveBindings[ds.id]?.failure) {
       return "warning";
     }
     if (sourcePrompt(ds, { bound: Boolean(binding), shareViewOnly, status: statuses[ds.id], serverKeepsSheets })) return "warning";

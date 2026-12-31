@@ -5,11 +5,6 @@ import { sql } from "kysely";
 import type { QueryResult } from "../../src/query/result";
 import type { Db } from "../db/schema";
 
-/** Each live source's result cache and the binding table its rows hang off. */
-export type LiveCacheTables =
-  | { cache: "bigquery_query_cache"; bindings: "bigquery_bindings" }
-  | { cache: "postgres_query_cache"; bindings: "postgres_bindings" };
-
 const LIVE_MAX_CACHE_BYTES = 1_048_576;
 const MAX_JSON_BYTES = 8 * LIVE_MAX_CACHE_BYTES;
 const PREFIX = "gzip:";
@@ -27,20 +22,15 @@ export function hashLiveSql(sql: string): string {
   return createHash("sha256").update(sql).digest("hex");
 }
 
-// Both cache tables have the same columns; Kysely can't type a query over a table chosen at run time.
-const cacheOf = (tables: LiveCacheTables) => tables.cache as "bigquery_query_cache";
-const bindingsOf = (tables: LiveCacheTables) => tables.bindings as "bigquery_bindings";
-
 /** A row cached under a longer freshness than the one set since is not served past the new one. */
 export async function getCachedLiveResult(
   db: Db,
-  tables: LiveCacheTables,
   key: { reportId: string; dataSourceId: string; bindingRevision: number; sqlHash: string; freshnessSeconds: number },
   now: Date,
 ): Promise<QueryResult | null> {
   const freshFrom = new Date(now.getTime() - key.freshnessSeconds * 1000).toISOString();
   const row = await db
-    .selectFrom(cacheOf(tables))
+    .selectFrom("live_query_cache")
     .select("result_json")
     .where("report_id", "=", key.reportId)
     .where("data_source_id", "=", key.dataSourceId)
@@ -66,7 +56,6 @@ export type CachedLiveEntry = {
 /** Reads multiple cached SQL hashes for one binding in a single round trip, keeping each row's true DB timestamps. */
 export async function getCachedLiveResults(
   db: Db,
-  tables: LiveCacheTables,
   key: { reportId: string; dataSourceId: string; bindingRevision: number; sqlHashes: readonly string[]; freshnessSeconds: number },
   now: Date,
 ): Promise<Map<string, CachedLiveEntry>> {
@@ -75,7 +64,7 @@ export async function getCachedLiveResults(
   const uniqueHashes = [...new Set(key.sqlHashes)];
   const freshFrom = new Date(now.getTime() - key.freshnessSeconds * 1000).toISOString();
   const rows = await db
-    .selectFrom(cacheOf(tables))
+    .selectFrom("live_query_cache")
     .select(["sql_hash", "result_json", "created_at", "expires_at"])
     .where("report_id", "=", key.reportId)
     .where("data_source_id", "=", key.dataSourceId)
@@ -107,16 +96,13 @@ export async function getCachedLiveResults(
 }
 
 /** Expired rows are also pruned as each binding writes; this catches bindings nobody queries any more. */
-export async function pruneExpiredLiveCaches(db: Db, now: Date): Promise<void> {
-  const at = now.toISOString();
-  await db.deleteFrom("bigquery_query_cache").where("expires_at", "<=", at).execute();
-  await db.deleteFrom("postgres_query_cache").where("expires_at", "<=", at).execute();
+export async function pruneExpiredLiveCache(db: Db, now: Date): Promise<void> {
+  await db.deleteFrom("live_query_cache").where("expires_at", "<=", now.toISOString()).execute();
 }
 
 /** Written only while the binding is still at `bindingRevision`, so a statement that outlived a rebind caches nothing. */
 export async function putCachedLiveResult(
   db: Db,
-  tables: LiveCacheTables,
   entry: {
     reportId: string;
     dataSourceId: string;
@@ -140,20 +126,20 @@ export async function putCachedLiveResult(
   const createdAt = now.toISOString();
   const expiresAt = new Date(now.getTime() + entry.freshnessSeconds * 1000).toISOString();
   const binding = await db
-    .selectFrom(bindingsOf(tables))
+    .selectFrom("live_bindings")
     .select("revision")
     .where("report_id", "=", entry.reportId)
     .where("data_source_id", "=", entry.dataSourceId)
     .executeTakeFirst();
   if (!binding || Number(binding.revision) !== entry.bindingRevision) return false;
   await db
-    .deleteFrom(cacheOf(tables))
+    .deleteFrom("live_query_cache")
     .where("report_id", "=", entry.reportId)
     .where("data_source_id", "=", entry.dataSourceId)
     .where("expires_at", "<=", createdAt)
     .execute();
   await db
-    .insertInto(cacheOf(tables))
+    .insertInto("live_query_cache")
     .values({
       report_id: entry.reportId,
       data_source_id: entry.dataSourceId,
@@ -173,7 +159,7 @@ export async function putCachedLiveResult(
           created_at: createdAt,
           expires_at: expiresAt,
         })
-        .where(sql.ref(`${tables.cache}.created_at`), "<=", createdAt),
+        .where(sql.ref("live_query_cache.created_at"), "<=", createdAt),
     )
     .execute();
   return true;

@@ -1,34 +1,27 @@
 /** PostgreSQL as a live source. The shared query path is `server/live/service.ts`. */
+import type { PostgresConnectionInput } from "../../src/data/postgres";
+import type { PostgresTableRef } from "../../src/document/types";
 import { postgresDialect, postgresTablePath } from "../../src/query/dialect";
 import type { Db } from "../db/schema";
-import type { Cipher } from "../google/credentials";
-import { getCachedLiveResult, getCachedLiveResults, putCachedLiveResult } from "../live/cache";
+import { getBindingOf, storedBindings } from "../live/bindings";
+import type { ConnectionStore, LiveConnection } from "../live/connections";
+import type { BoundTo } from "../live/connector";
 import { startWithin } from "../live/start";
 import { SOURCE_UNAVAILABLE, type FailResponse, type LiveBackend, type LiveServiceResponse } from "../live/service";
 import type { Logger } from "../log";
 import { PostgresError, type PostgresPools } from "./client";
-import {
-  clearPostgresBindingError,
-  getPostgresBinding,
-  getPostgresConnection,
-  POSTGRES_CACHE,
-  recordPostgresBindingError,
-  type PostgresBinding,
-  type StoredPostgresConnection,
-} from "./store";
 
-export const POSTGRES_OWNER_CANNOT_EDIT_MESSAGE =
-  "The person who connected this PostgreSQL table can't edit this report any more. Reconnect the table with your own connection.";
+type PostgresConnections = ConnectionStore<PostgresConnectionInput>;
 
-export const CONNECTION_UNAVAILABLE = new PostgresError(
+const CONNECTION_UNAVAILABLE = new PostgresError(
   "unavailable",
   "The saved PostgreSQL connection for this table is gone or can't be read. Connect the table again.",
 );
 
 /** The connection a binding runs on, only while it still belongs to whoever the binding says it does. */
-export async function bindingConnection(db: Db, cipher: Cipher, binding: PostgresBinding): Promise<StoredPostgresConnection> {
-  const stored = await getPostgresConnection(db, cipher, binding.connectionId);
-  if (!stored || stored.owner !== binding.credentialOwner) throw CONNECTION_UNAVAILABLE;
+export async function boundConnection(connections: PostgresConnections, bound: BoundTo<PostgresTableRef>): Promise<LiveConnection<PostgresConnectionInput>> {
+  const stored = bound.connectionId === null ? null : await connections.get(bound.connectionId);
+  if (!stored || stored.owner !== bound.credentialOwner) throw CONNECTION_UNAVAILABLE;
   return stored;
 }
 
@@ -61,35 +54,31 @@ export function postgresErrorResponse(error: PostgresError, fail: FailResponse, 
   }
 }
 
-export function postgresBackend(deps: { db: Db; cipher: Cipher; pools: PostgresPools }): LiveBackend {
-  const { db, cipher, pools } = deps;
+export function postgresBackend(deps: { db: Db; connections: PostgresConnections; pools: PostgresPools }): LiveBackend {
+  const { db, connections, pools } = deps;
   return {
     dialect: postgresDialect,
     coalesce: { backslashEscapes: false },
-    ownerCannotEditMessage: POSTGRES_OWNER_CANNOT_EDIT_MESSAGE,
-    bindingOnly: true,
+    ...storedBindings(db),
+    ownerCannotEditMessage:
+      "The person who connected this PostgreSQL table can't edit this report any more. Reconnect the table with your own connection.",
     serves: (source) => source.kind === "postgres",
 
     async find(reportId, dataSourceId) {
-      const binding = await getPostgresBinding(db, reportId, dataSourceId);
+      const binding = await getBindingOf<PostgresTableRef>(db, "postgres", reportId, dataSourceId);
       if (!binding) return null;
       return {
         binding,
-        table: postgresTablePath(binding.schema, binding.table),
-        runKey: binding.connectionId,
+        table: postgresTablePath(binding.target.schema, binding.target.table),
+        runKey: binding.connectionId ?? "",
         async run(sql) {
-          const stored = await bindingConnection(db, cipher, binding);
-          return startWithin(pools.run(stored.poolKey, stored.connection, sql));
+          const stored = await boundConnection(connections, binding);
+          return startWithin(pools.run(stored.poolKey, stored.details, sql));
         },
       };
     },
 
-    getCached: (key, now) => getCachedLiveResult(db, POSTGRES_CACHE, key, now),
-    getCachedMany: (key, now) => getCachedLiveResults(db, POSTGRES_CACHE, key, now),
-    putCached: (entry, now) => putCachedLiveResult(db, POSTGRES_CACHE, entry, now),
     brokenReason: (error) => (error instanceof PostgresError && (error.kind === "no_access" || error.kind === "not_found") ? error.kind : null),
-    recordError: (reportId, dataSourceId, reason, now) => recordPostgresBindingError(db, reportId, dataSourceId, reason, now),
-    clearError: (reportId, dataSourceId, now) => clearPostgresBindingError(db, reportId, dataSourceId, now),
     errorResponse: (error, fail, log, context) => (error instanceof PostgresError ? postgresErrorResponse(error, fail, log, context) : null),
   };
 }

@@ -18,9 +18,10 @@ import { healthRoutes } from "./routes/health";
 import { linkRoutes } from "./routes/links";
 import { googleRoutes, googleConnectEnabled, type GoogleConnectDeps } from "./routes/google";
 import { bindingRoutes } from "./routes/bindings";
-import { bigqueryRoutes } from "./routes/bigquery";
 import { liveRoutes, queryCooldownMiddleware } from "./routes/live";
-import { postgresRoutes, type PostgresDeps } from "./routes/postgres";
+import { liveBindingRoutes } from "./routes/liveBindings";
+import { liveConnectors } from "./live/connectors";
+import type { PostgresDeps } from "./postgres/connector";
 import { createRefresher, type Refresher } from "./bindings/refresh";
 import { createCredentials } from "./google/credentials";
 import { createAccessTokenCache } from "./google/tokenCache";
@@ -86,7 +87,7 @@ export type AppDeps = {
   now?: () => Date;
   /** Absent: Google connection is hidden and its routes answer 404. */
   googleConnect?: GoogleConnectDeps;
-  /** Absent (no credentials key): PostgreSQL sources are hidden and their routes answer 404. */
+  /** Absent (no credentials key): PostgreSQL sources are not offered. */
   postgres?: PostgresDeps;
   /** Answers queries on local sources. Absent only in tests that don't need it. */
   snapshots?: SnapshotEngine;
@@ -171,13 +172,14 @@ export function createApp(options: AppOptions): Hono<AppBindings> {
     return next();
   });
   app.route("/", healthRoutes(deps));
-  app.route("/", configRoutes(deps));
+  const connectors = liveConnectors(deps);
+  app.route("/", configRoutes(deps, connectors));
   app.route("/", meRoutes(deps));
   app.route("/", googleRoutes(deps));
   app.route("/", bindingRoutes(deps, deps.refresher ?? null));
-  app.route("/", bigqueryRoutes(deps));
-  app.route("/", postgresRoutes(deps));
-  app.route("/", liveRoutes(deps, queryRequestLimiter, jsonLimit));
+  app.route("/", liveBindingRoutes(deps, connectors));
+  for (const connector of connectors) if (connector.routes) app.route("/", connector.routes);
+  app.route("/", liveRoutes(deps, connectors, queryRequestLimiter, jsonLimit));
   const reportReadCache = createReportReadCache();
   app.route("/", sourceRoutes(deps));
   app.route("/", reportRoutes(deps, { report: reportRequestLimiter, share: shareRequestLimiter }, reportReadCache));

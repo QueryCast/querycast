@@ -538,6 +538,109 @@ const migrations: Record<string, Migration> = {
       await db.schema.alterTable("share_links").addColumn("embed", "integer", (col) => col.notNull().defaultTo(0)).execute();
     },
   },
+  /** One set of tables for every live connector. Cached results are left behind: they are only a cache. */
+  "021_live_connectors": {
+    async up(db: Kysely<any>) {
+      await db.schema
+        .createTable("live_connections")
+        .addColumn("id", "text", (col) => col.primaryKey())
+        .addColumn("connector", "text", (col) => col.notNull())
+        .addColumn("owner", "text", (col) => col.notNull())
+        .addColumn("secret", "text", (col) => col.notNull())
+        .addColumn("created_at", "text", (col) => col.notNull())
+        .addColumn("updated_at", "text", (col) => col.notNull())
+        .execute();
+      await db.schema.createIndex("live_connections_by_owner").on("live_connections").columns(["owner", "connector"]).execute();
+
+      await db.schema
+        .createTable("live_bindings")
+        .addColumn("report_id", "text", (col) => col.notNull().references("reports.id").onDelete("cascade"))
+        .addColumn("data_source_id", "text", (col) => col.notNull())
+        .addColumn("connector", "text", (col) => col.notNull())
+        .addColumn("connection_id", "text", (col) => col.references("live_connections.id").onDelete("cascade"))
+        .addColumn("credential_owner", "text", (col) => col.notNull())
+        .addColumn("target", "text", (col) => col.notNull())
+        .addColumn("freshness_seconds", "integer", (col) => col.notNull())
+        .addColumn("revision", "integer", (col) => col.notNull())
+        .addColumn("last_synced_at", "text")
+        .addColumn("last_error_reason", "text")
+        .addColumn("last_error_at", "text")
+        .addColumn("created_at", "text", (col) => col.notNull())
+        .addColumn("updated_at", "text", (col) => col.notNull())
+        .addPrimaryKeyConstraint("live_bindings_pk", ["report_id", "data_source_id"])
+        .execute();
+      await db.schema.createIndex("live_bindings_by_connection").on("live_bindings").column("connection_id").execute();
+      await db.schema.createIndex("live_bindings_by_credential").on("live_bindings").column("credential_owner").execute();
+
+      await db.schema
+        .createTable("live_query_cache")
+        .addColumn("report_id", "text", (col) => col.notNull().references("reports.id").onDelete("cascade"))
+        .addColumn("data_source_id", "text", (col) => col.notNull())
+        .addColumn("binding_revision", "integer", (col) => col.notNull())
+        .addColumn("sql_hash", "text", (col) => col.notNull())
+        .addColumn("result_json", "text", (col) => col.notNull())
+        .addColumn("bytes_processed", "bigint")
+        .addColumn("created_at", "text", (col) => col.notNull())
+        .addColumn("expires_at", "text", (col) => col.notNull())
+        .addPrimaryKeyConstraint("live_query_cache_pk", ["report_id", "data_source_id", "binding_revision", "sql_hash"])
+        .addForeignKeyConstraint("live_query_cache_binding", ["report_id", "data_source_id"], "live_bindings", ["report_id", "data_source_id"], (cb) =>
+          cb.onDelete("cascade"),
+        )
+        .execute();
+      await db.schema.createIndex("live_query_cache_by_expires").on("live_query_cache").column("expires_at").execute();
+
+      const connections = await db.selectFrom("postgres_connections").selectAll().execute();
+      for (const row of connections) await db.insertInto("live_connections").values({ ...row, connector: "postgres" }).execute();
+
+      const shared = (row: any) => ({
+        report_id: row.report_id,
+        data_source_id: row.data_source_id,
+        credential_owner: row.credential_owner,
+        freshness_seconds: row.freshness_seconds,
+        revision: row.revision,
+        last_synced_at: row.last_synced_at,
+        last_error_reason: row.last_error_reason,
+        last_error_at: row.last_error_at,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+      });
+      const bigquery = await db.selectFrom("bigquery_bindings").selectAll().execute();
+      const postgres = await db.selectFrom("postgres_bindings").selectAll().execute();
+      const bindings = [
+        ...bigquery.map((row) => ({
+          ...shared(row),
+          connector: "bigquery",
+          connection_id: null,
+          target: JSON.stringify({
+            projectId: row.project_id,
+            datasetId: row.dataset_id,
+            tableId: row.table_id,
+            billingProjectId: row.billing_project_id,
+            location: row.location,
+            // Postgres answers a bigint as text.
+            maxBytesBilled: row.max_bytes_billed === null ? null : Number(row.max_bytes_billed),
+          }),
+        })),
+        ...postgres.map((row) => ({
+          ...shared(row),
+          connector: "postgres",
+          connection_id: row.connection_id,
+          target: JSON.stringify({ schema: row.schema_name, table: row.table_name }),
+        })),
+      ];
+      for (const row of bindings) {
+        await db
+          .insertInto("live_bindings")
+          .values(row)
+          .onConflict((oc) => oc.columns(["report_id", "data_source_id"]).doNothing())
+          .execute();
+      }
+
+      for (const table of ["bigquery_query_cache", "postgres_query_cache", "bigquery_bindings", "postgres_bindings", "postgres_connections"]) {
+        await db.schema.dropTable(table).execute();
+      }
+    },
+  },
 };
 
 const provider: MigrationProvider = {

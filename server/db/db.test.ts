@@ -6,77 +6,63 @@ import { afterEach, describe, expect, it } from "vitest";
 import { migrateDatabase, openDatabase, selectDatabase, type Database } from "./index";
 import { migrateToLatest } from "./migrations";
 import { DEFAULT_WORKSPACE_ID, type Db } from "./schema";
-import {
-  BIGQUERY_CACHE,
-  deleteBigQueryBinding,
-  getBigQueryBinding,
-  refreshBigQueryBindingRevision,
-  updateBigQueryBindingSettings,
-  upsertBigQueryBinding,
-} from "../bigquery/store";
-import { getCachedLiveResult, getCachedLiveResults, hashLiveSql, pruneExpiredLiveCaches, putCachedLiveResult } from "../live/cache";
+import { changeLiveBinding, deleteLiveBinding, getBindingOf, getLiveBinding, upsertLiveBinding } from "../live/bindings";
+import { createConnectionStore } from "../live/connections";
+import { createAesGcmCipher } from "../google/credentials";
+import { getCachedLiveResult, getCachedLiveResults, hashLiveSql, pruneExpiredLiveCache, putCachedLiveResult } from "../live/cache";
 import { CONNECT_SCOPES, formatScopes } from "../google/google";
 
 /** Byte caps beyond 32 bits must round-trip as numbers: Postgres hands `bigint` back as a string. */
-async function exerciseBigQueryTables(db: Db, reportId: string): Promise<void> {
+/** Answers with what is left of the binding once its report is gone. */
+async function exerciseLiveTables(db: Db, reportId: string) {
   const now = new Date("2026-12-06T00:00:00.000Z");
   await db
     .insertInto("reports")
     .values({ id: reportId, workspace_id: DEFAULT_WORKSPACE_ID, name: "BQ", owner: null, rev: 1, created_at: now.toISOString(), updated_at: now.toISOString(), json: "{}" })
     .execute();
   const oneTib = 1024 ** 4;
-  const binding = await upsertBigQueryBinding(
-    db,
-    { reportId, dataSourceId: "ds1", credentialOwner: "server", projectId: "my-proj", datasetId: "sales", tableId: "orders", billingProjectId: null, location: "EU", maxBytesBilled: oneTib },
-    now,
-  );
-  expect(binding).toMatchObject({ maxBytesBilled: oneTib, freshnessSeconds: 900, location: "EU" });
+  const input = { reportId, dataSourceId: "ds1", connector: "bigquery", connectionId: null, credentialOwner: "server", target: { tableId: "orders", billingProjectId: null, maxBytesBilled: 1 } };
+  const binding = await upsertLiveBinding(db, input, now);
+  expect(binding).toMatchObject({ freshnessSeconds: 900, target: input.target });
   expect(typeof binding.revision).toBe("number");
 
   // Revisions bump in SQL: concurrent refreshes and a billing change each land on their own revision, never the same.
+  // Settings merge, so none of them undoes another's.
   const start = binding.revision;
   await Promise.all([
-    refreshBigQueryBindingRevision(db, reportId, "ds1", { location: "EU" }, now),
-    refreshBigQueryBindingRevision(db, reportId, "ds1", { location: "EU" }, now),
-    updateBigQueryBindingSettings(db, reportId, "ds1", { billingProjectId: "billing-proj" }, now),
+    changeLiveBinding(db, reportId, "ds1", { target: { location: "EU" }, startsRevision: true, synced: true }, now),
+    changeLiveBinding(db, reportId, "ds1", { target: { maxBytesBilled: oneTib } }, now),
+    changeLiveBinding(db, reportId, "ds1", { target: { billingProjectId: "billing-proj" }, startsRevision: true }, now),
   ]);
-  expect((await getBigQueryBinding(db, reportId, "ds1"))!.revision).toBe(start + 3);
-  await updateBigQueryBindingSettings(db, reportId, "ds1", { billingProjectId: null }, now);
-  const rebound = await upsertBigQueryBinding(
-    db,
-    { reportId, dataSourceId: "ds1", credentialOwner: "server", projectId: "my-proj", datasetId: "sales", tableId: "orders", billingProjectId: null, location: "EU" },
-    now,
-  );
-  expect(rebound.revision).toBe(start + 5);
-  binding.revision = rebound.revision;
+  const changed = (await getLiveBinding(db, reportId, "ds1"))!;
+  expect(changed).toMatchObject({ revision: start + 2, target: { tableId: "orders", location: "EU", maxBytesBilled: oneTib, billingProjectId: "billing-proj" } });
+  expect(await getBindingOf(db, "postgres", reportId, "ds1")).toBeNull();
+  binding.revision = (await upsertLiveBinding(db, input, now)).revision;
+  expect(binding.revision).toBe(start + 3);
 
   const key = { reportId, dataSourceId: "ds1", bindingRevision: binding.revision, sqlHash: hashLiveSql("SELECT 1"), freshnessSeconds: 900 };
   const result = { columns: ["n"], rows: [[42]] };
-  expect(await putCachedLiveResult(db, BIGQUERY_CACHE, { ...key, result, bytesProcessed: 5 * oneTib }, now)).toBe(true);
-  expect(await getCachedLiveResult(db, BIGQUERY_CACHE, key, now)).toEqual(result);
+  expect(await putCachedLiveResult(db, { ...key, result, bytesProcessed: 5 * oneTib }, now)).toBe(true);
+  expect(await getCachedLiveResult(db, key, now)).toEqual(result);
   const large = { columns: ["__cells"], rows: [["1:123|2:456".repeat(200_000)]] };
-  expect(await putCachedLiveResult(db, BIGQUERY_CACHE, { ...key, result: large, bytesProcessed: null }, now)).toBe(true);
-  expect(await getCachedLiveResult(db, BIGQUERY_CACHE, key, now)).toEqual(large);
-  const batch = await getCachedLiveResults(db, BIGQUERY_CACHE, { ...key, sqlHashes: [key.sqlHash] }, now);
+  expect(await putCachedLiveResult(db, { ...key, result: large, bytesProcessed: null }, now)).toBe(true);
+  expect(await getCachedLiveResult(db, key, now)).toEqual(large);
+  const batch = await getCachedLiveResults(db, { ...key, sqlHashes: [key.sqlHash] }, now);
   expect(batch.get(key.sqlHash)?.result).toEqual(large);
   // Not for another revision, and not once expired (then pruned).
-  expect(await getCachedLiveResult(db, BIGQUERY_CACHE, { ...key, bindingRevision: binding.revision + 1 }, now)).toBeNull();
+  expect(await getCachedLiveResult(db, { ...key, bindingRevision: binding.revision + 1 }, now)).toBeNull();
   const later = new Date(now.getTime() + 901_000);
-  expect(await getCachedLiveResult(db, BIGQUERY_CACHE, key, later)).toBeNull();
-  await pruneExpiredLiveCaches(db, later);
-  expect(await db.selectFrom("bigquery_query_cache").selectAll().where("report_id", "=", reportId).execute()).toEqual([]);
+  expect(await getCachedLiveResult(db, key, later)).toBeNull();
+  await pruneExpiredLiveCache(db, later);
+  expect(await db.selectFrom("live_query_cache").selectAll().where("report_id", "=", reportId).execute()).toEqual([]);
 
   // The cache goes with its binding, and the binding with its report.
-  await putCachedLiveResult(db, BIGQUERY_CACHE, { ...key, result, bytesProcessed: null }, later);
-  expect(await deleteBigQueryBinding(db, reportId, "ds1")).toBe(true);
-  expect(await db.selectFrom("bigquery_query_cache").selectAll().where("report_id", "=", reportId).execute()).toEqual([]);
-  await upsertBigQueryBinding(
-    db,
-    { reportId, dataSourceId: "ds1", credentialOwner: "server", projectId: "my-proj", datasetId: "sales", tableId: "orders", billingProjectId: null, location: null },
-    now,
-  );
+  await putCachedLiveResult(db, { ...key, result, bytesProcessed: null }, later);
+  await deleteLiveBinding(db, reportId, "ds1");
+  expect(await db.selectFrom("live_query_cache").selectAll().where("report_id", "=", reportId).execute()).toEqual([]);
+  await upsertLiveBinding(db, input, now);
   await db.deleteFrom("reports").where("id", "=", reportId).execute();
-  expect(await getBigQueryBinding(db, reportId, "ds1")).toBeNull();
+  return getLiveBinding(db, reportId, "ds1");
 }
 
 const dirs: string[] = [];
@@ -199,6 +185,7 @@ describe("the SQLite database", () => {
       "018_storage_counts",
       "019_gc_schedule",
       "020_share_link_embed",
+      "021_live_connectors",
     ]);
     expect(await migrateDatabase(target)).toEqual([]);
 
@@ -212,7 +199,7 @@ describe("the SQLite database", () => {
     const old = await openDatabase(behind, { migrate: false });
     await migrateToLatest(old.db, "012_google_credential_scopes");
     await old.close();
-    await expect(openDatabase(behind, { migrate: "new-only" })).rejects.toThrow(/missing migrations \(013_bigquery_bindings_and_cache, 014_suspensions_and_takedowns, 015_report_version_authors, 016_postgres_sources, 017_report_blobs, 018_storage_counts, 019_gc_schedule, 020_share_link_embed\)\. Start the server or run `querycast migrate`/);
+    await expect(openDatabase(behind, { migrate: "new-only" })).rejects.toThrow(/missing migrations \(013_bigquery_bindings_and_cache, 014_suspensions_and_takedowns, 015_report_version_authors, 016_postgres_sources, 017_report_blobs, 018_storage_counts, 019_gc_schedule, 020_share_link_embed, 021_live_connectors\)\. Start the server or run `querycast migrate`/);
   });
 
   it("012_google_credential_scopes backfills existing google_credentials and google_pending_credentials rows", async () => {
@@ -239,6 +226,7 @@ describe("the SQLite database", () => {
       "018_storage_counts",
       "019_gc_schedule",
       "020_share_link_embed",
+      "021_live_connectors",
     ]);
     const expected = formatScopes(CONNECT_SCOPES);
     const cred = await database.db.selectFrom("google_credentials").select("scopes").where("user_id", "=", "server").executeTakeFirstOrThrow();
@@ -308,79 +296,51 @@ describe("the SQLite database", () => {
     expect(await database.db.selectFrom("blob_refs").select("sha256").where("owner_kind", "=", "report").execute()).toEqual([{ sha256: imgSha }]);
   });
 
-  it("013_bigquery_bindings_and_cache enforces FKs, cascades cache rows on binding/report delete, and applies defaults", async () => {
-    const { db } = await openTemp();
+  it("021_live_connectors keeps every binding and its settings, and saved connections still open", async () => {
+    const database = await openDatabase({ kind: "sqlite", path: ":memory:" }, { migrate: false });
+    open.push(database);
+    await migrateToLatest(database.db, "020_share_link_embed");
+    const run = (query: ReturnType<typeof sql>) => query.execute(database.db);
     const now = "2026-12-06T00:00:00.000Z";
-    await db
-      .insertInto("reports")
-      .values({ id: "r_bq", workspace_id: DEFAULT_WORKSPACE_ID, name: "BQ", owner: null, rev: 1, created_at: now, updated_at: now, json: "{}" })
-      .execute();
+    const cipher = createAesGcmCipher(new Uint8Array(32).fill(7));
+    const details = { host: "db.example.com", password: "s3cret" };
+    // The text 0.8.0 and earlier sealed connections with.
+    const secret = cipher.encrypt(JSON.stringify(details), "querycast-postgres:3:ada:conn1");
+    await run(sql`insert into reports (id, workspace_id, name, rev, created_at, updated_at, json) values ('r1', ${DEFAULT_WORKSPACE_ID}, 'R', 1, ${now}, ${now}, '{}')`);
+    await run(sql`insert into postgres_connections (id, owner, secret, created_at, updated_at) values ('conn1', 'ada', ${secret}, ${now}, ${now})`);
+    await run(sql`
+      insert into postgres_bindings (report_id, data_source_id, connection_id, credential_owner, schema_name, table_name, freshness_seconds, revision, created_at, updated_at)
+      values ('r1', 'pg', 'conn1', 'ada', 'public', 'orders', 0, 41, ${now}, ${now})
+    `);
+    await run(sql`
+      insert into bigquery_bindings (report_id, data_source_id, credential_owner, project_id, dataset_id, table_id, billing_project_id, location, max_bytes_billed, freshness_seconds, revision, last_error_reason, last_error_at, created_at, updated_at)
+      values ('r1', 'bq', 'ada', 'proj', 'sales', 'orders', 'billing', 'EU', ${10_737_418_240}, 3600, 7, 'account_replaced', ${now}, ${now}, ${now})
+    `);
 
-    await expect(
-      db
-        .insertInto("bigquery_bindings")
-        .values({
-          report_id: "missing_report",
-          data_source_id: "ds1",
-          credential_owner: "server",
-          project_id: "my-proj",
-          dataset_id: "sales",
-          table_id: "orders",
-          billing_project_id: null,
-          location: "US",
-          max_bytes_billed: 10_737_418_240,
-          freshness_seconds: 900,
-          revision: 1,
-          last_synced_at: now,
-          last_error_reason: null,
-          last_error_at: null,
-          created_at: now,
-          updated_at: now,
-        })
-        .execute(),
-    ).rejects.toThrow();
+    await migrateToLatest(database.db);
+    expect(await getLiveBinding(database.db, "r1", "pg")).toMatchObject({
+      connector: "postgres",
+      connectionId: "conn1",
+      credentialOwner: "ada",
+      target: { schema: "public", table: "orders" },
+      freshnessSeconds: 0,
+      revision: 41,
+    });
+    expect(await getLiveBinding(database.db, "r1", "bq")).toMatchObject({
+      connector: "bigquery",
+      connectionId: null,
+      target: { projectId: "proj", datasetId: "sales", tableId: "orders", billingProjectId: "billing", location: "EU", maxBytesBilled: 10_737_418_240 },
+      freshnessSeconds: 3600,
+      revision: 7,
+      lastErrorReason: "account_replaced",
+    });
+    const connections = createConnectionStore(database.db, cipher, "postgres", (raw) => raw as typeof details);
+    expect((await connections.get("conn1"))?.details).toEqual(details);
+  });
 
-    await db
-      .insertInto("bigquery_bindings")
-      .values({
-        report_id: "r_bq",
-        data_source_id: "ds1",
-        credential_owner: "server",
-        project_id: "my-proj",
-        dataset_id: "sales",
-        table_id: "orders",
-        billing_project_id: null,
-        location: "US",
-        max_bytes_billed: 10_737_418_240,
-        freshness_seconds: 900,
-        revision: 1,
-        last_synced_at: now,
-        last_error_reason: null,
-        last_error_at: null,
-        created_at: now,
-        updated_at: now,
-      })
-      .execute();
-
-    await db
-      .insertInto("bigquery_query_cache")
-      .values({
-        report_id: "r_bq",
-        data_source_id: "ds1",
-        binding_revision: 1,
-        sql_hash: "a".repeat(64),
-        result_json: JSON.stringify({ columns: ["n"], rows: [[42]] }),
-        bytes_processed: 1024,
-        created_at: now,
-        expires_at: "2026-12-06T00:15:00.000Z",
-      })
-      .execute();
-
-    await db.deleteFrom("reports").where("id", "=", "r_bq").execute();
-    expect(await db.selectFrom("bigquery_bindings").selectAll().execute()).toEqual([]);
-    expect(await db.selectFrom("bigquery_query_cache").selectAll().execute()).toEqual([]);
-
-    await exerciseBigQueryTables(db, "r_bq_store");
+  it("live bindings and their cache work through the store, and go with their report", async () => {
+    const { db } = await openTemp();
+    expect(await exerciseLiveTables(db, "r_live")).toBeNull();
   });
 
   it("attempts to connect when given a Postgres URL instead of rejecting as unsupported", async () => {
@@ -437,6 +397,7 @@ describe.skipIf(!postgresUrl)("the Postgres database", () => {
       "018_storage_counts",
       "019_gc_schedule",
       "020_share_link_embed",
+      "021_live_connectors",
     ]);
     expect(await migrateDatabase(target)).toEqual([]);
 
@@ -491,11 +452,11 @@ describe.skipIf(!postgresUrl)("the Postgres database", () => {
     await db.deleteFrom("blobs").execute();
   });
 
-  it("013_bigquery_bindings_and_cache works through the BigQuery store as it does on SQLite", async () => {
+  it("live bindings and their cache work through the store as they do on SQLite", async () => {
     await migrateDatabase(target);
     const database = await openDatabase(target);
     open.push(database);
     await database.db.deleteFrom("reports").where("id", "=", "pg-bq-test").execute();
-    await exerciseBigQueryTables(database.db, "pg-bq-test");
+    expect(await exerciseLiveTables(database.db, "pg-bq-test")).toBeNull();
   });
 });

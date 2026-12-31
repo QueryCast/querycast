@@ -46,7 +46,7 @@ describe("GET /api/config", () => {
     const server = await start();
     const res = await server.request("/api/config");
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ server: true, auth: "none", maxSnapshotMb: 500 });
+    expect(await res.json()).toEqual({ server: true, auth: "none", maxSnapshotMb: 500, liveConnectors: [] });
   });
 
   it("includes Google config only when both client id and API key are configured", async () => {
@@ -64,12 +64,13 @@ describe("GET /api/config", () => {
         clientId: "123456-abc.apps.googleusercontent.com",
         apiKey: "picker-key",
       },
+      liveConnectors: [],
     });
 
     const partial = await start({
       settings: { googleClientId: "123456-abc.apps.googleusercontent.com" },
     });
-    expect(await (await partial.request("/api/config")).json()).toEqual({ server: true, auth: "none", maxSnapshotMb: 500 });
+    expect(await (await partial.request("/api/config")).json()).toEqual({ server: true, auth: "none", maxSnapshotMb: 500, liveConnectors: [] });
   });
 
   it("exposes clientId and googleConnect without apiKey when server Google connect is enabled", async () => {
@@ -84,6 +85,7 @@ describe("GET /api/config", () => {
       maxSnapshotMb: 500,
       google: { clientId: google.clientId },
       googleConnect: true,
+      liveConnectors: ["bigquery"],
     });
   });
 });

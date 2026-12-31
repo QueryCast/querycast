@@ -7,7 +7,7 @@ import {
   type GoogleConnection,
 } from "../app/googleConnection";
 import { googleConnectFlow, googleConnectionDeps } from "../app/library";
-import { useBigQueryBindings } from "../app/bigqueryBindings";
+import { useLiveBindings } from "../app/liveBindings";
 import { useBoundSources } from "../app/sheetBindings";
 import { addBigQuerySource } from "../data/actions";
 import { parseBigQueryTablePath, validateBigQueryParts } from "../data/bigquery";
@@ -60,7 +60,7 @@ export function BigQueryConnectDialog({ onClose }: { onClose: () => void }) {
         const result = await connectGoogle(googleConnectionDeps(), flow, { purpose: "bigquery" });
         if (!result) return null;
         useBoundSources.getState().clearReconnected();
-        useBigQueryBindings.getState().clearReconnected();
+        useLiveBindings.getState().clearReconnected("bigquery");
         const updated = await loadGoogleConnection(googleConnectionDeps());
         setConnection(updated);
         return result;

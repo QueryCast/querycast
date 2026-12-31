@@ -14,8 +14,7 @@ import { Button, IconButton } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { Notice } from "../ui/Notice";
 import { Spinner } from "../ui/Spinner";
-import { BigQuerySection } from "./BigQuerySection";
-import { PostgresSection } from "./PostgresSection";
+import { LiveSourceSection } from "./LiveSourceSection";
 import { ReconnectButton, useBoundFailure, useReconnect, useSourcePrompt, type Reconnect } from "./boundSourceHooks";
 import { FieldTable } from "./FieldTable";
 import { FreshnessSection } from "./FreshnessSection";
@@ -135,8 +134,7 @@ function DataSourceEditorBody({
         </div>
       </div>
 
-      {ds.kind === "bigquery" && <BigQuerySection key={ds.id} ds={ds} />}
-      {ds.kind === "postgres" && <PostgresSection key={ds.id} ds={ds} />}
+      {isLiveSource(ds) && <LiveSourceSection key={ds.id} ds={ds} />}
 
       {isPrivateSheet && <SheetTabSection key={ds.id} ds={ds} disabled={busy} pickTab={prompt?.kind === "pick-tab"} failure={failure} />}
 

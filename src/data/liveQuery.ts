@@ -1,7 +1,6 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { create } from "zustand";
-import { useBigQueryBindings } from "../app/bigqueryBindings";
-import { usePostgresBindings } from "../app/postgresBindings";
+import { useLiveBindings } from "../app/liveBindings";
 import { getActiveShareToken, reportSession } from "../app/library";
 import { useDocumentStore } from "../document/store";
 import { isLiveSource } from "../document/types";
@@ -829,10 +828,7 @@ export function runLiveQuery<R extends LiveQueryRequest>(
         } else {
           const message = err instanceof Error ? err.message : String(err);
           const code = err instanceof LiveQueryError ? err.code : undefined;
-          if (code === "not_editor") {
-            useBigQueryBindings.getState().markNotEditor(request.dataSourceId);
-            usePostgresBindings.getState().markNotEditor(request.dataSourceId);
-          }
+          if (code === "not_editor") useLiveBindings.getState().markNotEditor(request.dataSourceId);
           useLiveQueryStore.setState((s) => ({
             entries: setEntryWithEvict(s.entries, key, {
               status: "error",

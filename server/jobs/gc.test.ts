@@ -165,23 +165,20 @@ describe("gc", () => {
     expect(await held(server)).toEqual([hash]);
   });
 
-  it("prunes expired bigquery_query_cache rows and keeps unexpired ones", async () => {
+  it("prunes expired live_query_cache rows and keeps unexpired ones", async () => {
     const server = await start();
     const created = await server.reports.create(createEmptyReport("BQ Cache"));
     const nowMs = Date.parse("2026-12-06T12:00:00.000Z");
     const createdAt = "2026-12-06T11:00:00.000Z";
     await server.database.db
-      .insertInto("bigquery_bindings")
+      .insertInto("live_bindings")
       .values({
         report_id: created.id,
         data_source_id: "ds_bq",
+        connector: "bigquery",
+        connection_id: null,
         credential_owner: "server",
-        project_id: "proj",
-        dataset_id: "sales",
-        table_id: "orders",
-        billing_project_id: null,
-        location: "US",
-        max_bytes_billed: 10_737_418_240,
+        target: "{}",
         freshness_seconds: 900,
         revision: 1,
         last_synced_at: createdAt,
@@ -193,7 +190,7 @@ describe("gc", () => {
       .execute();
 
     await server.database.db
-      .insertInto("bigquery_query_cache")
+      .insertInto("live_query_cache")
       .values([
         {
           report_id: created.id,
@@ -219,7 +216,7 @@ describe("gc", () => {
       .execute();
 
     await collectGarbage(server.database.db, server.blobs, nowMs);
-    const remaining = await server.database.db.selectFrom("bigquery_query_cache").select("sql_hash").execute();
+    const remaining = await server.database.db.selectFrom("live_query_cache").select("sql_hash").execute();
     expect(remaining.map((r) => r.sql_hash)).toEqual(["2".repeat(64)]);
   });
 });

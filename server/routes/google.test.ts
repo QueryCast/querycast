@@ -267,6 +267,7 @@ describe("incremental consent for BigQuery and scope persistence", () => {
       maxSnapshotMb: 500,
       google: { clientId: google.clientId },
       googleConnect: true,
+      liveConnectors: ["bigquery"],
     });
 
     const bqCode = google.issueCode({ sub: "g-1", email: "ada@example.com", scope: BIGQUERY_CONNECT_SCOPES.join(" ") });
@@ -566,6 +567,7 @@ describe("with the feature off", () => {
       maxSnapshotMb: 500,
       google: { clientId: google.clientId, apiKey: expect.any(String) },
       googleConnect: true,
+      liveConnectors: ["bigquery"],
     });
   });
 });

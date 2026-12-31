@@ -1,5 +1,6 @@
 import type { ComponentType } from "react";
 import { FILE_FORMATS } from "../../data/fileFormats";
+import type { LiveSourceKind } from "../../document/types";
 import { BigQueryConnectDialog } from "../BigQueryConnectDialog";
 import { PostgresConnectDialog } from "../PostgresConnectDialog";
 import type { IconName } from "../ui/Icon";
@@ -16,7 +17,7 @@ export const CATEGORIES: readonly { id: ConnectorCategory; label: string }[] = [
 ];
 
 /** What this server can connect to: it offers live sources only once set up. */
-export type ConnectorEnv = { googleConnect: boolean; postgres: boolean };
+export type ConnectorEnv = { offers: (kind: LiveSourceKind) => boolean };
 
 export type Connector = {
   id: string;
@@ -71,7 +72,7 @@ export const CONNECTORS: readonly Connector[] = [
     live: true,
     keywords: "postgres postgresql sql database",
     featured: 3,
-    unavailable: (env) => (env.postgres ? null : NOT_SET_UP),
+    unavailable: (env) => (env.offers("postgres") ? null : NOT_SET_UP),
     start: { kind: "dialog", Dialog: PostgresConnectDialog },
   },
   {
@@ -83,7 +84,7 @@ export const CONNECTORS: readonly Connector[] = [
     live: true,
     keywords: "google cloud bigquery bq warehouse sql database",
     featured: 4,
-    unavailable: (env) => (env.googleConnect ? null : NOT_SET_UP),
+    unavailable: (env) => (env.offers("bigquery") ? null : NOT_SET_UP),
     start: { kind: "dialog", Dialog: BigQueryConnectDialog },
   },
   {

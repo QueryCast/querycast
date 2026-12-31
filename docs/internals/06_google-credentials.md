@@ -20,14 +20,14 @@ What leaks if the server is compromised: control of the running server, or a cop
 and write every sheet users picked (`drive.file` has no read-only variant) and query what the live-source scope allows.
 Not the rest of their Drive.
 
-PostgreSQL connections (`server/postgres/store.ts`) are sealed with the same key, with the owner and connection id as
+PostgreSQL connections (`server/live/connections.ts`) are sealed with the same key, with the owner and connection id as
 associated data. They hold a database password rather than a token, so there is no client secret to rotate: after a
 leak, change the passwords of the database roles people connected.
 
 ## Bindings: nothing the server acts on comes from report JSON
 
-A binding row (`sheet_bindings`, `bigquery_bindings`, `postgres_bindings`) links a data source to a credential or
-connection and the exact thing to read: a file id and grid range, a project, dataset and table, or a schema and table. Anyone who can edit or import a report could change its JSON, so
+A binding row (`sheet_bindings`, `live_bindings`) links a data source to a credential or connection and the exact thing to
+read: a file id and grid range, a project, dataset and table, or a schema and table. Anyone who can edit or import a report could change its JSON, so
 the server never trusts ids from it. Only the credential's user changes what a binding points at; any editor changes its
 data freshness. Bindings never travel: import, export, duplicate and Save a copy leave them behind. A duplicate or copy
 gets each bound sheet's latest snapshot in its JSON instead, so it still opens. A public sheet is bound again when an

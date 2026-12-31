@@ -100,7 +100,10 @@ export type DataSource = {
   parameters?: Parameter[];
 };
 
-export const isLiveSource = (ds: Pick<DataSource, "kind"> | undefined): boolean => ds?.kind === "bigquery" || ds?.kind === "postgres";
+const LIVE_SOURCE_KINDS = ["bigquery", "postgres"] as const satisfies readonly DataSource["kind"][];
+export type LiveSourceKind = (typeof LIVE_SOURCE_KINDS)[number];
+
+export const isLiveSource = (ds: Pick<DataSource, "kind"> | undefined): boolean => ds !== undefined && (LIVE_SOURCE_KINDS as readonly string[]).includes(ds.kind);
 
 export type Granularity = "year" | "quarter" | "month" | "week" | "day" | "fiscalYear" | "fiscalQuarter" | "fiscalPeriod";
 

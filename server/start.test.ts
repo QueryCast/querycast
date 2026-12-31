@@ -57,7 +57,7 @@ describe("starting the server", () => {
     expect(existsSync(join(dir, "querycast.db"))).toBe(true);
 
     expect(await (await fetch(`${server.url}/healthz`)).json()).toEqual({ ok: true });
-    expect(await (await fetch(`${server.url}/api/config`)).json()).toEqual({ server: true, auth: "none", maxSnapshotMb: 500 });
+    expect(await (await fetch(`${server.url}/api/config`)).json()).toEqual({ server: true, auth: "none", maxSnapshotMb: 500, liveConnectors: [] });
   });
 
   it("exposes configured Google settings on /api/config over a real socket", async () => {
@@ -73,6 +73,7 @@ describe("starting the server", () => {
       server: true,
       auth: "none",
       maxSnapshotMb: 500,
+      liveConnectors: [],
       google: { clientId: "12345-test.apps.googleusercontent.com", apiKey: "test-key" },
     });
   });

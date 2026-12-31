@@ -207,39 +207,36 @@ describe("BigQuery server routes: bindings, preview, queries, cache, jobs, secur
   it("answers 404 for all BigQuery routes when Google connection is off", async () => {
     const server = await startTestServer();
     open.push({ server });
-    const res = await server.request("/api/reports/r1/bigquery/bindings");
+    const res = await server.request("/api/reports/r1/live-bindings");
     expect(res.status).toBe(404);
   });
 
   it("requires bigquery.readonly scope on bind, binds table, lists, patches, refreshes, previews, and deletes", async () => {
     const sheetsOnly = await setupServer({ connectScope: CONNECT_SCOPES.join(" ") });
-    const refused = await sheetsOnly.server.request(`/api/reports/${sheetsOnly.reportId}/bigquery/bind`, {
+    const refused = await sheetsOnly.server.request(`/api/reports/${sheetsOnly.reportId}/live-bindings`, {
       method: "POST",
       headers: sheetsOnly.authHeaders(),
-      body: JSON.stringify({ dataSourceId: "ds_bq", ...TABLE_REF }),
+      body: JSON.stringify({ connector: "bigquery", dataSourceId: "ds_bq", ...TABLE_REF }),
     });
     expect(refused.status).toBe(403);
     expect(await refused.json()).toMatchObject({ code: "missing_scope" });
 
     const ctx = await setupServer();
-    const bindRes = await ctx.server.request(`/api/reports/${ctx.reportId}/bigquery/bind`, {
+    const bindRes = await ctx.server.request(`/api/reports/${ctx.reportId}/live-bindings`, {
       method: "POST",
       headers: ctx.authHeaders(),
-      body: JSON.stringify({ dataSourceId: "ds_bq", ...TABLE_REF, billingProjectId: "billing-proj" }),
+      body: JSON.stringify({ connector: "bigquery", dataSourceId: "ds_bq", ...TABLE_REF, billingProjectId: "billing-proj" }),
     });
     expect(bindRes.status).toBe(200);
     const bound = (await bindRes.json()) as {
-      binding: { freshnessSeconds: number; maxBytesBilled: number; billingProjectId: string; revision: number; location: string; canRebind: boolean };
+      binding: { revision: number };
       fields: { id: string; nativeType?: string }[];
       rowCount: number;
-      location: string;
       skipped: { name: string; type: string }[];
     };
     expect(bound.binding).toMatchObject({
       freshnessSeconds: 900,
-      maxBytesBilled: 1_073_741_824,
-      billingProjectId: "billing-proj",
-      location: "US",
+      details: { maxBytesBilled: 1_073_741_824, billingProjectId: "billing-proj", location: "US" },
       canRebind: true,
     });
     // Random, so a re-created binding never reuses an old one's cache keys.
@@ -249,15 +246,15 @@ describe("BigQuery server routes: bindings, preview, queries, cache, jobs, secur
     expect(bound.skipped).toEqual([{ name: "tags", type: "ARRAY<STRING>" }]);
     expect(bound.fields.find((f) => f.id === "order_date")?.nativeType).toBe("DATE");
 
-    const listRes = await ctx.server.request(`/api/reports/${ctx.reportId}/bigquery/bindings`, { headers: ctx.authHeaders() });
+    const listRes = await ctx.server.request(`/api/reports/${ctx.reportId}/live-bindings`, { headers: ctx.authHeaders() });
     expect(listRes.status).toBe(200);
     expect((await listRes.json() as { bindings: Record<string, unknown> }).bindings.ds_bq).toMatchObject({
       freshnessSeconds: 900,
-      billingProjectId: "billing-proj",
+      details: { billingProjectId: "billing-proj" },
       revision: firstRevision,
     });
 
-    const patchRes = await ctx.server.request(`/api/reports/${ctx.reportId}/bigquery/bindings/ds_bq`, {
+    const patchRes = await ctx.server.request(`/api/reports/${ctx.reportId}/live-bindings/ds_bq`, {
       method: "PATCH",
       headers: ctx.authHeaders(),
       body: JSON.stringify({ freshnessSeconds: 3600, maxBytesBilled: null, billingProjectId: null }),
@@ -265,13 +262,12 @@ describe("BigQuery server routes: bindings, preview, queries, cache, jobs, secur
     expect(patchRes.status).toBe(200);
     expect((await patchRes.json() as { binding: Record<string, unknown> }).binding).toMatchObject({
       freshnessSeconds: 3600,
-      maxBytesBilled: null,
-      billingProjectId: null,
+      details: { maxBytesBilled: null, billingProjectId: null },
       revision: firstRevision + 1,
     });
 
     ctx.bq.resetLogs();
-    const prevRes = await ctx.server.request(`/api/reports/${ctx.reportId}/bigquery/bindings/ds_bq/preview`, {
+    const prevRes = await ctx.server.request(`/api/reports/${ctx.reportId}/live-bindings/ds_bq/preview`, {
       method: "POST",
       headers: ctx.authHeaders(),
       body: JSON.stringify({}),
@@ -289,7 +285,7 @@ describe("BigQuery server routes: bindings, preview, queries, cache, jobs, secur
       rows: SALES_ROWS.map((r) => [...r, "web"]),
       location: "US",
     });
-    const refreshRes = await ctx.server.request(`/api/reports/${ctx.reportId}/bigquery/bindings/ds_bq/refresh`, {
+    const refreshRes = await ctx.server.request(`/api/reports/${ctx.reportId}/live-bindings/ds_bq/refresh`, {
       method: "POST",
       headers: ctx.authHeaders(),
       body: JSON.stringify({}),
@@ -299,12 +295,12 @@ describe("BigQuery server routes: bindings, preview, queries, cache, jobs, secur
     expect(refreshed.binding.revision).toBe(firstRevision + 2);
     expect(refreshed.fields.map((f) => f.id)).toContain("channel");
 
-    const delRes = await ctx.server.request(`/api/reports/${ctx.reportId}/bigquery/bindings/ds_bq`, {
+    const delRes = await ctx.server.request(`/api/reports/${ctx.reportId}/live-bindings/ds_bq`, {
       method: "DELETE",
       headers: ctx.authHeaders(),
     });
     expect(delRes.status).toBe(204);
-    const afterList = (await (await ctx.server.request(`/api/reports/${ctx.reportId}/bigquery/bindings`)).json()) as {
+    const afterList = (await (await ctx.server.request(`/api/reports/${ctx.reportId}/live-bindings`)).json()) as {
       bindings: Record<string, unknown>;
     };
     expect(afterList.bindings).toEqual({});
@@ -312,10 +308,10 @@ describe("BigQuery server routes: bindings, preview, queries, cache, jobs, secur
 
   it("executes widget, controlOptions, optionsSearch, range, distinctValues, and sparkline onlyKeys specs with DB cache", async () => {
     const ctx = await setupServer();
-    await ctx.server.request(`/api/reports/${ctx.reportId}/bigquery/bind`, {
+    await ctx.server.request(`/api/reports/${ctx.reportId}/live-bindings`, {
       method: "POST",
       headers: ctx.authHeaders(),
-      body: JSON.stringify({ dataSourceId: "ds_bq", ...TABLE_REF }),
+      body: JSON.stringify({ connector: "bigquery", dataSourceId: "ds_bq", ...TABLE_REF }),
     });
     const rev = liveQuerySchemaSignature(ctx.report.dataSources[0]);
 
@@ -373,7 +369,7 @@ describe("BigQuery server routes: bindings, preview, queries, cache, jobs, secur
     expect((await rExpired.json() as { cached: boolean }).cached).toBe(false);
     expect(ctx.bq.queries).toHaveLength(3);
 
-    await ctx.server.request(`/api/reports/${ctx.reportId}/bigquery/bindings/ds_bq/refresh`, {
+    await ctx.server.request(`/api/reports/${ctx.reportId}/live-bindings/ds_bq/refresh`, {
       method: "POST",
       headers: ctx.authHeaders(),
       body: JSON.stringify({}),
@@ -470,7 +466,7 @@ describe("BigQuery server routes: bindings, preview, queries, cache, jobs, secur
     expect(ctx.bq.queries).toHaveLength(1);
     expect(ctx.bq.queries[0]!.sql).toContain("GROUP BY");
 
-    await ctx.server.request(`/api/reports/${ctx.reportId}/bigquery/bindings/ds_bq`, {
+    await ctx.server.request(`/api/reports/${ctx.reportId}/live-bindings/ds_bq`, {
       method: "PATCH",
       headers: ctx.authHeaders(),
       body: JSON.stringify({ freshnessSeconds: 0 }),
@@ -488,7 +484,7 @@ describe("BigQuery server routes: bindings, preview, queries, cache, jobs, secur
     });
     expect(ctx.bq.queries).toHaveLength(2);
 
-    await ctx.server.request(`/api/reports/${ctx.reportId}/bigquery/bindings/ds_bq`, {
+    await ctx.server.request(`/api/reports/${ctx.reportId}/live-bindings/ds_bq`, {
       method: "PATCH",
       headers: ctx.authHeaders(),
       body: JSON.stringify({ freshnessSeconds: 900 }),
@@ -529,10 +525,10 @@ describe("BigQuery server routes: bindings, preview, queries, cache, jobs, secur
 
   it("serves a cached result only while it is younger than the binding's current freshness", async () => {
     const ctx = await setupServer();
-    await ctx.server.request(`/api/reports/${ctx.reportId}/bigquery/bind`, {
+    await ctx.server.request(`/api/reports/${ctx.reportId}/live-bindings`, {
       method: "POST",
       headers: ctx.authHeaders(),
-      body: JSON.stringify({ dataSourceId: "ds_bq", ...TABLE_REF, freshnessSeconds: 86_400 }),
+      body: JSON.stringify({ connector: "bigquery", dataSourceId: "ds_bq", ...TABLE_REF, freshnessSeconds: 86_400 }),
     });
     const payload = JSON.stringify({
       kind: "widget",
@@ -551,7 +547,7 @@ describe("BigQuery server routes: bindings, preview, queries, cache, jobs, secur
     expect(await run()).toBe(false);
     ctx.server.advanceSeconds(1800);
     expect(await run()).toBe(true);
-    const patched = await ctx.server.request(`/api/reports/${ctx.reportId}/bigquery/bindings/ds_bq`, {
+    const patched = await ctx.server.request(`/api/reports/${ctx.reportId}/live-bindings/ds_bq`, {
       method: "PATCH",
       headers: ctx.authHeaders(),
       body: JSON.stringify({ freshnessSeconds: 900 }),
@@ -563,10 +559,10 @@ describe("BigQuery server routes: bindings, preview, queries, cache, jobs, secur
 
   it("handles 202 async jobs: start -> poll pending -> poll ready (caches & releases slot), caller scoping, and cancel", async () => {
     const ctx = await setupServer({ accounts: true });
-    await ctx.server.request(`/api/reports/${ctx.reportId}/bigquery/bind`, {
+    await ctx.server.request(`/api/reports/${ctx.reportId}/live-bindings`, {
       method: "POST",
       headers: ctx.authHeaders(),
-      body: JSON.stringify({ dataSourceId: "ds_bq", ...TABLE_REF }),
+      body: JSON.stringify({ connector: "bigquery", dataSourceId: "ds_bq", ...TABLE_REF }),
     });
     const rev = liveQuerySchemaSignature(ctx.report.dataSources[0]);
     const payload = {
@@ -659,10 +655,10 @@ describe("BigQuery server routes: bindings, preview, queries, cache, jobs, secur
 
   it("enforces share-link viewer trust boundary: ignores tampered widget/savedFilters/fields/bypassCache, validates params, and redacts errors & bindings", async () => {
     const ctx = await setupServer({ accounts: true, includeSavedFilter: true });
-    await ctx.server.request(`/api/reports/${ctx.reportId}/bigquery/bind`, {
+    await ctx.server.request(`/api/reports/${ctx.reportId}/live-bindings`, {
       method: "POST",
       headers: ctx.authHeaders(),
-      body: JSON.stringify({ dataSourceId: "ds_bq", ...TABLE_REF, billingProjectId: "secret-billing-proj" }),
+      body: JSON.stringify({ connector: "bigquery", dataSourceId: "ds_bq", ...TABLE_REF, billingProjectId: "secret-billing-proj" }),
     });
 
     const linkRes = await ctx.server.request(`/api/reports/${ctx.reportId}/links`, {
@@ -675,7 +671,7 @@ describe("BigQuery server routes: bindings, preview, queries, cache, jobs, secur
     const viewerHeaders = headers({ [SHARE_TOKEN_HEADER]: shareToken });
 
     const viewBindings = (await (
-      await ctx.server.request(`/api/reports/${ctx.reportId}/bigquery/bindings`, { headers: viewerHeaders })
+      await ctx.server.request(`/api/reports/${ctx.reportId}/live-bindings`, { headers: viewerHeaders })
     ).json()) as { bindings: Record<string, Record<string, unknown>> };
     expect(viewBindings.bindings.ds_bq).toEqual({
       freshnessSeconds: 900,
@@ -814,10 +810,10 @@ describe("BigQuery server routes: bindings, preview, queries, cache, jobs, secur
 
   it("surfaces a broken credential when the refresh token is revoked", async () => {
     const ctx = await setupServer();
-    await ctx.server.request(`/api/reports/${ctx.reportId}/bigquery/bind`, {
+    await ctx.server.request(`/api/reports/${ctx.reportId}/live-bindings`, {
       method: "POST",
       headers: ctx.authHeaders(),
-      body: JSON.stringify({ dataSourceId: "ds_bq", ...TABLE_REF }),
+      body: JSON.stringify({ connector: "bigquery", dataSourceId: "ds_bq", ...TABLE_REF }),
     });
     const rev = liveQuerySchemaSignature(ctx.report.dataSources[0]);
 
@@ -848,10 +844,10 @@ describe("BigQuery server routes: bindings, preview, queries, cache, jobs, secur
 
   it("integrates BigQuery bindings with Google account replace & disconnect lifecycle", async () => {
     const ctx = await setupServer({ accounts: true });
-    await ctx.server.request(`/api/reports/${ctx.reportId}/bigquery/bind`, {
+    await ctx.server.request(`/api/reports/${ctx.reportId}/live-bindings`, {
       method: "POST",
       headers: ctx.authHeaders(),
-      body: JSON.stringify({ dataSourceId: "ds_bq", ...TABLE_REF }),
+      body: JSON.stringify({ connector: "bigquery", dataSourceId: "ds_bq", ...TABLE_REF }),
     });
 
     const otherCode = ctx.google.issueCode({
@@ -900,16 +896,16 @@ describe("BigQuery server routes: bindings, preview, queries, cache, jobs, secur
       headers: ctx.authHeaders(),
     });
     expect(discRes.status).toBe(204);
-    const remaining = await ctx.server.database.db.selectFrom("bigquery_bindings").selectAll().execute();
+    const remaining = await ctx.server.database.db.selectFrom("live_bindings").selectAll().execute();
     expect(remaining).toEqual([]);
   });
 
   it("enforces configured cache-miss rate limits with 429 and Retry-After", async () => {
     const ctx = await setupServer({ settings: { bigqueryBindingPerMin: 2 } });
-    await ctx.server.request(`/api/reports/${ctx.reportId}/bigquery/bind`, {
+    await ctx.server.request(`/api/reports/${ctx.reportId}/live-bindings`, {
       method: "POST",
       headers: ctx.authHeaders(),
-      body: JSON.stringify({ dataSourceId: "ds_bq", ...TABLE_REF, freshnessSeconds: 0 }),
+      body: JSON.stringify({ connector: "bigquery", dataSourceId: "ds_bq", ...TABLE_REF, freshnessSeconds: 0 }),
     });
     const rev = liveQuerySchemaSignature(ctx.report.dataSources[0]);
     const req = () =>
@@ -931,10 +927,10 @@ describe("BigQuery server routes: bindings, preview, queries, cache, jobs, secur
 describe("BigQuery live queries: viewer scope, sharing, job races, cache upkeep", () => {
   type Ctx = Awaited<ReturnType<typeof setupServer>>;
   const bind = async (ctx: Ctx, extra: Record<string, unknown> = {}) => {
-    const res = await ctx.server.request(`/api/reports/${ctx.reportId}/bigquery/bind`, {
+    const res = await ctx.server.request(`/api/reports/${ctx.reportId}/live-bindings`, {
       method: "POST",
       headers: ctx.authHeaders(),
-      body: JSON.stringify({ dataSourceId: "ds_bq", ...TABLE_REF, ...extra }),
+      body: JSON.stringify({ connector: "bigquery", dataSourceId: "ds_bq", ...TABLE_REF, ...extra }),
     });
     expect(res.status).toBe(200);
     return ((await res.json()) as { binding: { revision: number } }).binding;
@@ -1077,7 +1073,7 @@ describe("BigQuery live queries: viewer scope, sharing, job races, cache upkeep"
     await bind(ctx);
     const graceSession = await ctx.server.signIn("grace@example.com");
     const patch = (body: Record<string, unknown>, token: Record<string, string>) =>
-      ctx.server.request(`/api/reports/${ctx.reportId}/bigquery/bindings/ds_bq`, {
+      ctx.server.request(`/api/reports/${ctx.reportId}/live-bindings/ds_bq`, {
         method: "PATCH",
         headers: ctx.authHeaders(token),
         body: JSON.stringify(body),
@@ -1096,10 +1092,10 @@ describe("BigQuery live queries: viewer scope, sharing, job races, cache upkeep"
     expect((await patch({ freshnessSeconds: 0 }, ctx.ada)).status).toBe(200);
     expect((await patch({ freshnessSeconds: 0 }, graceSession)).status).toBe(200);
     expect((await patch({ freshnessSeconds: 900 }, graceSession)).status).toBe(200);
-    const takeOver = await ctx.server.request(`/api/reports/${ctx.reportId}/bigquery/bind`, {
+    const takeOver = await ctx.server.request(`/api/reports/${ctx.reportId}/live-bindings`, {
       method: "POST",
       headers: ctx.authHeaders(graceSession),
-      body: JSON.stringify({ dataSourceId: "ds_bq", ...TABLE_REF }),
+      body: JSON.stringify({ connector: "bigquery", dataSourceId: "ds_bq", ...TABLE_REF }),
     });
     expect(takeOver.status).toBe(403);
     expect(await takeOver.json()).toMatchObject({ code: "rebind_forbidden" });
@@ -1127,10 +1123,10 @@ describe("BigQuery live queries: viewer scope, sharing, job races, cache upkeep"
     expect(await miss.json()).toMatchObject({ code: "not_editor", error: expect.stringContaining("can't edit this report") });
     expect(ctx.bq.queries).toHaveLength(0);
 
-    const list = await server.request(`/api/reports/${ctx.reportId}/bigquery/bindings`, { headers: grace });
+    const list = await server.request(`/api/reports/${ctx.reportId}/live-bindings`, { headers: grace });
     expect(((await list.json()) as { bindings: Record<string, { failure?: unknown }> }).bindings.ds_bq!.failure).toMatchObject({ reason: "not_editor" });
     for (const action of ["refresh", "preview"]) {
-      const res = await server.request(`/api/reports/${ctx.reportId}/bigquery/bindings/ds_bq/${action}`, { method: "POST", headers: grace, body: "{}" });
+      const res = await server.request(`/api/reports/${ctx.reportId}/live-bindings/ds_bq/${action}`, { method: "POST", headers: grace, body: "{}" });
       expect(res.status).toBe(409);
       expect(await res.json()).toMatchObject({ code: "not_editor" });
     }
@@ -1139,10 +1135,10 @@ describe("BigQuery live queries: viewer scope, sharing, job races, cache upkeep"
 
     const code = ctx.google.issueCode({ sub: "g-grace", email: "grace@example.com", scope: [...CONNECT_SCOPES, ...BIGQUERY_CONNECT_SCOPES].join(" ") });
     expect((await server.request("/api/google/connect", { method: "POST", headers: grace, body: JSON.stringify({ code, flow: "popup", purpose: "bigquery" }) })).status).toBe(200);
-    const rebound = await server.request(`/api/reports/${ctx.reportId}/bigquery/bind`, {
+    const rebound = await server.request(`/api/reports/${ctx.reportId}/live-bindings`, {
       method: "POST",
       headers: grace,
-      body: JSON.stringify({ dataSourceId: "ds_bq", ...TABLE_REF }),
+      body: JSON.stringify({ connector: "bigquery", dataSourceId: "ds_bq", ...TABLE_REF }),
     });
     expect(rebound.status).toBe(200);
     expect(((await rebound.json()) as { binding: { canRebind: boolean; failure?: unknown } }).binding).toMatchObject({ canRebind: true });
@@ -1614,7 +1610,7 @@ describe("BigQuery live queries: viewer scope, sharing, job races, cache upkeep"
     const ctx = await setupServer();
     await bind(ctx, { freshnessSeconds: 900 });
     const db = ctx.server.database.db;
-    const rows = async () => (await db.selectFrom("bigquery_query_cache").select(["sql_hash", "binding_revision"]).execute()).length;
+    const rows = async () => (await db.selectFrom("live_query_cache").select(["sql_hash", "binding_revision"]).execute()).length;
 
     expect((await query(ctx, { kind: "range", dimension: { fieldId: "order_date" } })).status).toBe(200);
     await ctx.server.flushLiveCache();
@@ -1627,7 +1623,7 @@ describe("BigQuery live queries: viewer scope, sharing, job races, cache upkeep"
     ctx.bq.makeNextQueryPending();
     const started = await query(ctx, { kind: "range", dimension: { fieldId: "revenue" } });
     const { jobId } = (await started.json()) as { jobId: string };
-    const refreshed = await ctx.server.request(`/api/reports/${ctx.reportId}/bigquery/bindings/ds_bq/refresh`, {
+    const refreshed = await ctx.server.request(`/api/reports/${ctx.reportId}/live-bindings/ds_bq/refresh`, {
       method: "POST",
       headers: ctx.authHeaders(),
       body: "{}",
@@ -1679,7 +1675,7 @@ describe("BigQuery live queries: viewer scope, sharing, job races, cache upkeep"
     expect(res.status).toBe(403);
     expect(((await res.json()) as { error: string }).error).toMatch(/billing project/);
     const listed = (await (
-      await ctx.server.request(`/api/reports/${ctx.reportId}/bigquery/bindings`, { headers: ctx.authHeaders() })
+      await ctx.server.request(`/api/reports/${ctx.reportId}/live-bindings`, { headers: ctx.authHeaders() })
     ).json()) as { bindings: Record<string, { failure?: unknown }> };
     expect(listed.bindings.ds_bq!.failure).toBeUndefined();
   });

@@ -119,6 +119,21 @@ viewer scoping and limits are written once.
 - **Slow queries are jobs.** The server answers 202 with a job id and the browser polls; aborting cancels the job, best effort.
 - Interactions wait on the warehouse (about 1–3 s uncached).
 
+### Adding a live connector
+
+A connector supplies only what differs. Its binding rows, routes, result cache, limits and settings panel are shared, so
+a new one needs no table and no migration of its own.
+
+- **Server:** a `LiveConnector` (`server/live/connector.ts`), listed in `server/live/connectors.ts`: its query backend, how to
+  check and read a table, and its errors. What it keeps per source goes in the binding's `target`, whose changes merge, so
+  two at once don't undo each other. Mark a change `ownerOnly` when it spends the credential owner's money.
+- **Browser:** a kind in `LIVE_SOURCE_KINDS`, which the compiler then asks for in `src/components/connectors/live.tsx`, and a tile
+  with its connect dialog in `registry.tsx`.
+- **SQL:** a dialect, if no existing one fits. See [above](#one-planner-several-dialects).
+- **Credentials:** a connector with its own login stores it in `live_connections` through `createConnectionStore()`, which seals
+  it. One on Google uses the owner's Google credential, and every store action that follows a Google account must name
+  its connector, or disconnecting Google would drop the others' bindings.
+
 ### PostgreSQL
 
 A PostgreSQL source points at a stored connection: host, database, user and password, sealed with the credentials key

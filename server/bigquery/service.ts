@@ -5,13 +5,20 @@ import type { Db } from "../db/schema";
 import { CredentialUnavailable } from "../google/credentials";
 import { BIGQUERY_READONLY_SCOPE, GoogleError } from "../google/google";
 import type { TokenMinter } from "../google/tokenCache";
-import { getCachedLiveResult, getCachedLiveResults, putCachedLiveResult } from "../live/cache";
+import { getBindingOf, storedBindings } from "../live/bindings";
 import { SOURCE_UNAVAILABLE, type LiveBackend, type LiveHandle } from "../live/service";
 import { BigQueryError, type BigQueryApi } from "./client";
-import { BIGQUERY_CACHE, clearBigQueryTableError, getBigQueryBinding, recordBigQueryBindingError } from "./store";
 
-export const OWNER_CANNOT_EDIT_MESSAGE =
-  "The Google account that connected this table can't edit this report any more. Reconnect the table with your own account.";
+/** What a BigQuery binding stores. `maxBytesBilled` `null` = no limit. */
+export type BigQueryTarget = {
+  projectId: string;
+  datasetId: string;
+  tableId: string;
+  /** `null`: the table's own project pays. */
+  billingProjectId: string | null;
+  location: string | null;
+  maxBytesBilled: number | null;
+};
 
 export function bigqueryBackend(deps: { db: Db; bq: BigQueryApi; minter: TokenMinter }): LiveBackend {
   const { db, bq, minter } = deps;
@@ -21,22 +28,23 @@ export function bigqueryBackend(deps: { db: Db; bq: BigQueryApi; minter: TokenMi
   return {
     dialect: bigqueryDialect,
     coalesce: { backslashEscapes: true },
-    ownerCannotEditMessage: OWNER_CANNOT_EDIT_MESSAGE,
-    bindingOnly: true,
+    ...storedBindings(db),
+    ownerCannotEditMessage:
+      "The Google account that connected this table can't edit this report any more. Reconnect the table with your own account.",
     serves: (source) => source.kind === "bigquery",
 
     async find(reportId, dataSourceId) {
-      const binding = await getBigQueryBinding(db, reportId, dataSourceId);
+      const binding = await getBindingOf<BigQueryTarget>(db, "bigquery", reportId, dataSourceId);
       if (!binding) return null;
-      const billingProjectId = binding.billingProjectId ?? binding.projectId;
-      const owner = binding.credentialOwner;
+      const { credentialOwner: owner, target } = binding;
+      const billingProjectId = target.billingProjectId ?? target.projectId;
       return {
         binding,
-        table: bigQueryTablePath(binding),
-        runKey: [billingProjectId, binding.location ?? "", binding.maxBytesBilled ?? "none"].join("\u0000"),
+        table: bigQueryTablePath(target),
+        runKey: [billingProjectId, target.location ?? "", target.maxBytesBilled ?? "none"].join("\u0000"),
         async run(sql) {
           const started = await withToken(owner, (token) =>
-            bq.startQuery(token, billingProjectId, { sql, location: binding.location, maxBytesBilled: binding.maxBytesBilled }),
+            bq.startQuery(token, billingProjectId, { sql, location: target.location, maxBytesBilled: target.maxBytesBilled }),
           );
           if (started.status === "ready") return started;
           const { jobId, location } = started;
@@ -63,13 +71,8 @@ export function bigqueryBackend(deps: { db: Db; bq: BigQueryApi; minter: TokenMi
       };
     },
 
-    getCached: (key, now) => getCachedLiveResult(db, BIGQUERY_CACHE, key, now),
-    getCachedMany: (key, now) => getCachedLiveResults(db, BIGQUERY_CACHE, key, now),
-    putCached: (entry, now) => putCachedLiveResult(db, BIGQUERY_CACHE, entry, now),
     brokenReason: (error) =>
       error instanceof BigQueryError && (error.kind === "no_access" || error.kind === "not_found") ? error.kind : null,
-    recordError: (reportId, dataSourceId, reason, now) => recordBigQueryBindingError(db, reportId, dataSourceId, reason, now),
-    clearError: (reportId, dataSourceId, now) => clearBigQueryTableError(db, reportId, dataSourceId, now),
 
     errorResponse(error, fail, log, context) {
       if (error instanceof CredentialUnavailable) {
