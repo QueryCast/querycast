@@ -84,8 +84,14 @@ that can only read the tables you want to report on. QueryCast never writes to t
 
 **SSL** is **Verify certificate** by default: the connection is encrypted, and QueryCast checks that it reached your
 database and not something in between. Some hosts sign their certificates themselves, so that check fails. For those,
-choose **Encrypt only**. Choose **Disable** only for a database on a network you trust. A pasted connection URL
-sets SSL with its `sslmode`: `?sslmode=require` encrypts without the check, and `?sslmode=disable` turns SSL off.
+choose **Add CA certificate** and paste or pick the PEM file your host provides. QueryCast then trusts only that
+certificate authority for this connection, and still checks the host name. When you edit the connection, the saved
+certificate stays until you replace or remove it.
+
+If you can't get the CA certificate, **Encrypt only** encrypts without checking who is on the other end. Choose
+**Disable** only for a database on a network you trust. A pasted connection URL sets SSL with its `sslmode`:
+`?sslmode=verify-full` checks the certificate, `?sslmode=require` encrypts without the check, and `?sslmode=disable`
+turns SSL off. Without one, a new connection checks the certificate and an edited one keeps its setting.
 
 In the data source editor, the **PostgreSQL live** section sets **Data freshness**, as for BigQuery, and **Refresh
 now** re-reads the table's columns and clears cached results. The same query limits apply. Columns QueryCast can't
