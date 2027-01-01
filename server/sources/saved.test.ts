@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { createEmptyReport } from "../../src/document/factory";
 import type { DataSource, Report } from "../../src/document/types";
 import type { SavedSourceView } from "../../src/persistence/savedSources";
+import { DEFAULT_WORKSPACE_ID } from "../db/schema";
 import { silentLogger } from "../log";
 import { ORIGIN, startTestServer, type TestServer } from "../test/harness";
 import { saveExistingSources } from "./saved";
@@ -50,8 +52,8 @@ describe("saved sources", () => {
     expect(orders).toMatchObject({ name: "Orders", rowCount: 2, access: "everyone", reports: [{ id: first, name: "First" }] });
 
     const second = await create("Second", grace);
-    const added = await send("POST", `/api/reports/${second.id}/data-sources`, { id: orders!.id }, grace);
-    expect((await send("PUT", `/api/reports/${second.id}?baseRev=1`, { ...second.report, dataSources: [added.body.source] }, grace)).status).toBe(200);
+    const added = await send("POST", `/api/reports/${second.id}/data-sources`, { ids: [orders!.id] }, grace);
+    expect((await send("PUT", `/api/reports/${second.id}?baseRev=1`, { ...second.report, dataSources: [added.body.sources[0].source] }, grace)).status).toBe(200);
 
     const link = (await send("POST", `/api/reports/${second.id}/links`, { label: "Client", role: "edit" }, grace)).body;
     const outsider = await server.signIn("bea@client.test");
@@ -87,7 +89,7 @@ describe("saved sources", () => {
     expect(await regions(id, ada)).toEqual(expect.arrayContaining(["East", "West"]));
   });
 
-  it("leaves what a guest adds to a report in that report", async () => {
+  it("leaves what a guest adds to a report in that report, also once their link is gone", async () => {
     const { server, send, upload, create, saved } = await serve();
     const ada = await server.signIn("ada@example.com");
     const { id, report } = await create("Shared", ada);
@@ -97,8 +99,89 @@ describe("saved sources", () => {
     const { fields, snapshot } = (await upload(id, JANUARY, guest)).last;
     const orders: DataSource = { id: "orders", name: "Theirs", kind: "csv", fileName: "orders.csv", fields, snapshot };
     expect((await send("PUT", `/api/reports/${id}?baseRev=1`, { ...report, dataSources: [orders] }, guest)).status).toBe(200);
+    expect((await send("DELETE", `/api/reports/${id}/links/${link.id}`, undefined, ada)).status).toBe(204);
     expect((await send("PUT", `/api/reports/${id}?baseRev=2`, { ...report, dataSources: [orders] }, ada)).status).toBe(200);
     expect(await saved(ada)).toEqual([]);
+  });
+
+  it("opens nothing to someone who only knows its fingerprint, and takes back a file they can show they have", async () => {
+    const { server, send, create, reportWithFile, regions, saved } = await serve();
+    const ada = await server.signIn("ada@example.com");
+    const grace = await server.signIn("grace@example.com");
+    await reportWithFile("First", ada);
+    const [orders] = await saved(ada);
+    const db = server.database.db;
+    const { sha256 } = await db.selectFrom("report_files").select("sha256").where("report_id", "=", orders!.id).executeTakeFirstOrThrow();
+    const source = (await send("GET", `/api/reports/${orders!.id}`, undefined, ada)).body.report.dataSources[0] as DataSource;
+    const owner = (await db.selectFrom("users").select("id").where("email", "=", "ada@example.com").executeTakeFirstOrThrow()).id;
+    await db.updateTable("reports").set({ owner }).where("id", "=", orders!.id).execute();
+
+    const fetchBytes = (headers: Headers) => send("GET", `/api/blobs/${sha256}`, undefined, headers);
+    const theirs = await create("Second", grace);
+    const register = (proof?: string) => send("PUT", `/api/reports/${theirs.id}/files/orders`, { sha256, name: "orders.csv", type: "text/csv", proof }, grace);
+    expect((await fetchBytes(ada)).status).toBe(200);
+    expect((await fetchBytes(grace)).status).toBe(404);
+    expect(await register()).toMatchObject({ status: 409, body: { code: "prove" } });
+    expect((await register(sha256)).status).toBe(409);
+    const named = (await send("POST", "/api/reports", { ...createEmptyReport("Third"), dataSources: [source] }, grace)).body;
+    expect(await regions(named.id, grace)).toBeUndefined();
+
+    expect((await send("DELETE", `/api/data-sources/${orders!.id}`, undefined, ada)).status).toBe(204);
+    expect((await fetchBytes(ada)).status).toBe(404);
+    const bytes = await new Response(await server.blobs.stream({ workspaceId: DEFAULT_WORKSPACE_ID, sha256 })).bytes();
+    expect((await register(createHash("sha256").update(theirs.id).update(bytes).digest("hex"))).status).toBe(204);
+  });
+
+  it("copies with a report only what the report still has, and no copy keeps deleted data", async () => {
+    const { server, send, upload, reportWithFile, regions, saved } = await serve();
+    const ada = await server.signIn("ada@example.com");
+    const id = await reportWithFile("First", ada);
+    const [orders] = await saved(ada);
+    const duplicate = async (): Promise<string> => (await send("POST", `/api/reports/${id}/duplicate`, undefined, ada)).body.id;
+    const copy = await duplicate();
+    expect(await regions(copy, ada)).toEqual(expect.arrayContaining(["North", "South"]));
+
+    const { report, rev } = (await send("GET", `/api/reports/${id}`, undefined, ada)).body;
+    expect((await send("PUT", `/api/reports/${id}?baseRev=${rev}`, { ...report, dataSources: [] }, ada)).status).toBe(200);
+    expect(await regions(await duplicate(), ada)).toBeUndefined();
+
+    await send("DELETE", `/api/data-sources/${orders!.id}`, undefined, ada);
+    expect((await upload(copy, FEBRUARY, ada)).last.done).toBe(true);
+    expect(await regions(copy, ada)).toEqual(expect.arrayContaining(["East", "West"]));
+  });
+
+  it("is what an export of a report reads again: the same one while it is there, and saved anew once it was deleted", async () => {
+    const { server, send, reportWithFile, regions, saved } = await serve();
+    const ada = await server.signIn("ada@example.com");
+    const id = await reportWithFile("First", ada);
+    const [orders] = await saved(ada);
+    const exported = (await send("GET", `/api/reports/${id}`, undefined, ada)).body.report as Report;
+    const { hash } = exported.dataSources[0]!.snapshot!;
+    const bytes = await new Response(await server.blobs.stream({ workspaceId: DEFAULT_WORKSPACE_ID, sha256: hash })).bytes();
+    const reimport = async (copyId: string) => {
+      expect((await send("POST", "/api/reports", { ...exported, id: copyId }, ada)).status).toBe(201);
+      const proof = createHash("sha256").update(copyId).update(bytes).digest("hex");
+      const registered = await send("PUT", `/api/reports/${copyId}/files/orders`, { sha256: hash, name: "orders.parquet", type: "application/vnd.apache.parquet", proof }, ada);
+      expect(registered.status).toBe(204);
+    };
+    await reimport("before");
+    expect(await saved(ada)).toMatchObject([{ id: orders!.id, reports: expect.arrayContaining([expect.objectContaining({ id: "before" })]) }]);
+
+    await send("DELETE", `/api/data-sources/${orders!.id}`, undefined, ada);
+    expect(await regions("before", ada)).toBeUndefined();
+    await reimport("after");
+    expect(await regions("after", ada)).toEqual(expect.arrayContaining(["North", "South"]));
+    expect(await saved(ada)).toMatchObject([{ name: "Orders", reports: [{ id: "after" }] }]);
+  });
+
+  it("is added to a report with the others asked for, or none is", async () => {
+    const { server, send, create, reportWithFile, saved } = await serve();
+    const ada = await server.signIn("ada@example.com");
+    await reportWithFile("First", ada);
+    const [orders] = await saved(ada);
+    const { id } = await create("Second", ada);
+    expect((await send("POST", `/api/reports/${id}/data-sources`, { ids: [orders!.id, "gone"] }, ada)).status).toBeGreaterThanOrEqual(400);
+    expect((await send("GET", `/api/reports/${id}/data-sources`, undefined, ada)).body.used).toEqual({});
   });
 
   it("stays in its owner's reports when they stop sharing it, whoever added it again meanwhile, and its name is taken for everyone while shared", async () => {
@@ -117,8 +200,8 @@ describe("saved sources", () => {
 
     const share = (shared: boolean) => send("PATCH", `/api/data-sources/${orders!.id}`, { shared }, ada);
     expect((await share(true)).status).toBe(204);
-    expect((await send("POST", `/api/reports/${id}/data-sources`, { id: orders!.id }, grace)).status).toBe(200);
-    expect((await send("POST", `/api/reports/${theirs}/data-sources`, { id: orders!.id }, grace)).status).toBe(409);
+    expect((await send("POST", `/api/reports/${id}/data-sources`, { ids: [orders!.id] }, grace)).status).toBe(200);
+    expect((await send("POST", `/api/reports/${theirs}/data-sources`, { ids: [orders!.id] }, grace)).status).toBe(409);
     expect((await share(false)).status).toBe(204);
     expect(await regions(id, ada)).toEqual(expect.arrayContaining(["North", "South"]));
   });

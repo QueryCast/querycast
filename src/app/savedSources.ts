@@ -37,8 +37,11 @@ export async function loadSavedInReport(): Promise<void> {
   if (reportSession.activeId() === reportId) useSavedInReport.setState({ reportId, ...found });
 }
 
-export async function linkSavedSource(reportId: string, id: string): Promise<{ source: DataSource; binding?: BoundSource }> {
-  const { source, binding } = await ask<{ source: DataSource; binding?: unknown }>("POST", inReport(reportId), { id });
-  const bound = binding === undefined ? undefined : readBoundSources({ [source.id]: binding })[source.id];
-  return { source, ...(bound && { binding: bound }) };
+/** All of them or none. */
+export async function linkSavedSources(reportId: string, ids: readonly string[]): Promise<{ source: DataSource; binding?: BoundSource }[]> {
+  const { sources } = await ask<{ sources: { source: DataSource; binding?: unknown }[] }>("POST", inReport(reportId), { ids });
+  return sources.map(({ source, binding }) => {
+    const bound = binding === undefined ? undefined : readBoundSources({ [source.id]: binding })[source.id];
+    return { source, ...(bound && { binding: bound }) };
+  });
 }

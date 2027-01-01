@@ -83,6 +83,27 @@ export async function heldBlobs(db: Db, workspaceId: string, reportIds: string |
   return [...new Set(rows.map((row) => row.sha256))];
 }
 
+/**
+ * Of `hashes`, the ones a member may read by naming them: nobody's data, an image, or data that some report or a saved
+ * source they can use was given. Knowing a hash isn't enough, since it outlives being shown the data. `null`: the
+ * implicit user, whose everything is.
+ */
+export async function readableBlobs(db: Db, workspaceId: string, person: string | null, hashes: readonly string[]): Promise<string[]> {
+  if (person === null || hashes.length === 0) return [...hashes];
+  const guarded = await db.selectFrom("blobs").select("sha256").where("workspace_id", "=", workspaceId).where("sha256", "in", hashes).where("kind", "!=", "image").execute();
+  if (guarded.length === 0) return [...hashes];
+  const held = await db
+    .selectFrom("report_blobs")
+    .innerJoin("reports", "reports.id", "report_blobs.report_id")
+    .select("report_blobs.sha256")
+    .where("report_blobs.workspace_id", "=", workspaceId)
+    .where("report_blobs.sha256", "in", hashes)
+    .where((eb) => eb.or([eb("reports.kind", "=", "report"), eb("reports.owner", "is", null), eb("reports.shared", "=", 1), eb("reports.owner", "=", person)]))
+    .execute();
+  const readable = new Set(held.map((row) => row.sha256));
+  return hashes.filter((sha256) => readable.has(sha256) || !guarded.some((row) => row.sha256 === sha256));
+}
+
 /** `known`: the report's `keepersOf`; the migration that first wrote refs runs before there is anything to ask. */
 export async function writeRefs(db: Db, workspaceId: string, reportId: string, owner: RefOwner, json: string, known?: ReadonlyMap<string, string | null>): Promise<void> {
   const { snapshots, fileIds: allFileIds, imageFileIds: images } = referencesOf(json);
@@ -200,7 +221,7 @@ export async function reportReferencesBlob(db: Db, workspaceId: string, reportId
   return Boolean(file);
 }
 
-/** For the report's editors only (version previews): a snapshot an earlier version names and the current one may not. */
+/** For the report's editors only (version previews): a snapshot an earlier version names and the current one may not, while the report can still read its source. */
 export async function versionReferencesBlob(db: Db, workspaceId: string, reportId: string, sha256: string): Promise<boolean> {
   const versions = db.selectFrom("report_versions").select("id").where("workspace_id", "=", workspaceId).where("report_id", "=", reportId);
   const ref = await db
@@ -211,5 +232,5 @@ export async function versionReferencesBlob(db: Db, workspaceId: string, reportI
     .where("sha256", "=", sha256)
     .where("owner_id", "in", versions)
     .executeTakeFirst();
-  return Boolean(ref);
+  return Boolean(ref) && (await heldBlobs(db, workspaceId, await readThrough(db, reportId), [sha256])).length > 0;
 }

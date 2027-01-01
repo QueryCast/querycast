@@ -11,7 +11,7 @@ import { readBigQueryDetails, type ParsedBigQueryRef } from "./bigquery";
 import { liveRelationPath, mergeLiveFields, type LiveRelation } from "./liveSources";
 import { clearLiveQueryCache, invalidateLiveSource } from "./liveQuery";
 import { bindLiveTable, loadLiveBindings, refreshLiveBinding, updateLiveBinding, useLiveBindings, type BoundLiveTable } from "../app/liveBindings";
-import { linkSavedSource } from "../app/savedSources";
+import { linkSavedSources } from "../app/savedSources";
 import {
   bindingStatusDeps,
   flushAutosave,
@@ -781,16 +781,18 @@ export function removeDataSource(dsId: string): void {
 
 const addSavedGuard = createInFlightGuard();
 
-/** Lets the open report read saved data, and keeps its connection ready for when the report names it. `null`: another report is open. */
-export async function bringSavedSource(reportId: string, savedId: string): Promise<DataSource | null> {
+/** Lets the open report read saved data, and keeps its connections ready for when the report names it. Nothing when another report is open by then. */
+export async function bringSavedSources(reportId: string, savedIds: readonly string[]): Promise<DataSource[]> {
   const stillOpen = sameReport();
-  const { source, binding } = await linkSavedSource(reportId, savedId);
-  const live = isLiveSource(source) ? (await loadLiveBindings(bindingStatusDeps(), reportId))?.[source.id] : undefined;
-  if (!stillOpen()) return null;
-  if (binding) useBoundSources.getState().add(source.id, binding);
-  if (live) useLiveBindings.getState().set(source.id, live);
-  status().setSource(source.id, { state: isLiveSource(source) || source.snapshot ? "ready" : "needs-file", error: undefined, phase: undefined });
-  return source;
+  const linked = await linkSavedSources(reportId, savedIds);
+  const live = linked.some(({ source }) => isLiveSource(source)) ? await loadLiveBindings(bindingStatusDeps(), reportId) : null;
+  if (!stillOpen()) return [];
+  for (const { source, binding } of linked) {
+    if (binding) useBoundSources.getState().add(source.id, binding);
+    if (live?.[source.id]) useLiveBindings.getState().set(source.id, live[source.id]!);
+    status().setSource(source.id, { state: isLiveSource(source) || source.snapshot ? "ready" : "needs-file", error: undefined, phase: undefined });
+  }
+  return linked.map(({ source }) => source);
 }
 
 /** Saved data, as it was set up. The report can then change its names, types and formulas for itself. */
@@ -798,7 +800,7 @@ export function addSavedSource(savedId: string): Promise<void> {
   return addSavedGuard.run(savedId, async () => {
     const stillOpen = sameReport();
     const reportId = await savedReportId("Could not save the report before adding data.");
-    const source = await bringSavedSource(reportId, savedId);
+    const [source] = await bringSavedSources(reportId, [savedId]);
     if (!source || !stillOpen() || doc().report.dataSources.some((ds) => ds.id === source.id)) return;
     doc().addDataSource(withFreeParameters(source, doc().report));
     flushAutosave();

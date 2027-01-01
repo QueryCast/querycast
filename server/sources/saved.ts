@@ -14,7 +14,7 @@ import { SERVER_CREDENTIAL_OWNER } from "../google/credentials";
 import { uuidv7 } from "../ids";
 import type { Logger } from "../log";
 import { membershipRole } from "../users";
-import { keeperOf } from "./links";
+import { keeperOf, keepersOf } from "./links";
 
 export class SavedSourceRefusal extends Error {
   constructor(readonly wording: string) {
@@ -65,7 +65,7 @@ const named = (report: Report, name: string): Report => ({ ...report, name, data
 
 /**
  * Moves the data and connection of each source that has any into a saved source, run in the transaction that saves the
- * report. What someone who was given only this report added to it stays in it.
+ * report. What someone outside the workspace added to the report stays in it.
  */
 export async function saveSources(trx: Db, to: { workspaceId: string; reportId: string; by: string | null; at: string }, report: Report): Promise<void> {
   const { workspaceId, reportId, by, at } = to;
@@ -88,8 +88,6 @@ export async function saveSources(trx: Db, to: { workspaceId: string; reportId: 
     if (!members.has(userId)) members.set(userId, userId === SERVER_CREDENTIAL_OWNER || Boolean(await membershipRole(trx, userId, workspaceId)));
     return members.get(userId)!;
   };
-  const isGuest = async (userId: string) =>
-    !(await isMember(userId)) && Boolean(await trx.selectFrom("report_grants").select("user_id").where("report_id", "=", reportId).where("user_id", "=", userId).executeTakeFirst());
   let moved = false;
   for (const ds of fresh) {
     const table = isLiveSource(ds) ? live.find((row) => row.data_source_id === ds.id) : undefined;
@@ -98,9 +96,8 @@ export async function saveSources(trx: Db, to: { workspaceId: string; reportId: 
     // A private sheet is uploaded before it is connected, and until then nobody is known to own it.
     if (!table && !sheet && (!file || ds.sheet?.private)) continue;
     const owner = table?.credential_owner ?? (sheet && !isPublicSheet(bindingOf(sheet)) ? sheet.credential_user_id : null);
-    if (owner !== null && !(await isMember(owner))) continue;
-    const addedBy = owner === null ? (sheet ? sheet.bound_by : file?.created_by) : null;
-    if (addedBy && (await isGuest(addedBy))) continue;
+    const addedBy = owner ?? (sheet ? sheet.bound_by : file?.created_by);
+    if (addedBy && !(await isMember(addedBy))) continue;
 
     const same = file && !sheet ? await copyOf(trx, workspaceId, ds.id, file.sha256) : undefined;
     const savedId = same ?? uuidv7();
@@ -158,7 +155,7 @@ export async function keepAlike(trx: Db, { workspaceId, reportId, by, at }: { wo
     const before = previous.dataSources.find((source) => source.id === ds.id);
     if (!before || (before.name === ds.name && settings.every((key) => sameValue(before[key], ds[key])))) continue;
     const savedId = await keeperOf(trx, reportId, ds.id);
-    if (savedId === null || savedId === reportId || (await usedElsewhere(trx, savedId, reportId))) continue;
+    if (savedId === null || savedId === reportId || (await reportsUsing(trx, [savedId])).some(({ id }) => id !== reportId)) continue;
     const saved = await trx.selectFrom("reports").select(["name", "owner", "shared"]).where("id", "=", savedId).executeTakeFirstOrThrow();
     const audience = audienceOf(saved);
     if (audience !== null && audience !== personOf(by)) continue;
@@ -173,7 +170,8 @@ export async function keepAlike(trx: Db, { workspaceId, reportId, by, at }: { wo
   }
 }
 
-export async function usedElsewhere(db: Db, savedId: string, reportId: string): Promise<boolean> {
+/** Counts reports that removed it too: undo, or restoring a version, brings it back there. */
+async function usedElsewhere(db: Db, savedId: string, reportId: string): Promise<boolean> {
   const other = await db.selectFrom("saved_source_links").select("report_id").where("saved_id", "=", savedId).where("report_id", "!=", reportId).executeTakeFirst();
   return Boolean(other);
 }
@@ -220,7 +218,7 @@ export type SourceChange = {
   fits: (source: DataSource) => boolean;
 };
 
-/** Which document a change to a source's data belongs to. Ask before the work, and `changeSource` again to store it. */
+/** Which document a change to a source's data belongs to. */
 export async function keeperToChange(db: Db, { reportId, dataSourceId, manage, fits }: Omit<SourceChange, "workspaceId">): Promise<string> {
   const keeper = (await keeperOf(db, reportId, dataSourceId)) ?? reportId;
   if (keeper !== reportId && !manage && (await usedElsewhere(db, keeper, reportId))) {
@@ -232,10 +230,7 @@ export async function keeperToChange(db: Db, { reportId, dataSourceId, manage, f
   return keeper;
 }
 
-/**
- * The same with the workspace held, for storing the change in this transaction: reading a file or a table takes long
- * enough for the source to be shared, deleted or changed meanwhile. One the report lost becomes its own again.
- */
+/** The same for new data or a new connection, in the transaction that stores it: a source the report lost becomes its own again. */
 export async function settleKeeper(trx: Db, change: SourceChange): Promise<string> {
   if ((await keeperOf(trx, change.reportId, change.dataSourceId)) === null) {
     await trx.deleteFrom("saved_source_links").where("report_id", "=", change.reportId).where("data_source_id", "=", change.dataSourceId).execute();
@@ -243,10 +238,15 @@ export async function settleKeeper(trx: Db, change: SourceChange): Promise<strin
   return keeperToChange(trx, change);
 }
 
-/** `null`: the workspace is gone. */
-export function changeSource<T>(db: Db, change: SourceChange, store: (trx: Db, keeper: string) => Promise<T>): Promise<T | null> {
-  return db.transaction().execute(async (trx) => ((await holdWorkspace(trx, change.workspaceId)) ? store(trx, await settleKeeper(trx, change)) : null));
+/**
+ * Checks and writes with the workspace held. Reading a file or a table takes long enough for the source to be shared,
+ * deleted or changed meanwhile, so whatever was checked before that is asked again here. `null`: the workspace is gone.
+ */
+export function changeSource<T>(db: Db, change: SourceChange, write: (trx: Db, keeper: string) => Promise<T>, keeperOfChange: (trx: Db, change: SourceChange) => Promise<string> = keeperToChange): Promise<T | null> {
+  return db.transaction().execute(async (trx) => ((await holdWorkspace(trx, change.workspaceId)) ? write(trx, await keeperOfChange(trx, change)) : null));
 }
+
+export const connectSource = <T>(db: Db, change: SourceChange, store: (trx: Db, keeper: string) => Promise<T>): Promise<T | null> => changeSource(db, change, store, settleKeeper);
 
 /** A source connected on another person's account is that person's from then on, in every report that uses it. */
 export async function setOwner(trx: Db, savedId: string, owner: string): Promise<void> {
@@ -292,6 +292,24 @@ export async function linkSaved(trx: Db, to: { workspaceId: string; reportId: st
     .onConflict((oc) => oc.columns(["report_id", "data_source_id"]).doUpdateSet(link))
     .execute();
   return source;
+}
+
+/** For a report made from an export: what it names that is still saved, with the same data, it reads from there. */
+export async function linkSame(trx: Db, to: { workspaceId: string; reportId: string; by: string | null; at: string }, report: Report): Promise<void> {
+  const person = personOf(to.by);
+  const linked = await keepersOf(trx, to.reportId);
+  for (const { id, snapshot } of report.dataSources) {
+    if (!snapshot || linked.has(id)) continue;
+    const holding = await usableBy(trx, to.workspaceId, person)
+      .select(["id", "json"])
+      .where("id", "in", trx.selectFrom("report_blobs").select("report_id").where("workspace_id", "=", to.workspaceId).where("sha256", "=", snapshot.hash))
+      .execute();
+    const same = holding.find(({ json }) => {
+      const source = sourceIn(json);
+      return source?.id === id && source.snapshot?.hash === snapshot.hash;
+    });
+    if (same) await linkSaved(trx, to, same.id);
+  }
 }
 
 export type SavedSource = {

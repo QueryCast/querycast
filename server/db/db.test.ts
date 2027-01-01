@@ -30,9 +30,9 @@ async function exerciseLiveTables(db: Db, reportId: string) {
   // Settings merge, so none of them undoes another's.
   const start = binding.revision;
   await Promise.all([
-    changeLiveBinding(db, reportId, "ds1", { target: { location: "EU" }, startsRevision: true, synced: true }, now),
-    changeLiveBinding(db, reportId, "ds1", { target: { maxBytesBilled: oneTib } }, now),
-    changeLiveBinding(db, reportId, "ds1", { target: { billingProjectId: "billing-proj" }, startsRevision: true }, now),
+    db.transaction().execute((trx) => changeLiveBinding(trx, reportId, "ds1", { target: { location: "EU" }, startsRevision: true, synced: true }, now)),
+    db.transaction().execute((trx) => changeLiveBinding(trx, reportId, "ds1", { target: { maxBytesBilled: oneTib } }, now)),
+    db.transaction().execute((trx) => changeLiveBinding(trx, reportId, "ds1", { target: { billingProjectId: "billing-proj" }, startsRevision: true }, now)),
   ]);
   const changed = (await getLiveBinding(db, reportId, "ds1"))!;
   expect(changed).toMatchObject({ revision: start + 2, target: { tableId: "orders", location: "EU", maxBytesBilled: oneTib, billingProjectId: "billing-proj" } });

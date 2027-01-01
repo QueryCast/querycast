@@ -140,26 +140,25 @@ export type LiveBindingChange = {
   synced?: boolean;
 };
 
-export async function changeLiveBinding(db: Db, reportId: string, dataSourceId: string, change: LiveBindingChange, now: Date): Promise<LiveBindingRow | null> {
+/** Run in a transaction. */
+export async function changeLiveBinding(trx: Db, reportId: string, dataSourceId: string, change: LiveBindingChange, now: Date): Promise<LiveBindingRow | null> {
   const at = now.toISOString();
-  return db.transaction().execute(async (trx) => {
-    const current = await readBinding(trx, reportId, dataSourceId, lockRow(trx));
-    if (!current) return null;
-    await trx
-      .updateTable("live_bindings")
-      .set((eb) => ({
-        ...(change.freshnessSeconds !== undefined && { freshness_seconds: change.freshnessSeconds }),
-        ...(change.target && { target: JSON.stringify({ ...(current.target as Record<string, unknown>), ...change.target }) }),
-        ...(change.startsRevision && { revision: nextRevision(eb) }),
-        ...(change.synced && { last_synced_at: at, last_error_reason: null, last_error_at: null }),
-        updated_at: at,
-      }))
-      .where("report_id", "=", reportId)
-      .where("data_source_id", "=", dataSourceId)
-      .execute();
-    if (change.startsRevision) await dropCached(trx, reportId, dataSourceId);
-    return readBinding(trx, reportId, dataSourceId, false);
-  });
+  const current = await readBinding(trx, reportId, dataSourceId, lockRow(trx));
+  if (!current) return null;
+  await trx
+    .updateTable("live_bindings")
+    .set((eb) => ({
+      ...(change.freshnessSeconds !== undefined && { freshness_seconds: change.freshnessSeconds }),
+      ...(change.target && { target: JSON.stringify({ ...(current.target as Record<string, unknown>), ...change.target }) }),
+      ...(change.startsRevision && { revision: nextRevision(eb) }),
+      ...(change.synced && { last_synced_at: at, last_error_reason: null, last_error_at: null }),
+      updated_at: at,
+    }))
+    .where("report_id", "=", reportId)
+    .where("data_source_id", "=", dataSourceId)
+    .execute();
+  if (change.startsRevision) await dropCached(trx, reportId, dataSourceId);
+  return readBinding(trx, reportId, dataSourceId, false);
 }
 
 export async function recordLiveBindingError(db: Db, reportId: string, dataSourceId: string, reason: string, now: Date): Promise<void> {

@@ -993,6 +993,26 @@ describe("BigQuery live queries: viewer scope, sharing, job races, cache upkeep"
     expect(await answer.json()).toMatchObject({ status: "error", code: "no_access" });
   });
 
+  it("doesn't let someone with an edit link start the data over for the other reports that use it", async () => {
+    const ctx = await setupServer({ accounts: true });
+    await bind(ctx);
+    const { db } = ctx.server.database;
+    const at = "2026-01-01";
+    const guest = headers(await ctx.server.signIn("bea@client.test"));
+    const row = await db.selectFrom("reports").selectAll().where("id", "=", ctx.reportId).executeTakeFirstOrThrow();
+    const link = { data_source_id: "ds_bq", saved_id: "saved", linked_by: null, created_at: at, updated_at: at };
+    await db.insertInto("reports").values([{ ...row, id: "saved", kind: "data" }, { ...row, id: "other" }]).execute();
+    await db.insertInto("saved_source_links").values([{ ...link, report_id: ctx.reportId }, { ...link, report_id: "other" }]).execute();
+    await db.updateTable("live_bindings").set({ report_id: "saved" }).execute();
+    const made = await ctx.server.request(`/api/reports/${ctx.reportId}/links`, { method: "POST", headers: ctx.authHeaders(), body: JSON.stringify({ label: "Client", role: "edit" }) });
+    const { token } = (await made.json()) as { token: string };
+    expect((await ctx.server.request("/api/share/join", { method: "POST", headers: { ...guest, "x-querycast-share-token": token } })).status).toBe(200);
+
+    const refresh = (as: Record<string, string>) => ctx.server.request(`/api/reports/${ctx.reportId}/live-bindings/ds_bq/refresh`, { method: "POST", headers: as, body: "{}" });
+    expect((await refresh(guest)).status).toBe(403);
+    expect((await refresh(ctx.authHeaders())).status).toBe(200);
+  });
+
   it("a viewer's bounds and options apply the widget's inline filters, and never list a field only those filters use", async () => {
     const ctx = await setupServer({ accounts: true, inlineFilters: true });
     await bind(ctx);

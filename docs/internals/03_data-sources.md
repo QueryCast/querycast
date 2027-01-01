@@ -48,6 +48,8 @@ source, not a private and a shared one.
 - **Who may use one** is in [05_auth-and-sharing.md](05_auth-and-sharing.md#saved-sources).
 - Removing a source from a report leaves its link to gc's grace, or for as long as a version has the source, so undo and
   restoring a version bring the data back.
+- **A copy of a report, or an import of its export,** gets links to the sources it still has, never their bytes, or deleting
+  a source would leave its data in every copy. An import whose source is gone or has other data by now saves its own.
 
 Rejected: tables of their own, which would have given bindings, uploads, versions and references a second owner to handle
 everywhere, and copying each change into every report that uses a source, which leaves reports disagreeing when one copy fails.

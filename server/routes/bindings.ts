@@ -18,7 +18,7 @@ import { createCredentials, SERVER_CREDENTIAL_OWNER } from "../google/credential
 import { readPublicSheetTarget, readSheetTarget } from "../google/sheetTarget";
 import { viewerHash } from "../reports/forViewer";
 import { createGuard, FORBIDDEN } from "./guard";
-import { changeSaved, changeSource, keeperToChange, SavedSourceRefusal, setOwner } from "../sources/saved";
+import { changeSaved, changeSource, connectSource, keeperToChange, SavedSourceRefusal, setOwner } from "../sources/saved";
 import { credentialOwner, CROSS_SITE, crossSite, googleConnectEnabled } from "./google";
 
 /** `download`: editors only, since a view link never reads a source's rows. */
@@ -320,7 +320,7 @@ export function bindingRoutes(deps: AppDeps, refresher: Refresher | null): Hono<
     const change = { workspaceId: scope.workspaceId, reportId: id, dataSourceId, manage: allows(scope.access, "manage"), fits: isSheet };
     await keeperToChange(db, change);
     const bind = (credentialUserId: string, and?: (trx: Db, keeper: string) => Promise<void>) =>
-      changeSource(db, change, async (trx, keeper) => {
+      connectSource(db, change, async (trx, keeper) => {
         const current = await bindingFor(trx, id, dataSourceId);
         const to = { workspaceId: scope.workspaceId, reportId: keeper, dataSourceId, credentialUserId, by, ...target };
         const changed = current?.id !== existing?.id || current?.revision !== existing?.revision;
@@ -354,9 +354,12 @@ export function bindingRoutes(deps: AppDeps, refresher: Refresher | null): Hono<
     const dataSourceId = c.req.param("dataSourceId");
     const scope = await editing(c, id, dataSourceId);
     if (scope instanceof Response) return scope;
-    await keeperToChange(db, { reportId: id, dataSourceId, manage: allows(scope.access, "manage"), fits: isSheet });
-    const binding = await bindingFor(db, id, dataSourceId);
-    if (!binding || !(await setFreshness(db, binding.id, freshness.freshnessSeconds, nowFn()))) {
+    const change = { workspaceId: scope.workspaceId, reportId: id, dataSourceId, manage: allows(scope.access, "manage"), fits: isSheet };
+    const changed = await changeSource(db, change, async (trx) => {
+      const binding = await bindingFor(trx, id, dataSourceId);
+      return binding !== null && setFreshness(trx, binding.id, freshness.freshnessSeconds, nowFn());
+    });
+    if (!changed) {
       return c.json({ error: "This source is not kept up to date by the server", code: "not_bound" }, 404);
     }
     return c.json(freshness);

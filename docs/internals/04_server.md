@@ -61,7 +61,7 @@ it goes through the server, which has to read it.
   passes `blobStoreContract.ts`.
 - On local disk, signed URLs point at a route on the server itself, so the client code is the same.
 - A report reads only bytes it was given: by an upload, a sheet refresh, or as a copy or import of a report that has
-  them (`report_blobs`, written by `holdBlobs()`). Saving never gives it any. Edit-link editors write the report's JSON,
+  them, if the person can read them (`report_blobs`, written by `holdBlobs()`). Saving never gives it any. Edit-link editors write the report's JSON,
   and the owner's next autosave repeats it, so a hash there proves nothing.
 - A blob stays alive while something references it: a `blob_refs` row (written whenever a report or version is saved, for the bytes it was given),
   a `report_files` row, or a sheet binding's snapshot hash (`server/blobs/refs.ts`).

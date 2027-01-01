@@ -111,7 +111,7 @@ describe("report files over the blob store", () => {
 
   it("copies a duplicated report's files without copying bytes", async () => {
     const server = await start();
-    const report = await server.reports.create(createEmptyReport());
+    const report = await server.reports.create({ ...createEmptyReport(), dataSources: [{ id: "ds_1", name: "Sales", kind: "csv", fileName: "sales.csv", fields: [] }] });
     await server.files.put(report.id, "ds_1", new File(["1,2\n"], "a.csv", { type: "text/csv" }));
     const copy = await server.reports.duplicate(report.id);
     expect(await (await server.files.get(copy!.id, "ds_1"))!.text()).toBe("1,2\n");

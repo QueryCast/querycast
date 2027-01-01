@@ -4,7 +4,7 @@ import { mergeReports } from "../document/merge";
 import { useDocumentStore } from "../document/store";
 import type { Report } from "../document/types";
 import type { AiChange, AiChangeReports, ProposedSources, StoredReport } from "../persistence/repositories";
-import { bringSavedSource } from "../data/actions";
+import { bringSavedSources } from "../data/actions";
 import { createInFlightGuard } from "./inFlight";
 import { reportRepository, reportSession } from "./library";
 
@@ -55,7 +55,8 @@ const guard = createInFlightGuard();
 /** Before the report names the data, as adding it by hand does. */
 async function linkProposed(reportId: string, { after, sources }: AiChangeReports): Promise<void> {
   const has = (id: string) => useDocumentStore.getState().report.dataSources.some((ds) => ds.id === id);
-  for (const { id } of after.dataSources) if (sources[id] !== undefined && !has(id)) await bringSavedSource(reportId, sources[id]);
+  const savedIds = after.dataSources.flatMap(({ id }) => (sources[id] !== undefined && !has(id) ? [sources[id]] : []));
+  if (savedIds.length > 0) await bringSavedSources(reportId, savedIds);
 }
 
 /** Merges a change into the open report, or back out of it, as one undo step. Where the person changed the same thing, theirs stays. */

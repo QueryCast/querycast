@@ -4,7 +4,7 @@
  */
 
 import { isRemoved } from "./abuse";
-import { reportShowsImage } from "./blobs/refs";
+import { readableBlobs, reportReferencesBlob, reportShowsImage, versionReferencesBlob } from "./blobs/refs";
 import { grantReferencesBlob, hasGrant } from "./links/grants";
 import type { Db, ShareLinkRole } from "./db/schema";
 import { DEFAULT_WORKSPACE_ID } from "./db/schema";
@@ -69,6 +69,12 @@ async function savedSourceAccess(db: Db, principal: Principal, reportId: string)
   return someoneElses && Number(row.shared) !== 1 ? NO_ACCESS : GRANTED;
 }
 
+async function memberReadsBlob(db: Db, principal: Principal, { workspaceId, sha256, reportId }: Extract<Resource, { kind: "blob" }>): Promise<boolean> {
+  const person = principal.kind === "user" ? principal.userId : null;
+  if ((await readableBlobs(db, workspaceId, person, [sha256])).length > 0) return true;
+  return reportId !== undefined && ((await reportReferencesBlob(db, workspaceId, reportId, sha256)) || (await versionReferencesBlob(db, workspaceId, reportId, sha256)));
+}
+
 export function createAuthorise(db: Db, now: () => Date = () => new Date()): Authorise {
   return async (principal, resource) => {
     if (principal.kind === "share-link") {
@@ -85,6 +91,7 @@ export function createAuthorise(db: Db, now: () => Date = () => new Date()): Aut
       }
     }
     if ((await memberRole(db, principal, resource.workspaceId)) === "edit") {
+      if (resource.kind === "blob") return (await memberReadsBlob(db, principal, resource)) ? FULL_ACCESS : NO_ACCESS;
       return (resource.kind === "report" && (await savedSourceAccess(db, principal, resource.reportId))) || FULL_ACCESS;
     }
     if (principal.kind !== "user") return NO_ACCESS;

@@ -121,21 +121,26 @@ export function savedSourceRoutes(deps: AppDeps): Hono<AppBindings> {
     return c.json({ available, used: Object.fromEntries([...keepers].flatMap(([id, savedId]) => (savedId !== null && available.some((saved) => saved.id === savedId) ? [[id, savedId]] : []))) } satisfies SavedSourcesInReport);
   });
 
+  /** All of them or none, so a report never half gains an AI tool's proposal. */
   app.post(IN_REPORT, async (c) => {
     const reportId = c.req.param("reportId");
-    const body = await c.req.json<{ id?: unknown }>().catch(() => null);
+    const body = await c.req.json<{ ids?: unknown }>().catch(() => null);
     const scope = await guard.report(c, reportId);
     const principal = c.get("principal");
     if (!scope) return c.json({ error: "Not found" }, 404);
     if (!principal || !allows(scope.access, "manage")) return c.json(FORBIDDEN, 403);
-    if (typeof body?.id !== "string") return c.json({ error: "Expected the saved data source's id." }, 400);
-    const source = await db.transaction().execute(async (trx) => {
+    const ids: unknown[] = Array.isArray(body?.ids) ? body.ids : [];
+    if (ids.length === 0 || !ids.every((id) => typeof id === "string")) return c.json({ error: "Expected the saved data sources' ids." }, 400);
+    const sources = await db.transaction().execute(async (trx) => {
       await holdWorkspace(trx, scope.workspaceId);
-      return linkSaved(trx, { workspaceId: scope.workspaceId, reportId, by: principal.kind === "user" ? principal.userId : null, at: now().toISOString() }, body.id as string);
+      const to = { workspaceId: scope.workspaceId, reportId, by: principal.kind === "user" ? principal.userId : null, at: now().toISOString() };
+      const linked = [];
+      for (const id of ids) linked.push(await linkSaved(trx, to, id));
+      return linked;
     });
     // Sheets only: the editor asks for a live source's connection itself.
-    const binding = (await bindingsView(deps, reportId, principal, { editor: true }))[source.id];
-    return c.json({ source, ...(binding && { binding }) });
+    const bindings = await bindingsView(deps, reportId, principal, { editor: true });
+    return c.json({ sources: sources.map((source) => ({ source, ...(bindings[source.id] && { binding: bindings[source.id] }) })) });
   });
 
   return app;

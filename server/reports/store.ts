@@ -1,13 +1,14 @@
+import { createHash } from "node:crypto";
 import { createEmptyReport } from "../../src/document/factory";
 import { parseReport, serializeReport } from "../../src/document/serialize";
 import type { DataSource, Report } from "../../src/document/types";
 import type { ReportSummary, SaveResult } from "../../src/persistence/repositories";
 import type { BlobStore } from "../blobs/blobStore";
 import { blobKindOf } from "../blobs/kind";
-import { deleteReportRefs, heldBlobs, holdBlobs, referencesOf, registered, writeRefs } from "../blobs/refs";
+import { deleteReportRefs, heldBlobs, holdBlobs, readableBlobs, referencesOf, registered, writeRefs } from "../blobs/refs";
 import { bindingsOfReport, keepRemovedSourceBindings, withBindingSnapshots } from "../bindings/store";
 import { keeperOf, keepersOf, readThrough, withSavedData } from "../sources/links";
-import { changeSaved, keepAlike, linkSaved, SavedSourceRefusal, saveSources, settleKeeper, settleSaved, type SourceChange } from "../sources/saved";
+import { changeSaved, keepAlike, linkSame, linkSaved, SavedSourceRefusal, saveSources, settleKeeper, settleSaved, type SourceChange } from "../sources/saved";
 import { DEFAULT_WORKSPACE_ID, type BlobKind, type Db, type ReportsTable } from "../db/schema";
 import { holdWorkspace } from "../db/workspaceLock";
 import { uuidv7 } from "../ids";
@@ -18,7 +19,17 @@ export class WorkspaceGone extends Error {}
 
 export type StoredFile = { name: string; type: string; size: number; sha256: string };
 
-export type PutFileResult = "ok" | "no-report" | "no-blob";
+/** `unproved`: these bytes are someone's data that the caller can't read, so they have to show that they have them. */
+export type PutFileResult = "ok" | "no-report" | "no-blob" | "unproved";
+
+/** Who registers bytes by naming their hash. Left out when the server read the bytes itself. */
+export type Registrant = {
+  person: string | null;
+  /** Can open only this report. */
+  guest: boolean;
+  /** The sha256 of the report's id followed by the bytes. */
+  proof?: string;
+};
 
 export type ReportStore = ReturnType<typeof createReportStore>;
 
@@ -29,7 +40,7 @@ export type StoredReportRow = ReportSummary & { report: Report };
 export type ReportStoreOptions = {
   workspaceId?: string;
   now?: () => Date;
-  blobs: Pick<BlobStore, "head" | "touch" | "copy" | "delete">;
+  blobs: Pick<BlobStore, "head" | "touch" | "copy" | "delete" | "stream">;
   /** Wraps every write that can add a report or bytes; see `createLimits().guardFor`. */
   guard?: WriteGuard | undefined;
 };
@@ -50,6 +61,12 @@ export type SaveExtras = {
 
 /** An upload for a data source, which goes wherever the source is kept by the time it is stored. */
 export type SourceUpload = Pick<SourceChange, "manage" | "fits"> & { data: Pick<DataSource, "snapshot" | "rowCount"> & Partial<Pick<DataSource, "fileName">> };
+
+/** What the report's own data is: a saved source's is the saved source's, and goes when that does. */
+async function ownSnapshots(db: Db, reportId: string, json: string): Promise<string[]> {
+  const keepers = await keepersOf(db, reportId);
+  return [...new Set(referencesOf(json).snapshots.filter(({ sourceId }) => !keepers.has(sourceId)).map(({ hash }) => hash))];
+}
 
 const ignoreRefusal = (error: unknown) => {
   if (!(error instanceof SavedSourceRefusal)) throw error;
@@ -89,6 +106,14 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
     return found && { ...found, json: await withSavedData(db, id, found.json) };
   }
 
+  async function proofOf(reportId: string, sha256: string): Promise<string | null> {
+    const bytes = await options.blobs.stream({ workspaceId, sha256 });
+    if (!bytes) return null;
+    const hash = createHash("sha256").update(reportId);
+    for await (const chunk of bytes as unknown as AsyncIterable<Uint8Array>) hash.update(chunk);
+    return hash.digest("hex");
+  }
+
   async function insert(report: Report, id: string, timestamp: string, by: string | null, opts: CreateOptions): Promise<ReportsTable | null> {
     const document: Report = { ...report, id };
     const values: ReportsTable = {
@@ -107,8 +132,8 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
       const result = await trx.insertInto("reports").values(values).onConflict((oc) => oc.column("id").doNothing()).executeTakeFirst();
       if (Number(result.numInsertedOrUpdatedRows ?? 0) === 0) return null;
       for (const savedId of opts.links ?? []) await linkSaved(trx, { workspaceId, reportId: id, by, at: timestamp }, savedId);
-      // Only someone who can read the whole workspace creates a report in it, so what it names is theirs to use.
-      await holdBlobs(trx, workspaceId, id, await registered(trx, workspaceId, referencesOf(values.json).hashes));
+      await linkSame(trx, { workspaceId, reportId: id, by, at: timestamp }, document);
+      await holdBlobs(trx, workspaceId, id, await readableBlobs(trx, workspaceId, by, await registered(trx, workspaceId, await ownSnapshots(trx, id, values.json))));
       await writeRefs(trx, workspaceId, id, { kind: "report", id }, values.json);
       return values;
     });
@@ -230,17 +255,18 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
           json: serializeReport(document),
         };
         await trx.insertInto("reports").values(values).execute();
-        for (const savedId of (await keepersOf(trx, id)).values()) {
+        const { fileIds } = referencesOf(values.json);
+        for (const [sourceId, savedId] of await keepersOf(trx, id)) {
           // One that isn't shared with them stays behind, as a connection does.
-          if (savedId !== null) await linkSaved(trx, { workspaceId, reportId: copyId, by, at: timestamp }, savedId).catch(ignoreRefusal);
+          if (savedId !== null && fileIds.includes(sourceId)) await linkSaved(trx, { workspaceId, reportId: copyId, by, at: timestamp }, savedId).catch(ignoreRefusal);
         }
         const files = await trx.selectFrom("report_files").selectAll().where("workspace_id", "=", workspaceId).where("report_id", "=", id).execute();
-        for (const file of files) {
+        for (const file of files.filter((candidate) => fileIds.includes(candidate.file_id))) {
           await trx.insertInto("report_files").values({ ...file, size: Number(file.size), report_id: copyId, created_at: timestamp }).execute();
         }
         await holdBlobs(trx, workspaceId, copyId, [
-          ...(await heldBlobs(trx, workspaceId, await readThrough(trx, id), referencesOf(values.json).hashes)),
-          ...files.map((file) => file.sha256),
+          ...(await heldBlobs(trx, workspaceId, await readThrough(trx, id), await ownSnapshots(trx, copyId, values.json))),
+          ...files.filter((file) => fileIds.includes(file.file_id)).map((file) => file.sha256),
         ]);
         await writeRefs(trx, workspaceId, copyId, { kind: "report", id: copyId }, values.json);
         return summaryOf(values);
@@ -355,27 +381,33 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
       });
     },
 
-    /**
-     * The report row is not touched, so this never conflicts with a save. `grantee`: the caller can open only this
-     * report, so knowing the hash of data another one uses doesn't attach it here.
-     */
+    /** The report row is not touched, so this never conflicts with a save. */
     async putFile(
       toReport: string,
       fileId: string,
       file: Omit<StoredFile, "size">,
       by: string | null = null,
-      opts: { grantee?: boolean; stagedIds?: readonly string[]; source?: SourceUpload } = {},
+      opts: { from?: Registrant; stagedIds?: readonly string[]; source?: SourceUpload } = {},
     ): Promise<PutFileResult> {
       const stored = await options.blobs.head({ workspaceId, sha256: file.sha256 });
       if (!stored) return "no-blob";
       // Registering is a use: an old blob someone is re-registering must not be collected out from under them.
       await options.blobs.touch({ workspaceId, sha256: file.sha256 });
+      const { from } = opts;
+      const proved = from?.proof !== undefined && from.proof === (await proofOf(toReport, file.sha256));
       return guarded(async (trx): Promise<PutFileResult> => {
-        const owner = await trx.selectFrom("reports").select("id").where("workspace_id", "=", workspaceId).where("id", "=", toReport).executeTakeFirst();
+        const owner = await trx.selectFrom("reports").select("json").where("workspace_id", "=", workspaceId).where("id", "=", toReport).executeTakeFirst();
         if (!owner) return "no-report";
         const reportId = opts.source ? await settleKeeper(trx, { workspaceId, reportId: toReport, dataSourceId: fileId, ...opts.source }) : toReport;
         const known = await trx.selectFrom("blobs").select("kind").where("workspace_id", "=", workspaceId).where("sha256", "=", file.sha256).executeTakeFirst();
-        if (opts.grantee && known && known.kind !== "image" && (await heldBlobs(trx, workspaceId, reportId, [file.sha256])).length === 0) return "no-blob";
+        if (from && !proved && known && known.kind !== "image") {
+          const readable = from.guest ? await heldBlobs(trx, workspaceId, await readThrough(trx, toReport), [file.sha256]) : await readableBlobs(trx, workspaceId, from.person, [file.sha256]);
+          if (readable.length === 0) return "unproved";
+        }
+        if (from) {
+          const keeper = await keeperOf(trx, toReport, fileId);
+          if (keeper !== null && keeper !== toReport && (await heldBlobs(trx, workspaceId, keeper, [file.sha256])).length > 0) return "ok";
+        }
         // Checked again under the workspace lock, which gc and `unstageBlobs` delete under, so the bytes can't go
         // between this check and the registration. A `blobs` row alone doesn't prove them: gc may have died mid-delete.
         if (!(await options.blobs.head({ workspaceId, sha256: file.sha256 }))) return "no-blob";
@@ -407,6 +439,9 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
           )
           .execute();
         if (reportId !== toReport) await changeSaved(trx, reportId, timestamp, (ds) => ({ ...ds, ...opts.source!.data }));
+        // An import's files come after the report that names them, and nothing may save it again.
+        const named = from && !from.guest && blobKindOf(file.type) === "snapshot" ? parseReport(owner.json) : null;
+        if (named?.ok) await saveSources(trx, { workspaceId, reportId, by, at: timestamp }, named.report);
         return "ok";
       });
     },

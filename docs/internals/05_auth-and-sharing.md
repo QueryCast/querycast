@@ -87,8 +87,10 @@ about it as about a report. What differs is whose it is (`reports.owner`, `repor
   people who edit those: bringing it into a report is the owner's own choice to show it there. `linked_by` records whose
   choice it was.
 - **A grant** reaches the data of its report and nothing of the saved source: not the list, not its page, and not a new
-  file while another report uses it, since that would change reports the person can't see. They can refresh it, as anyone
-  looking at a report does: that reads the same data again. What a grantee adds themselves stays in the report.
+  file while another report uses it, since that would change reports the person can't see. They can refresh a file
+  or a Sheet, as anyone looking at a report does: that reads the same data again. They can't refresh a live source another
+  report uses, since that starts every report's charts over. What someone outside the workspace added stays in the report,
+  also after they lose access.
 - **Names are unique among everything a person sees**, so the name of one that everyone sees must be free in the whole
   workspace, private sources included.
 - A view link still reads only what its report shows.
@@ -98,6 +100,11 @@ report that had lost it, because it stopped being shared, doesn't get it back.
 
 Reading a file or a table takes long enough for a source to be shared, deleted or replaced meanwhile. So a change to one is
 checked before the work and again with the workspace held, in the transaction that stores it (`changeSource()`).
+
+**Knowing a hash opens nothing to a member either.** They read a data snapshot by its hash only while a report, or a saved
+source they can use, has it (`readableBlobs()`). Otherwise deleted or unshared data would stay within reach of anyone who had
+seen a report that used it. Importing an export has to work after the data was deleted, so registering such bytes takes proof
+of having them: a hash of the report's id and the bytes.
 
 ## Deleting an account
 

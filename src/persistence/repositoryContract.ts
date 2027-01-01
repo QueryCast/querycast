@@ -208,7 +208,7 @@ export function describeRepositoryContract(implementation: string, makeHarness: 
     });
 
     it("copies a report's files into the duplicate, independently", async () => {
-      const original = await reports.create(reportNamed("With data"));
+      const original = await reports.create({ ...reportNamed("With data"), dataSources: [{ id: "ds_1", name: "Sales", kind: "csv", fileName: "sales.csv", fields: [] }] });
       await files.put(original.id, "ds_1", text("sales.csv", "a,b\n1,2\n"));
       const copy = (await reports.duplicate(original.id))!;
 

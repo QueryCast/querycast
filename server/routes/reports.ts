@@ -306,7 +306,7 @@ export function reportRoutes(
   });
 
   app.put("/api/reports/:id/files/:fileId", async (c) => {
-    const body = await c.req.json<{ sha256?: unknown; name?: unknown; type?: unknown }>().catch(() => null);
+    const body = await c.req.json<{ sha256?: unknown; name?: unknown; type?: unknown; proof?: unknown }>().catch(() => null);
     if (!body || typeof body.sha256 !== "string" || !SHA256_PATTERN.test(body.sha256) || typeof body.name !== "string") {
       return c.json({ error: "Expected { sha256, name, type }" }, 400);
     }
@@ -317,8 +317,9 @@ export function reportRoutes(
       name: body.name,
       type: typeof body.type === "string" ? body.type : "",
       sha256: body.sha256,
-    }, byOf(c), { grantee: !allows(scope.access, "manage") });
+    }, byOf(c), { from: { person: byOf(c), guest: !allows(scope.access, "manage"), ...(typeof body.proof === "string" && { proof: body.proof }) } });
     if (result === "no-report") return c.json(NOT_FOUND, 404);
+    if (result === "unproved") return c.json({ error: "The file's bytes were not uploaded", code: "prove" }, 409);
     if (result === "no-blob") return c.json({ error: "The file's bytes were not uploaded" }, 409);
     return c.body(null, 204);
   });

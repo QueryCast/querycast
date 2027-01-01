@@ -11,7 +11,7 @@ import { dataSourceIdsOf } from "../bindings/store";
 import { changeLiveBinding, getLiveBinding, listLiveBindings, recordLiveBindingError, upsertLiveBinding, type LiveBindingRow } from "../live/bindings";
 import type { LiveConnector, Refusal } from "../live/connector";
 import { ownerNames } from "./bindings";
-import { changeSource, keeperToChange, SavedSourceRefusal, setOwner } from "../sources/saved";
+import { changeSource, connectSource, keeperToChange, SavedSourceRefusal, setOwner } from "../sources/saved";
 import type { Db } from "../db/schema";
 import { createGuard, FORBIDDEN } from "./guard";
 import { credentialOwner, CROSS_SITE, crossSite } from "./google";
@@ -188,7 +188,7 @@ export function liveBindingRoutes(deps: AppDeps, connectors: readonly LiveConnec
     try {
       const { target: learned, ...described } = await connector.describe({ connectionId, credentialOwner: auth.owner, target });
       if (described.fields.length === 0) return c.json({ error: "That table has no columns QueryCast can chart.", code: "no_columns" }, 400);
-      const binding = await changeSource(db, change, async (trx, keeper) => {
+      const binding = await connectSource(db, change, async (trx, keeper) => {
         if (await heldByAnother(await getLiveBinding(trx, reportId, dataSourceId), auth.owner, auth.workspaceId, trx)) return "held" as const;
         const bound = await upsertLiveBinding(
           trx,
@@ -231,13 +231,14 @@ export function liveBindingRoutes(deps: AppDeps, connectors: readonly LiveConnec
     // Live runs every view's queries on the owner's account or database: only they may switch it on.
     const goesLive = freshnessSeconds === 0 && binding.freshnessSeconds !== 0;
     if ((goesLive || change?.ownerOnly) && binding.credentialOwner !== owner) return forbidden(c, connector);
-    await keeperToChange(db, { reportId: bound.reportId, dataSourceId, manage: bound.manage, fits: isLiveSource });
-    const updated = await changeLiveBinding(
-      db,
-      binding.reportId,
-      dataSourceId,
-      { ...(freshnessSeconds !== undefined && { freshnessSeconds }), ...(change && { target: change.target, startsRevision: change.startsRevision }) },
-      nowFn(),
+    const updated = await changeSource(db, { ...bound, fits: isLiveSource }, (trx, keeper) =>
+      changeLiveBinding(
+        trx,
+        keeper,
+        dataSourceId,
+        { ...(freshnessSeconds !== undefined && { freshnessSeconds }), ...(change && { target: change.target, startsRevision: change.startsRevision }) },
+        nowFn(),
+      ),
     );
     if (!updated) return c.json(NOT_BOUND, 404);
     return c.json({ binding: await editorView(updated, owner) });
@@ -248,12 +249,16 @@ export function liveBindingRoutes(deps: AppDeps, connectors: readonly LiveConnec
     if (bound instanceof Response) return bound;
     const { binding, connector, owner, dataSourceId } = bound;
     const { reportId } = binding;
+    // It starts every report's charts over and may find other columns, so it counts as a change.
+    const change = { ...bound, fits: isLiveSource };
+    await keeperToChange(db, change);
     try {
       const { target, ...described } = await connector.describe(binding);
-      const updated = await changeLiveBinding(db, reportId, dataSourceId, { ...(target && { target }), startsRevision: true, synced: true }, nowFn());
+      const updated = await changeSource(db, change, (trx, keeper) => changeLiveBinding(trx, keeper, dataSourceId, { ...(target && { target }), startsRevision: true, synced: true }, nowFn()));
       if (!updated) return c.json(NOT_BOUND, 404);
       return c.json({ binding: await editorView(updated, owner), ...described });
     } catch (error) {
+      if (error instanceof SavedSourceRefusal) throw error;
       const reason = connector.backend.brokenReason(error);
       if (reason) await recordLiveBindingError(db, reportId, dataSourceId, reason, nowFn()).catch(() => undefined);
       return connector.failure(c, error, "refresh");

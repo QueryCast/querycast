@@ -187,7 +187,7 @@ const ROUTES: Record<string, RouteCase> = {
   },
   "GET /api/reports/:reportId/data-sources": { call: (s) => s.server.request(`/api/reports/${s.report.id}/data-sources`), none: 404, view: 403, edit: 200 },
   "POST /api/reports/:reportId/data-sources": {
-    call: (s) => s.server.request(`/api/reports/${s.report.id}/data-sources`, { method: "POST", body: JSON.stringify({ id: "none" }), headers: OWN_PAGE }),
+    call: (s) => s.server.request(`/api/reports/${s.report.id}/data-sources`, { method: "POST", body: JSON.stringify({ ids: ["none"] }), headers: OWN_PAGE }),
     none: 404,
     view: 403,
     edit: 403,

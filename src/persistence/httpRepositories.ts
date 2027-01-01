@@ -265,14 +265,18 @@ export function createHttpFileRepository(options: HttpRepositoryOptions = {}): F
     async put(reportId, fileId, file) {
       const bytes = new Uint8Array(await file.arrayBuffer());
       const sha256 = await sha256Hex(bytes);
-      const body = JSON.stringify({ sha256, name: file.name, type: file.type });
+      const record = { sha256, name: file.name, type: file.type };
+      let proof: string | undefined;
       const what = file.type === SNAPSHOT_TYPE ? "Saving the data snapshot" : "Saving the file";
-      // Registering fails with 409 when "already stored" was stale (cleanup ran in between): upload again, once.
+      // Registering fails with 409 when "already stored" was stale (cleanup ran in between), or when the bytes are data
+      // this person can't read, such as a deleted source's in an export of theirs: show that they have them.
       for (let attempt = 0; ; attempt++) {
         await upload(reportId, bytes, sha256, what);
-        const res = await request(path(reportId, fileId), { method: "PUT", headers: JSON_HEADERS, body });
+        const res = await request(path(reportId, fileId), { method: "PUT", headers: JSON_HEADERS, body: JSON.stringify({ ...record, proof }) });
         if (res.ok) return;
         if (res.status !== 409 || attempt > 0) throw await failure(res, what);
+        const { code } = (await res.json().catch(() => ({}))) as { code?: unknown };
+        if (code === "prove") proof = await sha256Hex(new Uint8Array(await new Blob([reportId, file]).arrayBuffer()));
       }
     },
 
