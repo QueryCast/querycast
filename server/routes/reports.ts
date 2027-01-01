@@ -11,15 +11,15 @@ import { allows } from "../access";
 import { DEFAULT_REPORT_REQUEST_LIMITS, DEFAULT_SHARE_REQUEST_LIMITS, type AppBindings, type AppDeps } from "../app";
 import { clientKey } from "../auth";
 import { SHA256_PATTERN } from "../blobs/blobStore";
-import { bindingsOfReport, brokenSourceCounts, foreignRebindAttempt, isPublicSheet } from "../bindings/store";
+import { brokenSourceCounts } from "../bindings/store";
 import { sharedWith } from "../links/grants";
-import { LimitExceeded, createLimits } from "../limits";
+import { LimitExceeded } from "../limits";
 import { createQueryRequestLimiter, type QueryRequestLimiter } from "../live/requestLimit";
 import { createReportReadCache, type ReportReadCache } from "../reports/readCache";
-import { WorkspaceGone, createReportStore } from "../reports/store";
-import { createVersionStore } from "../reports/versions";
-import { FORBIDDEN, createGuard, type Scope } from "./guard";
-import { bindingsView, REBIND_FORBIDDEN } from "./bindings";
+import { WorkspaceGone } from "../reports/store";
+import { createReportWrites } from "../reports/writes";
+import { FORBIDDEN, createGuard } from "./guard";
+import { bindingsView } from "./bindings";
 import { credentialOwner, googleConnectEnabled } from "./google";
 
 async function readReportBody(c: Context): Promise<{ ok: true; report: Report } | { ok: false; error: string }> {
@@ -29,7 +29,6 @@ async function readReportBody(c: Context): Promise<{ ok: true; report: Report } 
 
 const NOT_FOUND = { error: "Report not found" } as const;
 const VERSION_NOT_FOUND = { error: "This version no longer exists." } as const;
-const RENAME_FORBIDDEN = "Only the report's owner can rename it";
 const NO_COPY = { error: "This report was taken down, so it can't be copied." } as const;
 const NO_WORKSPACE = "You have no workspace of your own on this server to save a copy into.";
 const RATE_LIMITED_MESSAGE = "Too many requests right now. Please wait a moment and try again.";
@@ -50,16 +49,7 @@ export function reportRoutes(
   const proxyHeader = deps.settings.baseUrl ? (deps.settings.clientIpHeader ?? "x-forwarded-for") : null;
   const reportLimiter = limiters?.report ?? createQueryRequestLimiter(DEFAULT_REPORT_REQUEST_LIMITS, () => nowFn().getTime());
   const shareLimiter = limiters?.share ?? createQueryRequestLimiter(DEFAULT_SHARE_REQUEST_LIMITS, () => nowFn().getTime());
-  const storeIn = (workspaceId: string) => createReportStore(db, { blobs, workspaceId });
-  const limits = createLimits(db, deps.settings, deps.extensions, nowFn);
-  const versionsIn = (workspaceId: string) =>
-    createVersionStore(db, {
-      workspaceId,
-      now: nowFn,
-      maxBlobBytes: async () => (await limits.limits(workspaceId)).storageBytes,
-    });
-  const guardedIn = async (workspaceId: string, opts?: { newReport?: boolean }) =>
-    createReportStore(db, { blobs, workspaceId, guard: await limits.guardFor(workspaceId, opts) });
+  const { limits, storeIn, guardedIn, versionsIn, refuseSave, saveEdit } = createReportWrites(deps);
 
   function admit(c: Context<AppBindings>, opts?: { saveShape?: boolean }): (() => void) | Response {
     const principal = c.get("principal");
@@ -83,25 +73,6 @@ export function reportRoutes(
     if (err instanceof WorkspaceGone) return c.json(NOT_FOUND, 404);
     throw err;
   });
-
-  /** Beyond edit access: a rename needs management, and nobody but its owner retargets a bound source. */
-  async function refuseSave(c: Context<AppBindings>, scope: Scope, id: string, baseRev: number, report: Report): Promise<string | null> {
-    const owner = credentialOwner(c.get("principal"));
-    const foreignBindings = (await bindingsOfReport(db, id)).filter((b) => !isPublicSheet(b) && b.credentialUserId !== owner);
-    if (allows(scope.access, "manage") && foreignBindings.length === 0) return null;
-    // A stale save is left to conflict as usual: a rename or rebind bumps `rev`.
-    const current =
-      foreignBindings.length > 0
-        ? await db.selectFrom("reports").select(["name", "rev", "json"]).where("id", "=", id).executeTakeFirst()
-        : await db.selectFrom("reports").select(["name", "rev"]).where("id", "=", id).executeTakeFirst();
-    if (!current || Number(current.rev) !== baseRev) return null;
-    if (!allows(scope.access, "manage") && current.name !== report.name) return RENAME_FORBIDDEN;
-    if (foreignBindings.length > 0 && "json" in current && typeof current.json === "string") {
-      const parsedCurrent = parseReport(current.json);
-      if (foreignRebindAttempt(parsedCurrent.ok ? parsedCurrent.report : null, report, foreignBindings)) return REBIND_FORBIDDEN;
-    }
-    return null;
-  }
 
   /** Only the credential owner is told: nobody sees another person's broken sources. */
   async function withBrokenSources<T extends { id: string }>(c: Context<AppBindings>, list: T[]): Promise<(T & { brokenSources?: number })[]> {
@@ -169,13 +140,10 @@ export function reportRoutes(
       const scope = await guard.report(c, id);
       if (!scope) return c.json({ ok: false, reason: "not-found" }, 404);
       if (!allows(scope.access, "edit")) return c.json({ ok: false, reason: "error", error: FORBIDDEN.error }, 403);
-      const refused = await refuseSave(c, scope, id, baseRev, body.report);
+      const refused = await refuseSave(c.get("principal"), scope.access, id, baseRev, body.report);
       if (refused) return c.json({ ok: false, reason: "error", error: refused }, 403);
-      const result = await (await guardedIn(scope.workspaceId)).save(id, body.report, baseRev, byOf(c));
-      if (result.ok) {
-        await versionsIn(scope.workspaceId).recordEdit(result.summary.id).catch((err) => log.error(`version row for ${result.summary.id}: ${String(err)}`));
-        return c.json(result);
-      }
+      const result = await saveEdit(scope.workspaceId, id, body.report, baseRev, byOf(c));
+      if (result.ok) return c.json(result);
       return c.json(result, result.reason === "conflict" ? 409 : result.reason === "not-found" ? 404 : 500);
     } finally {
       release();
@@ -247,10 +215,10 @@ export function reportRoutes(
       const parsed = parseReport(found.json);
       if (!parsed.ok) return c.json({ ok: false, reason: "error", error: parsed.error }, 500);
       const report = { ...parsed.report, name: current.name };
-      const refused = await refuseSave(c, scope, id, baseRev, report);
+      const refused = await refuseSave(c.get("principal"), scope.access, id, baseRev, report);
       if (refused) return c.json({ ok: false, reason: "error", error: refused }, 403);
       await versions.recordBeforeRestore(id);
-      const result = await (await guardedIn(scope.workspaceId)).save(id, report, baseRev, byOf(c), { restore: true });
+      const result = await (await guardedIn(scope.workspaceId)).save(id, report, baseRev, byOf(c));
       if (!result.ok) return c.json(result, result.reason === "conflict" ? 409 : result.reason === "not-found" ? 404 : 500);
       await versions.recordRestore(id).catch((err) => log.error(`restore version for ${id}: ${String(err)}`));
       log.debug(`restored report ${id} to version ${found.id}`);

@@ -17,6 +17,15 @@ const TABLES: readonly TableSpec[] = [
   ["auth_accounts", ["id"]],
   ["auth_verifications", ["id"]],
   ["auth_rate_limits", ["id"]],
+  ["oauth_signing_keys", ["id"]],
+  ["oauth_clients", ["id"]],
+  ["oauth_resources", ["id"]],
+  ["oauth_client_resources", ["id"]],
+  ["oauth_refresh_tokens", ["id"]],
+  ["oauth_access_tokens", ["id"]],
+  ["oauth_consents", ["id"]],
+  ["oauth_client_assertions", ["id"]],
+  ["ai_tokens", ["id"]],
   ["memberships", ["workspace_id", "user_id"]],
   ["reports", ["id"]],
   ["blobs", ["workspace_id", "sha256"]],
@@ -25,6 +34,7 @@ const TABLES: readonly TableSpec[] = [
   ["report_files", ["report_id", "file_id"]],
   ["report_versions", ["id"]],
   ["blob_refs", ["workspace_id", "owner_kind", "owner_id", "sha256"]],
+  ["ai_changes", ["id"]],
   ["share_links", ["id"]],
   ["report_grants", ["report_id", "user_id"]],
   ["google_credentials", ["user_id"]],
@@ -54,11 +64,13 @@ export async function countRows(db: Kysely<any>, extraTables: readonly TableSpec
   return counts;
 }
 
-/** Postgres answers dates and booleans where SQLite stores ISO strings and 0/1; Postgres parses those back itself. */
+/** Postgres answers dates, booleans and JSON where SQLite stores ISO strings, 0/1 and text; Postgres parses those back itself. */
 function toSqlite(row: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(row)) {
-    out[key] = value instanceof Date ? value.toISOString() : typeof value === "boolean" ? (value ? 1 : 0) : value;
+    if (value instanceof Date) out[key] = value.toISOString();
+    else if (typeof value === "boolean") out[key] = value ? 1 : 0;
+    else out[key] = value !== null && typeof value === "object" && !ArrayBuffer.isView(value) ? JSON.stringify(value) : value;
   }
   return out;
 }

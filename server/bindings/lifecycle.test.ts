@@ -12,7 +12,7 @@ import { collectGarbage, GC_GRACE_MS } from "../jobs/gc";
 import { createFakeGoogle, type FakeGoogle } from "../test/fakeGoogle";
 import { ORIGIN, startTestServer, type TestServer, type TestServerOptions } from "../test/harness";
 import { ensureMember, removeMember } from "../users";
-import { brokenSourceCounts, brokenSourcesOf, countBindingsForCredential, deleteBindingsForCredential } from "./store";
+import { brokenSourceCounts, brokenSourcesOf, countBindingsForCredential, deleteBindingsForCredential, dropDetachedBindings } from "./store";
 
 const open: TestServer[] = [];
 /** Servers restarted on an open database close with it, so their blob folders are cleaned up here. */
@@ -685,7 +685,7 @@ describe("Disconnect Google and member removal", () => {
 });
 
 describe("a removed bound source", () => {
-  it("a co-editor's save that removes another person's bound source deletes its binding: no more refreshes, its snapshot can go", async () => {
+  it("a co-editor's save that removes another person's bound source stops its refreshes, and its binding and snapshot go after gc's grace", async () => {
     const google = createFakeGoogle();
     const server = await serve({ google, settings: { auth: "accounts", workspaces: "shared", allowedDomains: ["example.com"] } });
     const ada = await server.signIn("ada@example.com");
@@ -699,7 +699,6 @@ describe("a removed bound source", () => {
     const without = { ...current.report, dataSources: current.report.dataSources.filter((ds) => ds.id !== "ds1") };
     const saved = await server.request(`/api/reports/${created.id}?baseRev=${current.rev}`, { method: "PUT", headers: { "content-type": "application/json", ...grace }, body: serializeReport(without) });
     expect(saved.status).toBe(200);
-    expect(await server.database.db.selectFrom("sheet_bindings").selectAll().execute()).toEqual([]);
 
     const fetches = google.fetches.length;
     server.advanceSeconds(2 * 86_400);
@@ -707,6 +706,7 @@ describe("a removed bound source", () => {
     expect(await (await server.request(`/api/reports/${created.id}/bindings/status?view=1`, { headers: grace })).json()).toEqual({ bindings: {} });
     expect(google.fetches.length).toBe(fetches);
     await collectGarbage(server.database.db, server.blobs, Date.now() + 2 * 86_400_000 + GC_GRACE_MS + 86_400_000);
+    expect(await server.database.db.selectFrom("sheet_bindings").selectAll().execute()).toEqual([]);
     const { workspace_id: workspaceId } = await server.database.db.selectFrom("reports").select("workspace_id").where("id", "=", created.id).executeTakeFirstOrThrow();
     expect(await server.blobs.head({ workspaceId, sha256: bound.snapshot.hash })).toBeNull();
   });
@@ -733,9 +733,25 @@ describe("a removed bound source", () => {
     const withDs1 = { ...latest.report, dataSources: [...latest.report.dataSources, sheetSource("ds1")] };
     expect((await put(withDs1, latest.rev, ada)).status).toBe(200);
     expect(Object.keys((await readStored(server, created.id, ada)).bindings ?? {})).toEqual(["ds1"]);
-    const again = await readStored(server, created.id, grace);
-    const without = { ...again.report, dataSources: again.report.dataSources.filter((ds) => ds.id !== "ds1") };
-    expect((await put(without, again.rev, grace)).status).toBe(200);
+  });
+
+  it("undoing a removal finds the source still connected, unless someone new could edit the report in between", async () => {
+    const google = createFakeGoogle();
+    const server = await serve({ google });
+    await connectAccount(server, google, "g-1", "team@example.com");
+    google.setSheet(FILE, 7, SALES_V1);
+    const created = await createReport(server, { ...createEmptyReport("Sales"), dataSources: [sheetSource("ds1"), sheetSource("ds2")] });
+    expect((await bindSheet(server, created.id, "ds1", { fileId: FILE, sheetId: 7 })).status).toBe(200);
+    server.advanceSeconds(1);
+    const { report, rev } = await readStored(server, created.id);
+    const without = { ...report, dataSources: report.dataSources.filter((ds) => ds.id !== "ds1") };
+    expect((await server.reports.save(created.id, without, rev)).ok).toBe(true);
+    expect((await server.reports.save(created.id, report, rev + 1)).ok).toBe(true);
+    expect(Object.keys((await readStored(server, created.id)).bindings)).toEqual(["ds1"]);
+
+    server.advanceSeconds(1);
+    expect((await server.reports.save(created.id, without, rev + 2)).ok).toBe(true);
+    await server.database.db.transaction().execute((trx) => dropDetachedBindings(trx, created.id));
     expect(await server.database.db.selectFrom("sheet_bindings").selectAll().execute()).toEqual([]);
   });
 

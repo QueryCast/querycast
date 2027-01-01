@@ -166,6 +166,15 @@ const ROUTES: Record<string, RouteCase> = {
   },
   "GET /api/reports/:id/files/:fileId": { call: (s) => s.server.request(`/api/reports/${s.report.id}/files/ds_1`), none: 404, view: 200, edit: 200 },
   "DELETE /api/reports/:id/files/:fileId": { call: (s) => s.server.request(`/api/reports/${s.report.id}/files/ds_1`, { method: "DELETE" }), none: 204, view: 403, edit: 204 },
+  "GET /api/reports/:id/sync": { call: (s) => s.server.request(`/api/reports/${s.report.id}/sync`), none: 404, view: 403, edit: 200 },
+  // "edit" is past the guard: there is no such change.
+  "GET /api/reports/:id/ai-changes/:changeId": { call: (s) => s.server.request(`/api/reports/${s.report.id}/ai-changes/none`), none: 404, view: 403, edit: 404 },
+  "DELETE /api/reports/:id/ai-changes/:changeId": {
+    call: (s) => s.server.request(`/api/reports/${s.report.id}/ai-changes/none`, { method: "DELETE" }),
+    none: 404,
+    view: 403,
+    edit: 204,
+  },
   "GET /api/reports/:id/links": { call: (s) => s.server.request(`/api/reports/${s.report.id}/links`), none: 404, view: 403, edit: 403 },
   "POST /api/reports/:id/links": {
     call: (s) => s.server.request(`/api/reports/${s.report.id}/links`, jsonInit("POST", { label: "Board", role: "view" })),

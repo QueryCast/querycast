@@ -133,24 +133,34 @@ export async function liveBindingsOfReport(db: Db, reportId: string): Promise<Bi
 }
 
 /**
- * Run in the save's transaction. Only sources the replaced revision held and the saved one dropped count as removed: a
- * binding for a source just added in another browser, whose save has not landed yet, is in neither, and a co-editor's
- * save in that gap must not delete it. A restore (`restoredAt`) leaves them to gc's grace instead, so restoring back
- * finds the sources still bound; meanwhile they refresh nothing.
+ * Run in the save's transaction. The bindings of a source someone removed wait out gc's grace, so undo, or restoring a
+ * version, finds the source still connected; meanwhile they refresh nothing. `dropDetachedBindings` ends the wait.
  */
-export async function dropRemovedSourceBindings(trx: Db, reportId: string, previousJson: string, json: string, restoredAt?: string): Promise<number> {
+export async function keepRemovedSourceBindings(trx: Db, reportId: string, previousJson: string, json: string, at: string): Promise<void> {
   const kept = dataSourceIdsOf(json);
   const removed = [...dataSourceIdsOf(previousJson)].filter((id) => !kept.has(id));
-  if (removed.length === 0) return 0;
-  if (restoredAt !== undefined) {
-    for (const table of ["sheet_bindings", "live_bindings"] as const) {
-      await trx.updateTable(table).set({ updated_at: restoredAt }).where("report_id", "=", reportId).where("data_source_id", "in", removed).execute();
-    }
-    return 0;
+  if (removed.length === 0) return;
+  for (const table of ["sheet_bindings", "live_bindings"] as const) {
+    await trx.updateTable(table).set({ updated_at: at }).where("report_id", "=", reportId).where("data_source_id", "in", removed).execute();
   }
-  const delSheets = trx.deleteFrom("sheet_bindings").where("report_id", "=", reportId).where("data_source_id", "in", removed);
-  const delLive = trx.deleteFrom("live_bindings").where("report_id", "=", reportId).where("data_source_id", "in", removed);
-  return Number((await delSheets.executeTakeFirst()).numDeletedRows) + Number((await delLive.executeTakeFirst()).numDeletedRows);
+}
+
+/**
+ * Before someone new can edit the report, so they can't bring back a source that was removed first and query it on its
+ * owner's account. A binding never touched since it was made belongs to a source whose first save hasn't landed yet.
+ */
+export async function dropDetachedBindings(trx: Db, reportId: string): Promise<void> {
+  const report = await trx.selectFrom("reports").select("json").where("id", "=", reportId).executeTakeFirst();
+  if (!report) return;
+  const kept = [...dataSourceIdsOf(report.json)];
+  for (const table of ["sheet_bindings", "live_bindings"] as const) {
+    await trx
+      .deleteFrom(table)
+      .where("report_id", "=", reportId)
+      .whereRef("updated_at", ">", "created_at")
+      .$if(kept.length > 0, (query) => query.where("data_source_id", "not in", kept))
+      .execute();
+  }
 }
 
 export async function bindingFor(db: Db, reportId: string, dataSourceId: string): Promise<Binding | null> {
@@ -513,7 +523,7 @@ export async function preserveBindingSnapshots(trx: Db, bindings: readonly Bindi
     const next = withBindingSnapshots(parsed.report, reportBindings);
     const nextJson = serializeReport(next);
     if (nextJson !== row.json) {
-      await trx.updateTable("reports").set({ json: nextJson }).where("id", "=", reportId).execute();
+      await trx.updateTable("reports").set((eb) => ({ json: nextJson, rev: eb("rev", "+", 1) })).where("id", "=", reportId).execute();
     }
     await writeRefs(trx, row.workspace_id, reportId, { kind: "report", id: reportId }, nextJson);
   }

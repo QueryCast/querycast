@@ -97,6 +97,7 @@ export function linkRoutes(
     const createdBy = principal?.kind === "user" ? principal.userId : null;
     const created = await linksIn(scope.workspaceId).create(id, { label, role, expiresAt, createdBy }, maxLinks);
     if (!created.ok) {
+      if (created.reason === "gone") return c.json(NOT_FOUND, 404);
       return c.json(
         { error: `This report already has the maximum of ${created.maxLinks} share links. Revoke a link to create another.` },
         409,

@@ -1,13 +1,14 @@
 import { create } from "zustand";
 import { produce } from "immer";
 import { newId } from "./ids";
-import { canvasWidgets, isDataWidget, isDecoration, isReportControl } from "./selectors";
+import { canvasWidgets, isDataWidget, isDecoration } from "./selectors";
 import type { CalendarSettings, DataSnapshot, DataSource, DataWidget, DecorationWidget, Field, NamedPeriod, Page, PageNavigation, PageWidth, Parameter, Report, SavedFilter, TextContent, Theme, Widget, WidgetLayout, WidgetStyle } from "./types";
-import { canRedo, canUndo, createHistory, pushState, redo, undo, type History } from "./history";
+import { canRedo, canUndo, createHistory, pushState, redo, sameValue, undo, type History } from "./history";
+import { pruneSingletonGroups, removeDataSource, removeFilterIds, removeNamedPeriod, removePage, removeParameter, removeSavedFilter, removeWidgets, tidyReportControl } from "./changes";
 import { createEmptyReport, createPage } from "./factory";
+import { mergeReports } from "./merge";
 import { resolveCalendar } from "../query/calendar";
 import { MAX_NAMED_PERIODS } from "../query/namedPeriods";
-import { fieldsReferencingParameter } from "../query/parameters";
 import { takenUrlNames } from "../query/urlNames";
 import { canBeReportControl } from "../widgets/meta";
 import {
@@ -54,6 +55,13 @@ type DocumentState = {
   undo: () => void;
   redo: () => void;
   loadReport: (report: Report) => void;
+  /** One undo step from a whole report, such as a merge. */
+  replaceReport: (report: Report) => void;
+  /**
+   * Takes in what was saved elsewhere since `base` (`present` is the merge with the report as it is now). Not an undo
+   * step: every history snapshot takes it too, so undo and redo move only through this person's own edits.
+   */
+  takeInRemote: (base: Report, remote: Report, present: Report) => void;
   newReport: () => void;
 
   setReportName: (name: string) => void;
@@ -112,25 +120,6 @@ type DocumentState = {
   removeNamedPeriod: (id: string) => void;
 };
 
-function removeFilterIds(holder: { filterIds?: string[] }, toRemove: ReadonlySet<string>): void {
-  if (!holder.filterIds) return;
-  const next = holder.filterIds.filter((id) => !toRemove.has(id));
-  if (next.length === holder.filterIds.length) return;
-  if (next.length === 0) delete holder.filterIds;
-  else holder.filterIds = next;
-}
-
-function detachFiltersEverywhere(r: Report, toRemove: ReadonlySet<string>): void {
-  if (toRemove.size === 0) return;
-  removeFilterIds(r, toRemove);
-  for (const page of r.pages) {
-    removeFilterIds(page, toRemove);
-    for (const w of page.widgets) {
-      if (isDataWidget(w)) removeFilterIds(w, toRemove);
-    }
-  }
-}
-
 function findAttachmentHolder(r: Report, target: FilterAttachmentTarget): { filterIds?: string[] } | undefined {
   if (target.level === "report") return r;
   if (target.level === "page") return r.pages.find((p) => p.id === target.pageId);
@@ -139,16 +128,6 @@ function findAttachmentHolder(r: Report, target: FilterAttachmentTarget): { filt
     if (w) return isDataWidget(w) ? w : undefined;
   }
   return undefined;
-}
-
-function pruneSingletonGroups(page: Page): void {
-  const counts = new Map<string, number>();
-  for (const w of page.widgets) {
-    if (w.groupId) counts.set(w.groupId, (counts.get(w.groupId) ?? 0) + 1);
-  }
-  for (const w of page.widgets) {
-    if (w.groupId && (counts.get(w.groupId) ?? 0) < 2) delete w.groupId;
-  }
 }
 
 export type LayoutCommitOptions = {
@@ -179,11 +158,6 @@ function applyLayoutsToReport(r: Report, pageId: string, layouts: Record<string,
   }
 }
 
-function tidyReportControl(w: DataWidget): void {
-  if (w.hiddenPageIds?.length === 0) delete w.hiddenPageIds;
-  if (w.pageLayouts && Object.keys(w.pageLayouts).length === 0) delete w.pageLayouts;
-}
-
 function withHistory(h: History<Report>) {
   return { history: h, report: h.present, canUndo: canUndo(h), canRedo: canRedo(h) };
 }
@@ -201,6 +175,19 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
   undo: () => set(withHistory(undo(get().history))),
   redo: () => set(withHistory(redo(get().history))),
   loadReport: (report) => set((s) => ({ ...withHistory(createHistory(report)), loadEpoch: s.loadEpoch + 1 })),
+  replaceReport: (report) => {
+    const { history } = get();
+    const h = pushState(history, report);
+    if (h !== history) set(withHistory(h));
+  },
+  takeInRemote: (base, remote, present) => {
+    const { history } = get();
+    const patch = (report: Report) => mergeReports(base, report, remote, "remote").report;
+    // A step that only touched what the other save replaced would now undo nothing.
+    const past = history.past.map(patch).filter((report, i, all) => !sameValue(report, all[i + 1] ?? present));
+    const future = history.future.map(patch).filter((report, i, all) => !sameValue(report, i === 0 ? present : all[i - 1]));
+    set(withHistory({ ...history, past, present, future, lastKey: undefined, lastAt: 0 }));
+  },
   newReport: () => set((s) => ({ ...withHistory(createHistory(createEmptyReport())), loadEpoch: s.loadEpoch + 1 })),
 
   setReportName: (name) =>
@@ -323,23 +310,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
       const ds = r.dataSources.find((d) => d.id === dsId);
       if (ds) ds.fields = fields;
     }),
-  removeDataSource: (id) =>
-    get().apply((r) => {
-      r.dataSources = r.dataSources.filter((d) => d.id !== id);
-      for (const page of r.pages) {
-        page.widgets = page.widgets.filter((w) => !isDataWidget(w) || w.dataSourceId !== id);
-        pruneSingletonGroups(page);
-      }
-      if (r.filters) {
-        const removed = new Set(r.filters.filter((f) => f.dataSourceId === id).map((f) => f.id));
-        if (removed.size > 0) {
-          const next = r.filters.filter((f) => !removed.has(f.id));
-          if (next.length === 0) delete r.filters;
-          else r.filters = next;
-          detachFiltersEverywhere(r, removed);
-        }
-      }
-    }),
+  removeDataSource: (id) => get().apply((r) => removeDataSource(r, id)),
 
   addPage: (name) => {
     const page: Page = createPage(name ?? `Page ${get().report.pages.length + 1}`);
@@ -353,31 +324,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
       const p = r.pages.find((x) => x.id === pageId);
       if (p) p.name = name;
     }, { coalesceKey: `page-name:${pageId}` }),
-  removePage: (pageId) =>
-    get().apply((r) => {
-      if (r.pages.length <= 1) return;
-      const removed = r.pages.find((p) => p.id === pageId);
-      if (!removed) return;
-      // Report controls belong to the whole report: deleting the page they are stored on keeps them on every other page.
-      const keptControls = removed.widgets.filter(isReportControl);
-      r.pages = r.pages.filter((p) => p.id !== pageId);
-      const first = r.pages[0]!;
-      if (keptControls.length > 0) {
-        first.widgets.push(...keptControls);
-      }
-      for (const p of r.pages) {
-        for (const w of p.widgets) {
-          if (!isDataWidget(w) || !w.reportControl) continue;
-          if (w.hiddenPageIds) w.hiddenPageIds = w.hiddenPageIds.filter((id) => id !== pageId);
-          if (w.hiddenPageIds && w.hiddenPageIds.length >= r.pages.length) delete w.hiddenPageIds;
-          if (w.pageLayouts) delete w.pageLayouts[pageId];
-          tidyReportControl(w);
-        }
-      }
-      if (!r.pages.some((p) => !p.hidden)) {
-        delete first.hidden;
-      }
-    }),
+  removePage: (pageId) => get().apply((r) => removePage(r, pageId)),
   setPageHidden: (pageId, hidden) =>
     get().apply((r) => {
       const page = r.pages.find((p) => p.id === pageId);
@@ -431,24 +378,8 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
       },
       coalesceKey ? { coalesceKey: `widget:${widgetId}:${coalesceKey}` } : undefined,
     ),
-  removeWidget: (widgetId) =>
-    get().apply((r) => {
-      for (const page of r.pages) {
-        const before = page.widgets.length;
-        page.widgets = page.widgets.filter((w) => w.id !== widgetId);
-        if (page.widgets.length !== before) pruneSingletonGroups(page);
-      }
-    }),
-  removeWidgets: (widgetIds) =>
-    get().apply((r) => {
-      const targetIds = new Set(widgetIds);
-      if (targetIds.size === 0) return;
-      for (const page of r.pages) {
-        const before = page.widgets.length;
-        page.widgets = page.widgets.filter((w) => !targetIds.has(w.id));
-        if (page.widgets.length !== before) pruneSingletonGroups(page);
-      }
-    }),
+  removeWidget: (widgetId) => get().apply((r) => removeWidgets(r, [widgetId])),
+  removeWidgets: (widgetIds) => get().apply((r) => removeWidgets(r, widgetIds)),
   setLayouts: (pageId, layouts, opts) =>
     get().apply(
       (r) => {
@@ -630,17 +561,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
       const idx = r.filters.findIndex((f) => f.id === id);
       if (idx >= 0) r.filters[idx] = { ...filter, id };
     }),
-  deleteSavedFilter: (id) =>
-    get().apply((r) => {
-      if (r.filters) {
-        const next = r.filters.filter((f) => f.id !== id);
-        if (next.length !== r.filters.length) {
-          if (next.length === 0) delete r.filters;
-          else r.filters = next;
-        }
-      }
-      detachFiltersEverywhere(r, new Set([id]));
-    }),
+  deleteSavedFilter: (id) => get().apply((r) => removeSavedFilter(r, id)),
   attachFilter: (target, filterId) =>
     get().apply((r) => {
       if (!r.filters?.some((f) => f.id === filterId)) return;
@@ -668,23 +589,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
       const idx = ds.parameters.findIndex((p) => p.id === parameterId);
       if (idx >= 0) ds.parameters[idx] = { ...parameter, id: parameterId };
     }),
-  removeParameter: (dsId, parameterId) =>
-    get().apply((r) => {
-      const ds = r.dataSources.find((d) => d.id === dsId);
-      if (!ds?.parameters) return;
-      if (fieldsReferencingParameter(ds.fields, parameterId).length > 0) return;
-      const next = ds.parameters.filter((p) => p.id !== parameterId);
-      if (next.length === ds.parameters.length) return;
-      if (next.length === 0) delete ds.parameters;
-      else ds.parameters = next;
-      for (const page of r.pages) {
-        for (const w of page.widgets) {
-          if (isDataWidget(w) && w.dataSourceId === dsId && w.parameterId === parameterId) {
-            delete w.parameterId;
-          }
-        }
-      }
-    }),
+  removeParameter: (dsId, parameterId) => get().apply((r) => removeParameter(r, dsId, parameterId)),
 
   addNamedPeriod: (period) =>
     get().apply((r) => {
@@ -702,34 +607,5 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
       if (cur.name === period.name && cur.from === period.from && cur.to === period.to) return;
       r.namedPeriods[idx] = { ...period, id };
     }),
-  removeNamedPeriod: (id) =>
-    get().apply((r) => {
-      if (!r.namedPeriods) return;
-      const period = r.namedPeriods.find((p) => p.id === id);
-      if (!period) return;
-      const next = r.namedPeriods.filter((p) => p.id !== id);
-      if (next.length === 0) delete r.namedPeriods;
-      else r.namedPeriods = next;
-
-      for (const page of r.pages) {
-        for (const w of page.widgets) {
-          if (!isDataWidget(w)) continue;
-          if (w.dateRange?.kind === "named" && w.dateRange.periodId === id) {
-            w.dateRange = { kind: "fixed", from: period.from, to: period.to };
-          }
-          if (w.defaultDateRange?.kind === "named" && w.defaultDateRange.periodId === id) {
-            delete w.defaultDateRange;
-            const fieldId = w.query.dimensions[0]?.fieldId;
-            if (fieldId) {
-              w.defaultFilter = { kind: "range", dimension: { fieldId }, from: period.from, to: period.to };
-            }
-          }
-          if (Array.isArray(w.style.periodAnnotations) && w.style.periodAnnotations.includes(id)) {
-            const remaining = w.style.periodAnnotations.filter((pid) => pid !== id);
-            if (remaining.length === 0) delete w.style.periodAnnotations;
-            else w.style.periodAnnotations = remaining;
-          }
-        }
-      }
-    }),
+  removeNamedPeriod: (id) => get().apply((r) => removeNamedPeriod(r, id)),
 }));

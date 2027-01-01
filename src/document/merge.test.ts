@@ -1,0 +1,143 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { createEmptyReport } from "./factory";
+import { mergeReports } from "./merge";
+import { useDocumentStore } from "./store";
+import type { DataWidget, Report, WidgetLayout } from "./types";
+
+const chart = (id: string, layout: WidgetLayout, title = id): DataWidget => ({
+  id,
+  type: "scorecard",
+  dataSourceId: "ds1",
+  layout,
+  query: { dimensions: [], metrics: [{ fieldId: "*", agg: "count" }], filters: [], sort: [] },
+  style: { title },
+});
+
+const base: Report = {
+  ...createEmptyReport(),
+  id: "r1",
+  name: "Sales",
+  dataSources: [{ id: "ds1", name: "Orders", kind: "csv", fileName: "orders.csv", fields: [{ id: "f1", sourceName: "f1", name: "Region", type: "text", role: "dimension" }] }],
+  pages: [
+    { id: "p1", name: "One", widgets: [chart("a", { x: 0, y: 0, w: 12, h: 6 }), chart("b", { x: 12, y: 0, w: 12, h: 6 })] },
+    { id: "p2", name: "Two", widgets: [chart("c", { x: 0, y: 0, w: 12, h: 6 })] },
+  ],
+};
+
+const edit = (recipe: (report: Report) => void, from = base): Report => {
+  const next = structuredClone(from);
+  recipe(next);
+  return next;
+};
+const widget = (report: Report, id: string) => report.pages.flatMap((page) => page.widgets).find((w) => w.id === id) as DataWidget | undefined;
+const titled = (id: string, title: string) => (report: Report) => void (widget(report, id)!.style.title = title);
+
+describe("mergeReports", () => {
+  it("keeps edits to different things from both sides", () => {
+    const local = edit((r) => {
+      titled("a", "Mine")(r);
+      r.pages[1]!.name = "Second";
+      r.dataSources[0]!.fields[0]!.name = "Area";
+    });
+    const remote = edit((r) => {
+      titled("b", "Theirs")(r);
+      r.pages.push({ id: "p3", name: "Three", widgets: [] });
+      r.dataSources[0]!.fields.push({ id: "f2", sourceName: "", name: "Margin", type: "number", role: "metric", formula: "1" });
+    });
+    const { report, conflicts } = mergeReports(base, local, remote);
+    expect(conflicts).toEqual([]);
+    expect([widget(report, "a")!.style.title, widget(report, "b")!.style.title]).toEqual(["Mine", "Theirs"]);
+    expect(report.pages.map((page) => page.name)).toEqual(["One", "Second", "Three"]);
+    expect(report.dataSources[0]!.fields.map((field) => field.name)).toEqual(["Area", "Margin"]);
+  });
+
+  it("merges moving a chart with editing it", () => {
+    const { report, conflicts } = mergeReports(base, edit((r) => void (widget(r, "a")!.layout.y = 20)), edit(titled("a", "Theirs")));
+    expect(conflicts).toEqual([]);
+    expect(widget(report, "a")).toMatchObject({ layout: { y: 20 }, style: { title: "Theirs" } });
+  });
+
+  it("reports what both sides changed, resolved to the preferred side and merging the rest", () => {
+    const local = edit(titled("a", "Mine"));
+    const remote = edit((r) => {
+      titled("a", "Theirs")(r);
+      titled("b", "Theirs")(r);
+    });
+    for (const [prefer, title] of [["local", "Mine"], ["remote", "Theirs"]] as const) {
+      const { report, conflicts } = mergeReports(base, local, remote, prefer);
+      expect(conflicts).toEqual([{ kind: "widget", id: "a" }]);
+      expect([widget(report, "a")!.style.title, widget(report, "b")!.style.title]).toEqual([title, "Theirs"]);
+    }
+  });
+
+  it("asks when one side removed what the other edited", () => {
+    const removed = edit((r) => void r.pages[0]!.widgets.shift());
+    expect(mergeReports(base, removed, edit(titled("a", "Theirs")))).toMatchObject({ conflicts: [{ kind: "widget", id: "a" }] });
+    const noPage = edit((r) => void r.pages.pop());
+    const added = edit((r) => void r.pages[1]!.widgets.push(chart("d", { x: 20, y: 0, w: 12, h: 6 })));
+    const kept = mergeReports(base, noPage, added, "remote");
+    expect(kept.conflicts).toEqual([{ kind: "page", id: "p2" }]);
+    expect(kept.report.pages[1]!.widgets.map((w) => w.id)).toEqual(["c", "d"]);
+    expect(mergeReports(base, noPage, added, "local").report.pages.map((page) => page.id)).toEqual(["p1"]);
+  });
+
+  it("moves an arriving chart off a spot this side has since used", () => {
+    const spot = { x: 24, y: 0, w: 12, h: 6 };
+    const { report } = mergeReports(base, edit((r) => void r.pages[0]!.widgets.push(chart("mine", spot))), edit((r) => void r.pages[0]!.widgets.push(chart("theirs", spot))));
+    expect(widget(report, "mine")!.layout).toEqual(spot);
+    expect(widget(report, "theirs")!.layout).toEqual({ ...spot, x: 36 });
+  });
+
+  it("keeps a source the other side removed while a new chart uses it", () => {
+    const removed = edit((r) => {
+      r.dataSources = [];
+      for (const page of r.pages) page.widgets = [];
+    });
+    const { report } = mergeReports(base, edit((r) => void r.pages[0]!.widgets.push(chart("new", { x: 0, y: 30, w: 12, h: 6 }))), removed);
+    expect(widget(report, "new")).toBeDefined();
+    expect(report.dataSources.map((source) => source.id)).toEqual(["ds1"]);
+  });
+
+  it("takes the newer data of a source without asking", () => {
+    const withData = (createdAt: string) => edit((r) => void Object.assign(r.dataSources[0]!, { snapshot: { hash: createdAt, rowCount: 1, createdAt }, rowCount: 1 }));
+    const { report, conflicts } = mergeReports(base, withData("2026-01-02"), withData("2026-01-01"));
+    expect(conflicts).toEqual([]);
+    expect(report.dataSources[0]!.snapshot!.createdAt).toBe("2026-01-02");
+  });
+
+  it("undoes one change and keeps later edits", () => {
+    const after = edit((r) => {
+      titled("a", "AI")(r);
+      r.pages[0]!.widgets.push(chart("ai", { x: 24, y: 0, w: 12, h: 6 }));
+    });
+    const current = edit(titled("b", "Later"), after);
+    const { report, conflicts } = mergeReports(after, current, base);
+    expect(conflicts).toEqual([]);
+    expect(report).toEqual(edit(titled("b", "Later")));
+  });
+});
+
+describe("taking in another save", () => {
+  const store = useDocumentStore.getState;
+  beforeEach(() => store().loadReport(base));
+
+  it("keeps undo and redo to this person's own edits", () => {
+    store().updateWidget("a", (w) => void (w.style.title = "Mine"));
+    const epoch = store().loadEpoch;
+    const remote = edit(titled("b", "Theirs"));
+    store().takeInRemote(base, remote, mergeReports(base, store().report, remote).report);
+    expect(store().loadEpoch).toBe(epoch);
+    store().undo();
+    expect([widget(store().report, "a")!.style.title, widget(store().report, "b")!.style.title]).toEqual(["a", "Theirs"]);
+    store().redo();
+    expect([widget(store().report, "a")!.style.title, widget(store().report, "b")!.style.title]).toEqual(["Mine", "Theirs"]);
+  });
+
+  it("drops a step the other save replaced, so undo never does nothing", () => {
+    store().updateWidget("a", (w) => void (w.style.title = "Mine"));
+    const saved = store().report;
+    const remote = edit(titled("a", "Theirs"), saved);
+    store().takeInRemote(saved, remote, remote);
+    expect(store().canUndo).toBe(false);
+  });
+});

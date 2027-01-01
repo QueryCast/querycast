@@ -3,9 +3,13 @@
  * links, what a principal may do) stays here and in `access.ts`. See docs/internals/05_auth-and-sharing.md.
  */
 
-import { betterAuth } from "better-auth";
+import { cimd } from "@better-auth/cimd";
+import { fetchClientMetadataResource } from "@better-auth/cimd/node";
+import { mcp } from "@better-auth/mcp";
+import { betterAuth, type BetterAuthPlugin } from "better-auth";
 import { APIError } from "better-auth/api";
-import { genericOAuth } from "better-auth/plugins";
+import { symmetricDecrypt } from "better-auth/crypto";
+import { genericOAuth, jwt, type Jwk, type JwtOptions } from "better-auth/plugins";
 import { Hono, type Context } from "hono";
 import { PostgresAdapter } from "kysely";
 import { isIP } from "node:net";
@@ -46,7 +50,84 @@ export type AuthSettings = Pick<
   | "workspaces"
 >;
 
-const snake = (...fields: string[]) => Object.fromEntries(fields.map((field) => [field, field.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)]));
+const snakeCase = (field: string) => field.replace(/[A-Z]+/g, (run) => `_${run.toLowerCase()}`);
+const snake = (...fields: string[]) => Object.fromEntries(fields.map((field) => [field, snakeCase(field)]));
+
+const OAUTH_TABLES: Record<string, string> = {
+  jwks: "oauth_signing_keys",
+  oauthClient: "oauth_clients",
+  oauthResource: "oauth_resources",
+  oauthClientResource: "oauth_client_resources",
+  oauthRefreshToken: "oauth_refresh_tokens",
+  oauthAccessToken: "oauth_access_tokens",
+  oauthConsent: "oauth_consents",
+  oauthClientAssertion: "oauth_client_assertions",
+};
+
+/** A plugin's tables under our names, in snake case like the rest of the schema. */
+function withOurTables<P extends BetterAuthPlugin>(plugin: P): P {
+  const schema = Object.fromEntries(
+    Object.entries(plugin.schema ?? {}).map(([model, table]) => [
+      model,
+      {
+        ...table,
+        modelName: OAUTH_TABLES[model] ?? model,
+        fields: Object.fromEntries(Object.entries(table.fields).map(([name, field]) => [name, { ...field, fieldName: snakeCase(name) }])),
+      },
+    ]),
+  );
+  return { ...plugin, schema } as P;
+}
+
+export const MCP_PATH = "/mcp";
+export const MCP_SCOPE = "reports";
+export const CONSENT_PATH = "/connect";
+
+/** OAuth sends codes and tokens through the address people open, so over plain HTTP only this machine's own will do. */
+export function oauthOffered(settings: Pick<Settings, "auth"> & { baseUrl?: string | null }): boolean {
+  if (settings.auth !== "accounts" || !settings.baseUrl) return false;
+  const { protocol, hostname } = new URL(settings.baseUrl);
+  return protocol === "https:" || hostname === "localhost" || hostname.endsWith(".localhost") || hostname === "[::1]" || /^127\./.test(hostname);
+}
+
+/** Keys are stored encrypted, so after the auth secret changes the old ones can't sign. Leaving them out has a new one made. */
+const signingKeys: NonNullable<NonNullable<JwtOptions["adapter"]>["getJwks"]> = async ({ context }) => {
+  const keys = await context.adapter.findMany<Jwk>({ model: "jwks" });
+  const usable = await Promise.all(
+    keys.map((key) =>
+      symmetricDecrypt({ key: context.secretConfig, data: JSON.parse(key.privateKey) }).then(
+        () => true,
+        () => false,
+      ),
+    ),
+  );
+  return keys.filter((_, i) => usable[i]);
+};
+
+/** Signs in AI tools: they send the person here to approve, then hold a token that only opens `/mcp`. */
+function aiToolSignIn(baseUrl: string) {
+  return [
+    withOurTables(jwt({ disableSettingJwtHeader: true, adapter: { getJwks: signingKeys } })),
+    withOurTables(
+      mcp({
+        loginPage: CONSENT_PATH,
+        consentPage: CONSENT_PATH,
+        resource: `${baseUrl}${MCP_PATH}`,
+        scopes: [MCP_SCOPE, "offline_access"],
+        // Tools that don't publish a client metadata document register themselves. Registering grants nothing: a person
+        // still has to approve the tool.
+        allowDynamicClientRegistration: true,
+        allowUnauthenticatedClientRegistration: true,
+        clientRegistrationDefaultApplicationType: "infer",
+        // Nobody manages OAuth clients or resources over the API.
+        clientPrivileges: ({ action }) => action === "read",
+        resourcePrivileges: () => false,
+        rateLimit: { register: { window: 60, max: 10 } },
+      }),
+    ),
+    cimd({ fetchClientMetadataResource, metadataProfile: "mcp-2026-07-28" }),
+  ];
+}
 
 export function sessionCookieName(baseUrl: string | null | undefined): string {
   return baseUrl?.startsWith("https:") ? "__Host-querycast.session_token" : "querycast.session_token";
@@ -137,23 +218,26 @@ export function createAuth(db: Db, settings: AuthSettings, secret: string) {
         },
       }),
     },
-    plugins: settings.oidcIssuer
-      ? [
-          genericOAuth({
-            config: [
-              {
-                providerId: "oidc",
-                discoveryUrl: `${settings.oidcIssuer.replace(/\/+$/, "")}/.well-known/openid-configuration`,
-                clientId: settings.oidcClientId!,
-                ...(settings.oidcClientSecret ? { clientSecret: settings.oidcClientSecret } : { tokenEndpointAuth: { method: "none" as const } }),
-                scopes: ["openid", "email", "profile"],
-                pkce: true,
-                requireIdTokenVerification: true,
-              },
-            ],
-          }),
-        ]
-      : [],
+    plugins: [
+      ...(settings.oidcIssuer
+        ? [
+            genericOAuth({
+              config: [
+                {
+                  providerId: "oidc",
+                  discoveryUrl: `${settings.oidcIssuer.replace(/\/+$/, "")}/.well-known/openid-configuration`,
+                  clientId: settings.oidcClientId!,
+                  ...(settings.oidcClientSecret ? { clientSecret: settings.oidcClientSecret } : { tokenEndpointAuth: { method: "none" as const } }),
+                  scopes: ["openid", "email", "profile"],
+                  pkce: true,
+                  requireIdTokenVerification: true,
+                },
+              ],
+            }),
+          ]
+        : []),
+      ...(oauthOffered(settings) ? aiToolSignIn(baseUrl) : []),
+    ],
     onAPIError: { errorURL: "/" },
     advanced: {
       // `__Host-` rather than Better Auth's `__Secure-`, so a sibling subdomain can't plant its own session cookie.
@@ -271,18 +355,25 @@ export function authRoutes(deps: AppDeps): Hono<AppBindings> {
   }
   const auth = deps.auth;
   if (!auth) throw new Error("--auth accounts needs Better Auth");
-  const admits = admitsEmail(settings);
-  const workspaces = settings.workspaces ?? "shared";
+  const admitPerson = createAdmission(deps);
   const proxyHeader = settings.baseUrl ? (settings.clientIpHeader ?? "x-forwarded-for") : null;
   const ownOrigin = new URL(settings.baseUrl!).origin;
   const foreignOrigin = (origin: string | undefined) => origin !== undefined && origin !== ownOrigin;
 
   // Better Auth keys its rate limits on this header alone, so a client can't pick its own bucket.
-  app.on(["GET", "POST"], `${AUTH_BASE_PATH}/*`, (c) => {
+  const betterAuthHandler = (c: Context<AppBindings>) => {
     const headers = new Headers(c.req.raw.headers);
     headers.set(CLIENT_IP_HEADER, clientKey(c, proxyHeader));
     return auth.handler(new Request(c.req.raw, { headers }));
-  });
+  };
+  app.on(["GET", "POST"], `${AUTH_BASE_PATH}/*`, betterAuthHandler);
+  if (oauthOffered(settings)) {
+    // Where an AI tool looks up how to sign in to `/mcp`.
+    for (const document of ["oauth-protected-resource", "oauth-authorization-server"]) {
+      app.get(`/.well-known/${document}`, betterAuthHandler);
+      app.get(`/.well-known/${document}/*`, betterAuthHandler);
+    }
+  }
 
   app.use("*", async (c, next) => {
     const path = c.req.path;
@@ -303,67 +394,54 @@ export function authRoutes(deps: AppDeps): Hono<AppBindings> {
     }
     const session = await auth.api.getSession({ headers: c.req.raw.headers });
     if (!session) return c.json({ error: "Unauthorized" }, 401);
-    const ownWorkspaceId = workspaces === "personal" ? personalWorkspaceId(session.user.id) : DEFAULT_WORKSPACE_ID;
-    const check = await db
-      .selectNoFrom((eb) => [
-        eb.selectFrom("suspensions").select("user_id").where("user_id", "=", session.user.id).as("suspended_user"),
-        eb
-          .selectFrom("memberships")
-          .select("role")
-          .where("workspace_id", "=", ownWorkspaceId)
-          .where("user_id", "=", session.user.id)
-          .as("member_role"),
-      ])
-      .executeTakeFirst();
-    if (check?.suspended_user) return c.json({ error: SUSPENDED, suspended: true }, 403);
-    const principal = await admit(
-      db,
-      { userId: session.user.id, email: session.user.email, verified: session.user.emailVerified },
-      {
-        admits,
-        workspaces,
-        joining,
-        now: now?.() ?? new Date(),
-        ownWorkspaceId,
-        existingRole: (check?.member_role ?? null) as MembershipRole | null,
-      },
-    );
-    if (!principal) return c.json({ error: NOT_ALLOWED, email: session.user.email }, 403);
-    c.set("principal", principal);
+    const admitted = await admitPerson({ userId: session.user.id, email: session.user.email, verified: session.user.emailVerified }, { joining });
+    if (admitted.kind === "suspended") return c.json({ error: SUSPENDED, suspended: true }, 403);
+    if (admitted.kind === "refused") return c.json({ error: NOT_ALLOWED, email: session.user.email }, 403);
+    c.set("principal", admitted.principal);
     return next();
   });
   return app;
 }
 
+export type Admission = { kind: "admitted"; principal: Principal } | { kind: "suspended" } | { kind: "refused" };
+
 /**
- * Someone outside the allow-list gets in only to join through an edit link, and then only to the reports they hold
- * grants on. An unverified email gets nothing, since grants are given by email. Taking someone off the allow-list
- * removes their membership on their next request.
+ * Whether someone Better Auth or an AI tool's token identified is let in, asked on every request. Someone outside the
+ * allow-list gets in only to join through an edit link, and then only to the reports they hold grants on. An unverified
+ * email gets nothing, since grants are given by email. Taking someone off the allow-list removes their membership on
+ * their next request.
  */
-async function admit(
-  db: Db,
-  user: { userId: string; email: string; verified: boolean },
-  opts: {
-    admits: ((email: string) => boolean) | undefined;
-    workspaces: Settings["workspaces"];
-    joining: boolean;
-    now: Date;
-    ownWorkspaceId: string;
-    existingRole: MembershipRole | null;
-  },
-): Promise<Principal | null> {
-  const principal: Principal = { kind: "user", userId: user.userId, email: user.email };
-  if (user.verified && (!opts.admits || opts.admits(user.email))) {
-    if (!opts.existingRole) {
-      if (opts.workspaces === "personal") await ensurePersonalWorkspace(db, user.userId);
-      else await ensureMember(db, user.userId, DEFAULT_WORKSPACE_ID, "editor");
+export function createAdmission({ db, settings, now }: Pick<AppDeps, "db" | "settings" | "now">) {
+  const admits = admitsEmail(settings);
+  const workspaces = settings.workspaces ?? "shared";
+  return async (user: { userId: string; email: string; verified: boolean }, opts: { joining?: boolean } = {}): Promise<Admission> => {
+    const ownWorkspaceId = workspaces === "personal" ? personalWorkspaceId(user.userId) : DEFAULT_WORKSPACE_ID;
+    const check = await db
+      .selectNoFrom((eb) => [
+        eb.selectFrom("suspensions").select("user_id").where("user_id", "=", user.userId).as("suspended_user"),
+        eb
+          .selectFrom("memberships")
+          .select("role")
+          .where("workspace_id", "=", ownWorkspaceId)
+          .where("user_id", "=", user.userId)
+          .as("member_role"),
+      ])
+      .executeTakeFirst();
+    if (check?.suspended_user) return { kind: "suspended" };
+    const existingRole = (check?.member_role ?? null) as MembershipRole | null;
+    const principal: Principal = { kind: "user", userId: user.userId, email: user.email };
+    if (user.verified && (!admits || admits(user.email))) {
+      if (!existingRole) {
+        if (workspaces === "personal") await ensurePersonalWorkspace(db, user.userId);
+        else await ensureMember(db, user.userId, DEFAULT_WORKSPACE_ID, "editor");
+      }
+      markRequestMember(principal, ownWorkspaceId);
+      return { kind: "admitted", principal };
     }
-    markRequestMember(principal, opts.ownWorkspaceId);
-    return principal;
-  }
-  if (opts.workspaces === "shared" && opts.existingRole) await removeMember(db, DEFAULT_WORKSPACE_ID, user.userId);
-  if (user.verified && (opts.joining || (await hasAnyGrant(db, user.userId, opts.now)))) return principal;
-  return null;
+    if (workspaces === "shared" && existingRole) await removeMember(db, DEFAULT_WORKSPACE_ID, user.userId);
+    if (user.verified && (opts.joining || (await hasAnyGrant(db, user.userId, now?.() ?? new Date())))) return { kind: "admitted", principal };
+    return { kind: "refused" };
+  };
 }
 
 export const signInMethods = (settings: Partial<AuthSettings>) => ({

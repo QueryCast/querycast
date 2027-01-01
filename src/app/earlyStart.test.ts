@@ -236,11 +236,11 @@ describe("takeEarlyFetch & prefetchInitialQueries", () => {
     setLiveQueryTransport({ start, poll: vi.fn() });
     setLiveQueryReportIdResolver(() => "rep_1");
 
-    prefetchInitialQueries(report, "rep_1", { shareViewOnly: false, versionPreview: null });
+    prefetchInitialQueries(report, "rep_1", { shareViewOnly: false, preview: null });
     const calendar = resolveCalendar({ calendar: report.calendar });
     const widgetReq = withSource(
       ds,
-      { shareViewOnly: false, versionPreview: null, parameters: {} },
+      { shareViewOnly: false, preview: null, parameters: {} },
       {
         kind: "widget" as const,
         widgetId: bar.id,

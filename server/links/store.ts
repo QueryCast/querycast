@@ -5,6 +5,7 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import type { Principal } from "../access";
+import { dropDetachedBindings } from "../bindings/store";
 import { DEFAULT_WORKSPACE_ID, type Db, type ShareLinkRole, type ShareLinksTable } from "../db/schema";
 import { uuidv7 } from "../ids";
 import { removeLinkGrants } from "./grants";
@@ -42,7 +43,8 @@ export type TokenLookup =
 
 export type CreateShareLinkResult =
   | { ok: true; link: ShareLinkSummary; token: string }
-  | { ok: false; reason: "limit"; maxLinks: number };
+  | { ok: false; reason: "limit"; maxLinks: number }
+  | { ok: false; reason: "gone" };
 
 export type ShareLinkStoreOptions = {
   workspaceId?: string;
@@ -142,6 +144,8 @@ export function createShareLinkStore(db: Db, options: ShareLinkStoreOptions = {}
       maxLinks: number = DEFAULT_MAX_SHARE_LINKS,
     ): Promise<CreateShareLinkResult> {
       return db.transaction().execute(async (trx): Promise<CreateShareLinkResult> => {
+        // Taken before anything that depends on whether the report is shared, such as an AI tool's edit.
+        if (!(await holdWorkspace(trx, workspaceId))) return { ok: false, reason: "gone" };
         const existing = await trx
           .selectFrom("share_links")
           .select("id")
@@ -151,6 +155,7 @@ export function createShareLinkStore(db: Db, options: ShareLinkStoreOptions = {}
         if (existing.length >= maxLinks) {
           return { ok: false, reason: "limit", maxLinks };
         }
+        if (input.role === "edit") await dropDetachedBindings(trx, reportId);
         const token = generateShareToken();
         const nowDate = now();
         const row: ShareLinksTable = {

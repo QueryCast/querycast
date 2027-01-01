@@ -1,0 +1,108 @@
+import { create } from "zustand";
+import { describeConflicts } from "../document/describeChange";
+import { mergeReports } from "../document/merge";
+import { useDocumentStore } from "../document/store";
+import type { Report } from "../document/types";
+import type { AiChange, AiChangeReports, StoredReport } from "../persistence/repositories";
+import { createInFlightGuard } from "./inFlight";
+import { reportRepository, reportSession } from "./library";
+
+const DISMISSED_KEY = "querycast:ai-changes-dismissed";
+const APPLY_KEY = "querycast:apply-ai-change";
+const DISMISSED_KEPT = 100;
+const GONE = "This change was already applied, undone or discarded.";
+
+function stored(kind: "localStorage" | "sessionStorage", key: string): string | null {
+  try {
+    return window[kind].getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function store(kind: "localStorage" | "sessionStorage", key: string, value: string | null): void {
+  try {
+    if (value === null) window[kind].removeItem(key);
+    else window[kind].setItem(key, value);
+  } catch {
+  }
+}
+
+function dismissedIds(): string[] {
+  try {
+    const ids: unknown = JSON.parse(stored("localStorage", DISMISSED_KEY) ?? "[]");
+    return Array.isArray(ids) ? ids.filter((id) => typeof id === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+/** What AI tools changed in the open report, newest first, and what they want to change. */
+export const useAiChanges = create<{ changes: AiChange[]; dismissed: string[] }>(() => ({ changes: [], dismissed: dismissedIds() }));
+
+const drop = (id: string) => useAiChanges.setState((state) => ({ changes: state.changes.filter((change) => change.id !== id) }));
+
+/** Only hides the notice here. The change stays, and Version history can still go back to before it. */
+export function dismissAiChange(id: string): void {
+  const dismissed = [...dismissedIds().filter((other) => other !== id), id].slice(-DISMISSED_KEPT);
+  store("localStorage", DISMISSED_KEY, JSON.stringify(dismissed));
+  useAiChanges.setState({ dismissed });
+}
+
+const guard = createInFlightGuard();
+
+/** Merges a change into the open report, or back out of it, as one undo step. Where the person changed the same thing, theirs stays. */
+async function mergeIntoReport(change: AiChange, sides: (found: AiChangeReports) => { from: Report; to: Report }): Promise<string[]> {
+  const found = await reportRepository.getAiChange(change.reportId, change.id);
+  if (!found) {
+    drop(change.id);
+    throw new Error(GONE);
+  }
+  const { from, to } = sides(found);
+  const mine = useDocumentStore.getState().report;
+  const { report, conflicts } = mergeReports(from, mine, { ...to, id: mine.id });
+  useDocumentStore.getState().replaceReport({ ...report, id: mine.id });
+  const saved = await reportSession.save(useDocumentStore.getState().report);
+  // Unsaved, it is an edit like any other, kept and retried. The server goes on offering the change until it is saved.
+  if (saved.ok) {
+    await reportRepository.settleAiChange(change.reportId, change.id).catch(() => undefined);
+    drop(change.id);
+  }
+  return describeConflicts(conflicts, [mine, from, to]);
+}
+
+const kept = (done: string, clashes: readonly string[]) => (clashes.length === 0 ? done : `${done} What you had changed yourself stayed as it is: ${clashes.join(", ")}.`);
+
+export function undoAiChange(change: AiChange): Promise<string> {
+  return guard.run(change.id, async () => kept("Change undone.", await mergeIntoReport(change, ({ before, after }) => ({ from: after, to: before }))));
+}
+
+export function discardAiChange(change: AiChange): Promise<void> {
+  return guard.run(change.id, async () => {
+    await reportRepository.settleAiChange(change.reportId, change.id);
+    drop(change.id);
+  });
+}
+
+/** The saved report with the proposed change in it, for its preview. `null` once the proposal is gone. */
+export async function loadProposal(reportId: string, changeId: string): Promise<{ stored: StoredReport; change: AiChange } | null> {
+  const [current, found] = await Promise.all([reportRepository.get(reportId), reportRepository.getAiChange(reportId, changeId)]);
+  if (!current || found?.change.status !== "proposed") return null;
+  const { report } = mergeReports(found.before, current.report, found.after);
+  return { stored: { ...current, report: { ...report, id: current.report.id } }, change: found.change };
+}
+
+/** Applied in the editor, so it is an edit of that person like any other: saved, and undone with Undo. */
+export function applyInEditor(change: AiChange): void {
+  store("sessionStorage", APPLY_KEY, change.id);
+  window.location.assign(`/r/${encodeURIComponent(change.reportId)}`);
+}
+
+/** The change the preview sent here to be applied, if any. */
+export async function applySentChange(reportId: string): Promise<string | null> {
+  const id = stored("sessionStorage", APPLY_KEY);
+  if (id === null) return null;
+  store("sessionStorage", APPLY_KEY, null);
+  const change: AiChange = { id, reportId, tool: "", status: "proposed", summary: "", createdAt: "", revAfter: null };
+  return guard.run(id, async () => kept("Change applied.", await mergeIntoReport(change, ({ before, after }) => ({ from: before, to: after }))));
+}

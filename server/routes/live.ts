@@ -15,7 +15,7 @@ import { snapshotBackend } from "../duckdb/service";
 import { SHARE_TOKEN_HEADER } from "../links/store";
 import type { LiveConnector } from "../live/connector";
 import { createQueryRequestLimiter, type QueryRequestLimiter } from "../live/requestLimit";
-import { createLiveService, type LiveBackend, type LiveCaller } from "../live/service";
+import { createLiveService, type LiveBackend, type LiveCaller, type LiveService } from "../live/service";
 import { parseAcceptEncoding } from "./assets";
 import { createGuard } from "./guard";
 import { CROSS_SITE, crossSite } from "./google";
@@ -101,23 +101,13 @@ export function callerOf(principal: Principal, canEdit: boolean, reportId: strin
   return { callerKey, isEditor, viewLinkKey, ...identity };
 }
 
-/** Every chart and control query, for live and local sources alike. */
-export function liveRoutes(
-  deps: AppDeps,
-  connectors: readonly LiveConnector[],
-  requestLimiter: QueryRequestLimiter = createQueryRequestLimiter(deps.queryRequestLimits, () => (deps.now ?? (() => new Date()))().getTime()),
-  bodySizeLimit?: MiddlewareHandler,
-): Hono<AppBindings> {
-  const app = new Hono<AppBindings>();
+/** One per app: its rate limits, running jobs and shared statements are the instance's. `null` when nothing can answer. */
+export function liveServiceFor(deps: AppDeps, connectors: readonly LiveConnector[]): LiveService | null {
   const { db, settings, log, googleConnect } = deps;
   const nowFn = deps.now ?? (() => new Date());
-
   const backends: LiveBackend[] = connectors.map((connector) => connector.backend);
   if (deps.snapshots) backends.push(snapshotBackend({ db, blobs: deps.blobs, engine: deps.snapshots, now: nowFn }));
-  if (backends.length === 0) {
-    app.all(PREFIX, (c) => c.json({ error: "Live data sources are not set up on this server" }, 404));
-    return app;
-  }
+  if (backends.length === 0) return null;
 
   const rateLimiter =
     googleConnect?.bigqueryRateLimiter ??
@@ -134,8 +124,7 @@ export function liveRoutes(
     );
   const admits = admitsEmail(settings);
   const editAccess: EditAccessDeps = { auth: settings.auth, ...(admits && { admits }), now: nowFn };
-  const cookieName = sessionCookieName(settings.baseUrl);
-  const service = createLiveService({
+  return createLiveService({
     db,
     backends,
     rateLimiter,
@@ -144,6 +133,23 @@ export function liveRoutes(
     editAccess,
     ...(deps.liveCacheWrites && { liveCacheWrites: deps.liveCacheWrites }),
   });
+}
+
+/** Every chart and control query, for live and local sources alike. */
+export function liveRoutes(
+  deps: AppDeps,
+  service: LiveService | null,
+  requestLimiter: QueryRequestLimiter = createQueryRequestLimiter(deps.queryRequestLimits, () => (deps.now ?? (() => new Date()))().getTime()),
+  bodySizeLimit?: MiddlewareHandler,
+): Hono<AppBindings> {
+  const app = new Hono<AppBindings>();
+  const { settings, log } = deps;
+
+  if (!service) {
+    app.all(PREFIX, (c) => c.json({ error: "Live data sources are not set up on this server" }, 404));
+    return app;
+  }
+  const cookieName = sessionCookieName(settings.baseUrl);
   const guard = createGuard(deps);
 
   const limiterHandles = new WeakMap<object, { takeRelease: () => () => void; credential: string | undefined }>();

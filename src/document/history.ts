@@ -23,7 +23,7 @@ export function createHistory<T>(present: T): History<T> {
 // An edit that rebuilt objects without changing a value (re-picking the current theme, saving an unchanged dialog) is
 // no step, so it can't leave an undo that does nothing or drop redo. Immer shares unchanged subtrees, so this walks
 // only the rebuilt ones.
-function sameValue(a: unknown, b: unknown): boolean {
+export function sameValue(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
   if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
   if (Array.isArray(a) !== Array.isArray(b)) return false;

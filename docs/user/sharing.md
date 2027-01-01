@@ -91,5 +91,7 @@ see and download [what it shows](#share-links).
 
 ## When two people edit at once
 
-If someone else (or you, in another tab) saves a report after you opened it, your next save stops and asks what to do:
-**Save as copy** keeps your version as a new report, and **Reload** discards your changes and loads the latest version.
+If someone else (or you, in another tab) changes a report you have open, their change appears within a few seconds and
+your own edits stay. QueryCast asks only when you both changed the same thing, and says what it was: **Keep mine** and
+**Use theirs** settle just that, and **Save as copy** keeps your version as a new report. In the rare case where the two
+versions can't be combined, the choices are **Save as copy** and **Reload**, which discards your unsaved changes.

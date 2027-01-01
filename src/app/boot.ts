@@ -16,8 +16,10 @@ import { preloadECharts } from "../widgets/charts/EChart";
 import { reportHasECharts, resolveBootReport, type InitialReportLoad } from "./earlyStart";
 import { releaseImageUrlsExcept } from "./imageUrls";
 import { createInFlightGuard } from "./inFlight";
-import { bindingStatusDeps, fileRepository, notifyReportClosed, readCachedFile, registerAutosaveFlush, reportRepository, reportSession, warmGoogleConnect } from "./library";
+import { applySentChange, useAiChanges } from "./aiChanges";
+import { bindingStatusDeps, fileRepository, notifyReportClosed, readCachedFile, registerAutosaveFlush, registerTakenIn, reportRepository, reportSession, warmGoogleConnect } from "./library";
 import { loadLiveBindingsFor, useLiveBindings } from "./liveBindings";
+import { startReportSync } from "./reportSync";
 import { startUrlPresetSync } from "./urlPresetSync";
 import { startBoundPolling } from "./boundPolling";
 import { isBoundSource, useBoundSources } from "./sheetBindings";
@@ -88,6 +90,31 @@ function autosave(): AutosaveHandle {
   return handle;
 }
 
+// Sources can come and go with a save made elsewhere. What the browser keeps beside them is loaded again only then,
+// since doing so also restarts their polling.
+function followSources(remote: StoredReport, before: Report): void {
+  const known = new Set(before.dataSources.map((ds) => ds.id));
+  const report = doc().report;
+  const added = report.dataSources.filter((ds) => !known.has(ds.id));
+  if (added.length === 0 && report.dataSources.length === known.size) return;
+  useBoundSources.getState().reset(remote.bindings);
+  loadLiveBindingsOf({ ...remote, report });
+  markSourcesReady({ dataSources: added });
+}
+
+async function syncReport(): Promise<boolean> {
+  const changes = await reportSession.sync();
+  if (changes) useAiChanges.setState({ changes });
+  return changes !== null;
+}
+
+function applySent(reportId: string): void {
+  void applySentChange(reportId).then(
+    (message) => message && ui().showCanvasNotice(message),
+    (error: unknown) => ui().showCanvasNotice(error instanceof Error ? error.message : "Could not apply the change."),
+  );
+}
+
 function replayUnsaved(): void {
   void reportSession.replay().then((result) => {
     if (!result) return;
@@ -134,6 +161,14 @@ export function restoreReportVersion(versionId: string): Promise<{ ok: true } | 
     if (!restored.ok) return { ok: false, error: restored.error };
     showOpenedReport(doc().report);
     return { ok: true };
+  });
+}
+
+export function settleConflict(prefer: "local" | "remote"): Promise<void> {
+  return actionGuard.run("conflict", async () => {
+    const saved = await reportSession.resolveConflict(prefer);
+    ui().setAutosaveError(saved.ok || saved.reason === "conflict" || reportSession.status() === "offline" ? null : saved.error);
+    if (!saved.ok && reportSession.conflict()) throw new Error(saved.error);
   });
 }
 
@@ -249,7 +284,8 @@ export function bootApp(preloaded?: InitialReportLoad, opts: { shareViewOnly?: b
     ui().setShareViewOnly(true);
   } else {
     reportSession.subscribeStatus((status) => ui().setSaveStatus(status));
-    reportSession.subscribeConflict((conflict) => ui().setSaveConflict(conflict !== null));
+    reportSession.subscribeConflict((conflict) => ui().setSaveConflict(conflict));
+    registerTakenIn(followSources);
     window.addEventListener("online", replayUnsaved);
     window.addEventListener("pagehide", () => {
       const id = reportSession.activeId();
@@ -315,6 +351,8 @@ export function bootApp(preloaded?: InitialReportLoad, opts: { shareViewOnly?: b
       startUrlPresetSync();
       stopAutosave = autosave();
       if (hasUnsaved) replayUnsaved();
+      if (stored) applySent(stored.id);
+      void startReportSync({ sync: syncReport }).now();
       const report = doc().report;
       resetSources(report);
       openLinkedSource(report);

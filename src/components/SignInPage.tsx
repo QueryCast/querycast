@@ -6,7 +6,7 @@ import { Button } from "./ui/Button";
 import { Icon } from "./ui/Icon";
 import { Spinner } from "./ui/Spinner";
 
-function SignInCard({ title, subtitle, children }: { title: string; subtitle: ReactNode; children: ReactNode }) {
+export function SignInCard({ title, subtitle, children }: { title: string; subtitle: ReactNode; children: ReactNode }) {
   return (
     <div className="flex min-h-full flex-col bg-background text-foreground">
       <header className="flex h-12 shrink-0 items-center border-b border-border-subtle bg-background">
@@ -29,7 +29,7 @@ const ALERT_TONES = {
   success: { colours: "border-emerald-200 bg-emerald-50 text-emerald-800", icon: "check" },
 } as const;
 
-function Alert({ tone, title, detail }: { tone: keyof typeof ALERT_TONES; title: string; detail?: ReactNode }) {
+export function Alert({ tone, title, detail }: { tone: keyof typeof ALERT_TONES; title: string; detail?: ReactNode }) {
   const { colours, icon } = ALERT_TONES[tone];
   return (
     <div role={tone === "success" ? "status" : "alert"} className={`mt-6 flex items-start gap-2 rounded-lg border p-3 text-[13px] leading-[18px] ${colours}`}>
@@ -43,7 +43,7 @@ function Alert({ tone, title, detail }: { tone: keyof typeof ALERT_TONES; title:
 }
 
 // The button stays busy until the browser leaves, and comes back to life if the person returns with the back button.
-function useLeavingAction() {
+export function useLeavingAction({ showCause = false }: { showCause?: boolean } = {}) {
   const action = useAsyncAction();
   const [leaving, setLeaving] = useState(false);
   useEffect(() => {
@@ -63,7 +63,7 @@ function useLeavingAction() {
         formatError: (err) => {
           // The message stays plain for the person; the cause goes to the console for whoever has to fix it.
           console.error(failure, err);
-          return failure;
+          return showCause && err instanceof Error && err.message ? err.message : failure;
         },
       },
     );
@@ -197,15 +197,20 @@ export function SignInPage({
   methods,
   error,
   editing,
+  connecting = false,
   accountDeleted = false,
 }: {
   methods: ServerSignIn;
   error?: string;
   editing?: string;
+  /** An AI tool's sign-in led here. */
+  connecting?: boolean;
   accountDeleted?: boolean;
 }) {
   const subtitle =
-    editing === undefined ? (
+    connecting ? (
+      "Then choose whether to connect your AI tool."
+    ) : editing === undefined ? (
       "Open your reports."
     ) : (
       <>

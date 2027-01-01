@@ -911,7 +911,7 @@ describe("live-source scan guards", () => {
     ];
     const wideLive: DataSource = { ...bqSource, fields };
     const wideLocal: DataSource = { id: "ds_csv", name: "Orders", kind: "csv", fileName: "orders.csv", fields };
-    const viewing = { shareViewOnly: false, versionPreview: null, parameters: {} };
+    const viewing = { shareViewOnly: false, preview: null, parameters: {} };
     const query = {
       kind: "widget" as const,
       widgetId: "w_margin",

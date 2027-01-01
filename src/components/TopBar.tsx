@@ -1,4 +1,5 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { applyInEditor, discardAiChange } from "../app/aiChanges";
 import { changeMode, openReport } from "../app/boot";
 import { formatExactTime } from "../app/formatTime";
 import { printReport } from "../app/print";
@@ -13,6 +14,7 @@ import { buildUrlWithPresets } from "../query/urlPresets";
 import { isShortcut } from "../ui/shortcuts";
 import { useUiStore } from "../ui/store";
 import { AccountMenu } from "./AccountMenu";
+import { AiChangeNotice, useAiNotice } from "./AiChangeNotice";
 import { CommandPalette } from "./CommandPalette";
 import { ReportName } from "./ReportName";
 import { ShareDialog } from "./ShareDialog";
@@ -21,7 +23,7 @@ import { UndoRedoButtons } from "./UndoRedoButtons";
 import { PanelToggle } from "./PanelToggle";
 import { RefreshFailureBanner, useCantRefreshSources } from "./RefreshFailureBanner";
 import { ReportColumn } from "./ReportColumn";
-import type { ReportVersion } from "../persistence/repositories";
+import type { AiChange, ReportVersion } from "../persistence/repositories";
 import { Button, IconButton, buttonVariants } from "./ui/Button";
 import { Icon } from "./ui/Icon";
 import { Popover } from "./ui/Popover";
@@ -35,6 +37,7 @@ export function TopBar() {
   const mode = useUiStore((s) => s.mode);
   const shareViewOnly = useUiStore((s) => s.shareViewOnly);
   const cantRefresh = useCantRefreshSources();
+  const aiChange = useAiNotice();
   // Share links are the owner's: someone editing a report shared with them gets no Share button.
   const canManage = useUiStore((s) => s.canManage);
   const autosaveError = useUiStore((s) => s.autosaveError);
@@ -52,7 +55,7 @@ export function TopBar() {
   const [copiedViewKind, setCopiedViewKind] = useState<"plain" | "filters" | null>(null);
   const [savedCopy, setSavedCopy] = useState<{ id: string; name: string } | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const versionPreview = useUiStore((s) => s.versionPreview);
+  const preview = useUiStore((s) => s.preview);
   const job = useAsyncAction<TopBarJob>();
   const authMode = serverAuthMode();
   const sharingDisabledOnNone = authMode === "none";
@@ -66,7 +69,7 @@ export function TopBar() {
   const savingCopy = job.isRunning("save-copy");
   const offerSaveCopy = !canManage && canSaveCopies();
   // The file input renders only where an Import button does.
-  const offerImport = mode === "edit" || (!versionPreview && !shareViewOnly);
+  const offerImport = mode === "edit" || (!preview && !shareViewOnly);
   const printing = job.isRunning("print");
 
   const print = () =>
@@ -320,8 +323,12 @@ export function TopBar() {
             />
           )}
         </header>
-      ) : versionPreview ? (
-        <VersionPreviewHeader name={name} reportId={reportId} version={versionPreview} />
+      ) : preview ? (
+        preview.kind === "proposal" ? (
+          <ProposalPreviewHeader name={name} change={preview.change} />
+        ) : (
+          <VersionPreviewHeader name={name} reportId={reportId} version={preview} />
+        )
       ) : (
         <header className="h-11 shrink-0 border-b border-[var(--qc-border)] bg-[var(--qc-surface)] text-[var(--qc-text)]">
           <ReportColumn className="h-full justify-between gap-2 sm:gap-3">
@@ -409,9 +416,10 @@ export function TopBar() {
           {!shareViewOnly && hidden}
         </header>
       )}
-      {(importError || exportNotice || job.outcome || autosaveError || imageError || savedCopy || cantRefresh.length > 0) && (
+      {(importError || exportNotice || job.outcome || autosaveError || imageError || savedCopy || aiChange || cantRefresh.length > 0) && (
         <div className="fixed left-3 right-3 top-14 z-50 flex flex-col gap-2 sm:left-auto sm:max-w-md">
           <RefreshFailureBanner sources={cantRefresh} />
+          {aiChange && <AiChangeNotice key={aiChange.id} change={aiChange} onDone={(message) => job.setOutcome({ kind: "success", message })} />}
           {savedCopy && (
             <div role="status" aria-live="polite" className="flex items-start gap-2 rounded-md border border-zinc-200 bg-white px-3 py-2 text-[13px] text-zinc-700 shadow-sm">
               <Icon name="check" size={16} className="mt-1.5 shrink-0 text-emerald-600" />
@@ -512,6 +520,55 @@ function VersionPreviewHeader({ name, reportId, version }: { name: string; repor
           <span className="sm:hidden">Open current</span>
           <span className="hidden sm:inline">Open current report</span>
         </a>
+      </ReportColumn>
+    </header>
+  );
+}
+
+function ProposalPreviewHeader({ name, change }: { name: string; change: AiChange }) {
+  const action = useAsyncAction<"apply" | "discard">();
+  const failed = action.outcome?.kind === "error" ? action.outcome.message : null;
+  const report = `/r/${encodeURIComponent(change.reportId)}`;
+  const discard = () =>
+    void action.run(
+      async () => {
+        await discardAiChange(change);
+        window.location.assign(report);
+      },
+      { key: "discard", formatError: (err) => `Could not discard it: ${err instanceof Error ? err.message : String(err)}` },
+    );
+  return (
+    <header className="shrink-0 border-b border-[var(--qc-border)] bg-[var(--qc-surface)] py-2 text-[var(--qc-text)]">
+      <ReportColumn className="flex-wrap justify-between gap-2 sm:gap-3">
+        <div className="min-w-0 flex-1 basis-56">
+          <h1 className="truncate text-[13px] font-semibold">Preview of {name}</h1>
+          <p className="text-xs break-words text-[var(--qc-muted)]">
+            {change.tool}: {change.summary}. Nothing changes until you apply it.
+          </p>
+          {failed && (
+            <p role="alert" className="text-xs">
+              {failed}
+            </p>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <a href={report} className={buttonVariants({ variant: "report-ghost" })}>
+            Back
+          </a>
+          <Button variant="report-secondary" disabled={action.running} aria-busy={action.isRunning("discard") || undefined} onClick={discard}>
+            {action.isRunning("discard") && <Spinner size={12} className="shrink-0" />}
+            {action.isRunning("discard") ? "Discarding…" : "Discard"}
+          </Button>
+          <Button
+            variant="primary"
+            disabled={action.running}
+            aria-busy={action.isRunning("apply") || undefined}
+            onClick={() => void action.run(async () => applyInEditor(change), { key: "apply" })}
+          >
+            {action.isRunning("apply") && <Spinner size={12} className="shrink-0" />}
+            {action.isRunning("apply") ? "Applying…" : "Apply"}
+          </Button>
+        </div>
       </ReportColumn>
     </header>
   );

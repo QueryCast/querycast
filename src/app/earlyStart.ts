@@ -3,7 +3,7 @@ import { withSource } from "../data/sourceRequest";
 import { isDataWidget } from "../document/selectors";
 import { isLiveSource, type Report } from "../document/types";
 import { sqlSourceFor } from "../hooks/useSqlSource";
-import type { ReportVersion, StoredReport } from "../persistence/repositories";
+import type { ReportPreview, StoredReport } from "../persistence/repositories";
 import { resolveCalendar, todayIso } from "../query/calendar";
 import { isControlType } from "../query/interaction";
 import { projectWidgetForQuery, scopeWidgetInteraction } from "../query/liveProtocol";
@@ -33,6 +33,22 @@ export function parseVersionRoute(pathname: string): { reportId: string; version
   if (!match) return null;
   try {
     return { reportId: decodeURIComponent(match[1]!), versionId: decodeURIComponent(match[2]!) };
+  } catch {
+    return null;
+  }
+}
+
+const PROPOSAL_ROUTE_RE = /^\/r\/([^/]+)\/proposals\/([^/]+)\/?$/;
+
+export function proposalPreviewPath(reportId: string, changeId: string): string {
+  return `/r/${encodeURIComponent(reportId)}/proposals/${encodeURIComponent(changeId)}`;
+}
+
+export function parseProposalRoute(pathname: string): { reportId: string; changeId: string } | null {
+  const match = PROPOSAL_ROUTE_RE.exec(pathname);
+  if (!match) return null;
+  try {
+    return { reportId: decodeURIComponent(match[1]!), changeId: decodeURIComponent(match[2]!) };
   } catch {
     return null;
   }
@@ -78,7 +94,7 @@ export function reportHasECharts(report: Report): boolean {
 export function prefetchInitialQueries(
   report: Report,
   reportId: string,
-  opts: { shareViewOnly: boolean; versionPreview: ReportVersion | null },
+  opts: { shareViewOnly: boolean; preview: ReportPreview | null },
 ): void {
   const page = report.pages[0];
   if (!page) return;
@@ -87,7 +103,7 @@ export function prefetchInitialQueries(
   const today = todayIso(undefined, calendar.timeZone);
   const filters = filtersFromUrlPresets(report, presets, { today });
   const namedPeriods = report.namedPeriods;
-  const viewing = { shareViewOnly: opts.shareViewOnly, versionPreview: opts.versionPreview, parameters: {} };
+  const viewing = { shareViewOnly: opts.shareViewOnly, preview: opts.preview, parameters: {} };
   const sendsDrafts = sendsDraftQueries(viewing);
 
   for (const widget of page.widgets) {

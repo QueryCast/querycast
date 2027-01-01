@@ -200,7 +200,7 @@ export function createVersionStore(db: Db, options: VersionStoreOptions = {}) {
   }
 
   /** Skipped when the latest revision already has a version, so a double close writes once. */
-  async function recordCurrent(reportId: string, kind: ReportVersionsTable["kind"]): Promise<boolean> {
+  async function recordCurrent(reportId: string, kind: ReportVersionsTable["kind"], opts: { first?: boolean } = {}): Promise<boolean> {
     const current = await db
       .selectFrom("reports")
       .select("rev")
@@ -209,7 +209,7 @@ export function createVersionStore(db: Db, options: VersionStoreOptions = {}) {
       .executeTakeFirst();
     if (!current) return false;
     const last = await newest(reportId);
-    if (last ? Number(last.rev) === Number(current.rev) : Number(current.rev) === 1) return false;
+    if (last ? Number(last.rev) === Number(current.rev) : Number(current.rev) === 1 && !opts.first) return false;
     return snapshot(reportId, kind);
   }
 
@@ -224,6 +224,9 @@ export function createVersionStore(db: Db, options: VersionStoreOptions = {}) {
 
     /** Before a restore overwrites the report, so what it replaces can be restored in turn. */
     recordBeforeRestore: (reportId: string) => recordCurrent(reportId, "edit"),
+
+    /** Before an AI tool's edit. Unlike a person's new report, one a tool made has something in it from the start. */
+    recordBeforeAi: (reportId: string) => recordCurrent(reportId, "edit", { first: true }),
 
     recordRestore: (reportId: string) => snapshot(reportId, "restore"),
 

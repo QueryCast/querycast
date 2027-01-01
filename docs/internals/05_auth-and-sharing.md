@@ -43,6 +43,8 @@ reaches it too. So the server answers only requests addressed to `localhost`, an
 which refuses a page whose own domain was re-pointed at the machine (DNS rebinding), and it refuses writes whose `Origin`
 is another site's.
 
+The same reach is why `/mcp` needs an access token even here ([11_ai-connections.md](11_ai-connections.md)).
+
 ## Workspaces
 
 Everything on the server belongs to a workspace. Tables looked up by workspace carry `workspace_id`; rows that hang off a

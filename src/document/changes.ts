@@ -1,0 +1,148 @@
+// Changes to a report that touch more than the thing changed. The editor's store and the server's AI edits share them.
+import { fieldsReferencingParameter } from "../query/parameters";
+import { isDataWidget, isReportControl } from "./selectors";
+import type { DataWidget, Page, Report } from "./types";
+
+export function removeFilterIds(holder: { filterIds?: string[] }, toRemove: ReadonlySet<string>): void {
+  if (!holder.filterIds) return;
+  const next = holder.filterIds.filter((id) => !toRemove.has(id));
+  if (next.length === holder.filterIds.length) return;
+  if (next.length === 0) delete holder.filterIds;
+  else holder.filterIds = next;
+}
+
+function detachFiltersEverywhere(r: Report, toRemove: ReadonlySet<string>): void {
+  if (toRemove.size === 0) return;
+  removeFilterIds(r, toRemove);
+  for (const page of r.pages) {
+    removeFilterIds(page, toRemove);
+    for (const w of page.widgets) {
+      if (isDataWidget(w)) removeFilterIds(w, toRemove);
+    }
+  }
+}
+
+export function pruneSingletonGroups(page: Page): void {
+  const counts = new Map<string, number>();
+  for (const w of page.widgets) {
+    if (w.groupId) counts.set(w.groupId, (counts.get(w.groupId) ?? 0) + 1);
+  }
+  for (const w of page.widgets) {
+    if (w.groupId && (counts.get(w.groupId) ?? 0) < 2) delete w.groupId;
+  }
+}
+
+export function tidyReportControl(w: DataWidget): void {
+  if (w.hiddenPageIds?.length === 0) delete w.hiddenPageIds;
+  if (w.pageLayouts && Object.keys(w.pageLayouts).length === 0) delete w.pageLayouts;
+}
+
+export function removeDataSource(r: Report, id: string): void {
+  r.dataSources = r.dataSources.filter((d) => d.id !== id);
+  for (const page of r.pages) {
+    page.widgets = page.widgets.filter((w) => !isDataWidget(w) || w.dataSourceId !== id);
+    pruneSingletonGroups(page);
+  }
+  if (r.filters) {
+    const removed = new Set(r.filters.filter((f) => f.dataSourceId === id).map((f) => f.id));
+    if (removed.size > 0) {
+      const next = r.filters.filter((f) => !removed.has(f.id));
+      if (next.length === 0) delete r.filters;
+      else r.filters = next;
+      detachFiltersEverywhere(r, removed);
+    }
+  }
+}
+
+export function removePage(r: Report, pageId: string): void {
+  if (r.pages.length <= 1) return;
+  const removed = r.pages.find((p) => p.id === pageId);
+  if (!removed) return;
+  // Report controls belong to the whole report: deleting the page they are stored on keeps them on every other page.
+  const keptControls = removed.widgets.filter(isReportControl);
+  r.pages = r.pages.filter((p) => p.id !== pageId);
+  const first = r.pages[0]!;
+  if (keptControls.length > 0) {
+    first.widgets.push(...keptControls);
+  }
+  for (const p of r.pages) {
+    for (const w of p.widgets) {
+      if (!isDataWidget(w) || !w.reportControl) continue;
+      if (w.hiddenPageIds) w.hiddenPageIds = w.hiddenPageIds.filter((id) => id !== pageId);
+      if (w.hiddenPageIds && w.hiddenPageIds.length >= r.pages.length) delete w.hiddenPageIds;
+      if (w.pageLayouts) delete w.pageLayouts[pageId];
+      tidyReportControl(w);
+    }
+  }
+  if (!r.pages.some((p) => !p.hidden)) {
+    delete first.hidden;
+  }
+}
+
+export function removeWidgets(r: Report, widgetIds: readonly string[]): void {
+  const targetIds = new Set(widgetIds);
+  if (targetIds.size === 0) return;
+  for (const page of r.pages) {
+    const before = page.widgets.length;
+    page.widgets = page.widgets.filter((w) => !targetIds.has(w.id));
+    if (page.widgets.length !== before) pruneSingletonGroups(page);
+  }
+}
+
+export function removeParameter(r: Report, dsId: string, parameterId: string): void {
+  const ds = r.dataSources.find((d) => d.id === dsId);
+  if (!ds?.parameters) return;
+  if (fieldsReferencingParameter(ds.fields, parameterId).length > 0) return;
+  const next = ds.parameters.filter((p) => p.id !== parameterId);
+  if (next.length === ds.parameters.length) return;
+  if (next.length === 0) delete ds.parameters;
+  else ds.parameters = next;
+  for (const page of r.pages) {
+    for (const w of page.widgets) {
+      if (isDataWidget(w) && w.dataSourceId === dsId && w.parameterId === parameterId) {
+        delete w.parameterId;
+      }
+    }
+  }
+}
+
+export function removeSavedFilter(r: Report, id: string): void {
+  if (r.filters) {
+    const next = r.filters.filter((f) => f.id !== id);
+    if (next.length !== r.filters.length) {
+      if (next.length === 0) delete r.filters;
+      else r.filters = next;
+    }
+  }
+  detachFiltersEverywhere(r, new Set([id]));
+}
+
+export function removeNamedPeriod(r: Report, id: string): void {
+  if (!r.namedPeriods) return;
+  const period = r.namedPeriods.find((p) => p.id === id);
+  if (!period) return;
+  const next = r.namedPeriods.filter((p) => p.id !== id);
+  if (next.length === 0) delete r.namedPeriods;
+  else r.namedPeriods = next;
+
+  for (const page of r.pages) {
+    for (const w of page.widgets) {
+      if (!isDataWidget(w)) continue;
+      if (w.dateRange?.kind === "named" && w.dateRange.periodId === id) {
+        w.dateRange = { kind: "fixed", from: period.from, to: period.to };
+      }
+      if (w.defaultDateRange?.kind === "named" && w.defaultDateRange.periodId === id) {
+        delete w.defaultDateRange;
+        const fieldId = w.query.dimensions[0]?.fieldId;
+        if (fieldId) {
+          w.defaultFilter = { kind: "range", dimension: { fieldId }, from: period.from, to: period.to };
+        }
+      }
+      if (Array.isArray(w.style.periodAnnotations) && w.style.periodAnnotations.includes(id)) {
+        const remaining = w.style.periodAnnotations.filter((pid) => pid !== id);
+        if (remaining.length === 0) delete w.style.periodAnnotations;
+        else w.style.periodAnnotations = remaining;
+      }
+    }
+  }
+}

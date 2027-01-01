@@ -7,6 +7,7 @@ This guide covers using QueryCast. To run it yourself, see [Self-hosting](self-h
 - [Adding data](adding-data.md): files, Google Sheets, BigQuery and PostgreSQL, and keeping data up to date.
 - [Building a report](building-reports.md): pages, charts, the panel, formulas, comparisons, controls and filters.
 - [Sharing](sharing.md): share links, workspaces, links with filters, and saving a copy.
+- [AI tools](ai-tools.md): let an AI tool build and edit your reports.
 
 ## Explore a sample report
 
