@@ -217,6 +217,29 @@ describe("building", () => {
     await call("edit_report", { reportId: id, changes: [bar("good")] });
     expect((await stored(id)).rev).toBe(3);
   });
+
+  it("shows both sides of a comparison, so the tool can check what people will see", async () => {
+    const { connect, reportWithData } = await serve();
+    const id = await reportWithData();
+    const { call } = await connect();
+    const compared = (type: string, dimensions: unknown[] = []) => ({
+      op: "add_widget",
+      pageId: "p",
+      widget: {
+        id: type,
+        type,
+        dataSourceId: "orders",
+        query: { dimensions, metrics: [{ fieldId: "amount", agg: "sum" }] },
+        dateRange: { kind: "fixed", from: "2026-02-01", to: "2026-02-28" },
+        comparison: "previousPeriod",
+      },
+    });
+    const { checks } = await call("edit_report", { reportId: id, changes: [compared("scorecard"), compared("table", [{ fieldId: "region" }])] });
+    const [scorecard, table] = checks;
+    expect(scorecard).toMatchObject({ rows: [[30]], dates: "2026-02-01 to 2026-02-28", comparedWith: { dates: "2026-01-01 to 2026-01-31", rows: [[30]] } });
+    expect(table.columns).toEqual(["Region", "Sum of Amount", "Sum of Amount (previous period)", "Sum of Amount (change)", "Sum of Amount (change as a fraction)"]);
+    expect(table.rows).toEqual([["North", 30, 10, 20, 2]]);
+  });
 });
 
 describe("what a tool may touch", () => {

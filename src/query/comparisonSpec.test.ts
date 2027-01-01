@@ -95,7 +95,7 @@ describe("comparison on named periods (custom range semantics)", () => {
       comparison: "previousFullYear",
     };
     const bundle = buildChartQueryBundle(widget, { table: "ds_1", fields }, { filters: {}, drill: {} }, { today: "2026-12-07", calendar: july });
-    expect(bundle.comparisonStatus).toEqual({ state: "on", offset: { months: -12 }, dateFieldId: "ordered" });
+    expect(bundle.comparisonStatus).toMatchObject({ state: "on", offset: { months: -12 }, dateFieldId: "ordered" });
     expect(bundle.queries?.main).toContain("2026-07-01");
     expect(bundle.queries?.comparison).toContain("2025-07-01");
     expect(bundle.queries?.comparison).toContain("2026-06-30");
@@ -122,7 +122,7 @@ describe("comparison on named periods (custom range semantics)", () => {
     };
 
     const prevBundle = buildChartQueryBundle(widget, { table: "ds_1", fields }, { filters: {}, drill: {} }, { namedPeriods: periods });
-    expect(prevBundle.comparisonStatus).toEqual({ state: "on", offset: { days: -31 }, dateFieldId: "ordered" });
+    expect(prevBundle.comparisonStatus).toMatchObject({ state: "on", offset: { days: -31 }, dateFieldId: "ordered" });
     expect(prevBundle.queries?.main).toContain("2026-03-01");
     expect(prevBundle.queries?.comparison).toContain("2026-01-29");
 
@@ -132,7 +132,7 @@ describe("comparison on named periods (custom range semantics)", () => {
       { filters: {}, drill: {} },
       { namedPeriods: periods },
     );
-    expect(prevYearBundle.comparisonStatus).toEqual({ state: "on", offset: { months: -12 }, dateFieldId: "ordered" });
+    expect(prevYearBundle.comparisonStatus).toMatchObject({ state: "on", offset: { months: -12 }, dateFieldId: "ordered" });
     expect(prevYearBundle.queries?.comparison).toContain("2025-03-01");
 
     const clause: FilterClause = { kind: "range", dimension: { fieldId: "ordered" }, from: "2026-03-01", to: "2026-03-31" };
