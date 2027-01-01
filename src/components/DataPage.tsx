@@ -3,7 +3,7 @@ import { createSavedSource, deleteSavedSource, listSavedSources, renameSavedSour
 import { useAsyncAction } from "../hooks/useAsyncAction";
 import type { SavedSourceView } from "../persistence/savedSources";
 import { connectorOf, savedSourceIcon } from "./connectors/registry";
-import { FeedbackBanner, InlineRenameRow, LibraryShell, RowMenu, type Feedback, type RowAction } from "./LibraryPage";
+import { FeedbackBanner, InlineRenameRow, LibraryHeading, LibraryShell, RowMenu, type Feedback, type RowAction } from "./LibraryPage";
 import { Button } from "./ui/Button";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { Icon } from "./ui/Icon";
@@ -69,15 +69,11 @@ export function DataPage({ initial, showSignOut }: { initial: SavedSourceView[];
   );
 
   return (
-    <LibraryShell showSignOut={showSignOut} section="data">
+    <LibraryShell showSignOut={showSignOut}>
       <main className="mx-auto w-full max-w-4xl flex-1 px-4 py-8 sm:px-6 sm:py-12">
-        <div className="mb-6 flex items-center justify-between gap-4">
-          <div className="min-w-0">
-            <h1 className="text-2xl font-semibold tracking-tight text-zinc-900 text-balance">Data</h1>
-            <p className="mt-1 text-sm text-zinc-500 text-pretty">Use it in any report. Update it once and every report shows the new data.</p>
-          </div>
-          {sources.length > 0 && addButton}
-        </div>
+        <LibraryHeading section="data" action={sources.length > 0 && addButton}>
+          Use it in any report. Update it once and every report shows the new data.
+        </LibraryHeading>
 
         {feedback && <FeedbackBanner feedback={feedback} onDismiss={() => setFeedback(null)} />}
 

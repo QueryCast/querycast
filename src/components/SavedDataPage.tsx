@@ -22,7 +22,7 @@ import { StopSharingDialog } from "./DataPage";
 import { LoadingCard } from "./LoadingCard";
 import { ReplaceGoogleAccountPrompt } from "./ReplaceGoogleAccountPrompt";
 import { SaveIndicator } from "./TopBar";
-import { Button } from "./ui/Button";
+import { Button, buttonVariants } from "./ui/Button";
 import { Icon } from "./ui/Icon";
 import { Notice } from "./ui/Notice";
 import { Spinner } from "./ui/Spinner";
@@ -75,6 +75,7 @@ export function SavedDataPage({ id, initial }: { id: string; initial: InitialRep
       <main aria-busy={loading || undefined} className="min-h-0 flex-1 overflow-auto">
         {loading ? null : ds ? (
           <div className="mx-auto flex min-h-full w-full max-w-5xl flex-col gap-3 p-3 sm:p-6">
+            <BackToData />
             {autosaveError && <Notice tone="error">Your last change isn’t saved: {autosaveError}</Notice>}
             <Standing id={id} />
             <section aria-label={`Data source: ${ds.name}`} className="flex flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-xs">
@@ -82,7 +83,10 @@ export function SavedDataPage({ id, initial }: { id: string; initial: InitialRep
             </section>
           </div>
         ) : (
-          <div className="flex min-h-full flex-col items-center justify-center gap-4 p-4 sm:p-8">{adding ? <LoadingCard status={adding} /> : <AddDataCard />}</div>
+          <div className="mx-auto flex min-h-full w-full max-w-5xl flex-col p-3 sm:p-6">
+            <BackToData />
+            <div className="flex flex-1 flex-col items-center justify-center gap-4 py-4">{adding ? <LoadingCard status={adding} /> : <AddDataCard />}</div>
+          </div>
         )}
       </main>
       <GlobalDropTarget onFiles={takeFile} label={ds ? "Drop a file to replace this data" : "Drop a file to add data"} />
@@ -91,6 +95,15 @@ export function SavedDataPage({ id, initial }: { id: string; initial: InitialRep
       <ConflictDialog copies={false} />
       <ReplaceGoogleAccountPrompt />
     </div>
+  );
+}
+
+function BackToData() {
+  return (
+    <a href="/data" className={`${buttonVariants({ variant: "ghost" })} -ml-2 self-start`}>
+      <Icon name="arrowLeft" size={14} />
+      All data
+    </a>
   );
 }
 

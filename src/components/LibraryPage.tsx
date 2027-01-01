@@ -45,45 +45,51 @@ function AiConnectionsButton() {
 }
 
 const SECTIONS = [
-  { id: "reports", label: "Reports", href: "/" },
-  { id: "data", label: "Data", href: "/data" },
+  { id: "reports", label: "Reports", href: "/", icon: "bar" },
+  { id: "data", label: "Data", href: "/data", icon: "database" },
 ] as const;
 
-/** `section`: which list is open, for someone who has a library. */
-export function LibraryShell({ showSignOut = false, section, children }: { showSignOut?: boolean; section?: (typeof SECTIONS)[number]["id"]; children: ReactNode }) {
+/** The title of a library page, which also switches between its lists. */
+export function LibraryHeading({ section, action, children }: { section: (typeof SECTIONS)[number]["id"]; action?: ReactNode; children?: ReactNode }) {
+  return (
+    <div className="mb-6">
+      <h1 className="sr-only">{SECTIONS.find(({ id }) => id === section)!.label}</h1>
+      <div className="flex items-end justify-between gap-4 border-b border-border">
+        <nav aria-label="Library" className="flex gap-5 sm:gap-7">
+          {SECTIONS.map(({ id, label, href, icon }) => (
+            <a
+              key={id}
+              href={href}
+              aria-current={id === section ? "page" : undefined}
+              className={`-mb-px inline-flex h-12 items-center gap-2 border-b-2 text-base font-semibold transition-colors duration-200 motion-reduce:transition-none ${
+                id === section ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:border-border-strong hover:text-foreground"
+              }`}
+            >
+              <Icon name={icon} size={16} className={`shrink-0 ${id === section ? "text-primary" : ""}`} />
+              {label}
+            </a>
+          ))}
+        </nav>
+        {action && <div className="pb-2">{action}</div>}
+      </div>
+      {children && <p className="mt-3 text-sm text-muted-foreground text-pretty">{children}</p>}
+    </div>
+  );
+}
+
+export function LibraryShell({ showSignOut = false, children }: { showSignOut?: boolean; children: ReactNode }) {
   // Google sign-in ready before Connect is clicked, so its window opens inside the click.
   useEffect(() => warmGoogleConnect(), []);
   return (
     <div className="flex min-h-full flex-col bg-zinc-50 text-zinc-900">
       <header className="flex h-12 shrink-0 items-center border-b border-zinc-200 bg-white">
         <div className="mx-auto flex w-full max-w-4xl items-center justify-between gap-4 px-4 sm:px-6">
-          <div className="flex min-w-0 items-center gap-1 sm:gap-3">
-            <a
-              href="/"
-              className="-ml-1.5 inline-flex h-8 shrink-0 items-center gap-2 rounded-md px-1.5 text-zinc-900 transition-colors duration-200 hover:bg-zinc-100 motion-reduce:transition-none"
-            >
-              <picture>
-                <source media="(min-width: 40rem)" srcSet="/wordmark.svg" />
-                <img src={section ? "/icon.svg" : "/wordmark.svg"} alt="QueryCast" className="h-7 w-auto" />
-              </picture>
-            </a>
-            {section && (
-              <nav aria-label="Library" className="flex items-center gap-0.5">
-                {SECTIONS.map(({ id, label, href }) => (
-                  <a
-                    key={id}
-                    href={href}
-                    aria-current={id === section ? "page" : undefined}
-                    className={`inline-flex h-7 items-center rounded-md px-2 text-[13px] font-medium transition-colors duration-200 motion-reduce:transition-none ${
-                      id === section ? "bg-zinc-100 text-zinc-900" : "text-zinc-500 hover:bg-zinc-50 hover:text-zinc-900"
-                    }`}
-                  >
-                    {label}
-                  </a>
-                ))}
-              </nav>
-            )}
-          </div>
+          <a
+            href="/"
+            className="-ml-1.5 inline-flex h-8 items-center gap-2 rounded-md px-1.5 text-zinc-900 transition-colors duration-200 hover:bg-zinc-100 motion-reduce:transition-none"
+          >
+            <img src="/wordmark.svg" alt="QueryCast" className="h-7 w-auto" />
+          </a>
           <div className="flex min-w-0 items-center gap-1">
             {!hasSignIn() && googleConnectOffered() && <GoogleConnectionButton />}
             {serverAuthMode() === "none" && !isShareViewSession() && <AiConnectionsButton />}
@@ -102,12 +108,15 @@ export function LibraryLoading() {
     <LibraryShell>
       <main aria-busy="true" className="mx-auto w-full max-w-4xl flex-1 px-4 py-8 sm:px-6 sm:py-12">
         <span className="sr-only">Loading</span>
-        <div className="mb-6 flex items-center justify-between gap-4">
-          <div className="space-y-2">
-            <div className="h-7 w-28 animate-pulse rounded-md bg-zinc-200 motion-reduce:animate-none" />
-            <div className="h-4 w-20 animate-pulse rounded bg-zinc-100 motion-reduce:animate-none" />
+        <div className="mb-6">
+          <div className="flex h-[53px] items-center justify-between gap-4 border-b border-border">
+            <div className="flex gap-5 sm:gap-7">
+              <div className="h-5 w-20 animate-pulse rounded bg-zinc-200 motion-reduce:animate-none" />
+              <div className="h-5 w-14 animate-pulse rounded bg-zinc-200 motion-reduce:animate-none" />
+            </div>
+            <div className="h-9 w-28 animate-pulse rounded-md bg-zinc-200 motion-reduce:animate-none" />
           </div>
-          <div className="h-9 w-28 animate-pulse rounded-md bg-zinc-200 motion-reduce:animate-none" />
+          <div className="mt-3 h-5 w-20 animate-pulse rounded bg-zinc-100 motion-reduce:animate-none" />
         </div>
         <div className="overflow-hidden rounded-xl border border-zinc-200 bg-white">
           <ul className="divide-y divide-zinc-100" aria-hidden="true">
@@ -520,46 +529,47 @@ export function LibraryPage({ reports, shared = [], showSignOut, onCreate, onCre
   };
 
   return (
-    <LibraryShell showSignOut={showSignOut} section="reports">
+    <LibraryShell showSignOut={showSignOut}>
       <main className="mx-auto w-full max-w-4xl flex-1 px-4 py-8 sm:px-6 sm:py-12">
-        <div className="mb-6 flex items-center justify-between gap-4">
-          <div className="min-w-0">
-            <h1 className="text-2xl font-semibold tracking-tight text-zinc-900 text-balance">Reports</h1>
-            {(reports.length > 0 || usage) && (
-              <p className="mt-1 text-sm text-zinc-500">
-                {usageSummary(reports.length, usage)}
-                {(usage?.upgradeUrl || usage?.manageUrl) && (
-                  <>
-                    {" · "}
-                    <button
-                      type="button"
-                      disabled={openingPlan}
-                      aria-busy={openingPlan || undefined}
-                      onClick={() => openPlan((usage.upgradeUrl ?? usage.manageUrl)!)}
-                      className="inline-flex items-center gap-1 font-medium text-primary transition-colors duration-200 hover:text-primary-hover disabled:opacity-60"
-                    >
-                      {openingPlan && <Spinner size={12} className="shrink-0" />}
-                      {openingPlan ? "Opening…" : usage.upgradeUrl ? "Upgrade" : "Manage plan"}
-                    </button>
-                  </>
-                )}
-              </p>
-            )}
-          </div>
-          {reports.length > 0 && (
-            <Button
-              variant="primary"
-              size="xl"
-              className="shrink-0 whitespace-nowrap"
-              onClick={() => handleCreate()}
-              disabled={creating}
-              aria-busy={creating || undefined}
-            >
-              {creating ? <Spinner size={14} className="shrink-0" /> : <Icon name="plus" size={14} className="shrink-0" />}
-              {creating ? "Creating…" : "New report"}
-            </Button>
+        <LibraryHeading
+          section="reports"
+          action={
+            reports.length > 0 && (
+              <Button
+                variant="primary"
+                size="xl"
+                className="shrink-0 whitespace-nowrap"
+                onClick={() => handleCreate()}
+                disabled={creating}
+                aria-busy={creating || undefined}
+              >
+                {creating ? <Spinner size={14} className="shrink-0" /> : <Icon name="plus" size={14} className="shrink-0" />}
+                {creating ? "Creating…" : "New report"}
+              </Button>
+            )
+          }
+        >
+          {(reports.length > 0 || usage) && (
+            <>
+              {usageSummary(reports.length, usage)}
+              {(usage?.upgradeUrl || usage?.manageUrl) && (
+                <>
+                  {" · "}
+                  <button
+                    type="button"
+                    disabled={openingPlan}
+                    aria-busy={openingPlan || undefined}
+                    onClick={() => openPlan((usage.upgradeUrl ?? usage.manageUrl)!)}
+                    className="inline-flex items-center gap-1 font-medium text-primary transition-colors duration-200 hover:text-primary-hover disabled:opacity-60"
+                  >
+                    {openingPlan && <Spinner size={12} className="shrink-0" />}
+                    {openingPlan ? "Opening…" : usage.upgradeUrl ? "Upgrade" : "Manage plan"}
+                  </button>
+                </>
+              )}
+            </>
           )}
-        </div>
+        </LibraryHeading>
 
         {feedbackBanner}
 
