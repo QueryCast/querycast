@@ -96,6 +96,10 @@ describe("applyReportEdits", () => {
     const [was, now] = [findDataWidget(report, "b")!, findDataWidget(next, "b")!];
     const { horizontal: _gone, ...style } = was.style;
     expect(now).toEqual({ ...was, style: { ...style, stacked: true } });
+
+    const fixed = edit(next, { op: "update_widget", widgetId: "b", patch: { dateRange: { kind: "fixed", from: "2026-01-01", to: "2026-01-31" } } });
+    const moving = edit(fixed, { op: "update_widget", widgetId: "b", patch: { dateRange: { kind: "relative", preset: "thisMonth" } } });
+    expect(findDataWidget(moving, "b")!.dateRange).toEqual({ kind: "relative", preset: "thisMonth" });
   });
 
   it("says which charts a removed calculated field breaks", () => {
