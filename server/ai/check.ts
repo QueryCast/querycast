@@ -5,7 +5,8 @@
  */
 import { setTimeout as sleep } from "node:timers/promises";
 import { appliedFilters } from "../../src/query/savedFilters";
-import { resolveCalendar, todayIso } from "../../src/query/calendar";
+import { resolveCalendar, todayIso, type ClosedDateRange } from "../../src/query/calendar";
+import { COMPARISON_SERIES_SUFFIX, type ComparisonStatus } from "../../src/query/comparisonSpec";
 import { filtersFromDefaults, isControlType } from "../../src/query/interaction";
 import { liveQuerySchemaSignature, MAX_LIVE_BATCH_ITEMS, projectFieldsForQuery, projectParametersForQuery, type LiveQueryRequest } from "../../src/query/liveProtocol";
 import type { QueryResult } from "../../src/query/result";
@@ -26,6 +27,9 @@ export type WidgetCheck = {
   rowCount?: number;
   columns?: string[];
   rows?: unknown[][];
+  /** The dates a chart with a comparison covers, and what it is compared with. A table has the earlier values as columns. */
+  dates?: string;
+  comparedWith?: { dates: string; columns?: string[]; rows?: unknown[][] };
   notes?: string[];
 };
 
@@ -117,17 +121,35 @@ function described(report: Report, widget: DataWidget, answer: LiveServiceRespon
   const result = "results" in answer.body ? answer.body.results.main : answer.body.result;
   if (!result) return { ...check, notes: ["This has nothing to show yet."] };
   const total = "results" in answer.body ? Number(answer.body.results.rowCount?.rows[0]?.[0] ?? result.rows.length) : result.rows.length;
-  const notes = notesOn(widget, result);
+  const shown = ({ columns, rows: all }: QueryResult) => ({
+    columns: columns.map((column) => columnName(column, widget, report)),
+    rows: all.slice(0, rows).map((row) => row.map(shortened)),
+  });
+  const comparison = "results" in answer.body ? answer.body.comparisonStatus : undefined;
+  const earlier = "results" in answer.body ? answer.body.results.comparison : undefined;
+  const notes = [...notesOn(widget, result), ...comparisonNotes(comparison)];
   return {
     ...check,
     rowCount: total,
-    columns: result.columns.map((column) => columnName(column, widget, report)),
-    rows: result.rows.slice(0, rows).map((row) => row.map(shortened)),
+    ...shown(result),
+    ...(comparison?.state === "on" && comparison.current?.from && comparison.previous && {
+      dates: datesOf(comparison.current),
+      comparedWith: { dates: datesOf(comparison.previous), ...(earlier && shown(earlier)) },
+    }),
     ...(notes.length > 0 && { notes }),
   };
 }
 
+const datesOf = ({ from, to }: ClosedDateRange) => `${from} to ${to}`;
+
+const comparisonNotes = (status: ComparisonStatus | undefined) => (status?.state === "suppressed" ? [`No comparison is shown. ${status.message}`] : []);
+
 function columnName(column: string, widget: DataWidget, report: Report): string {
+  const [, compared, part] = /^(m\d+)_(prev|delta|pct)$/.exec(column) ?? [];
+  if (compared && widget.comparison) {
+    const parts = { prev: COMPARISON_SERIES_SUFFIX[widget.comparison], delta: "change", pct: "change as a fraction" };
+    return `${columnName(compared, widget, report)} (${parts[part as keyof typeof parts]})`;
+  }
   const [, kind, index] = /^([dm])(\d+)$/.exec(column) ?? [];
   const fields = report.dataSources.find((ds) => ds.id === widget.dataSourceId)?.fields ?? [];
   const fieldOf = (id: string) => fields.find((field) => field.id === id) ?? null;

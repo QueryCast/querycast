@@ -158,7 +158,11 @@ function applyEdit(report: Report, edit: ReportEdit, index: number, work: Work):
       const home = pageOfWidget(report, target.id)!;
       const next = mergePatch(target, patch) as Widget;
       if (markdown !== undefined) setMarkdown(next, markdown);
-      if (isDataWidget(next)) completeMetrics(report, next);
+      if (isDataWidget(next)) {
+        completeMetrics(report, next);
+        const asksForLegend = isObject(patch.style) && "showLegend" in patch.style;
+        if (patch.comparison && !asksForLegend && needsLegend(next)) next.style = { ...next.style, showLegend: true };
+      }
       home.widgets[home.widgets.indexOf(target)] = next;
       if (edit.pageId !== undefined && edit.pageId !== home.id) {
         const to = page(edit.pageId);
@@ -320,6 +324,9 @@ function completeMetrics(report: Report, widget: DataWidget): void {
   if (Array.isArray(widget.optionalMetrics)) widget.optionalMetrics = widget.optionalMetrics.map(withAgg);
 }
 
+/** Without a legend nothing says which series is the earlier period. */
+const needsLegend = (widget: DataWidget) => isChartType(widget.type) && chartMeta(widget.type).autoLegend && widget.comparison !== undefined;
+
 const UNSORTED: ReadonlySet<string> = new Set(["heatmap", "pivot", "histogram", "scorecard", "gauge", "boxplot"]);
 
 /** What the editor fills in when it adds the same widget. */
@@ -352,7 +359,7 @@ function complete(report: Report, widget: DataWidget): void {
   const breakdown = meta.breakdown && query.dimensions.length > 1;
   widget.style = {
     ...style,
-    ...(meta.legend !== false && meta.autoLegend && (breakdown || query.metrics.length > 1) && { showLegend: true }),
+    ...(((meta.legend !== false && meta.autoLegend && (breakdown || query.metrics.length > 1)) || needsLegend(widget)) && { showLegend: true }),
     showLabels,
     numberFormat: "auto",
     ...(widget.style.title && { showTitle: true }),

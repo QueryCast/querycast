@@ -49,10 +49,10 @@ export type ComparisonSuppressionReason =
 /** `message` is user-facing. */
 export type ComparisonSuppression = { reason: ComparisonSuppressionReason; message: string };
 
-/** A running comparison carries its offset and date field so renderers can line the two series up. */
+/** A running comparison carries its offset and date field so renderers can line the two series up, and the dates each covers. */
 export type ComparisonStatus =
   | { state: "off" }
-  | { state: "on"; offset?: PeriodOffset; dateFieldId?: string }
+  | { state: "on"; offset?: PeriodOffset; dateFieldId?: string; current?: ClosedDateRange; previous?: ClosedDateRange }
   | ({ state: "suppressed" } & ComparisonSuppression);
 
 /** Short, and phrased for viewers; the full `SUPPRESSION_MESSAGES` text is aimed at the editor. */
