@@ -8,6 +8,8 @@ export type BrokenSource = {
   sourceName: string;
   reason: BrokenReason;
   kind?: "bigquery";
+  /** `reportId` is a saved source, which has a page of its own. */
+  saved?: true;
 };
 
 export type GoogleConnection =

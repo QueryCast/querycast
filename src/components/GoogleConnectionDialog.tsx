@@ -42,12 +42,17 @@ function BrokenSourcesList({ sources }: { sources: BrokenSource[] }) {
         {sources.map((source) => (
           <li key={`${source.reportId}:${source.dataSourceId}`}>
             <a
-              href={`/r/${encodeURIComponent(source.reportId)}#source=${encodeURIComponent(source.dataSourceId)}`}
+              href={source.saved ? `/data/${encodeURIComponent(source.reportId)}` : `/r/${encodeURIComponent(source.reportId)}#source=${encodeURIComponent(source.dataSourceId)}`}
               className="group flex items-center gap-2 px-3 py-2 transition-colors duration-200 hover:bg-zinc-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 motion-reduce:transition-none"
             >
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-[13px] font-medium text-zinc-900 group-hover:text-indigo-600">
-                  {source.reportName} <span className="font-normal text-zinc-400">·</span> {source.sourceName}
+                  {!source.saved && (
+                    <>
+                      {source.reportName} <span className="font-normal text-zinc-400">·</span>{" "}
+                    </>
+                  )}
+                  {source.sourceName}
                 </span>
                 <span className="block text-xs leading-snug text-zinc-500">{reasonText(source)}</span>
               </span>

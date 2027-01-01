@@ -17,6 +17,7 @@ import { LimitExceeded } from "../limits";
 import { createQueryRequestLimiter, type QueryRequestLimiter } from "../live/requestLimit";
 import { createReportReadCache, type ReportReadCache } from "../reports/readCache";
 import { WorkspaceGone } from "../reports/store";
+import { SavedSourceRefusal } from "../sources/saved";
 import { createReportWrites } from "../reports/writes";
 import { FORBIDDEN, createGuard } from "./guard";
 import { bindingsView } from "./bindings";
@@ -71,6 +72,7 @@ export function reportRoutes(
   app.onError((err, c) => {
     if (err instanceof LimitExceeded) return c.json({ ok: false, reason: "error", ...err.refusal.body }, err.refusal.status);
     if (err instanceof WorkspaceGone) return c.json(NOT_FOUND, 404);
+    if (err instanceof SavedSourceRefusal) return c.json({ ok: false, reason: "error", error: err.wording }, 409);
     throw err;
   });
 
@@ -102,7 +104,7 @@ export function reportRoutes(
       if (!body.ok) return c.json({ error: body.error }, 400);
       const full = await limits.refuseNewReport(scope.workspaceId);
       if (full) return c.json(full.body, full.status);
-      const created = await (await guardedIn(scope.workspaceId, { newReport: true })).create(body.report);
+      const created = await (await guardedIn(scope.workspaceId, { newReport: true })).create(body.report, byOf(c));
       log.debug(`created report ${created.id}`);
       return c.json({ ...created, access: scope.access }, 201);
     } finally {
@@ -254,7 +256,7 @@ export function reportRoutes(
       if (await isRemoved(db, scope.workspaceId, c.req.param("id"))) return c.json(NO_COPY, 403);
       const full = await limits.refuseNewReport(scope.workspaceId);
       if (full) return c.json(full.body, full.status);
-      const summary = await (await guardedIn(scope.workspaceId, { newReport: true })).duplicate(c.req.param("id"));
+      const summary = await (await guardedIn(scope.workspaceId, { newReport: true })).duplicate(c.req.param("id"), byOf(c));
       return summary ? c.json(summary, 201) : c.json(NOT_FOUND, 404);
     } finally {
       release();

@@ -17,6 +17,7 @@ import { createCredentials, SERVER_CREDENTIAL_OWNER } from "../google/credential
 import { readPublicSheetTarget, readSheetTarget } from "../google/sheetTarget";
 import { viewerHash } from "../reports/forViewer";
 import { createGuard, FORBIDDEN } from "./guard";
+import { keeperToChange, SavedSourceRefusal, setOwner, takeData } from "../sources/saved";
 import { credentialOwner, CROSS_SITE, crossSite, googleConnectEnabled } from "./google";
 
 /** `download`: editors only, since a view link never reads a source's rows. */
@@ -47,13 +48,14 @@ const NOT_FOUND = { error: "Report not found" } as const;
 const PUBLIC_LIMITS = { bindingPerMin: 60, bindingPerHour: 600, bindingMaxInFlight: 20, viewLinkPerMin: 60, viewLinkPerHour: 600 };
 const DATA_SOURCE_ID = /^[A-Za-z0-9_-]{1,100}$/;
 
-async function snapshotOf(blobs: Pick<BlobStore, "signDownload">, binding: Binding, opts: { editor: boolean }): Promise<BoundSnapshot | null> {
+/** `viewer`: someone who can't edit this report gets a hash only it uses. */
+async function snapshotOf(blobs: Pick<BlobStore, "signDownload">, binding: Binding, opts: { viewer?: string } = {}): Promise<BoundSnapshot | null> {
   if (!binding.snapshotHash || !binding.lastCheckedAt) return null;
   return {
-    hash: opts.editor ? binding.snapshotHash : viewerHash(binding.reportId, binding.snapshotHash),
+    hash: opts.viewer === undefined ? binding.snapshotHash : viewerHash(opts.viewer, binding.snapshotHash),
     rowCount: binding.rowCount ?? 0,
     asOf: binding.lastCheckedAt,
-    ...(opts.editor && { download: await blobs.signDownload({ workspaceId: binding.workspaceId, sha256: binding.snapshotHash }) }),
+    ...(opts.viewer === undefined && { download: await blobs.signDownload({ workspaceId: binding.workspaceId, sha256: binding.snapshotHash }) }),
   };
 }
 
@@ -148,7 +150,7 @@ export async function bindingsView(
     const owner = foreign ? owners.get(binding.credentialUserId) : undefined;
     const failure = editor && !refreshing ? failureOf(binding, credentialBroken, maxRefreshMb) : undefined;
     view[binding.dataSourceId] = {
-      snapshot: await snapshotOf(deps.blobs, binding, { editor }),
+      snapshot: await snapshotOf(deps.blobs, binding, editor ? {} : { viewer: reportId }),
       refreshing,
       freshnessSeconds: binding.freshnessSeconds,
       ...(isPublicSheet(binding) && { public: true }),
@@ -197,6 +199,10 @@ export function bindingRoutes(deps: AppDeps, refresher: Refresher | null): Hono<
   }
   const guard = createGuard(deps);
   const credentials = googleConnect && googleConnectEnabled(deps) && createCredentials(db as Db, googleConnect.cipher, deps.now);
+  app.onError((error, c) => {
+    if (error instanceof SavedSourceRefusal) return c.json({ error: error.wording, code: "shared_data" }, 403);
+    throw error;
+  });
   const maxRefreshMb = settings.maxRefreshMb ?? 50;
   const nowFn = deps.now ?? (() => new Date());
   const publicLimiter = createBigQueryRateLimiter(PUBLIC_LIMITS, () => nowFn().getTime());
@@ -272,7 +278,7 @@ export function bindingRoutes(deps: AppDeps, refresher: Refresher | null): Hono<
     if (result.outcome === "failed" || result.outcome === "rejected") return failureAnswer(result, maxRefreshMb);
     const current = await bindingFor(db, binding.reportId, binding.dataSourceId);
     if (!isSameBinding(current, binding)) return CHANGED;
-    return { status: 200, body: { outcome: result.outcome, snapshot: await snapshotOf(blobs, current, { editor: true }) } };
+    return { status: 200, body: { outcome: result.outcome, snapshot: await snapshotOf(blobs, current) } };
   }
 
   const send = (c: Context<AppBindings>, answer: Answer) => {
@@ -285,7 +291,7 @@ export function bindingRoutes(deps: AppDeps, refresher: Refresher | null): Hono<
     if (!binding) return send(c, CHANGED);
     const first = await outcomeOf(await refresher.start(binding, triggerOf(c.get("principal")!), { startsCooldown: true }), binding);
     const current = await bindingFor(db, binding.reportId, binding.dataSourceId);
-    const snapshot = isSameBinding(current, binding) ? await snapshotOf(blobs, current, { editor: true }) : null;
+    const snapshot = isSameBinding(current, binding) ? await snapshotOf(blobs, current) : null;
     const { outcome, error, code, reason, limitMb } = first.body as { outcome?: string; error?: string; code?: string; reason?: string; limitMb?: number };
     return c.json({
       snapshot,
@@ -295,7 +301,7 @@ export function bindingRoutes(deps: AppDeps, refresher: Refresher | null): Hono<
   };
 
   app.put("/api/reports/:id/bindings/:dataSourceId", async (c) => {
-    const body = await c.req.json<{ public?: unknown; sheetId?: unknown } | null>().catch(() => null);
+    const body = await c.req.json<{ public?: unknown; sheetId?: unknown; tabName?: unknown } | null>().catch(() => null);
     const isPublic = body?.public === true;
     const target = isPublic ? readPublicSheetTarget(body) : readSheetTarget(body);
     if (typeof target === "string") return c.json({ error: target }, 400);
@@ -307,7 +313,8 @@ export function bindingRoutes(deps: AppDeps, refresher: Refresher | null): Hono<
     // Only the credential owner can repoint a bound source. On `none` both are the shared `"server"`.
     const existing = await bindingFor(db, id, dataSourceId);
     if (existing && !isPublicSheet(existing) && existing.credentialUserId !== owner) return c.json({ error: REBIND_FORBIDDEN, code: "rebind_forbidden" }, 403);
-    const to = { workspaceId: scope.workspaceId, reportId: id, dataSourceId, ...target };
+    const keeper = await keeperToChange(db, { reportId: id, dataSourceId, manage: allows(scope.access, "manage") });
+    const to = { workspaceId: scope.workspaceId, reportId: keeper, dataSourceId, ...target };
     if (isPublic) {
       return asPublicReader(c, owner, async () => {
         const next = { ...to, credentialUserId: PUBLIC_SHEET };
@@ -319,7 +326,14 @@ export function bindingRoutes(deps: AppDeps, refresher: Refresher | null): Hono<
     const credential = await credentials.get(owner);
     if (!credential) return c.json({ error: reasonMessage("not_connected"), code: "not_connected", reason: "not_connected" }, 409);
     if (credential.status !== "active") return c.json({ error: reasonMessage("credential_broken"), code: "reconnect", reason: "credential_broken" }, 409);
-    return firstRefresh(c, await saveBinding(db, { ...to, credentialUserId: owner }, existing ?? null, nowFn()));
+    const bound = await saveBinding(db, { ...to, credentialUserId: owner }, existing ?? null, nowFn());
+    if (bound) await setOwner(db, keeper, owner);
+    if (bound && keeper !== id && typeof body?.tabName === "string") {
+      const range = (body as { range?: unknown }).range;
+      const sheet = { id: target.fileId, published: false, private: true, gid: String(target.range.sheetId), tabName: body.tabName, ...(typeof range === "string" && range && { range }) };
+      await takeData(db, keeper, scope.workspaceId, nowFn(), { sheet });
+    }
+    return firstRefresh(c, bound);
   });
 
   // Any editor of the report, not only the credential's user.
@@ -330,6 +344,7 @@ export function bindingRoutes(deps: AppDeps, refresher: Refresher | null): Hono<
     const dataSourceId = c.req.param("dataSourceId");
     const scope = await editing(c, id, dataSourceId);
     if (scope instanceof Response) return scope;
+    await keeperToChange(db, { reportId: id, dataSourceId, manage: allows(scope.access, "manage") });
     const binding = await bindingFor(db, id, dataSourceId);
     if (!binding || !(await setFreshness(db, binding.id, freshness.freshnessSeconds, nowFn()))) {
       return c.json({ error: "This source is not kept up to date by the server", code: "not_bound" }, 404);
@@ -344,6 +359,8 @@ export function bindingRoutes(deps: AppDeps, refresher: Refresher | null): Hono<
     if (scope instanceof Response) return scope;
     const owner = credentialOwner(c.get("principal"))!;
     const existing = await bindingFor(db, id, dataSourceId);
+    // Removing a saved source from a report leaves it connected for the others, and for undo.
+    if (existing && existing.reportId !== id) return c.body(null, 204);
     if (existing && !isPublicSheet(existing) && existing.credentialUserId !== owner) return c.json({ error: REBIND_FORBIDDEN, code: "rebind_forbidden" }, 403);
     if (existing && !(await deleteBinding(db, existing)) && (await bindingFor(db, id, dataSourceId))) {
       return c.json({ error: "Someone else changed this data source. Try again.", code: "binding_changed" }, 409);

@@ -25,10 +25,10 @@ sign-in always needs a token.
 A connected tool acts as you. It can:
 
 - see and edit every report you can edit, and make new ones
-- ask questions of the data in them, and use a data source from one report in another
+- use your [saved data](adding-data.md#using-data-again) to answer questions and to start a report, and read the description you gave it
 
-It can't share or delete reports, connect new data, write SQL, or add links and images. It can use a BigQuery or
-PostgreSQL source, or a private Google Sheet, in another report only if you are the person who connected it.
+It can't share or delete reports, connect new data, write SQL, or add links and images. It can use
+the data you can use on the **Data** page, so a database someone else connected only once they share it.
 
 What a tool reads, including rows of your data, is sent to the company that runs it. Connect only tools you trust with
 that data. Text inside your data can also try to give an AI instructions, so check what it made before you rely on it.
@@ -57,5 +57,5 @@ else sees a proposal, and nothing changes until you apply it.
 - **A tool you no longer trust, or a token that leaked:** remove it under **AI connections**. It stops at once. Changes it
   already made stay until you undo them.
 - **A tool says it isn't connected:** its token expired or it was removed. Connect it again.
-- **A tool can't find a report or some data:** it sees only reports you can edit. Data has to be
-  [added to a report](adding-data.md) in QueryCast first.
+- **A tool can't find a report or some data:** it sees only reports you can edit and data on your **Data** page.
+  [Add the data](adding-data.md) in QueryCast first.

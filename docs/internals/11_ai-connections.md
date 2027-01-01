@@ -19,9 +19,9 @@ do both.
 
 ## Data
 
-Reports name data; server rows say what it is. `add_source` copies the binding of a source in a report the person can edit
-and gives it an unguessable id, since the binding exists before the saved report names it. Only the person who connected a
-live source or a private Sheet can copy it: its queries spend their credential. Stored data never crosses workspaces.
+Reports name data; server rows say what it is. `add_source` links a [saved source](03_data-sources.md#saved-sources) the
+person can use, by the same rule as the Data page, in the transaction that saves the report. A saved source's description
+goes to the AI with its fields.
 
 Queries go through the same planner, cache and limits as charts, plus one request limit per person across all their tools.
 

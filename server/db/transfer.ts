@@ -43,6 +43,7 @@ const TABLES: readonly TableSpec[] = [
   ["live_connections", ["id"]],
   ["live_bindings", ["report_id", "data_source_id"]],
   ["live_query_cache", ["report_id", "data_source_id", "binding_revision", "sql_hash"]],
+  ["saved_source_links", ["report_id", "data_source_id"]],
 ];
 
 const BATCH = 50;

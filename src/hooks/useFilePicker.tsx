@@ -3,7 +3,7 @@ import { FILE_ACCEPT } from "../data/fileFormats";
 import { addFiles } from "../data/files";
 import { useAsyncAction } from "./useAsyncAction";
 
-export function useFilePicker(): { pick: () => void; input: ReactNode; adding: boolean } {
+export function useFilePicker({ single = false }: { single?: boolean } = {}): { pick: () => void; input: ReactNode; adding: boolean } {
   const ref = useRef<HTMLInputElement>(null);
   const { running: adding, run } = useAsyncAction();
   const pick = () => {
@@ -14,7 +14,7 @@ export function useFilePicker(): { pick: () => void; input: ReactNode; adding: b
       ref={ref}
       type="file"
       accept={FILE_ACCEPT}
-      multiple
+      multiple={!single}
       hidden
       // The label predates the other formats; e2e specs find the input by it.
       aria-label="Choose CSV files"

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { ReportEdit } from "../../src/document/reportEdits";
 import { createEmptyReport } from "../../src/document/factory";
 import type { DataSource, Report } from "../../src/document/types";
+import { listLiveBindings } from "../live/bindings";
 import { ORIGIN, startTestServer, type TestServer, type TestServerOptions } from "../test/harness";
 
 const open: TestServer[] = [];
@@ -49,7 +50,8 @@ async function serve(settings: TestServerOptions["settings"] = {}) {
     return created.id as string;
   };
   const stored = async (id: string, headers: Headers = {}) => (await send("GET", `/api/reports/${id}`, undefined, headers)).body as { rev: number; report: Report };
-  return { server, send, rpc, connect, toolWith, reportWithData, stored };
+  const savedId = async (headers: Headers = {}) => (await send("GET", "/api/data-sources", undefined, headers)).body.dataSources[0].id as string;
+  return { server, send, rpc, connect, toolWith, reportWithData, savedId, stored };
 }
 
 const reportNamed = (name: string, dataSources: DataSource[] = []): Report => ({ ...createEmptyReport(name), dataSources, pages: [{ id: "p", name: "Page 1", widgets: [] }] });
@@ -173,17 +175,18 @@ describe("connecting", () => {
 });
 
 describe("building", () => {
-  it("makes a report from another one's data, with charts that ran, and makes it once when asked twice", async () => {
-    const { connect, reportWithData, stored, server } = await serve();
+  it("makes a report from saved data, with charts that ran, and makes it once when asked twice", async () => {
+    const { connect, reportWithData, savedId, stored, server } = await serve();
     const from = await reportWithData();
     const { call } = await connect();
-    expect((await call("explore_data")).dataSources).toMatchObject([{ reportId: from, sourceId: "orders", rowCount: 3 }]);
-    const explored = await call("explore_data", { reportId: from, sourceId: "orders" });
+    const saved = await savedId();
+    expect((await call("explore_data")).dataSources).toMatchObject([{ id: saved, name: "Orders", rowCount: 3, usedInReports: 1 }]);
+    const explored = await call("explore_data", { sourceId: saved });
     expect(explored.fields.find((f: { id: string }) => f.id === "amount")).toMatchObject({ filled: 3, distinct: 3, min: 10, max: 30 });
     const args = {
       name: "Sales",
       changes: [
-        { op: "add_source", from: { reportId: from, sourceId: "orders" }, id: "sales" },
+        { op: "add_source", savedSourceId: saved, id: "sales" },
         { op: "update_page", pageId: "page1", patch: { name: "Overview" } },
         { op: "add_widget", pageId: "page1", widget: { id: "total", type: "scorecard", dataSourceId: "sales", query: { metrics: [{ fieldId: "amount", agg: "sum" }] } } },
         { op: "add_widget", pageId: "page1", widget: { id: "by_region", type: "bar", dataSourceId: "sales", query: { dimensions: [{ fieldId: "region" }], metrics: [{ fieldId: "amount", agg: "sum" }] } } },
@@ -193,7 +196,7 @@ describe("building", () => {
     expect(made.checks).toMatchObject([{ widgetId: "total", rows: [[60]] }, { widgetId: "by_region", rows: [["North", 40], ["South", 20]] }]);
     expect((await call("create_report", args)).id).toBe(made.id);
     expect(await server.reports.list()).toHaveLength(2);
-    // Its data is its own now: the report it came from can go.
+    // The data isn't the first report's: that one can go.
     await server.reports.delete(from);
     expect((await call("check_page", { reportId: made.id })).widgets[0].rows).toEqual([[60]]);
     expect((await stored(made.id)).report.pages[0]!.name).toBe("Overview");
@@ -221,8 +224,9 @@ describe("building", () => {
 
 describe("what a tool may touch", () => {
   it("only its person's reports", async () => {
-    const { server, connect, reportWithData } = await serve(ACCOUNTS);
-    const id = await reportWithData(await server.signIn("ada@example.com"));
+    const { server, connect, reportWithData, savedId } = await serve(ACCOUNTS);
+    const ada = await server.signIn("ada@example.com");
+    const id = await reportWithData(ada);
     const { call } = await connect(await server.signIn("grace@example.com"));
     expect((await call("list_reports")).reports).toEqual([]);
     for (const [name, args] of [
@@ -233,8 +237,10 @@ describe("what a tool may touch", () => {
     ] as const) {
       expect((await call(name, { reportId: id, ...args })).error).toContain("no such report");
     }
-    const taken = await call("create_report", { name: "Mine", changes: [{ op: "add_source", from: { reportId: id, sourceId: "orders" }, id: "o" }] });
-    expect(taken.error).toContain("no such report");
+    const savedSourceId = await savedId(ada);
+    expect((await call("explore_data")).dataSources).toEqual([]);
+    expect((await call("explore_data", { sourceId: savedSourceId })).error).toContain("no such saved data");
+    expect((await call("create_report", { name: "Mine", changes: [{ op: "add_source", savedSourceId, id: "o" }] })).error).toContain("no such saved data");
   });
 
   it("a report shared by link only through a preview the person applies, which later edits join and nobody else sees", async () => {
@@ -262,8 +268,8 @@ describe("what a tool may touch", () => {
     expect((await hers.call("edit_report", { reportId: id, changes: [bar("c")] })).status).toBe("waiting for approval");
   });
 
-  it("never a live source someone else connected, in another report", async () => {
-    const { server, connect, stored, send } = await serve({ auth: "accounts", allowedDomains: ["example.com"], workspaces: "shared" });
+  it("a database someone else connected only once they share it", async () => {
+    const { server, connect, savedId, stored, send } = await serve({ auth: "accounts", allowedDomains: ["example.com"], workspaces: "shared" });
     const ada = await server.signIn("ada@example.com");
     const grace = await server.signIn("grace@example.com");
     const created = (await send("POST", "/api/reports", reportNamed("Warehouse", [LIVE]), ada)).body;
@@ -273,12 +279,22 @@ describe("what a tool may touch", () => {
       .insertInto("live_bindings")
       .values({ report_id: created.id, data_source_id: "bq", connector: "bigquery", connection_id: null, credential_owner: adaId, target: "{}", freshness_seconds: 3600, revision: 1, last_synced_at: null, last_error_reason: null, last_error_at: null, created_at: at, updated_at: at })
       .execute();
-    const changes = [{ op: "add_source", from: { reportId: created.id, sourceId: "bq" }, id: "bq2" }];
-    expect((await (await connect(grace)).call("create_report", { name: "Hers", changes })).error).toContain("connected by someone else");
-    const mine = await (await connect(ada)).call("create_report", { name: "Mine", changes });
-    expect(mine.status).toBe("created");
-    const [copy] = (await stored(mine.id, ada)).report.dataSources;
-    expect(copy!.id).toMatch(/^ds_[0-9a-f]{32}$/);
-    expect(await server.database.db.selectFrom("live_bindings").select(["data_source_id", "credential_owner"]).where("report_id", "=", mine.id).execute()).toEqual([{ data_source_id: copy!.id, credential_owner: adaId }]);
+    expect((await send("PUT", `/api/reports/${created.id}?baseRev=1`, created.report, ada)).status).toBe(200);
+    const savedSourceId = await savedId(ada);
+    const changes = [{ op: "add_source", savedSourceId, id: "bq2" }];
+    const hers = await connect(grace);
+    expect((await hers.call("explore_data")).dataSources).toEqual([]);
+    expect((await hers.call("create_report", { name: "Hers", changes })).error).toContain("no such saved data");
+    expect((await send("PATCH", `/api/data-sources/${savedSourceId}`, { shared: true }, grace)).status).toBe(404);
+
+    expect((await send("PATCH", `/api/data-sources/${savedSourceId}`, { shared: true }, ada)).status).toBe(204);
+    const made = await hers.call("create_report", { name: "Hers", changes });
+    expect(made).toMatchObject({ status: "created", sourceIds: { bq2: "bq" } });
+    expect(await listLiveBindings(server.database.db, made.id)).toMatchObject([{ dataSourceId: "bq", credentialOwner: adaId }]);
+
+    // Taken back: her report keeps its charts but not the data.
+    expect((await send("PATCH", `/api/data-sources/${savedSourceId}`, { shared: false }, ada)).status).toBe(204);
+    expect(await listLiveBindings(server.database.db, made.id)).toEqual([]);
+    expect((await stored(made.id, grace)).report.dataSources.map((ds) => ds.id)).toEqual(["bq"]);
   });
 });

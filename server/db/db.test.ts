@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { migrateDatabase, openDatabase, selectDatabase, type Database } from "./index";
 import { migrateToLatest } from "./migrations";
 import { DEFAULT_WORKSPACE_ID, type Db } from "./schema";
-import { changeLiveBinding, deleteLiveBinding, getBindingOf, getLiveBinding, upsertLiveBinding } from "../live/bindings";
+import { changeLiveBinding, getBindingOf, getLiveBinding, upsertLiveBinding } from "../live/bindings";
 import { createConnectionStore } from "../live/connections";
 import { createAesGcmCipher } from "../google/credentials";
 import { getCachedLiveResult, getCachedLiveResults, hashLiveSql, pruneExpiredLiveCache, putCachedLiveResult } from "../live/cache";
@@ -63,7 +63,7 @@ async function exerciseLiveTables(db: Db, reportId: string) {
 
   // The cache goes with its binding, and the binding with its report.
   await putCachedLiveResult(db, { ...key, result, bytesProcessed: null }, later);
-  await deleteLiveBinding(db, reportId, "ds1");
+  await db.deleteFrom("live_bindings").where("report_id", "=", reportId).execute();
   expect(await db.selectFrom("live_query_cache").selectAll().where("report_id", "=", reportId).execute()).toEqual([]);
   await upsertLiveBinding(db, input, now);
   await db.deleteFrom("reports").where("id", "=", reportId).execute();
@@ -192,6 +192,7 @@ describe("the SQLite database", () => {
       "020_share_link_embed",
       "021_live_connectors",
       "022_ai_connections",
+      "023_saved_sources",
     ]);
     expect(await migrateDatabase(target)).toEqual([]);
 
@@ -205,7 +206,7 @@ describe("the SQLite database", () => {
     const old = await openDatabase(behind, { migrate: false });
     await migrateToLatest(old.db, "012_google_credential_scopes");
     await old.close();
-    await expect(openDatabase(behind, { migrate: "new-only" })).rejects.toThrow(/missing migrations \(013_bigquery_bindings_and_cache, 014_suspensions_and_takedowns, 015_report_version_authors, 016_postgres_sources, 017_report_blobs, 018_storage_counts, 019_gc_schedule, 020_share_link_embed, 021_live_connectors, 022_ai_connections\)\. Start the server or run `querycast migrate`/);
+    await expect(openDatabase(behind, { migrate: "new-only" })).rejects.toThrow(/missing migrations \(013_bigquery_bindings_and_cache, 014_suspensions_and_takedowns, 015_report_version_authors, 016_postgres_sources, 017_report_blobs, 018_storage_counts, 019_gc_schedule, 020_share_link_embed, 021_live_connectors, 022_ai_connections, 023_saved_sources\)\. Start the server or run `querycast migrate`/);
   });
 
   it("012_google_credential_scopes backfills existing google_credentials and google_pending_credentials rows", async () => {
@@ -234,6 +235,7 @@ describe("the SQLite database", () => {
       "020_share_link_embed",
       "021_live_connectors",
       "022_ai_connections",
+      "023_saved_sources",
     ]);
     const expected = formatScopes(CONNECT_SCOPES);
     const cred = await database.db.selectFrom("google_credentials").select("scopes").where("user_id", "=", "server").executeTakeFirstOrThrow();
@@ -406,6 +408,7 @@ describe.skipIf(!postgresUrl)("the Postgres database", () => {
       "020_share_link_embed",
       "021_live_connectors",
       "022_ai_connections",
+      "023_saved_sources",
     ]);
     expect(await migrateDatabase(target)).toEqual([]);
 

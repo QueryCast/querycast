@@ -11,6 +11,7 @@ import { UNPACKED_PER_SNAPSHOT } from "../src/data/sourceProfile";
 import { createSnapshotEngine } from "./duckdb/engine";
 import { createImporter } from "./duckdb/importer";
 import { collectIfDue } from "./jobs/gc";
+import { saveExistingSources } from "./sources/saved";
 import type { Logger } from "./log";
 import type { AssetSource } from "./routes/assets";
 import { createAesGcmCipher, loadCredentialsKey } from "./google/credentials";
@@ -134,6 +135,7 @@ export async function startServer(settings: Settings, log: Logger, assets: Asset
   const gcController = new AbortController();
   const runGc = () => collectIfDue(database.db, blobs, Date.now(), gcController.signal).catch((err: unknown) => log.warn(`Garbage collection failed: ${String(err)}`));
   let gc = runGc();
+  const saving = saveExistingSources(database.db, log, gcController.signal).catch((err: unknown) => log.warn(`Saving existing data sources failed: ${String(err)}`));
   const timer = setInterval(() => { gc = gc.then(runGc); }, 60 * 60_000);
   const host = settings.host.includes(":") ? `[${settings.host}]` : settings.host;
   const url = `http://${host}:${server.port}`;
@@ -155,7 +157,7 @@ export async function startServer(settings: Settings, log: Logger, assets: Asset
         const remaining = Math.max(0, deadline - Date.now());
         if (refresher) await withTimeout(refresher.idle(), remaining);
         if (liveCacheWrites.size > 0) await withTimeout(Promise.allSettled([...liveCacheWrites]), Math.max(0, deadline - Date.now()));
-        await Promise.allSettled([postgres?.pools.close(), snapshots.close(), gc]);
+        await Promise.allSettled([postgres?.pools.close(), snapshots.close(), gc, saving]);
         await database.close();
       })();
       return stopping;

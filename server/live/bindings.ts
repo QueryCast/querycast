@@ -3,6 +3,7 @@ import { randomInt } from "node:crypto";
 import { PostgresAdapter, type ExpressionBuilder } from "kysely";
 import { DEFAULT_LIVE_FRESHNESS_SECONDS } from "../../src/data/liveSources";
 import type { Db, LiveBindingsTable, Schema } from "../db/schema";
+import { keeperOf, keepersOf, keptFor } from "../sources/links";
 import { getCachedLiveResult, getCachedLiveResults, putCachedLiveResult } from "./cache";
 import type { LiveBackend } from "./service";
 
@@ -51,7 +52,11 @@ async function readBinding(db: Db, reportId: string, dataSourceId: string, lock:
   return row ? bindingOf(row) : null;
 }
 
-export const getLiveBinding = (db: Db, reportId: string, dataSourceId: string) => readBinding(db, reportId, dataSourceId, false);
+/** Its `reportId` is the document that keeps it, which for a saved source is not the report asked about. */
+export async function getLiveBinding(db: Db, reportId: string, dataSourceId: string): Promise<LiveBindingRow | null> {
+  const keeper = await keeperOf(db, reportId, dataSourceId);
+  return keeper === null ? null : readBinding(db, keeper, dataSourceId, false);
+}
 
 /** The binding only if it is `connector`'s, whose target is then a `Target`. */
 export async function getBindingOf<Target>(db: Db, connector: string, reportId: string, dataSourceId: string): Promise<LiveBindingRow<Target> | null> {
@@ -60,8 +65,10 @@ export async function getBindingOf<Target>(db: Db, connector: string, reportId: 
 }
 
 export async function listLiveBindings(db: Db, reportId: string): Promise<LiveBindingRow[]> {
-  const rows = await db.selectFrom("live_bindings").selectAll().where("report_id", "=", reportId).orderBy("created_at").execute();
-  return rows.map(bindingOf);
+  const keepers = await keepersOf(db, reportId);
+  const kept = [reportId, ...[...keepers.values()].filter((id): id is string => id !== null)];
+  const rows = await db.selectFrom("live_bindings").selectAll().where("report_id", "in", kept).orderBy("created_at").execute();
+  return keptFor(reportId, keepers, rows).map(bindingOf);
 }
 
 const dropCached = (db: Db, reportId: string, dataSourceId: string) =>
@@ -121,7 +128,7 @@ export async function upsertLiveBinding(db: Db, input: LiveBindingInput, now: Da
       })
       .execute();
   });
-  return (await getLiveBinding(db, reportId, dataSourceId))!;
+  return (await readBinding(db, reportId, dataSourceId, false))!;
 }
 
 export type LiveBindingChange = {
@@ -174,11 +181,6 @@ async function clearLiveBindingError(db: Db, reportId: string, dataSourceId: str
     .where("data_source_id", "=", dataSourceId)
     .where("last_error_reason", "in", ["no_access", "not_found", "not_editor"])
     .execute();
-}
-
-/** Its cached results go with it, through their foreign key. */
-export async function deleteLiveBinding(db: Db, reportId: string, dataSourceId: string): Promise<void> {
-  await db.deleteFrom("live_bindings").where("report_id", "=", reportId).where("data_source_id", "=", dataSourceId).execute();
 }
 
 /** The part of a backend that is the same for every connector: its cache and its binding's errors. */

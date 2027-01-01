@@ -13,7 +13,7 @@ import { filtersFromUrlPresets, presetParamsFromLocation } from "../query/urlPre
 import { startInteractionSync } from "../ui/interaction";
 import { useUiStore, type Mode } from "../ui/store";
 import { preloadECharts } from "../widgets/charts/EChart";
-import { reportHasECharts, resolveBootReport, type InitialReportLoad } from "./earlyStart";
+import { parseSavedSourceRouteId, reportHasECharts, resolveBootReport, type InitialReportLoad } from "./earlyStart";
 import { releaseImageUrlsExcept } from "./imageUrls";
 import { createInFlightGuard } from "./inFlight";
 import { applySentChange, useAiChanges } from "./aiChanges";
@@ -322,7 +322,7 @@ export function bootApp(preloaded?: InitialReportLoad, opts: { shareViewOnly?: b
         if (reportHasECharts(report)) void preloadECharts();
         return;
       }
-      const id = decodeURIComponent(window.location.pathname.slice(3));
+      const id = parseSavedSourceRouteId(window.location.pathname) ?? decodeURIComponent(window.location.pathname.slice(3));
       const { stored, hasUnsaved, error } = await resolveBootReport(id, preloaded, {
         getReport: (reportId) => reportRepository.get(reportId),
         migrateImages: (loaded) => migrateReportImages(loaded, { reports: reportRepository, files: fileRepository }),

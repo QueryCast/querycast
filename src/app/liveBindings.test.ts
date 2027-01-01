@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   bindLiveTable,
-  deleteLiveBinding,
   fetchLivePreview,
   loadLiveBindings,
   loadLiveBindingsFor,
@@ -88,15 +87,12 @@ describe("live bindings client API", () => {
     const preview = await fetchLivePreview(deps, "rep1", "ds1");
     expect(preview).toEqual({ ok: true, result: { columns: ["region"], rows: [["APAC"]] } });
 
-    await deleteLiveBinding(deps, "rep1", "ds1");
-
     expect(seen.map((s) => `${s.method} ${s.url}`)).toEqual([
       "POST /api/reports/rep1/live-bindings",
       "GET /api/reports/rep1/live-bindings",
       "PATCH /api/reports/rep1/live-bindings/ds1",
       "POST /api/reports/rep1/live-bindings/ds1/refresh",
       "POST /api/reports/rep1/live-bindings/ds1/preview",
-      "DELETE /api/reports/rep1/live-bindings/ds1",
     ]);
     expect(seen[0]!.body).toEqual({ connector: "bigquery", dataSourceId: "ds1", projectId: "proj", datasetId: "sales", tableId: "orders" });
     for (const req of seen.filter((s) => s.method !== "GET")) {

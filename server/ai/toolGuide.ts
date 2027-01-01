@@ -9,7 +9,7 @@ import { CHART_META, GRID_COLS } from "../../src/widgets/meta";
 export const INSTRUCTIONS = `QueryCast is a report builder. You build and edit reports for the person who connected you, and see only what they can edit.
 
 How to work:
-1. explore_data without a source lists the data they have. With a source it shows its fields and sample values. Look before you chart: use real field ids and real values, and never guess either.
+1. explore_data without a source lists the data they have saved, whether or not a report uses it yet. With a source it shows its fields and sample values. A description is the person's own note on the data, so follow it. Look before you chart: use real field ids and real values, and never guess either.
 2. create_report or edit_report. Put everything that belongs together in one call: it is saved whole or not at all, and every chart is run first. If something is wrong nothing is saved and the answer says what to fix.
 3. check_page shows the numbers behind each widget. Check they answer the person's question before you say you are done, then give them the report's url.
 
@@ -48,7 +48,7 @@ layout {"x", "y", "w", "h"} is on a grid ${GRID_COLS} columns wide; leave it out
 Give a widget your own short id if you will refer to it later.`;
 
 export const CHANGES_GUIDE = `The changes, made in order. Each is an object with "op":
-- add_source {from: {reportId, sourceId}, id, name?}: use data from another of the person's reports. id is your name for it, to use as dataSourceId in the later changes. The answer gives its real id under sourceIds.
+- add_source {savedSourceId, id, name?}: use saved data, by its id from explore_data. id is your name for it, to use as dataSourceId in the later changes. The answer gives its real id under sourceIds.
 - add_page {page: {id?, name, widgets?: []}, after?}, update_page {pageId, patch, after?}, remove_page {pageId}. after is a page id, or "" for first.
 - add_widget {pageId, widget}, update_widget {widgetId, patch, pageId?}, remove_widget {widgetId}. patch holds only what changes, in the widget's own shape: null removes a setting, a list replaces the whole list. pageId moves it.
 - set_calculated_field {sourceId, name, formula, fieldId?, patch?}, remove_calculated_field {sourceId, fieldId}. Fields are written [field_id], e.g. sum([revenue]) / count_distinct([order_id]). A formula with a total in it must give a number, so flag results with conditionalFormatting rather than a word. Functions: ${formulaFunctionNames.join(", ")}.

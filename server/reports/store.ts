@@ -6,6 +6,8 @@ import type { BlobStore } from "../blobs/blobStore";
 import { blobKindOf } from "../blobs/kind";
 import { deleteReportRefs, heldBlobs, holdBlobs, referencesOf, registered, writeRefs } from "../blobs/refs";
 import { bindingsOfReport, keepRemovedSourceBindings, withBindingSnapshots } from "../bindings/store";
+import { keeperOf, keepersOf, readThrough, withSavedData } from "../sources/links";
+import { keepAlike, linkSaved, SavedSourceRefusal, saveSources, settleSaved } from "../sources/saved";
 import { DEFAULT_WORKSPACE_ID, type BlobKind, type Db, type ReportsTable } from "../db/schema";
 import { holdWorkspace } from "../db/workspaceLock";
 import { uuidv7 } from "../ids";
@@ -32,7 +34,18 @@ export type ReportStoreOptions = {
   guard?: WriteGuard | undefined;
 };
 
-const SUMMARY_COLUMNS = ["id", "name", "rev", "created_at", "updated_at", "taken_down_at"] as const;
+export type CreateOptions = {
+  /** Saved sources the report names, which `by` may use. */
+  links?: readonly string[];
+  /** Makes a saved source rather than a report; whose it is until it is known to be everyone's. */
+  savedSourceOf?: string;
+};
+
+const ignoreRefusal = (error: unknown) => {
+  if (!(error instanceof SavedSourceRefusal)) throw error;
+};
+
+const SUMMARY_COLUMNS = ["id", "name", "rev", "created_at", "updated_at", "taken_down_at", "kind"] as const;
 type SummaryRow = Pick<ReportsTable, (typeof SUMMARY_COLUMNS)[number]>;
 
 const summaryOf = (row: SummaryRow): ReportSummary => ({
@@ -42,6 +55,7 @@ const summaryOf = (row: SummaryRow): ReportSummary => ({
   createdAt: row.created_at,
   updatedAt: row.updated_at,
   ...(row.taken_down_at && { takenDown: true }),
+  ...(row.kind === "data" && { savedSource: true }),
 });
 
 function readReport(row: ReportsTable): Report {
@@ -61,10 +75,11 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
     });
 
   async function row(id: string): Promise<ReportsTable | undefined> {
-    return inWorkspace(db.selectFrom("reports").selectAll()).where("id", "=", id).executeTakeFirst();
+    const found = await inWorkspace(db.selectFrom("reports").selectAll()).where("id", "=", id).executeTakeFirst();
+    return found && { ...found, json: await withSavedData(db, id, found.json) };
   }
 
-  async function insert(report: Report, id: string, timestamp: string, by: string | null): Promise<ReportsTable | null> {
+  async function insert(report: Report, id: string, timestamp: string, by: string | null, opts: CreateOptions): Promise<ReportsTable | null> {
     const document: Report = { ...report, id };
     const values: ReportsTable = {
       id,
@@ -76,10 +91,12 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
       updated_at: timestamp,
       updated_by: by,
       json: serializeReport(document),
+      ...(opts.savedSourceOf !== undefined && { kind: "data" as const, owner: opts.savedSourceOf }),
     };
     return guarded(async (trx) => {
       const result = await trx.insertInto("reports").values(values).onConflict((oc) => oc.column("id").doNothing()).executeTakeFirst();
       if (Number(result.numInsertedOrUpdatedRows ?? 0) === 0) return null;
+      for (const savedId of opts.links ?? []) await linkSaved(trx, { workspaceId, reportId: id, by, at: timestamp }, savedId);
       // Only someone who can read the whole workspace creates a report in it, so what it names is theirs to use.
       await holdBlobs(trx, workspaceId, id, await registered(trx, workspaceId, referencesOf(values.json).hashes));
       await writeRefs(trx, workspaceId, id, { kind: "report", id }, values.json);
@@ -90,6 +107,7 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
   return {
     async list(): Promise<ReportSummary[]> {
       const rows = await inWorkspace(db.selectFrom("reports").select(SUMMARY_COLUMNS))
+        .where("kind", "=", "report")
         .orderBy("updated_at", "desc")
         .orderBy("created_at", "desc")
         .orderBy("id", "asc")
@@ -113,11 +131,11 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
       return found ? { ...summaryOf(found), report: readReport(found) } : null;
     },
 
-    async create(report: Report, by: string | null = null): Promise<StoredReportRow> {
+    async create(report: Report, by: string | null = null, opts: CreateOptions = {}): Promise<StoredReportRow> {
       const timestamp = now().toISOString();
       let id = report.id || uuidv7();
       for (;;) {
-        const inserted = await insert(report, id, timestamp, by);
+        const inserted = await insert(report, id, timestamp, by, opts);
         if (inserted) return { ...summaryOf(inserted), report: readReport(inserted) };
         id = uuidv7();
       }
@@ -128,14 +146,15 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
      * the same transaction once the row is written, and stops the save by throwing.
      */
     async save(id: string, report: Report, baseRev: number, by: string | null = null, within?: (trx: Db, saved: SavedRevision) => Promise<void>): Promise<SaveResult> {
-      const document: Report = { ...report, id };
-      const nextJson = serializeReport(document);
       const at = now().toISOString();
       const updated = await guarded(async (trx) => {
-        const previous = await inWorkspace(trx.selectFrom("reports").select("json"))
+        const previous = await inWorkspace(trx.selectFrom("reports").select(["json", "kind", "name"]))
           .where("id", "=", id)
           .where("rev", "=", baseRev)
           .executeTakeFirst();
+        const saving: Report = { ...report, id };
+        const document = previous?.kind === "data" ? await settleSaved(trx, { workspaceId, id, by }, previous, saving) : saving;
+        const nextJson = serializeReport(document);
         const saved = await inWorkspace(trx.updateTable("reports"))
           .set({ name: document.name, rev: (eb) => eb("rev", "+", 1), updated_at: at, updated_by: by, json: nextJson })
           .where("id", "=", id)
@@ -145,6 +164,11 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
         if (saved) {
           await writeRefs(trx, workspaceId, id, { kind: "report", id }, nextJson);
           await keepRemovedSourceBindings(trx, id, previous!.json, nextJson, at);
+          if (previous!.kind !== "data") {
+            await saveSources(trx, { workspaceId, reportId: id, by, at }, document);
+            const before = parseReport(previous!.json);
+            if (before.ok) await keepAlike(trx, { workspaceId, reportId: id, by, at }, before.report, document);
+          }
           await within?.(trx, { rev: Number(saved.rev), previousJson: previous!.json, json: nextJson });
         }
         return saved;
@@ -172,9 +196,10 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
       });
     },
 
-    async duplicate(id: string): Promise<ReportSummary | null> {
+    /** `by`: whose saved sources the copy goes on using. */
+    async duplicate(id: string, by: string | null = null): Promise<ReportSummary | null> {
       return guarded(async (trx) => {
-        const source = await trx.selectFrom("reports").selectAll().where("workspace_id", "=", workspaceId).where("id", "=", id).executeTakeFirst();
+        const source = await trx.selectFrom("reports").selectAll().where("workspace_id", "=", workspaceId).where("id", "=", id).where("kind", "=", "report").executeTakeFirst();
         if (!source) return null;
         // Bindings never travel: the copy keeps each bound source's last snapshot in its JSON instead.
         const bindings = await bindingsOfReport(trx, id);
@@ -182,7 +207,7 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
         const timestamp = now().toISOString();
         const document: Report = {
           ...createEmptyReport(),
-          ...withBindingSnapshots(readReport(source), bindings),
+          ...withBindingSnapshots(readReport({ ...source, json: await withSavedData(trx, id, source.json) }), bindings),
           id: copyId,
           name: `${source.name} (copy)`,
         };
@@ -197,12 +222,16 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
           json: serializeReport(document),
         };
         await trx.insertInto("reports").values(values).execute();
+        for (const savedId of (await keepersOf(trx, id)).values()) {
+          // One that isn't shared with them stays behind, as a connection does.
+          if (savedId !== null) await linkSaved(trx, { workspaceId, reportId: copyId, by, at: timestamp }, savedId).catch(ignoreRefusal);
+        }
         const files = await trx.selectFrom("report_files").selectAll().where("workspace_id", "=", workspaceId).where("report_id", "=", id).execute();
         for (const file of files) {
           await trx.insertInto("report_files").values({ ...file, size: Number(file.size), report_id: copyId, created_at: timestamp }).execute();
         }
         await holdBlobs(trx, workspaceId, copyId, [
-          ...(await heldBlobs(trx, workspaceId, id, referencesOf(values.json).hashes)),
+          ...(await heldBlobs(trx, workspaceId, await readThrough(trx, id), referencesOf(values.json).hashes)),
           ...files.map((file) => file.sha256),
         ]);
         await writeRefs(trx, workspaceId, copyId, { kind: "report", id: copyId }, values.json);
@@ -215,21 +244,22 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
      * bindings stay with the original.
      */
     async copyFrom(from: string, sourceId: string, by: string | null = null): Promise<ReportSummary | null> {
-      const source = await db.selectFrom("reports").selectAll().where("workspace_id", "=", from).where("id", "=", sourceId).executeTakeFirst();
+      const source = await db.selectFrom("reports").selectAll().where("workspace_id", "=", from).where("id", "=", sourceId).where("kind", "=", "report").executeTakeFirst();
       if (!source) return null;
       const bindings = await bindingsOfReport(db, sourceId);
+      const kept = await readThrough(db, sourceId);
       const copyId = uuidv7();
       const timestamp = now().toISOString();
       const document: Report = {
         ...createEmptyReport(),
-        ...withBindingSnapshots(readReport(source), bindings),
+        ...withBindingSnapshots(readReport({ ...source, json: await withSavedData(db, sourceId, source.json) }), bindings),
         id: copyId,
         name: `Copy of ${source.name}`,
       };
       const copiedJson = serializeReport(document);
       // Only what the report references now: a copy never holds bytes its maker could not have read through the original.
       const { hashes: named, fileIds } = referencesOf(copiedJson);
-      const hashes = await heldBlobs(db, from, sourceId, named);
+      const hashes = await heldBlobs(db, from, kept, named);
       const files =
         fileIds.length === 0
           ? []
@@ -237,7 +267,7 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
               .selectFrom("report_files")
               .selectAll()
               .where("workspace_id", "=", from)
-              .where("report_id", "=", sourceId)
+              .where("report_id", "in", kept)
               .where("file_id", "in", fileIds)
               .execute();
       const kinds = new Map<string, BlobKind>(hashes.map((sha) => [sha, "snapshot"]));
@@ -313,7 +343,7 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
     async delete(id: string): Promise<void> {
       await db.transaction().execute(async (trx) => {
         await deleteReportRefs(trx, workspaceId, id);
-        await inWorkspace(trx.deleteFrom("reports")).where("id", "=", id).execute();
+        await inWorkspace(trx.deleteFrom("reports")).where("id", "=", id).where("kind", "=", "report").execute();
       });
     },
 
@@ -372,13 +402,14 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
     },
 
     async getFile(reportId: string, fileId: string): Promise<StoredFile | null> {
-      const found = await db
+      const keeper = await keeperOf(db, reportId, fileId);
+      const found = keeper && (await db
         .selectFrom("report_files")
         .select(["name", "type", "size", "sha256"])
         .where("workspace_id", "=", workspaceId)
-        .where("report_id", "=", reportId)
+        .where("report_id", "=", keeper)
         .where("file_id", "=", fileId)
-        .executeTakeFirst();
+        .executeTakeFirst());
       return found ? { name: found.name, type: found.type, size: Number(found.size), sha256: found.sha256 } : null;
     },
 

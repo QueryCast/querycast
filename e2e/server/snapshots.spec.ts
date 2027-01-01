@@ -69,23 +69,17 @@ test("an interrupted upload says so and adds nothing, and adding the file again 
   await attach(page, small);
   expect(await snapshotOf(request, id)).toMatchObject({ rowCount: 3 });
   const dsId = (await stored(request, id)).report.dataSources[0]!.id;
-  expect(await (await request.get(`/api/reports/${encodeURIComponent(id)}/files`)).json()).toEqual([dsId]);
+  expect((await request.get(`/api/reports/${encodeURIComponent(id)}/files/${dsId}`)).ok()).toBe(true);
 });
 
-test("a report without a snapshot reference still opens with the reattach flow", async ({ page, browser, request }, info) => {
+test("a report whose saved data was deleted asks for its file again", async ({ page, browser, request }, info) => {
   const id = await newReport(page);
   await attach(page, small);
   await snapshotOf(request, id);
 
-  const current = await stored(request, id);
-  const dataSource = current.report.dataSources[0]!;
-  delete dataSource.snapshot;
-  const saved = await request.put(`/api/reports/${encodeURIComponent(id)}?baseRev=${current.rev}`, {
-    headers: { "content-type": "application/json" },
-    data: JSON.stringify({ ...current.report, id }),
-  });
-  expect(saved.ok()).toBe(true);
-  await request.delete(`/api/reports/${encodeURIComponent(id)}/files/${dataSource.id}`);
+  const { used } = (await (await request.get(`/api/reports/${encodeURIComponent(id)}/data-sources`)).json()) as { used: Record<string, string> };
+  const headers = { origin: info.project.use.baseURL!, "x-requested-with": "QueryCast" };
+  expect((await request.delete(`/api/data-sources/${Object.values(used)[0]}`, { headers })).status()).toBe(204);
 
   const other = await freshPage(browser, info.project.use.baseURL!);
   await other.page.goto(`/r/${encodeURIComponent(id)}`);

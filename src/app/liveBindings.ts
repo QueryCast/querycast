@@ -117,10 +117,6 @@ export async function updateLiveBinding(
   return binding ? { ok: true, binding } : serverFailure(res);
 }
 
-export async function deleteLiveBinding(deps: Deps, reportId: string, dataSourceId: string): Promise<void> {
-  await callServer(deps, "DELETE", bindingUrl(reportId, dataSourceId));
-}
-
 export async function fetchLivePreview(deps: Deps, reportId: string, dataSourceId: string): Promise<{ ok: true; result: QueryResult } | ServerFailure> {
   const res = await callServer(deps, "POST", `${bindingUrl(reportId, dataSourceId)}/preview`, {});
   const columns = Array.isArray(res?.json?.columns) ? (res.json.columns as string[]) : null;

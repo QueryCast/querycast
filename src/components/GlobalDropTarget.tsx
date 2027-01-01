@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import { addFiles } from "../data/files";
 import { Icon } from "./ui/Icon";
 
-export function GlobalDropTarget() {
+export function GlobalDropTarget({ onFiles = addFiles, label = "Drop a file to add data" }: { onFiles?: (files: File[]) => Promise<void>; label?: string }) {
   const [dragging, setDragging] = useState(false);
+  const take = useEffectEvent(onFiles);
 
   useEffect(() => {
     let depth = 0;
@@ -27,7 +28,7 @@ export function GlobalDropTarget() {
       depth = 0;
       setDragging(false);
       const files = Array.from(e.dataTransfer?.files ?? []);
-      if (files.length) void addFiles(files);
+      if (files.length) void take(files);
     };
     window.addEventListener("dragenter", enter);
     window.addEventListener("dragover", over);
@@ -46,7 +47,7 @@ export function GlobalDropTarget() {
     <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-indigo-600/10 backdrop-blur-[1px]">
       <div className="m-6 flex h-[calc(100%-3rem)] w-[calc(100%-3rem)] flex-col items-center justify-center rounded-2xl border-2 border-dashed border-indigo-500 bg-white/70">
         <Icon name="upload" size={28} className="text-indigo-600" />
-        <div className="mt-2 text-sm font-medium text-indigo-700">Drop a file to add data</div>
+        <div className="mt-2 text-sm font-medium text-indigo-700">{label}</div>
       </div>
     </div>
   );

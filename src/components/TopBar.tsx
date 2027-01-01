@@ -581,7 +581,7 @@ const SAVE_LABELS = {
   error: "Not saved",
 } as const;
 
-function SaveIndicator() {
+export function SaveIndicator() {
   const status = useUiStore((s) => s.saveStatus);
   const tone = status === "offline" ? "text-amber-700" : status === "error" ? "text-red-700" : "text-zinc-500";
   return (

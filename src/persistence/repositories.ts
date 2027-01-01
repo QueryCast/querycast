@@ -13,6 +13,8 @@ export type ReportSummary = {
   brokenSources?: number;
   /** The operator took it down, so its links and grants don't open it. */
   takenDown?: boolean;
+  /** A saved data source rather than a report: it opens on the Data page. */
+  savedSource?: boolean;
 };
 
 export type StoredReport = ReportSummary & {

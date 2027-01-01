@@ -1,9 +1,10 @@
-import { useEffect } from "react";
+import { useEffect, useEffectEvent } from "react";
 import { useDocumentStore } from "../document/store";
 import { APPLE, editsText, isShortcut } from "../ui/shortcuts";
 
 // Runs even when focus is in a text input: editor inputs bind live to the document, so native text undo would fight it.
-export function useHistoryShortcuts() {
+export function useHistoryShortcuts(canUndo: () => boolean = () => true) {
+  const undoable = useEffectEvent(canUndo);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const undo = isShortcut(e, "undo");
@@ -14,8 +15,8 @@ export function useHistoryShortcuts() {
       if (document.querySelector('[aria-modal="true"]:not([data-live-edits])')) return;
       e.preventDefault();
       const doc = useDocumentStore.getState();
-      if (undo) doc.undo();
-      else doc.redo();
+      if (!undo) doc.redo();
+      else if (undoable()) doc.undo();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

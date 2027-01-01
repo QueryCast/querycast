@@ -211,7 +211,7 @@ describe("BigQuery server routes: bindings, preview, queries, cache, jobs, secur
     expect(res.status).toBe(404);
   });
 
-  it("requires bigquery.readonly scope on bind, binds table, lists, patches, refreshes, previews, and deletes", async () => {
+  it("requires bigquery.readonly scope on bind, binds table, lists, patches, refreshes and previews", async () => {
     const sheetsOnly = await setupServer({ connectScope: CONNECT_SCOPES.join(" ") });
     const refused = await sheetsOnly.server.request(`/api/reports/${sheetsOnly.reportId}/live-bindings`, {
       method: "POST",
@@ -294,16 +294,6 @@ describe("BigQuery server routes: bindings, preview, queries, cache, jobs, secur
     const refreshed = (await refreshRes.json()) as { binding: { revision: number }; fields: { id: string }[] };
     expect(refreshed.binding.revision).toBe(firstRevision + 2);
     expect(refreshed.fields.map((f) => f.id)).toContain("channel");
-
-    const delRes = await ctx.server.request(`/api/reports/${ctx.reportId}/live-bindings/ds_bq`, {
-      method: "DELETE",
-      headers: ctx.authHeaders(),
-    });
-    expect(delRes.status).toBe(204);
-    const afterList = (await (await ctx.server.request(`/api/reports/${ctx.reportId}/live-bindings`)).json()) as {
-      bindings: Record<string, unknown>;
-    };
-    expect(afterList.bindings).toEqual({});
   });
 
   it("executes widget, controlOptions, optionsSearch, range, distinctValues, and sparkline onlyKeys specs with DB cache", async () => {

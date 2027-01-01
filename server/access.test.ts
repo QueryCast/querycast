@@ -54,6 +54,16 @@ type Setup = Awaited<ReturnType<typeof startWithPolicy>>;
 const firstVersionId = async (s: Setup) =>
   (await s.server.database.db.selectFrom("report_versions").select("id").where("report_id", "=", s.report.id).executeTakeFirstOrThrow()).id;
 
+/** Made with full access; the policy under test then answers for it. */
+const savedId = async (s: Setup) => {
+  const access = s.policy.access;
+  s.policy.access = FULL;
+  const made = (await (await s.server.request("/api/data-sources", { method: "POST", headers: OWN_PAGE })).json()) as { id: string };
+  s.policy.access = access;
+  s.policy.asked.length = 0;
+  return made.id;
+};
+
 /** Every report, file and blob route, with what it answers under each policy. `effect` checks (with full access) what stuck. */
 type RouteCase = {
   call: (s: Setup) => Promise<Response>;
@@ -175,6 +185,27 @@ const ROUTES: Record<string, RouteCase> = {
     view: 403,
     edit: 204,
   },
+  "GET /api/reports/:reportId/data-sources": { call: (s) => s.server.request(`/api/reports/${s.report.id}/data-sources`), none: 404, view: 403, edit: 200 },
+  "POST /api/reports/:reportId/data-sources": {
+    call: (s) => s.server.request(`/api/reports/${s.report.id}/data-sources`, { method: "POST", body: JSON.stringify({ id: "none" }), headers: OWN_PAGE }),
+    none: 404,
+    view: 403,
+    edit: 403,
+  },
+  "GET /api/data-sources": { call: (s) => s.server.request("/api/data-sources"), none: 403, view: 403, edit: 200 },
+  "POST /api/data-sources": { call: (s) => s.server.request("/api/data-sources", { method: "POST", headers: OWN_PAGE }), none: 403, view: 403, edit: 201 },
+  "PATCH /api/data-sources/:id": {
+    call: async (s) => s.server.request(`/api/data-sources/${await savedId(s)}`, { method: "PATCH", body: JSON.stringify({ name: "Renamed" }), headers: OWN_PAGE }),
+    none: 404,
+    view: 404,
+    edit: 204,
+  },
+  "DELETE /api/data-sources/:id": {
+    call: async (s) => s.server.request(`/api/data-sources/${await savedId(s)}`, { method: "DELETE", headers: OWN_PAGE }),
+    none: 404,
+    view: 404,
+    edit: 204,
+  },
   "GET /api/reports/:id/links": { call: (s) => s.server.request(`/api/reports/${s.report.id}/links`), none: 404, view: 403, edit: 403 },
   "POST /api/reports/:id/links": {
     call: (s) => s.server.request(`/api/reports/${s.report.id}/links`, jsonInit("POST", { label: "Board", role: "view" })),
@@ -232,7 +263,7 @@ describe("every report, file and blob route asks the authorisation function", ()
   it("lists exactly the routes this suite covers (a new route must be added here)", async () => {
     const { server } = await startWithPolicy();
     const routes = server.routes
-      .filter((r) => r.method !== "ALL" && (r.path === "/api/reports" || r.path.startsWith("/api/reports/") || r.path.startsWith("/api/blobs")))
+      .filter((r) => r.method !== "ALL" && (r.path === "/api/reports" || r.path.startsWith("/api/reports/") || r.path.startsWith("/api/data-sources") || r.path.startsWith("/api/blobs")))
       .map((r) => `${r.method} ${r.path}`);
     expect([...new Set(routes)].sort()).toEqual(Object.keys(ROUTES).sort());
   });

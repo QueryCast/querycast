@@ -1,7 +1,8 @@
 // Changes to a report that touch more than the thing changed. The editor's store and the server's AI edits share them.
 import { fieldsReferencingParameter } from "../query/parameters";
 import { isDataWidget, isReportControl } from "./selectors";
-import type { DataWidget, Page, Report } from "./types";
+import { newId } from "./ids";
+import type { DataSource, DataWidget, Page, Report } from "./types";
 
 export function removeFilterIds(holder: { filterIds?: string[] }, toRemove: ReadonlySet<string>): void {
   if (!holder.filterIds) return;
@@ -145,4 +146,17 @@ export function removeNamedPeriod(r: Report, id: string): void {
       }
     }
   }
+}
+
+/** Parameter ids are unique in a report and formulas name them, so a source joining it may need new ones. */
+export function withFreeParameters(ds: DataSource, report: Pick<Report, "dataSources">): DataSource {
+  const taken = new Set(report.dataSources.flatMap((other) => (other.parameters ?? []).map((p) => p.id)));
+  const renamed = new Map((ds.parameters ?? []).filter((p) => taken.has(p.id)).map((p) => [p.id, newId("param")]));
+  if (renamed.size === 0) return ds;
+  const formula = (text: string) => [...renamed].reduce((out, [from, to]) => out.replaceAll(`[@${from}]`, `[@${to}]`), text);
+  return {
+    ...ds,
+    parameters: ds.parameters!.map((p) => ({ ...p, id: renamed.get(p.id) ?? p.id })),
+    fields: ds.fields.map((f) => (f.formula === undefined ? f : { ...f, formula: formula(f.formula) })),
+  };
 }

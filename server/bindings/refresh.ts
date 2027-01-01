@@ -279,15 +279,17 @@ export function createRefresher(deps: RefresherDeps) {
   }
 
   async function publish(
-    binding: Binding,
+    started: Binding,
     next: { hash: string; rowCount: number; size: number; fileBefore: PriorFile; checkedAt: string; changed: boolean; credentialRevision?: number },
     staged: readonly StagedBlob[],
   ): Promise<PublishRejection | null> {
-    const guard = next.changed ? await deps.limits.guardFor(binding.workspaceId) : undefined;
+    const guard = next.changed ? await deps.limits.guardFor(started.workspaceId) : undefined;
     const write = async (trx: Db): Promise<PublishRejection | null> => {
-      const row = await trx.selectFrom("sheet_bindings").select(["revision", "lock_token"]).where("id", "=", binding.id).executeTakeFirst();
-      if (!row || Number(row.revision) !== binding.revision) return "binding_changed";
-      if (row.lock_token !== binding.lockToken) return "lock_lost";
+      const row = await trx.selectFrom("sheet_bindings").select(["report_id", "revision", "lock_token"]).where("id", "=", started.id).executeTakeFirst();
+      if (!row || Number(row.revision) !== started.revision) return "binding_changed";
+      if (row.lock_token !== started.lockToken) return "lock_lost";
+      // Its source may have been saved for other reports while the sheet was read, which moves the binding.
+      const binding = { ...started, reportId: row.report_id };
       if (!isPublicSheet(binding)) {
         const credential = await trx
           .selectFrom("google_credentials")
@@ -350,7 +352,7 @@ export function createRefresher(deps: RefresherDeps) {
       return null;
     };
     return db.transaction().execute(async (trx) => {
-      if (!(await holdWorkspace(trx, binding.workspaceId))) return "binding_changed";
+      if (!(await holdWorkspace(trx, started.workspaceId))) return "binding_changed";
       return guard ? guard(trx, () => write(trx)) : write(trx);
     });
   }

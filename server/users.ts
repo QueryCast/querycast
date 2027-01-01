@@ -2,6 +2,7 @@ import { PostgresAdapter } from "kysely";
 import { deleteChangesOf } from "./ai/changes";
 import { deleteBindingsForCredential } from "./bindings/store";
 import { deleteLiveSourcesOf } from "./live/connections";
+import { releaseSaved } from "./sources/saved";
 import type { Db, MembershipRole } from "./db/schema";
 import { holdWorkspace } from "./db/workspaceLock";
 
@@ -50,6 +51,7 @@ export async function removeMember(db: Db, workspaceId: string, userId: string):
     await trx.deleteFrom("memberships").where("workspace_id", "=", workspaceId).where("user_id", "=", userId).execute();
     await deleteBindingsForCredential(trx, userId, { workspaceId });
     await deleteLiveSourcesOf(trx, userId, { workspaceId });
+    await releaseSaved(trx, userId, { workspaceId });
     await deleteChangesOf(trx, userId, workspaceId);
   });
 }
@@ -84,6 +86,7 @@ export async function deleteAccount(db: Db, userId: string): Promise<void> {
     }
     await deleteBindingsForCredential(trx, userId);
     await deleteLiveSourcesOf(trx, userId);
+    await releaseSaved(trx, userId);
     // No foreign key, since the shared `server` credential has no user.
     await trx.deleteFrom("google_credentials").where("user_id", "=", userId).execute();
     await trx.deleteFrom("google_pending_credentials").where("user_id", "=", userId).execute();

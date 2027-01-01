@@ -7,9 +7,10 @@ import type { AppBindings, AppDeps } from "../app";
 import { admitsEmail } from "../auth";
 import { credentialStillEdits, type EditAccessDeps } from "../bindings/editAccess";
 import { dataSourceIdsOf } from "../bindings/store";
-import { changeLiveBinding, deleteLiveBinding, getLiveBinding, listLiveBindings, recordLiveBindingError, upsertLiveBinding, type LiveBindingRow } from "../live/bindings";
+import { changeLiveBinding, getLiveBinding, listLiveBindings, recordLiveBindingError, upsertLiveBinding, type LiveBindingRow } from "../live/bindings";
 import type { LiveConnector, Refusal } from "../live/connector";
 import { ownerNames } from "./bindings";
+import { keeperToChange, SavedSourceRefusal, setOwner } from "../sources/saved";
 import { createGuard, FORBIDDEN } from "./guard";
 import { credentialOwner, CROSS_SITE, crossSite } from "./google";
 
@@ -56,6 +57,10 @@ export function liveBindingRoutes(deps: AppDeps, connectors: readonly LiveConnec
     app.all(`${LIST}/*`, (c) => c.json(NOT_SET_UP, 404));
     return app;
   }
+  app.onError((error, c) => {
+    if (error instanceof SavedSourceRefusal) return c.json({ error: error.wording, code: "shared_data" }, 403);
+    throw error;
+  });
   const { db, settings } = deps;
   const byId = new Map<string, LiveConnector>(connectors.map((connector) => [connector.id, connector]));
   const nowFn = deps.now ?? (() => new Date());
@@ -77,7 +82,7 @@ export function liveBindingRoutes(deps: AppDeps, connectors: readonly LiveConnec
     if (!scope) return c.json(NOT_FOUND, 404);
     const owner = credentialOwner(c.get("principal"));
     if (!allows(scope.access, "edit") || !owner) return c.json(FORBIDDEN, 403);
-    return { workspaceId: scope.workspaceId, owner };
+    return { workspaceId: scope.workspaceId, owner, manage: allows(scope.access, "manage") };
   }
 
   const ownerStillEdits = (binding: LiveBindingRow, workspaceId: string) =>
@@ -136,11 +141,11 @@ export function liveBindingRoutes(deps: AppDeps, connectors: readonly LiveConnec
   async function requireReadable(c: Context<AppBindings>) {
     const bound = await requireBinding(c);
     if (bound instanceof Response) return bound;
-    const { binding, connector, workspaceId, reportId, dataSourceId } = bound;
+    const { binding, connector, workspaceId, dataSourceId } = bound;
     const refusal = connector.refuse?.(binding);
     if (refusal) return refused(c, refusal);
     if (await ownerStillEdits(binding, workspaceId)) return bound;
-    await recordLiveBindingError(db, reportId, dataSourceId, "not_editor", nowFn());
+    await recordLiveBindingError(db, binding.reportId, dataSourceId, "not_editor", nowFn());
     return c.json({ error: connector.backend.ownerCannotEditMessage, code: "not_editor" }, 409);
   }
 
@@ -175,6 +180,7 @@ export function liveBindingRoutes(deps: AppDeps, connectors: readonly LiveConnec
     if ("refusal" in read) return refused(c, read.refusal);
     if (await heldByAnother(existing, auth.owner, auth.workspaceId)) return forbidden(c, connector);
 
+    const keeper = await keeperToChange(db, { reportId, dataSourceId, manage: auth.manage });
     const { connectionId, target, keep } = read;
     try {
       const { target: learned, ...described } = await connector.describe({ connectionId, credentialOwner: auth.owner, target });
@@ -182,7 +188,7 @@ export function liveBindingRoutes(deps: AppDeps, connectors: readonly LiveConnec
       const binding = await upsertLiveBinding(
         db,
         {
-          reportId,
+          reportId: keeper,
           dataSourceId,
           connector: connector.id,
           connectionId,
@@ -193,6 +199,7 @@ export function liveBindingRoutes(deps: AppDeps, connectors: readonly LiveConnec
         },
         nowFn(),
       );
+      await setOwner(db, keeper, auth.owner);
       return c.json({ binding: await editorView(binding, auth.owner), ...described });
     } catch (error) {
       return connector.failure(c, error, "bind");
@@ -202,7 +209,7 @@ export function liveBindingRoutes(deps: AppDeps, connectors: readonly LiveConnec
   app.patch(ONE, async (c) => {
     const bound = await requireBinding(c);
     if (bound instanceof Response) return bound;
-    const { binding, connector, owner, reportId, dataSourceId } = bound;
+    const { binding, connector, owner, dataSourceId } = bound;
     const body = await readBody(c);
     if (!body) return c.json(BAD_BODY, 400);
     const { freshnessSeconds } = body;
@@ -214,9 +221,10 @@ export function liveBindingRoutes(deps: AppDeps, connectors: readonly LiveConnec
     // Live runs every view's queries on the owner's account or database: only they may switch it on.
     const goesLive = freshnessSeconds === 0 && binding.freshnessSeconds !== 0;
     if ((goesLive || change?.ownerOnly) && binding.credentialOwner !== owner) return forbidden(c, connector);
+    await keeperToChange(db, { reportId: bound.reportId, dataSourceId, manage: bound.manage });
     const updated = await changeLiveBinding(
       db,
-      reportId,
+      binding.reportId,
       dataSourceId,
       { ...(freshnessSeconds !== undefined && { freshnessSeconds }), ...(change && { target: change.target, startsRevision: change.startsRevision }) },
       nowFn(),
@@ -228,7 +236,8 @@ export function liveBindingRoutes(deps: AppDeps, connectors: readonly LiveConnec
   app.post(`${ONE}/refresh`, async (c) => {
     const bound = await requireReadable(c);
     if (bound instanceof Response) return bound;
-    const { binding, connector, owner, reportId, dataSourceId } = bound;
+    const { binding, connector, owner, dataSourceId } = bound;
+    const { reportId } = binding;
     try {
       const { target, ...described } = await connector.describe(binding);
       const updated = await changeLiveBinding(db, reportId, dataSourceId, { ...(target && { target }), startsRevision: true, synced: true }, nowFn());
@@ -249,18 +258,6 @@ export function liveBindingRoutes(deps: AppDeps, connectors: readonly LiveConnec
     } catch (error) {
       return bound.connector.failure(c, error, "preview");
     }
-  });
-
-  app.delete(ONE, async (c) => {
-    const reportId = c.req.param("reportId");
-    const dataSourceId = c.req.param("dataSourceId");
-    const auth = await requireEditor(c, reportId, dataSourceId);
-    if (auth instanceof Response) return auth;
-    const binding = await getLiveBinding(db, reportId, dataSourceId);
-    const connector = binding && byId.get(binding.connector);
-    if (connector && (await heldByAnother(binding, auth.owner, auth.workspaceId))) return forbidden(c, connector);
-    if (connector) await deleteLiveBinding(db, reportId, dataSourceId);
-    return c.body(null, 204);
   });
 
   return app;

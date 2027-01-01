@@ -1,21 +1,23 @@
+import { useRef, type ReactNode } from "react";
 import { formatExactTime, formatRelativeTime } from "../../app/formatTime";
 import { useBoundSources } from "../../app/sheetBindings";
-import { columnsWarning, refreshDataSourceFields, refreshSheet, savedColumnNames } from "../../data/actions";
+import { savedSourcePath, useSavedInReport } from "../../app/savedSources";
+import { attachFile, columnsWarning, refreshDataSourceFields, refreshSheet, savedColumnNames } from "../../data/actions";
+import { FILE_ACCEPT } from "../../data/fileFormats";
 import { useDataStatus } from "../../data/status";
+import { MAX_DESCRIPTION_LENGTH } from "../../document/fieldSemantics";
 import { useDocumentStore } from "../../document/store";
+import { useSavedInReportLoaded } from "../../hooks/useSavedInReport";
 import { useSourceProfile } from "../../hooks/useSourceProfile";
 import { useNow } from "../../hooks/useUntracked";
 import { isLiveSource, type DataSource } from "../../document/types";
-import type { FailureNotice } from "../../app/refreshFailure";
-import type { BoundState } from "../../app/sheetBindings";
-import type { SourceStatus } from "../../data/status";
 import { useUiStore } from "../../ui/store";
 import { Button, IconButton } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { Notice } from "../ui/Notice";
 import { Spinner } from "../ui/Spinner";
 import { LiveSourceSection } from "./LiveSourceSection";
-import { ReconnectButton, useBoundFailure, useReconnect, useSourcePrompt, type Reconnect } from "./boundSourceHooks";
+import { ReconnectButton, useBoundFailure, useReconnect, useSourcePrompt } from "./boundSourceHooks";
 import { FieldTable } from "./FieldTable";
 import { FreshnessSection } from "./FreshnessSection";
 import { ModalShell } from "./ModalShell";
@@ -29,32 +31,32 @@ export function DataSourceEditor() {
   const section = useUiStore((s) => s.activeDataSourceSection);
   const close = useUiStore((s) => s.closeDataSource);
   const ds = useDocumentStore((s) => s.report.dataSources.find((d) => d.id === id));
-  const status = useDataStatus((s) => (id ? s.sources[id] : undefined));
-  const binding = useBoundSources((s) => (id ? s.bound[id] : undefined));
-  const failure = useBoundFailure(id ?? undefined);
-  const reconnect = useReconnect(id ?? "");
+  const updateDataSource = useDocumentStore((s) => s.updateDataSource);
 
-  if (!id || !ds) return null;
-  return <DataSourceEditorBody ds={ds} section={section} status={status} binding={binding} failure={failure} reconnect={reconnect} close={close} />;
+  if (!ds) return null;
+  return (
+    <ModalShell label={`Data source: ${ds.name}`} onClose={close} liveEdits>
+      <DataSourceSettings
+        ds={ds}
+        section={section}
+        name={
+          <input value={ds.name} onChange={(e) => updateDataSource(ds.id, { name: e.target.value })} aria-label="Data source name" className={SOURCE_NAME_INPUT} />
+        }
+        onClose={close}
+      />
+    </ModalShell>
+  );
 }
 
-function DataSourceEditorBody({
-  ds,
-  section,
-  status,
-  binding,
-  failure,
-  reconnect,
-  close,
-}: {
-  ds: DataSource;
-  section: "fields" | "parameters";
-  status: SourceStatus | undefined;
-  binding: BoundState | undefined;
-  failure: FailureNotice | undefined;
-  reconnect: Reconnect;
-  close: () => void;
-}) {
+export const SOURCE_NAME_INPUT =
+  "h-6 w-full max-w-sm rounded border border-transparent bg-transparent px-1 text-sm font-semibold text-zinc-900 outline-none hover:border-zinc-200 focus:border-indigo-400 focus:bg-white focus:ring-2 focus:ring-indigo-100";
+
+/** A source's fields, connection and preview: in a report's editor, and on a saved source's own page (which has nothing to close). */
+export function DataSourceSettings({ ds, section, name, onClose }: { ds: DataSource; section: "fields" | "parameters"; name: ReactNode; onClose?: () => void }) {
+  const status = useDataStatus((s) => s.sources[ds.id]);
+  const binding = useBoundSources((s) => s.bound[ds.id]);
+  const failure = useBoundFailure(ds.id);
+  const reconnect = useReconnect(ds.id);
   const now = useNow();
   const updateDataSource = useDocumentStore((s) => s.updateDataSource);
   const prompt = useSourcePrompt(ds);
@@ -76,26 +78,23 @@ function DataSourceEditorBody({
   const columnsNotice = profile && !rebuilding ? columnsWarning(profile.columns, savedColumnNames(ds)) : undefined;
 
   return (
-    <ModalShell label={`Data source: ${ds.name}`} onClose={close} liveEdits>
+    <>
       <div className="flex flex-wrap items-center gap-2 border-b border-zinc-200 px-3 py-2.5 sm:flex-nowrap sm:gap-3 sm:px-4 sm:py-3">
         <div className="hidden size-8 shrink-0 items-center justify-center rounded-lg bg-zinc-100 text-zinc-600 sm:flex">
           <Icon name="table" size={16} />
         </div>
         <div className="min-w-0 flex-1">
-          <input
-            value={ds.name}
-            onChange={(e) => updateDataSource(ds.id, { name: e.target.value })}
-            aria-label="Data source name"
-            className="h-6 w-full max-w-sm rounded border border-transparent bg-transparent px-1 text-sm font-semibold text-zinc-900 outline-none hover:border-zinc-200 focus:border-indigo-400 focus:bg-white focus:ring-2 focus:ring-indigo-100"
-          />
+          {name}
           <div className="truncate px-1 text-xs text-zinc-500">
             {ds.fileName} · {ds.rowCount !== undefined ? `${ds.rowCount.toLocaleString()} rows` : "rows unknown"} ·{" "}
             {ds.fields.length} fields
           </div>
         </div>
-        <IconButton label="Close" className="shrink-0 sm:order-last" onClick={close}>
-          <Icon name="x" />
-        </IconButton>
+        {onClose && (
+          <IconButton label="Close" className="shrink-0 sm:order-last" onClick={onClose}>
+            <Icon name="x" />
+          </IconButton>
+        )}
         <div className="flex w-full items-center justify-end gap-2 sm:w-auto sm:gap-3">
           {rebuilding && (
             <span className="flex shrink-0 items-center gap-1.5 text-xs text-zinc-500">
@@ -112,6 +111,7 @@ function DataSourceEditorBody({
               {refreshFieldsMessage(refreshResult)}
             </span>
           )}
+          {!isLiveSource(ds) && !isSheet && !needsFile && <ReplaceFileButton ds={ds} busy={busy} />}
           {!isLiveSource(ds) && (
             <Button
               className="shrink-0 whitespace-nowrap"
@@ -133,6 +133,20 @@ function DataSourceEditorBody({
           )}
         </div>
       </div>
+
+      <div className="border-b border-zinc-200 px-3 py-2 sm:px-4">
+        <textarea
+          value={ds.description ?? ""}
+          onChange={(e) => updateDataSource(ds.id, { description: e.target.value || undefined })}
+          maxLength={MAX_DESCRIPTION_LENGTH}
+          rows={1}
+          aria-label="Description"
+          placeholder="Describe this data for your team and AI tools, such as what one row is, or which currency amounts are in"
+          className="field-sizing-content max-h-24 min-h-6 w-full resize-none rounded border border-transparent bg-transparent px-1 py-0.5 text-xs leading-5 text-zinc-700 outline-none placeholder:text-zinc-400 hover:border-zinc-200 focus:border-indigo-400 focus:bg-white focus:ring-2 focus:ring-indigo-100"
+        />
+      </div>
+
+      {onClose && <SavedSourceNote ds={ds} />}
 
       {isLiveSource(ds) && <LiveSourceSection key={ds.id} ds={ds} />}
 
@@ -285,8 +299,62 @@ function DataSourceEditorBody({
         <span className="min-w-0 truncate text-xs text-zinc-500">
           {ds.rowCount !== undefined ? `${ds.rowCount.toLocaleString()} rows` : "Rows unknown"} · {ds.fields.length} fields · changes are saved as you make them
         </span>
-        <Button variant="primary" className="shrink-0 whitespace-nowrap" onClick={close}>Done</Button>
+        {onClose && (
+          <Button variant="primary" className="shrink-0 whitespace-nowrap" onClick={onClose}>
+            Done
+          </Button>
+        )}
       </div>
-    </ModalShell>
+    </>
+  );
+}
+
+function ReplaceFileButton({ ds, busy }: { ds: DataSource; busy: boolean }) {
+  const input = useRef<HTMLInputElement>(null);
+  return (
+    <>
+      <Button
+        className="shrink-0 whitespace-nowrap"
+        disabled={busy}
+        aria-busy={busy || undefined}
+        title="Use the rows of another file. Columns are matched by name, and your field settings are kept."
+        onClick={() => input.current?.click()}
+      >
+        {busy ? <Spinner size={12} className="shrink-0 text-indigo-600" /> : <Icon name="upload" size={14} className="shrink-0" />}
+        {busy ? "Replacing…" : "Replace file"}
+      </Button>
+      <input
+        ref={input}
+        type="file"
+        accept={FILE_ACCEPT}
+        aria-label="Choose the new file"
+        hidden
+        onChange={(event) => {
+          const file = event.currentTarget.files?.[0];
+          event.currentTarget.value = "";
+          if (file) void attachFile(ds, file, { replaces: true });
+        }}
+      />
+    </>
+  );
+}
+
+/** What changing this source here does elsewhere. */
+function SavedSourceNote({ ds }: { ds: DataSource }) {
+  const reportId = useDocumentStore((s) => s.report.id);
+  useSavedInReportLoaded();
+  const saved = useSavedInReport((s) => (s.reportId === reportId ? s.available.find((source) => source.id === s.used[ds.id]) : undefined));
+  if (!saved) return null;
+  const others = saved.reports.filter((report) => report.id !== reportId).length;
+  return (
+    <div className="flex flex-wrap items-center gap-x-1.5 border-b border-zinc-200 px-4 py-2 text-xs text-zinc-500 sm:px-5" data-testid="saved-source-note">
+      <span>
+        Saved as{" "}
+        <a href={savedSourcePath(saved.id)} className="font-medium text-indigo-700 hover:underline">
+          {saved.name}
+        </a>
+        {others > 0 ? ` and used in ${others} other ${others === 1 ? "report" : "reports"}. New data and connection changes show in all of them; names, fields and formulas change only here.` : "."}
+      </span>
+    </div>
   );
 }

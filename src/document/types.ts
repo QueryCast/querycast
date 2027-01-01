@@ -98,6 +98,8 @@ export const isLiveTableName = (value: unknown): value is string =>
 export type DataSource = {
   id: string;
   name: string;
+  /** What a row is and what to watch for, in the author's words. AI tools read it too. */
+  description?: string;
   /** "csv" is any file added from disk (CSV, TSV, Excel, Parquet or JSON); the name predates the other formats. */
   kind: "csv" | "sheets" | "bigquery" | "postgres";
   fileName: string;

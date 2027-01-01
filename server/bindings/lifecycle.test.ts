@@ -752,7 +752,8 @@ describe("a removed bound source", () => {
     server.advanceSeconds(1);
     expect((await server.reports.save(created.id, without, rev + 2)).ok).toBe(true);
     await server.database.db.transaction().execute((trx) => dropDetachedBindings(trx, created.id));
-    expect(await server.database.db.selectFrom("sheet_bindings").selectAll().execute()).toEqual([]);
+    expect((await server.reports.save(created.id, report, rev + 3)).ok).toBe(true);
+    expect((await readStored(server, created.id)).bindings).toEqual({});
   });
 
   it("restoring a version without a bound source keeps its binding, so restoring back finds the source bound", async () => {

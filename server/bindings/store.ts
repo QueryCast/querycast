@@ -13,6 +13,7 @@ import type { GridRange } from "../google/google";
 import type { Db, SheetBindingsTable, SheetBindingStatus } from "../db/schema";
 import { holdWorkspace } from "../db/workspaceLock";
 import { uuidv7 } from "../ids";
+import { keeperOf, keepersOf, keptFor } from "../sources/links";
 
 /** The live connector whose bindings run on a Google credential, so they break and go with it. */
 const GOOGLE_CONNECTOR = "bigquery";
@@ -110,9 +111,12 @@ export function bindingOf(row: SheetBindingsTable): Binding {
   };
 }
 
+/** Each is under the document that keeps it, which for a saved source is not the report. */
 export async function bindingsOfReport(db: Db, reportId: string): Promise<Binding[]> {
-  const rows = await db.selectFrom("sheet_bindings").selectAll().where("report_id", "=", reportId).orderBy("created_at").execute();
-  return rows.map(bindingOf);
+  const keepers = await keepersOf(db, reportId);
+  const kept = [reportId, ...[...keepers.values()].filter((id): id is string => id !== null)];
+  const rows = await db.selectFrom("sheet_bindings").selectAll().where("report_id", "in", kept).orderBy("created_at").execute();
+  return keptFor(reportId, keepers, rows).map(bindingOf);
 }
 
 export function dataSourceIdsOf(json: string): Set<string> {
@@ -140,7 +144,7 @@ export async function keepRemovedSourceBindings(trx: Db, reportId: string, previ
   const kept = dataSourceIdsOf(json);
   const removed = [...dataSourceIdsOf(previousJson)].filter((id) => !kept.has(id));
   if (removed.length === 0) return;
-  for (const table of ["sheet_bindings", "live_bindings"] as const) {
+  for (const table of ["sheet_bindings", "live_bindings", "saved_source_links"] as const) {
     await trx.updateTable(table).set({ updated_at: at }).where("report_id", "=", reportId).where("data_source_id", "in", removed).execute();
   }
 }
@@ -153,7 +157,7 @@ export async function dropDetachedBindings(trx: Db, reportId: string): Promise<v
   const report = await trx.selectFrom("reports").select("json").where("id", "=", reportId).executeTakeFirst();
   if (!report) return;
   const kept = [...dataSourceIdsOf(report.json)];
-  for (const table of ["sheet_bindings", "live_bindings"] as const) {
+  for (const table of ["sheet_bindings", "live_bindings", "saved_source_links"] as const) {
     await trx
       .deleteFrom(table)
       .where("report_id", "=", reportId)
@@ -164,6 +168,11 @@ export async function dropDetachedBindings(trx: Db, reportId: string): Promise<v
 }
 
 export async function bindingFor(db: Db, reportId: string, dataSourceId: string): Promise<Binding | null> {
+  const keeper = await keeperOf(db, reportId, dataSourceId);
+  return keeper === null ? null : bindingAt(db, keeper, dataSourceId);
+}
+
+async function bindingAt(db: Db, reportId: string, dataSourceId: string): Promise<Binding | null> {
   const row = await db
     .selectFrom("sheet_bindings")
     .selectAll()
@@ -243,7 +252,7 @@ export async function saveBinding(db: Db, target: BindingTarget, replacing: Bind
       .onConflict((oc) => oc.columns(["report_id", "data_source_id"]).doNothing())
       .execute();
   }
-  const saved = await bindingFor(db, target.reportId, target.dataSourceId);
+  const saved = await bindingAt(db, target.reportId, target.dataSourceId);
   return saved && bindsTo(saved, target) ? saved : null;
 }
 
@@ -312,7 +321,7 @@ async function liveBindingsOfCredential(db: Db, credentialUserId: string, option
   });
 }
 
-/** A binding whose save is merely late is younger than `before` (the gc grace), so it stays. */
+/** Links to saved sources go the same way. A binding whose save is merely late is younger than `before` (the gc grace), so it stays. */
 export async function dropOrphanBindings(db: Db, before: Date): Promise<number> {
   const cutoff = before.toISOString();
   const sheetRows = await db
@@ -329,20 +338,22 @@ export async function dropOrphanBindings(db: Db, before: Date): Promise<number> 
     deleted += Number((await del.executeTakeFirst()).numDeletedRows);
   }
 
-  const liveRows = await db
-    .selectFrom("live_bindings")
-    .innerJoin("reports", "reports.id", "live_bindings.report_id")
-    .select(["live_bindings.report_id as reportId", "live_bindings.data_source_id as dataSourceId", "reports.json as json"])
-    .where("live_bindings.updated_at", "<", cutoff)
-    .execute();
-  for (const orphan of liveRows.filter((row) => !dataSourceIdsOf(row.json).has(row.dataSourceId))) {
-    const del = await db
-      .deleteFrom("live_bindings")
-      .where("report_id", "=", orphan.reportId)
-      .where("data_source_id", "=", orphan.dataSourceId)
-      .where("updated_at", "<", cutoff)
-      .executeTakeFirst();
-    deleted += Number(del.numDeletedRows);
+  for (const table of ["live_bindings", "saved_source_links"] as const) {
+    const rows = await db
+      .selectFrom(table)
+      .innerJoin("reports", "reports.id", `${table}.report_id`)
+      .select([`${table}.report_id as reportId`, `${table}.data_source_id as dataSourceId`, "reports.json as json"])
+      .where(`${table}.updated_at`, "<", cutoff)
+      .execute();
+    for (const orphan of rows.filter((row) => !dataSourceIdsOf(row.json).has(row.dataSourceId))) {
+      const del = await db
+        .deleteFrom(table)
+        .where("report_id", "=", orphan.reportId)
+        .where("data_source_id", "=", orphan.dataSourceId)
+        .where("updated_at", "<", cutoff)
+        .executeTakeFirst();
+      deleted += Number(del.numDeletedRows);
+    }
   }
   return deleted;
 }
@@ -376,7 +387,16 @@ async function credentialIsBroken(db: Db, credentialUserId: string): Promise<boo
 export async function brokenSourceCounts(db: Db, credentialUserId: string): Promise<Map<string, number>> {
   const counts = new Map<string, number>();
   const brokenOnly = !(await credentialIsBroken(db, credentialUserId));
-  for (const row of await liveBindingsOfCredential(db, credentialUserId, { brokenOnly })) counts.set(row.reportId, (counts.get(row.reportId) ?? 0) + 1);
+  const broken = await liveBindingsOfCredential(db, credentialUserId, { brokenOnly });
+  if (broken.length === 0) return counts;
+  const links = await db
+    .selectFrom("saved_source_links as link")
+    .innerJoin("reports", "reports.id", "link.report_id")
+    .select(["link.report_id as reportId", "link.data_source_id as dataSourceId", "link.saved_id as savedId", "reports.json as json"])
+    .where("link.saved_id", "in", [...new Set(broken.map((row) => row.reportId))])
+    .execute();
+  const using = links.filter((link) => dataSourceIdsOf(link.json).has(link.dataSourceId));
+  for (const { reportId } of [...broken, ...using]) counts.set(reportId, (counts.get(reportId) ?? 0) + 1);
   return counts;
 }
 
@@ -387,6 +407,8 @@ export type BrokenSource = {
   sourceName: string;
   reason: BrokenReason;
   kind?: "bigquery";
+  /** `reportId` is a saved source, which has a page of its own. */
+  saved?: true;
 };
 
 /** Only that credential's own bindings, never a co-editor's. */
@@ -401,6 +423,7 @@ export async function brokenSourcesOf(db: Db, credentialUserId: string): Promise
       "sheet_bindings.status as status",
       "sheet_bindings.broken_reason as brokenReason",
       "reports.name as reportName",
+      "reports.kind as reportKind",
       "reports.json as json",
       "reports.updated_at as updatedAt",
     ])
@@ -415,6 +438,7 @@ export async function brokenSourcesOf(db: Db, credentialUserId: string): Promise
       "live_bindings.data_source_id as dataSourceId",
       "live_bindings.last_error_reason as brokenReason",
       "reports.name as reportName",
+      "reports.kind as reportKind",
       "reports.json as json",
       "reports.updated_at as updatedAt",
     ])
@@ -451,6 +475,7 @@ export async function brokenSourcesOf(db: Db, credentialUserId: string): Promise
       sourceName: sources[index]!.name,
       reason,
       ...(row.kind && { kind: row.kind }),
+      ...(row.reportKind === "data" && { saved: true as const }),
       order: index,
     });
   }

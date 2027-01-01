@@ -25,6 +25,7 @@ const KIND_NAMES: Record<DataSource["kind"], string> = { csv: "file", sheets: "G
 export const sourceView = (ds: DataSource) => ({
   id: ds.id,
   name: ds.name,
+  ...(ds.description && { description: ds.description }),
   kind: KIND_NAMES[ds.kind],
   ...(ds.rowCount !== undefined && { rowCount: ds.rowCount }),
   fields: ds.fields.map(fieldView),

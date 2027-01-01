@@ -65,6 +65,8 @@ it goes through the server, which has to read it.
   and the owner's next autosave repeats it, so a hash there proves nothing.
 - A blob stays alive while something references it: a `blob_refs` row (written whenever a report or version is saved, for the bytes it was given),
   a `report_files` row, or a sheet binding's snapshot hash (`server/blobs/refs.ts`).
+- A report also reads what its [saved sources](03_data-sources.md#saved-sources) were given, for as long as it may use them
+  (`readThrough()`).
 
 ## DuckDB
 
@@ -96,7 +98,7 @@ briefly use two and a half times the setting.
 ## Garbage collection
 
 `querycast job gc` (`server/jobs/gc.ts`) thins versions older than 30 days to the newest of each day, deletes blobs
-nothing references once they are more than 7 days old, drops orphaned bindings and expired or collected pending
+nothing references once they are more than 7 days old, drops orphaned bindings, saved sources nothing was ever added to, and expired or collected pending
 uploads, and prunes expired live query cache rows. It is safe to run while the server is up: each blob goes under its
 workspace's lock, which registrations also take, either reserving the bytes in `pending_uploads` or checking for them
 again under it, so a registration never attaches a blob gc is deleting. Startup only checks that

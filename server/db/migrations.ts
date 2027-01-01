@@ -520,7 +520,7 @@ const migrations: Record<string, Migration> = {
           .execute();
       }
       for (const report of reports) {
-        await writeRefs(db, report.workspace_id, report.id, { kind: "report", id: report.id }, report.json);
+        await writeRefs(db, report.workspace_id, report.id, { kind: "report", id: report.id }, report.json, new Map());
       }
     },
   },
@@ -829,6 +829,23 @@ const migrations: Record<string, Migration> = {
         .execute();
       await db.schema.createIndex("ai_changes_by_report").on("ai_changes").columns(["report_id", "created_at"]).execute();
       await db.schema.createIndex("ai_changes_by_request").on("ai_changes").columns(["owner", "request_hash"]).execute();
+    },
+  },
+  "023_saved_sources": {
+    async up(db: Kysely<any>) {
+      await db.schema.alterTable("reports").addColumn("kind", "text", (col) => col.notNull().defaultTo("report")).execute();
+      await db.schema.alterTable("reports").addColumn("shared", "integer", (col) => col.notNull().defaultTo(0)).execute();
+      await db.schema
+        .createTable("saved_source_links")
+        .addColumn("report_id", "text", (col) => col.notNull().references("reports.id").onDelete("cascade"))
+        .addColumn("data_source_id", "text", (col) => col.notNull())
+        .addColumn("saved_id", "text", (col) => col.references("reports.id").onDelete("set null"))
+        .addColumn("linked_by", "text")
+        .addColumn("created_at", "text", (col) => col.notNull())
+        .addColumn("updated_at", "text", (col) => col.notNull())
+        .addPrimaryKeyConstraint("saved_source_links_pk", ["report_id", "data_source_id"])
+        .execute();
+      await db.schema.createIndex("saved_source_links_by_saved").on("saved_source_links").column("saved_id").execute();
     },
   },
 };

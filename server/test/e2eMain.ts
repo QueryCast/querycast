@@ -14,6 +14,7 @@ import { createAccessTokenCache } from "../google/tokenCache";
 import { createLogger } from "../log";
 import { folderAssets } from "../routes/assets";
 import { resolveSettings } from "../settings";
+import { readThrough } from "../sources/links";
 import { startServer } from "../start";
 import { createFakeBigQuery } from "./fakeBigQuery";
 import { createFakeGoogle } from "./fakeGoogle";
@@ -109,7 +110,7 @@ const TIME_COLUMNS = ["last_checked_at", "refresh_requested_at", "last_failure_a
 /** Ages the rows instead of moving the clock, since browser clocks stay real. */
 async function ageBindings(seconds: number, reportId?: string): Promise<number> {
   let query = db.selectFrom("sheet_bindings").select(["id", ...TIME_COLUMNS]);
-  if (reportId) query = query.where("report_id", "=", reportId);
+  if (reportId) query = query.where("report_id", "in", await readThrough(db, reportId));
   const rows = await query.execute();
   const older = (value: string | null) => (value ? new Date(Date.parse(value) - seconds * 1000).toISOString() : null);
   for (const row of rows) {

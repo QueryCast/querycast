@@ -44,19 +44,46 @@ function AiConnectionsButton() {
   );
 }
 
-function LibraryShell({ showSignOut = false, children }: { showSignOut?: boolean; children: ReactNode }) {
+const SECTIONS = [
+  { id: "reports", label: "Reports", href: "/" },
+  { id: "data", label: "Data", href: "/data" },
+] as const;
+
+/** `section`: which list is open, for someone who has a library. */
+export function LibraryShell({ showSignOut = false, section, children }: { showSignOut?: boolean; section?: (typeof SECTIONS)[number]["id"]; children: ReactNode }) {
   // Google sign-in ready before Connect is clicked, so its window opens inside the click.
   useEffect(() => warmGoogleConnect(), []);
   return (
     <div className="flex min-h-full flex-col bg-zinc-50 text-zinc-900">
       <header className="flex h-12 shrink-0 items-center border-b border-zinc-200 bg-white">
         <div className="mx-auto flex w-full max-w-4xl items-center justify-between gap-4 px-4 sm:px-6">
-          <a
-            href="/"
-            className="-ml-1.5 inline-flex h-8 items-center gap-2 rounded-md px-1.5 text-zinc-900 transition-colors duration-200 hover:bg-zinc-100 motion-reduce:transition-none"
-          >
-            <img src="/wordmark.svg" alt="QueryCast" className="h-7 w-auto" />
-          </a>
+          <div className="flex min-w-0 items-center gap-1 sm:gap-3">
+            <a
+              href="/"
+              className="-ml-1.5 inline-flex h-8 shrink-0 items-center gap-2 rounded-md px-1.5 text-zinc-900 transition-colors duration-200 hover:bg-zinc-100 motion-reduce:transition-none"
+            >
+              <picture>
+                <source media="(min-width: 40rem)" srcSet="/wordmark.svg" />
+                <img src={section ? "/icon.svg" : "/wordmark.svg"} alt="QueryCast" className="h-7 w-auto" />
+              </picture>
+            </a>
+            {section && (
+              <nav aria-label="Library" className="flex items-center gap-0.5">
+                {SECTIONS.map(({ id, label, href }) => (
+                  <a
+                    key={id}
+                    href={href}
+                    aria-current={id === section ? "page" : undefined}
+                    className={`inline-flex h-7 items-center rounded-md px-2 text-[13px] font-medium transition-colors duration-200 motion-reduce:transition-none ${
+                      id === section ? "bg-zinc-100 text-zinc-900" : "text-zinc-500 hover:bg-zinc-50 hover:text-zinc-900"
+                    }`}
+                  >
+                    {label}
+                  </a>
+                ))}
+              </nav>
+            )}
+          </div>
           <div className="flex min-w-0 items-center gap-1">
             {!hasSignIn() && googleConnectOffered() && <GoogleConnectionButton />}
             {serverAuthMode() === "none" && !isShareViewSession() && <AiConnectionsButton />}
@@ -74,7 +101,7 @@ export function LibraryLoading() {
   return (
     <LibraryShell>
       <main aria-busy="true" className="mx-auto w-full max-w-4xl flex-1 px-4 py-8 sm:px-6 sm:py-12">
-        <span className="sr-only">Loading reports</span>
+        <span className="sr-only">Loading</span>
         <div className="mb-6 flex items-center justify-between gap-4">
           <div className="space-y-2">
             <div className="h-7 w-28 animate-pulse rounded-md bg-zinc-200 motion-reduce:animate-none" />
@@ -101,24 +128,24 @@ export function LibraryLoading() {
   );
 }
 
-export function LibraryNotFound({ showSignOut }: { showSignOut: boolean }) {
+export function LibraryNotFound({ showSignOut, data = false }: { showSignOut: boolean; data?: boolean }) {
   return (
     <LibraryShell showSignOut={showSignOut}>
       <main className="mx-auto flex w-full max-w-4xl flex-1 items-center justify-center px-4 py-12 sm:px-6">
         <section className="w-full max-w-md rounded-2xl border border-zinc-200 bg-white px-6 py-12 text-center shadow-xs">
           <div className="mx-auto mb-4 flex size-12 items-center justify-center rounded-xl bg-zinc-100 text-zinc-500">
-            <Icon name="page" size={24} />
+            <Icon name={data ? "database" : "page"} size={24} />
           </div>
-          <h1 className="text-lg font-semibold text-zinc-900 text-balance">Report not found</h1>
+          <h1 className="text-lg font-semibold text-zinc-900 text-balance">{data ? "Data not found" : "Report not found"}</h1>
           <p className="mt-2 text-sm text-zinc-500 text-pretty">
-            This report may have been deleted, or the link may be incorrect.
+            {data ? "It may have been deleted, or its owner hasn’t shared it with the workspace." : "This report may have been deleted, or the link may be incorrect."}
           </p>
           <a
-            href="/"
+            href={data ? "/data" : "/"}
             className="mt-6 inline-flex h-9 items-center justify-center gap-2 rounded-md bg-primary px-4 text-sm font-semibold text-white shadow-sm transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-primary-hover active:bg-primary-pressed active:scale-[0.98] motion-reduce:transition-none motion-reduce:transform-none"
           >
             <Icon name="arrowLeft" size={14} className="shrink-0" />
-            Back to library
+            {data ? "Back to data" : "Back to library"}
           </a>
         </section>
       </main>
@@ -212,12 +239,43 @@ export function LibraryError({ showSignOut, retrying, onRetry }: { showSignOut: 
   );
 }
 
-type Feedback = {
+export type Feedback = {
   kind: "success" | "error";
   message: string;
   href?: string;
   upgradeUrl?: string;
 };
+
+export function FeedbackBanner({ feedback, onDismiss, children }: { feedback: Feedback; onDismiss: () => void; children?: ReactNode }) {
+  return (
+    <div
+      role={feedback.kind === "error" ? "alert" : "status"}
+      aria-live="polite"
+      className={`mb-4 flex items-center gap-2 rounded-lg border px-3 py-2 text-sm shadow-xs ${
+        feedback.kind === "error" ? "border-red-200 bg-red-50 text-red-800" : "border-zinc-200 bg-white text-zinc-700"
+      }`}
+    >
+      <Icon
+        name={feedback.kind === "error" ? "warning" : "check"}
+        size={16}
+        className={`shrink-0 ${feedback.kind === "error" ? "text-red-600" : "text-emerald-600"}`}
+      />
+      <span className="min-w-0 flex-1 break-words">{feedback.message}</span>
+      {feedback.href && (
+        <a
+          href={feedback.href}
+          className="shrink-0 rounded-md px-2 py-1 text-xs font-semibold text-indigo-600 transition-colors duration-200 hover:bg-indigo-50 hover:text-indigo-700"
+        >
+          Open
+        </a>
+      )}
+      {children}
+      <IconButton label={feedback.kind === "error" ? "Dismiss error" : "Dismiss notice"} className="shrink-0" onClick={onDismiss}>
+        <Icon name="x" size={14} />
+      </IconButton>
+    </div>
+  );
+}
 
 type LibraryPageProps = {
   /** `null` when they have no library of their own, only reports shared with them. */
@@ -398,29 +456,7 @@ export function LibraryPage({ reports, shared = [], showSignOut, onCreate, onCre
     ) : null;
 
   const feedbackBanner = feedback && (
-    <div
-      role={feedback.kind === "error" ? "alert" : "status"}
-      aria-live="polite"
-      className={`mb-4 flex items-center gap-2 rounded-lg border px-3 py-2 text-sm shadow-xs ${
-        feedback.kind === "error"
-          ? "border-red-200 bg-red-50 text-red-800"
-          : "border-zinc-200 bg-white text-zinc-700"
-      }`}
-    >
-      <Icon
-        name={feedback.kind === "error" ? "warning" : "check"}
-        size={16}
-        className={`shrink-0 ${feedback.kind === "error" ? "text-red-600" : "text-emerald-600"}`}
-      />
-      <span className="min-w-0 flex-1 break-words">{feedback.message}</span>
-      {feedback.href && (
-        <a
-          href={feedback.href}
-          className="shrink-0 rounded-md px-2 py-1 text-xs font-semibold text-indigo-600 transition-colors duration-200 hover:bg-indigo-50 hover:text-indigo-700"
-        >
-          Open
-        </a>
-      )}
+    <FeedbackBanner feedback={feedback} onDismiss={() => setFeedback(null)}>
       {feedback.upgradeUrl && (
         <button
           type="button"
@@ -433,14 +469,7 @@ export function LibraryPage({ reports, shared = [], showSignOut, onCreate, onCre
           {openingPlan ? "Opening…" : "Upgrade"}
         </button>
       )}
-      <IconButton
-        label={feedback.kind === "error" ? "Dismiss error" : "Dismiss notice"}
-        className="shrink-0"
-        onClick={() => setFeedback(null)}
-      >
-        <Icon name="x" size={14} />
-      </IconButton>
-    </div>
+    </FeedbackBanner>
   );
 
   if (reports === null) {
@@ -491,7 +520,7 @@ export function LibraryPage({ reports, shared = [], showSignOut, onCreate, onCre
   };
 
   return (
-    <LibraryShell showSignOut={showSignOut}>
+    <LibraryShell showSignOut={showSignOut} section="reports">
       <main className="mx-auto w-full max-w-4xl flex-1 px-4 py-8 sm:px-6 sm:py-12">
         <div className="mb-6 flex items-center justify-between gap-4">
           <div className="min-w-0">
@@ -605,14 +634,18 @@ export function LibraryPage({ reports, shared = [], showSignOut, onCreate, onCre
           onConfirm={handleDelete}
           onCancel={() => setDeleting(null)}
         >
-          <span className="font-medium text-zinc-900">{deleting.name}</span> and its stored data will be deleted. This can’t be undone.
+          <span className="font-medium text-zinc-900">{deleting.name}</span> will be deleted. This can’t be undone. Its data stays on the{" "}
+          <a href="/data" className="font-medium text-indigo-700 hover:underline">
+            Data
+          </a>{" "}
+          page.
         </ConfirmDialog>
       )}
     </LibraryShell>
   );
 }
 
-type RowAction = { label: string; icon: IconName; onSelect: () => void; danger?: boolean };
+export type RowAction = { label: string; icon: IconName; onSelect: () => void; danger?: boolean };
 
 function ReportRow({
   report,
@@ -643,7 +676,8 @@ function ReportRow({
   if (renaming) {
     return (
       <InlineRenameRow
-        report={report}
+        name={report.name}
+        label="Report name"
         busy={busy}
         onCancel={onCancelRename}
         onCommit={onCommitRename}
@@ -691,7 +725,7 @@ function ReportRow({
       </a>
       <div className="shrink-0 pr-3">
         {actions.length > 0 ? (
-          <ReportRowMenu reportName={report.name} busy={busy} actions={actions} />
+          <RowMenu name={report.name} busy={busy} actions={actions} />
         ) : (
           <span className="block size-8" aria-hidden="true" />
         )}
@@ -700,18 +734,20 @@ function ReportRow({
   );
 }
 
-function InlineRenameRow({
-  report,
+export function InlineRenameRow({
+  name,
+  label,
   busy,
   onCancel,
   onCommit,
 }: {
-  report: ReportSummary;
+  name: string;
+  label: string;
   busy: boolean;
   onCancel: () => void;
   onCommit: (name: string) => void;
 }) {
-  const [draft, setDraft] = useState(report.name);
+  const [draft, setDraft] = useState(name);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -726,7 +762,7 @@ function InlineRenameRow({
     e.preventDefault();
     const trimmed = draft.trim();
     if (!trimmed) return;
-    if (trimmed === report.name) {
+    if (trimmed === name) {
       onCancel();
       return;
     }
@@ -750,7 +786,7 @@ function InlineRenameRow({
               onCancel();
             }
           }}
-          aria-label="Report name"
+          aria-label={label}
           spellCheck={false}
           className="h-9 min-w-0 flex-1 rounded-md border border-indigo-400 bg-white px-3 text-sm font-medium text-zinc-900 outline-none ring-2 ring-indigo-100 disabled:bg-zinc-50 disabled:text-zinc-400"
         />
@@ -786,7 +822,7 @@ function InlineRenameRow({
   );
 }
 
-function ReportRowMenu({ reportName, busy, actions }: { reportName: string; busy: boolean; actions: RowAction[] }) {
+export function RowMenu({ name, busy, actions }: { name: string; busy: boolean; actions: RowAction[] }) {
   const [anchor, setAnchor] = useState<HTMLSpanElement | null>(null);
   const [open, setOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -831,7 +867,7 @@ function ReportRowMenu({ reportName, busy, actions }: { reportName: string; busy
     <>
       <span ref={setAnchor} className="inline-flex">
         <IconButton
-          label={`Actions for ${reportName}`}
+          label={`Actions for ${name}`}
           aria-haspopup="menu"
           aria-expanded={open}
           disabled={busy}
@@ -843,11 +879,11 @@ function ReportRowMenu({ reportName, busy, actions }: { reportName: string; busy
           {busy ? <Spinner size={14} className="text-indigo-600" /> : <Icon name="more" size={16} />}
         </IconButton>
       </span>
-      <Popover label={`Actions for ${reportName}`} anchor={anchor} open={open} onClose={close} align="end" width={176}>
+      <Popover label={`Actions for ${name}`} anchor={anchor} open={open} onClose={close} align="end" width={200}>
         <div
           ref={menuRef}
           role="menu"
-          aria-label={`Actions for ${reportName}`}
+          aria-label={`Actions for ${name}`}
           onKeyDown={onMenuKeyDown}
           className="flex flex-col p-1"
         >

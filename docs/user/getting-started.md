@@ -20,6 +20,8 @@ select a chart to see its fields. The orders are fictional, and you can edit or 
 The library is the first page you see. It lists your reports, the most recently edited first. **New report** creates an
 empty report and opens it. Each report's **⋯** menu has **Rename**, **Duplicate** and **Delete**.
 
+**Data**, next to **Reports**, lists the data you've added, to [use again in any report](adding-data.md#using-data-again).
+
 With sign-in, reports that someone shared with you through an edit link appear under **Shared with me**.
 
 ## Editing and viewing

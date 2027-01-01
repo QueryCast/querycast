@@ -58,6 +58,17 @@ async function memberRole(db: Db, principal: Principal, workspaceId: string): Pr
   }
 }
 
+/**
+ * A saved source on a person's own database or private sheet is theirs alone until they share it. Nobody has `manage`:
+ * it can't be copied or given a link, and its own routes rename, share and delete it. `null`: a report.
+ */
+async function savedSourceAccess(db: Db, principal: Principal, reportId: string): Promise<Access | null> {
+  const row = await db.selectFrom("reports").select(["owner", "shared"]).where("id", "=", reportId).where("kind", "=", "data").executeTakeFirst();
+  if (!row) return null;
+  const someoneElses = principal.kind === "user" && row.owner !== null && row.owner !== principal.userId;
+  return someoneElses && Number(row.shared) !== 1 ? NO_ACCESS : GRANTED;
+}
+
 export function createAuthorise(db: Db, now: () => Date = () => new Date()): Authorise {
   return async (principal, resource) => {
     if (principal.kind === "share-link") {
@@ -73,7 +84,9 @@ export function createAuthorise(db: Db, now: () => Date = () => new Date()): Aut
           return (await reportShowsImage(db, principal.workspaceId, principal.reportId, resource.sha256)) ? VIEW_ONLY : NO_ACCESS;
       }
     }
-    if ((await memberRole(db, principal, resource.workspaceId)) === "edit") return FULL_ACCESS;
+    if ((await memberRole(db, principal, resource.workspaceId)) === "edit") {
+      return (resource.kind === "report" && (await savedSourceAccess(db, principal, resource.reportId))) || FULL_ACCESS;
+    }
     if (principal.kind !== "user") return NO_ACCESS;
     switch (resource.kind) {
       case "workspace":

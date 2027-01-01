@@ -73,12 +73,12 @@ export function aiToolServer({ reports, limiter, log }: { reports: AiReports; li
   tool<{ reportId?: string; sourceId?: string; search?: string; query?: Partial<QuerySpec> }>(
     "explore_data",
     "Explore data",
-    "Without arguments, lists the data sources in this person's reports. With reportId and sourceId, shows that source's fields, how full and varied they are, and sample rows. With query too, answers a question about the data. Queries on BigQuery can cost the person money, so ask only for what you need.",
-    input({ reportId: text("The report the source is in."), sourceId: text("The source's id in that report."), search: text("When listing: part of a source's or report's name."), query: QUERY }),
+    "Without arguments, lists the data this person has saved, which add_source brings into a report. With sourceId, shows one: its fields, how full and varied they are, and sample rows. With query too, answers a question about the data. Queries on BigQuery can cost the person money, so ask only for what you need.",
+    input({ sourceId: text("From this list. With reportId, a source's id in that report."), reportId: text("To look at data through a report, with the fields and formulas it has there."), search: text("When listing: part of a name or description."), query: QUERY }),
     READS,
     ({ reportId, sourceId, search, query }) => {
       if (reportId === undefined && sourceId === undefined && query === undefined) return reports.sources(caller, { search });
-      if (reportId === undefined || sourceId === undefined) throw new AiRefusal("Give both reportId and sourceId, or neither to list the data sources.");
+      if (sourceId === undefined) throw new AiRefusal("Give a sourceId, or nothing to list the data.");
       return reports.explore(caller, { reportId, sourceId, query });
     },
   );

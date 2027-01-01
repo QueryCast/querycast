@@ -74,6 +74,25 @@ a route that doesn't.
   stop working, but its rows stay so the operator can undo it. Only workspace members still see it. `server/abuse.ts`
   holds the check; share-link lookup, `authorise` and the shared-with-me list each apply it.
 
+## Saved sources
+
+A [saved source](03_data-sources.md#saved-sources) is opened and edited through the report routes, so `authorise()` decides
+about it as about a report. What differs is whose it is (`reports.owner`, `reports.shared`).
+
+- **Files and public Sheets are everyone's** in the workspace: nobody's access is being lent.
+- **One that reads with a person's access** (a database, a private Sheet) is that person's until they share it. To anyone
+  else in the workspace it doesn't exist. Shared, others can use it, rename it and change its settings, but only its owner
+  can share or delete it.
+- **Taking it back** stops it in the reports other people added it to, and not in those its owner added it to, even for the
+  people who edit those: bringing it into a report is the owner's own choice to show it there. `linked_by` records whose
+  choice it was.
+- **A grant** reaches the data of its report and nothing of the saved source: not the list, not its page, and not a new
+  file while another report uses it, since that would change reports the person can't see. What a grantee connects
+  themselves stays in the report.
+- A view link still reads only what its report shows.
+
+When someone leaves a workspace, what only they could use goes, and what reports still use becomes the workspace's.
+
 ## Deleting an account
 
 With personal workspaces, deleting an account removes its workspace, reports, share links and grants. Its stored files go
