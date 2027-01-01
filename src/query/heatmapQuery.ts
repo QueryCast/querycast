@@ -52,16 +52,16 @@ function combiner(m: MetricRef, source: SqlSource): { combine: Combine; partials
   }
 }
 
-function displayOrder(spec: QuerySpec, dimAlias: "d0" | "d1", isDate: boolean): string {
+function displayOrder(dialect: SqlDialect, spec: QuerySpec, dimAlias: "d0" | "d1", isDate: boolean): string {
   const terms: string[] = [];
   const seen = new Set<string>();
   for (const s of spec.sort) {
     if ((s.column !== dimAlias && s.column !== "m0") || seen.has(s.column) || (s.dir !== "asc" && s.dir !== "desc")) continue;
     seen.add(s.column);
-    terms.push(`${s.column === "m0" ? "__a" : "__v"} ${s.dir.toUpperCase()} NULLS LAST`);
+    terms.push(dialect.orderTerm(s.column === "m0" ? "__a" : "__v", s.dir === "asc" ? "ASC NULLS LAST" : "DESC NULLS LAST"));
   }
-  if (terms.length === 0) terms.push(isDate ? "__v ASC NULLS LAST" : "__a DESC NULLS LAST");
-  if (!terms.some((t) => t.startsWith("__v "))) terms.push("__v ASC NULLS LAST");
+  if (terms.length === 0) terms.push(isDate ? dialect.orderTerm("__v", "ASC NULLS LAST") : dialect.orderTerm("__a", "DESC NULLS LAST"));
+  if (!terms.some((t) => t.startsWith("__v "))) terms.push(dialect.orderTerm("__v", "ASC NULLS LAST"));
   return terms.join(", ");
 }
 
@@ -70,9 +70,9 @@ function displayOrder(spec: QuerySpec, dimAlias: "d0" | "d1", isDate: boolean): 
  * gives this axis's dimension, so a secondary sort on the value decides which tied values make the cut.
  */
 function axisCte(dialect: SqlDialect, name: string, values: string, limit: number, order: string, tie: "ASC" | "DESC"): string {
-  const keep = `__a DESC NULLS LAST, __v ${tie} NULLS LAST`;
-  const ranked = `SELECT __v, __a, COUNT(*) OVER () AS __c, ROW_NUMBER() OVER (ORDER BY ${keep}) AS __r FROM (${values})`;
-  return dialect.materializedCte(name, `SELECT __v, __c, ROW_NUMBER() OVER (ORDER BY ${order}) AS __p FROM (${ranked}) WHERE __r <= ${limit}`);
+  const keep = `${dialect.orderTerm("__a", "DESC NULLS LAST")}, ${dialect.orderTerm("__v", tie === "ASC" ? "ASC NULLS LAST" : "DESC NULLS LAST")}`;
+  const ranked = `SELECT __v, __a, COUNT(*) OVER () AS __c, ROW_NUMBER() OVER (ORDER BY ${keep}) AS __r FROM ${dialect.subquery(values)}`;
+  return dialect.materializedCte(name, `SELECT __v, __c, ROW_NUMBER() OVER (ORDER BY ${order}) AS __p FROM ${dialect.subquery(ranked)} WHERE __r <= ${limit}`);
 }
 
 function tieBreak(spec: QuerySpec, dimAlias: "d0" | "d1"): "ASC" | "DESC" {
@@ -101,8 +101,8 @@ export function buildHeatmapQuery(spec: QuerySpec, source: SqlSource, extraFilte
   const where = whereClause([...spec.filters, ...extraFilters], source);
   const xDate = isDateDimension(dim0, source);
   const yDate = isDateDimension(dim1, source);
-  const xOrder = displayOrder(spec, "d0", xDate);
-  const yOrder = displayOrder(spec, "d1", yDate);
+  const xOrder = displayOrder(dialect, spec, "d0", xDate);
+  const yOrder = displayOrder(dialect, spec, "d1", yDate);
   const xLimit = axisLimit(spec.limit);
   const yLimit = axisLimit(spec.columnLimit);
   const axis = (name: "hm_x" | "hm_y", values: string) =>
@@ -131,8 +131,8 @@ export function buildHeatmapQuery(spec: QuerySpec, source: SqlSource, extraFilte
     ctes = [
       dialect.materializedCte(
         "hm_g",
-        `SELECT ${e0} AS __d0, ${e1} AS __d1, ${value} AS __m0, ${dialect.grouping([e0, e1])} AS __gid ` +
-          `FROM ${table}${where} GROUP BY GROUPING SETS ((${e0}, ${e1}), (${e0}), (${e1}))`,
+        dialect.groupingSets([e0, e1], [[e0, e1], [e0], [e1]], (column, gid) =>
+          `SELECT ${column(e0)} AS __d0, ${column(e1)} AS __d1, ${value} AS __m0, ${gid} AS __gid FROM ${table}${where}`),
       ),
       axis("hm_x", "SELECT __d0 AS __v, __m0 AS __a FROM hm_g WHERE __gid = 1"),
       axis("hm_y", "SELECT __d1 AS __v, __m0 AS __a FROM hm_g WHERE __gid = 2"),
@@ -142,9 +142,9 @@ export function buildHeatmapQuery(spec: QuerySpec, source: SqlSource, extraFilte
 
   return (
     `WITH ${ctes.join(", ")} ` +
-    `SELECT hm_g.__d0 AS d0, hm_g.__d1 AS d1, hm_g.__m0 AS m0, hm_x.__p AS ${HEATMAP_X_POS}, hm_y.__p AS ${HEATMAP_Y_POS}, ` +
+    `SELECT ${dialect.groupsTextByCollation ? "hm_x.__v AS d0, hm_y.__v AS d1" : "hm_g.__d0 AS d0, hm_g.__d1 AS d1"}, hm_g.__m0 AS m0, hm_x.__p AS ${HEATMAP_X_POS}, hm_y.__p AS ${HEATMAP_Y_POS}, ` +
     `hm_x.__c AS ${HEATMAP_X_COUNT}, hm_y.__c AS ${HEATMAP_Y_COUNT} ` +
-    `FROM hm_g JOIN hm_x ON hm_g.__d0 IS NOT DISTINCT FROM hm_x.__v JOIN hm_y ON hm_g.__d1 IS NOT DISTINCT FROM hm_y.__v` +
+    `FROM hm_g JOIN hm_x ON ${dialect.notDistinct("hm_g.__d0", "hm_x.__v")} JOIN hm_y ON ${dialect.notDistinct("hm_g.__d1", "hm_y.__v")}` +
     `${cellFilter} ORDER BY ${HEATMAP_X_POS}, ${HEATMAP_Y_POS}`
   );
 }

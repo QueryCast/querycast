@@ -27,7 +27,7 @@ export function buildOptionsSearchQuery(
     `WHERE ${predicates.join(" AND ")}`,
     `GROUP BY ${expr}`,
   ].join(" ");
-  return `${orderedBy(dialectOf(source), select, "count DESC, value ASC NULLS LAST")} LIMIT ${limit}`;
+  return `${orderedBy(dialectOf(source), select, `count DESC, ${dialectOf(source).orderTerm("value", "ASC NULLS LAST", expr)}`)} LIMIT ${limit}`;
 }
 
 export function buildControlOptionsQuery(

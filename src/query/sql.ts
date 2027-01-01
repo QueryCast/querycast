@@ -69,7 +69,11 @@ function findField(fieldId: string, source: SqlSource): Field {
 }
 
 function fieldExpr(field: Field, source: SqlSource): { sql: string; aggregated: boolean } {
-  if (!isCalculatedField(field)) return { sql: dialectOf(source).quoteIdent(field.id), aggregated: false };
+  if (!isCalculatedField(field)) {
+    const dialect = dialectOf(source);
+    const column = dialect.quoteIdent(field.id);
+    return { sql: field.type === "boolean" && dialect.booleanColumn ? dialect.booleanColumn(column) : column, aggregated: false };
+  }
   const { sql, aggregated, type } = compileFormula(field.formula, source.fields, {
     fieldId: field.id,
     parameters: source.parameters,
@@ -401,7 +405,14 @@ function sortKeys(spec: QuerySpec, fields: readonly Field[], validAliases: Reado
  * Every dimension the sort leaves out breaks ties, so the rows a limit, a page or a row calculation sees, and their
  * order, are the same on every engine and every run.
  */
-function buildOrderByClause(spec: QuerySpec, source: SqlSource, validAliases: ReadonlySet<string>, basePrefix = ""): string {
+function buildOrderByClause(
+  spec: QuerySpec,
+  source: SqlSource,
+  validAliases: ReadonlySet<string>,
+  basePrefix = "",
+  /** What a grouped column is computed from, where the same SELECT names it. */
+  columnSource: (column: string, dimension: string | undefined) => string | undefined = () => undefined,
+): string {
   const validSorts = sortKeys(spec, source.fields, validAliases);
   const exprs = spec.dimensions.map((dim) => dimensionExpr(dim, source));
   exprs.forEach((expr, i) => {
@@ -410,7 +421,8 @@ function buildOrderByClause(spec: QuerySpec, source: SqlSource, validAliases: Re
   });
   const terms = validSorts.map(({ column, dir }) => {
     const prefix = isBaseColumn(column) ? basePrefix : "";
-    return `${prefix}${column} ${dir.toUpperCase()} NULLS LAST`;
+    const grouped = isBaseColumn(column) ? columnSource(column, column.startsWith("d") ? exprs[Number(column.slice(1))] : undefined) : undefined;
+    return dialectOf(source).orderTerm(`${prefix}${column}`, dir === "asc" ? "ASC NULLS LAST" : "DESC NULLS LAST", grouped);
   });
   return terms.length ? `ORDER BY ${terms.join(", ")}` : "";
 }
@@ -460,9 +472,9 @@ function shownMetric(metric: MetricRef, i: number, source: SqlSource, order: str
 const shareIndices = (spec: QuerySpec) => spec.metrics.flatMap((m, i) => (m.showAs === "percentOfTotal" ? [i] : []));
 
 // Each share's denominator, `__t<i>`: its metric summed over every filtered group, so averages and distinct counts add up.
-function groupSums(shares: readonly number[], metricExprs: readonly string[], from: string, groupBy: readonly string[]): string {
+function groupSums(dialect: SqlDialect, shares: readonly number[], metricExprs: readonly string[], from: string, groupBy: readonly string[]): string {
   const values = shares.map((i) => `${metricExprs[i]} AS __v${i}`).join(", ");
-  return `SELECT ${shares.map((i) => `SUM(__v${i}) AS __t${i}`).join(", ")} FROM (SELECT ${values} FROM ${from} GROUP BY ${groupBy.join(", ")})`;
+  return `SELECT ${shares.map((i) => `SUM(__v${i}) AS __t${i}`).join(", ")} FROM ${dialect.subquery(`SELECT ${values} FROM ${from} GROUP BY ${groupBy.join(", ")}`)}`;
 }
 
 /**
@@ -477,7 +489,7 @@ function totalsShares(spec: QuerySpec, source: SqlSource, from: string, totalsOf
   const groupBy = [...new Set(totalsOf.map((d) => dimensionExpr(d, source)))];
   return {
     column: (i: number) => (shares.includes(i) ? `CAST(__t${i} AS ${double}) / NULLIF(__t${i}, 0)` : undefined),
-    join: ` CROSS JOIN (${groupSums(shares, metricExprs, from, groupBy)}) AS __groups`,
+    join: ` CROSS JOIN (${groupSums(dialectOf(source), shares, metricExprs, from, groupBy)}) AS __groups`,
   };
 }
 
@@ -536,7 +548,9 @@ export function buildQuery(
   }
 
   const calculate = spec.metrics.some((m) => m.showAs);
-  const order = buildOrderByClause(spec, source, validAliases, calculate ? "__base." : "");
+  const order = calculate
+    ? buildOrderByClause(spec, source, validAliases, "__base.")
+    : buildOrderByClause(spec, source, validAliases, "", (column, dimension) => dimension ?? metricExpr(spec.metrics[Number(column.slice(1))]!, source));
   let sql = parts.join(" ");
   if (calculate) {
     const totals = totalsShares(spec, source, `${tableRef(source)}${whereClause ? ` ${whereClause}` : ""}`, totalsOf);
@@ -568,7 +582,7 @@ export function buildRowCountQuery(spec: QuerySpec, source: SqlSource, extraFilt
   const inner = buildQuery({ ...spec, metrics: spec.dimensions.length > 0 ? [] : spec.metrics, sort: [], limit: undefined }, source, extraFilters);
   if (inner === null) return null;
   const count = spec.limit === undefined ? "COUNT(*)" : `LEAST(COUNT(*), ${validateLimit(spec.limit)})`;
-  return `SELECT ${count} AS n FROM (${inner})`;
+  return `SELECT ${count} AS n FROM ${dialectOf(source).subquery(inner)}`;
 }
 
 export type DateAlignment = {
@@ -608,19 +622,18 @@ function tableJoinCondition(
   alignment: DateAlignment | undefined,
   source: SqlSource,
 ): string {
-  if (!alignment || dim.fieldId !== alignment.fieldId) {
-    return `__cur.${alias} IS NOT DISTINCT FROM __prev.${alias}`;
-  }
+  const dialect = dialectOf(source);
+  const same = dialect.notDistinct(`__cur.${alias}`, `__prev.${alias}`);
+  if (!alignment || dim.fieldId !== alignment.fieldId) return same;
   const { offset } = alignment;
   // Moving a bucket start can land inside a bucket, e.g. Monday a year ago was a weekend.
   if (dim.granularity && dim.granularity !== "day") {
-    return `${previousBucket(`__cur.${alias}`, dim, offset, source)} IS NOT DISTINCT FROM __prev.${alias}`;
+    return dialect.notDistinct(previousBucket(`__cur.${alias}`, dim, offset, source), `__prev.${alias}`);
   }
-  const dialect = dialectOf(source);
   const kind = dimensionDateKind(dim, findField(dim.fieldId, source), source);
   if ("days" in offset) {
     const shifted = dialect.addInterval(`__prev.${alias}`, validateLimit(-offset.days), "DAY", kind);
-    return `__cur.${alias} IS NOT DISTINCT FROM ${shifted}`;
+    return dialect.notDistinct(`__cur.${alias}`, shifted);
   }
   const shifted = dialect.addInterval(`__prev.${alias}`, validateLimit(-offset.months), "MONTH", kind);
   const own = dialect.sameDayJoin?.(`__cur.${alias}`, `__prev.${alias}`, shifted);
@@ -723,7 +736,7 @@ export function buildTableComparisonQuery(
       : `FROM __cur LEFT JOIN __prev ON ${joinConditions.join(" AND ")}`,
   ];
 
-  const order = buildOrderByClause(spec, source, validAliases, calculate ? "__cur." : "");
+  const order = buildOrderByClause(spec, source, validAliases, calculate ? "__cur." : "", (column) => `__cur.${column}`);
   parts.push(...orderAndWindowParts(spec, order, page));
 
   return parts.join(" ");
@@ -749,7 +762,7 @@ export function buildPieQuery(
   const orderTerms = order.replace(/^ORDER BY /, ", ");
   return [
     `WITH pie_g AS (${grouped}),`,
-    "pie_r AS (SELECT d0 AS __d0, m0 AS __m0, ROW_NUMBER() OVER (ORDER BY m0 DESC, d0 ASC NULLS LAST) AS __rk FROM pie_g WHERE m0 > 0)",
+    `pie_r AS (SELECT d0 AS __d0, m0 AS __m0, ROW_NUMBER() OVER (ORDER BY m0 DESC, ${dialectOf(source).orderTerm("d0", "ASC NULLS LAST")}) AS __rk FROM pie_g WHERE m0 > 0)`,
     `SELECT CASE WHEN __rk <= ${n} THEN __d0 END AS d0, SUM(__m0) AS m0, ${asBoolean(`__rk > ${n}`, source)} AS ${PIE_OTHER_COLUMN}`,
     "FROM pie_r GROUP BY 1, 3",
     `ORDER BY ${PIE_OTHER_COLUMN} ASC${orderTerms}`,
@@ -800,22 +813,23 @@ export function buildBreakdownQuery(
     const col = s.column === "d0" ? "__d0" : m && Number(m[1]) < spec.metrics.length ? `__c${m[1]}` : null;
     if (!col) continue;
     seen.add(s.column);
-    sortTerms.push(`${col} ${s.dir.toUpperCase()} NULLS LAST`);
+    sortTerms.push(dialect.orderTerm(col, s.dir === "asc" ? "ASC NULLS LAST" : "DESC NULLS LAST"));
   }
   if (sortTerms.length === 0) {
-    sortTerms.push(findField(dim0.fieldId, source).type === "date" ? "__d0 ASC NULLS LAST" : "__c0 DESC NULLS LAST");
+    sortTerms.push(findField(dim0.fieldId, source).type === "date" ? dialect.orderTerm("__d0", "ASC NULLS LAST") : dialect.orderTerm("__c0", "DESC NULLS LAST"));
   }
-  sortTerms.push("__d0 ASC NULLS LAST");
+  sortTerms.push(dialect.orderTerm("__d0", "ASC NULLS LAST"));
   const keepCats = spec.limit !== undefined ? `__crk <= ${validateLimit(spec.limit)}` : undefined;
   const calculate = spec.metrics.some((m) => m.showAs);
   // A share is of the sum of every filtered (category, breakdown value) group, as on a table, before any limit.
   const shares = shareIndices(spec);
   const ranked = (name: string, selectCats: string) => {
-    const select = `SELECT __d0, ROW_NUMBER() OVER (ORDER BY ${sortTerms.join(", ")}) AS __crk FROM (${selectCats})`;
+    const select = `SELECT __d0, ROW_NUMBER() OVER (ORDER BY ${sortTerms.join(", ")}) AS __crk FROM ${dialect.subquery(selectCats)}`;
     const keep = rankingFilters && name === "bd_cats" ? undefined : keepCats;
     return keep === undefined ? select : dialect.qualify(select, keep);
   };
   const others = Boolean(spec.breakdownOthers);
+  const topOrder = `${dialect.orderTerm("__v", "DESC NULLS LAST")}, ${dialect.orderTerm("__d1", "ASC NULLS LAST")}`;
   const rankCats = rankingFilters === undefined ? "bd_cats" : "bd_rank_cats";
 
   const selectSeries = (ctes: string, values: string[], from: string, shareTotals: string) => {
@@ -828,13 +842,13 @@ export function buildBreakdownQuery(
     const select = `SELECT bd_cats.__d0 AS d0, bd_top.__d1 AS d1, ${values.join(", ")}` +
       (others ? `, ${asBoolean("bd_top.__brk IS NULL", source)} AS other` : "");
     const group = `${from} GROUP BY bd_cats.__d0, bd_cats.__crk, bd_top.__d1, bd_top.__brk`;
-    if (!calculate) return finish(`${select} ${group} ORDER BY bd_cats.__crk, bd_top.__brk NULLS LAST`);
+    if (!calculate) return finish(`${select} ${group} ORDER BY bd_cats.__crk, ${dialect.orderTerm("bd_top.__brk", "NULLS LAST")}`);
 
     // Each series runs along its categories; the series rank tells a real NULL breakdown value from Others (no rank).
     const totals = shares.map((i) => `, ANY_VALUE(${shareTotals}.__t${i}) AS __t${i}`).join("");
     const grouped = `${select}, bd_cats.__crk, bd_top.__brk${totals} ${group}`;
     const metrics = spec.metrics.map((m, i) => `${shownMetric(m, i, source, "ORDER BY __crk", "PARTITION BY __brk", `__t${i}`)} AS m${i}`);
-    return finish(`SELECT d0, d1, ${metrics.join(", ")}${others ? ", other" : ""} FROM (${grouped}) AS __base ORDER BY __crk, __brk NULLS LAST`);
+    return finish(`SELECT d0, d1, ${metrics.join(", ")}${others ? ", other" : ""} FROM (${grouped}) AS __base ORDER BY __crk, ${dialect.orderTerm("__brk", "NULLS LAST")}`);
   };
 
   const reaggregations = spec.metrics.map((m) => reaggregation(m, source));
@@ -872,9 +886,11 @@ export function buildBreakdownQuery(
       dialect.materializedCte(
         "bd_top",
         dialect.qualify(
-          `SELECT __d1, ROW_NUMBER() OVER (ORDER BY __v DESC NULLS LAST, __d1 ASC NULLS LAST) AS __brk ` +
-            `FROM (SELECT ${rankG}.__d1 AS __d1, ${combine(0, rankG)} AS __v FROM ${rankG} ` +
-            `JOIN ${rankCats} ON ${rankG}.__d0 IS NOT DISTINCT FROM ${rankCats}.__d0 GROUP BY ${rankG}.__d1)`,
+          `SELECT __d1, ROW_NUMBER() OVER (ORDER BY ${topOrder}) AS __brk ` +
+            `FROM ${dialect.subquery(
+              `SELECT ${rankG}.__d1 AS __d1, ${combine(0, rankG)} AS __v FROM ${rankG} ` +
+                `JOIN ${rankCats} ON ${dialect.notDistinct(`${rankG}.__d0`, `${rankCats}.__d0`)} GROUP BY ${rankG}.__d1`,
+            )}`,
           `__brk <= ${topN}`,
         ),
       ),
@@ -888,8 +904,8 @@ export function buildBreakdownQuery(
     return selectSeries(
       ctes.join(", "),
       values,
-      "FROM bd_g JOIN bd_cats ON bd_g.__d0 IS NOT DISTINCT FROM bd_cats.__d0 " +
-      `${others ? "LEFT JOIN" : "JOIN"} bd_top ON bd_g.__d1 IS NOT DISTINCT FROM bd_top.__d1`,
+      `FROM bd_g JOIN bd_cats ON ${dialect.notDistinct("bd_g.__d0", "bd_cats.__d0")} ` +
+      `${others ? "LEFT JOIN" : "JOIN"} bd_top ON ${dialect.notDistinct("bd_g.__d1", "bd_top.__d1")}`,
       "bd_g",
     );
   }
@@ -897,22 +913,22 @@ export function buildBreakdownQuery(
   const categoryCols = metricExprs.map((expr, i) => `${expr} AS __c${i}`).join(", ");
   const catsCte = (name: string, whereSql: string) =>
     dialect.materializedCte(name, ranked(name, `SELECT ${e0} AS __d0, ${categoryCols} FROM ${table} ${whereSql} GROUP BY ${e0}`));
-  const joinCats = `JOIN bd_cats ON ${e0} IS NOT DISTINCT FROM bd_cats.__d0`;
-  const joinRankCats = `JOIN ${rankCats} ON ${e0} IS NOT DISTINCT FROM ${rankCats}.__d0`;
+  const joinCats = `JOIN bd_cats ON ${dialect.notDistinct(e0, "bd_cats.__d0")}`;
+  const joinRankCats = `JOIN ${rankCats} ON ${dialect.notDistinct(e0, `${rankCats}.__d0`)}`;
   const cats = catsCte("bd_cats", where) + (rankingFilters === undefined ? "" : `, ${catsCte("bd_rank_cats", rankWhere)}`);
   const top = dialect.materializedCte(
     "bd_top",
     dialect.qualify(
-      `SELECT __d1, ROW_NUMBER() OVER (ORDER BY __v DESC NULLS LAST, __d1 ASC NULLS LAST) AS __brk ` +
-        `FROM (SELECT ${e1} AS __d1, ${metricExprs[0]} AS __v FROM ${table} ${joinRankCats} ${rankWhere} GROUP BY ${e1})`,
+      `SELECT __d1, ROW_NUMBER() OVER (ORDER BY ${topOrder}) AS __brk ` +
+        `FROM ${dialect.subquery(`SELECT ${e1} AS __d1, ${metricExprs[0]} AS __v FROM ${table} ${joinRankCats} ${rankWhere} GROUP BY ${e1}`)}`,
       `__brk <= ${topN}`,
     ),
   );
 
   const metricCols = metricExprs.map((expr, i) => `${expr} AS m${i}`);
-  const joinTop = `${others ? "LEFT JOIN" : "JOIN"} bd_top ON ${e1} IS NOT DISTINCT FROM bd_top.__d1`;
+  const joinTop = `${others ? "LEFT JOIN" : "JOIN"} bd_top ON ${dialect.notDistinct(e1, "bd_top.__d1")}`;
   if (shares.length === 0) return selectSeries(`${cats}, ${top}`, metricCols, `FROM ${table} ${joinCats} ${joinTop} ${where}`, "");
-  const share = `bd_share AS (${groupSums(shares, metricExprs, `${table} ${where}`, [e0, e1])})`;
+  const share = `bd_share AS (${groupSums(dialect, shares, metricExprs, `${table} ${where}`, [e0, e1])})`;
   return selectSeries(`${cats}, ${top}, ${share}`, metricCols, `FROM ${table} ${joinCats} ${joinTop} CROSS JOIN bd_share ${where}`, "bd_share");
 }
 
@@ -936,7 +952,7 @@ export function buildDistinctValuesQuery(
   }
 
   parts.push(`GROUP BY ${expr}`);
-  return `${orderedBy(dialectOf(source), parts.join(" "), "count DESC, value ASC NULLS LAST")} LIMIT ${validLimit}`;
+  return `${orderedBy(dialectOf(source), parts.join(" "), `count DESC, ${dialectOf(source).orderTerm("value", "ASC NULLS LAST", expr)}`)} LIMIT ${validLimit}`;
 }
 
 export function buildRangeQuery(

@@ -12,11 +12,11 @@ or server and why, so no add-data button decides that for itself.
 | Where queries run | DuckDB in the server, on the source's data snapshot | Where the data lives, through the server |
 | What reaches the browser | Query results | Query results |
 | Caching | The browser's results; the typed table on the server | The browser's results; a result cache in the server database, per binding |
-| Today | Files (CSV, TSV, Excel, Parquet, JSON), Google Sheets | BigQuery, PostgreSQL, ClickHouse |
+| Today | Files (CSV, TSV, Excel, Parquet, JSON), Google Sheets | BigQuery, PostgreSQL, ClickHouse, MySQL |
 
 Both kinds go down one path. The browser sends query specs, never SQL (`src/query/liveProtocol.ts`,
 `src/data/liveQuery.ts`); `server/live/service.ts` works out what the caller may ask, compiles it with the shared planner
-and hands the statements to the source's backend (`server/duckdb/`, `server/bigquery/`, `server/postgres/`, `server/clickhouse/`).
+and hands the statements to the source's backend (`server/duckdb/`, `server/bigquery/`, `server/postgres/`, `server/clickhouse/`, `server/mysql/`).
 
 - **Editors send drafts.** A signed-in editor's chart, fields, filters and parameters are compiled as sent, saved or not.
   Which table or data snapshot they run on still comes from the server's own rows: a request can pick among the
@@ -57,7 +57,7 @@ only the pieces that differ (quoting, date functions, casts). There is no second
   the rule touches grows in step with its length on every dialect.
   Each `server/*/dialectParity.test.ts` runs every formula and chart shape on DuckDB and a real server of its engine;
   BigQuery is checked by its SQL. Every `ORDER BY` ends with the dimensions it doesn't already sort on, so a limit keeps the
-  same rows on every engine unless rows tie on text: PostgreSQL sorts text by its collation, DuckDB and BigQuery by
+  same rows on every engine unless rows tie on text: PostgreSQL and MySQL sort text by its collation, DuckDB and BigQuery by
   code point. Results carry no NaN, Infinity or -0: results travel as JSON, which can't hold them, so every engine's
   decoder turns them into null and 0, and the server reads what the browser gets.
 
@@ -184,6 +184,26 @@ PostgreSQL's; redirects are never followed.
 - **Date-times are instants.** ClickHouse has no civil date-time: a column's time zone only says how it is written, so
   every one is read in UTC. Up to 26.3 dates end at 2299-12-31, and a later one in a filter becomes that day.
 - **Integers wrap without an error.** 64-bit columns are widened before they are added up or negated.
+
+### MySQL
+
+Connections, network checks and byte limits are the ones above. What differs:
+
+- **Read-only without a cursor** (`server/mysql/client.ts`). A statement runs in a `READ ONLY` transaction with
+  `max_execution_time` and `sql_select_limit`, and multiple statements and `LOCAL INFILE` are left out of the handshake.
+- **Stopping a query** takes a second connection, for `KILL QUERY`. A kill can arrive after its statement has ended, so a
+  cancelled connection is closed, never reused.
+- **`mysql2` is pinned to one version**, because the client overrides parts of it that aren't public: to count bytes inside
+  TLS and rows as they are parsed, and to close on packets out of order. It also never settles a query on a connection we
+  close, so the client does. Recheck all of it when upgrading. `disableEval` stays on: otherwise the driver compiles code
+  from column names the server sends.
+- **No boolean type.** Comparisons and `TINYINT(1)` columns come back as 1 and 0, so the planner says which result columns
+  are true or false (`src/query/booleans.ts`).
+- **Text follows the column's collation**, usually ignoring case and accents, in groups and filters as well as in sorting.
+  Accepted, for the same reasons as PostgreSQL's sort order. The parity test uses a binary collation, to compare with
+  DuckDB.
+- **Missing SQL.** With no `GROUPING SETS`, totals are a `UNION ALL` that scans the table once per set. With no
+  percentile, box plots number their rows, and the `median` and `percentile` formulas are refused.
 
 Rejected for live sources: copying a table into a local snapshot (only works for tables already summed down), a local
 summary table (distinct counts, medians and percentiles don't roll up), a local cache of control values (can't answer

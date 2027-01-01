@@ -117,7 +117,7 @@ Run `querycast --help` for current options. Flags take precedence over environme
 | `--google-client-id` | `QUERYCAST_GOOGLE_CLIENT_ID` | unset (private sheets hidden) |
 | `--google-api-key` | `QUERYCAST_GOOGLE_API_KEY` | unset |
 | `--google-client-secret` | `QUERYCAST_GOOGLE_CLIENT_SECRET` | unset (server refresh of private sheets off; see below) |
-| `--credentials-key` | `QUERYCAST_CREDENTIALS_KEY` | unset (server refresh of private sheets, PostgreSQL and ClickHouse sources off; 32 bytes as base64 or hex, or the path of a file outside the data dir holding them) |
+| `--credentials-key` | `QUERYCAST_CREDENTIALS_KEY` | unset (server refresh of private sheets, and PostgreSQL, ClickHouse and MySQL sources, off; 32 bytes as base64 or hex, or the path of a file outside the data dir holding them) |
 | `--private-networks` | `QUERYCAST_PRIVATE_NETWORKS` | `deny` with `--workspaces personal`, otherwise `allow` (whether data sources such as PostgreSQL may connect to loopback and private network addresses; see [PostgreSQL sources](#postgresql-sources). The variable's earlier name, `QUERYCAST_POSTGRES_PRIVATE_NETWORKS`, still works) |
 | `--oidc-issuer` | `QUERYCAST_OIDC_ISSUER` | unset (sign in with any OpenID Connect provider; exactly as the provider's tokens name it) |
 | `--oidc-client-id` | `QUERYCAST_OIDC_CLIENT_ID` | unset (required with `--oidc-issuer`) |
@@ -152,7 +152,7 @@ querycast user reset-password ada@example.com
 querycast user remove ada@example.com
 ```
 
-Run them with the same settings (`--data-dir` or `QUERYCAST_DATABASE_URL`, `QUERYCAST_BASE_URL`) as the server. `add` and `reset-password` print a link to send to the person, where they choose their password. A new account's link lasts 7 days and a reset link 24 hours; resetting a password signs that person out everywhere. `user remove` deletes an account however it signs in, including one made through a provider, and signs it out at once. With personal workspaces, its workspace and reports go too; with a shared workspace, the reports stay, but Google Sheets the person connected stop refreshing and BigQuery or PostgreSQL sources they connected stop working, until someone reconnects them. While a provider is on and the allow-list still admits their address, they can sign straight back in, so take them off the list too. More than five attempts a minute from one address are refused. Turn passwords off with `QUERYCAST_PASSWORD_SIGN_IN=false`.
+Run them with the same settings (`--data-dir` or `QUERYCAST_DATABASE_URL`, `QUERYCAST_BASE_URL`) as the server. `add` and `reset-password` print a link to send to the person, where they choose their password. A new account's link lasts 7 days and a reset link 24 hours; resetting a password signs that person out everywhere. `user remove` deletes an account however it signs in, including one made through a provider, and signs it out at once. With personal workspaces, its workspace and reports go too; with a shared workspace, the reports stay, but Google Sheets the person connected stop refreshing and live sources they connected stop working, until someone reconnects them. While a provider is on and the allow-list still admits their address, they can sign straight back in, so take them off the list too. More than five attempts a minute from one address are refused. Turn passwords off with `QUERYCAST_PASSWORD_SIGN_IN=false`.
 
 #### Signing in with Google, Microsoft or another provider
 
@@ -257,7 +257,7 @@ With no client secret or no credentials key, the Google connection is hidden and
 
 ### PostgreSQL sources
 
-With a credentials key set (step 3 above; no Google setup needed), editors can add a PostgreSQL table or view as a live source: **PostgreSQL** in an empty report or under **Add data** in the Data panel, then a host, database, user and password, or a connection URL. Charts and controls query the database through the server, behind the same result cache and rate limits as BigQuery (`QUERYCAST_BIGQUERY_*` apply to both). QueryCast needs PostgreSQL 16 or later.
+With a credentials key set (step 3 above; no Google setup needed), editors can add a PostgreSQL table or view as a live source: **PostgreSQL** in an empty report or under **Add data** in the Data panel, then a host, database, user and password, or a connection URL. Charts and controls query the database through the server, behind the same result cache and rate limits as BigQuery (`QUERYCAST_BIGQUERY_*` apply to every live source). QueryCast needs PostgreSQL 16 or later.
 
 - **Use a read-only role** that can read only what reports should show: every viewer of a report sees what that role can read in the table. QueryCast itself runs each query read-only, with a 60-second timeout and at most 10,000 rows back, and never runs SQL you type.
 - **The connection stays on the server.** Its password is encrypted with the credentials key, it belongs to the editor who added it, and viewers never see it. Only that editor can change the table a source uses or switch it to Live; a co-editor can reconnect the source with their own connection once that editor can no longer edit the report.
@@ -278,6 +278,13 @@ A credentials key alone also lets editors add a ClickHouse table or view: **Clic
   Don't use `readonly = 1`: it refuses every setting QueryCast sends, among them its own time limit. A constraint that keeps the user from changing one of them has the same effect, and the message names the setting.
 - **Encryption**: `https://` checks the certificate against the public certificate authorities. `http://` sends everything, password included, in the clear. A server with its own certificate authority works when `NODE_EXTRA_CA_CERTS` names its certificate file.
 - **Redirects are not followed**, so enter the address that answers.
+
+### MySQL sources
+
+MySQL works the same way, with the same credentials key, SSL modes, network rules and limits, but without the option to add a CA certificate. It needs MySQL 8.0.19 or later; MariaDB and older versions are refused.
+
+- **Use a read-only user**, for example `CREATE USER 'reports'@'%' IDENTIFIED BY '…'` and `GRANT SELECT ON sales.* TO 'reports'@'%'`. It can pick tables from every database it may read, not only the one it connects to.
+- **A stopped query is stopped in MySQL too.** QueryCast opens a second connection as the same user for `KILL QUERY`, which needs no extra privilege. QueryCast runs up to 5 queries at a time on a saved connection, so allow the user a few more connections than that.
 
 ### Storing files in a bucket (MinIO, S3, R2)
 
@@ -383,7 +390,7 @@ Restored 31 files; each matched its SHA-256.
 
 It refuses a database that already holds data. To replace everything in one, add `--overwrite`. If a file in the backup is missing or damaged, or anything else fails, the data in the database is left as it was. Files already in the target are kept, and gc deletes the ones nothing uses.
 
-Accounts, passwords and share links come back as they were. Everyone signs in again, unless the new server has the same `QUERYCAST_AUTH_SECRET` (or the `auth-secret` file from the old data directory). Keep a separate copy of `QUERYCAST_CREDENTIALS_KEY` and supply it to the restored server to decrypt Google credentials and PostgreSQL connections.
+Accounts, passwords and share links come back as they were. Everyone signs in again, unless the new server has the same `QUERYCAST_AUTH_SECRET` (or the `auth-secret` file from the old data directory). Keep a separate copy of `QUERYCAST_CREDENTIALS_KEY` and supply it to the restored server to decrypt Google credentials and database connections.
 
 Restore a backup now and then into a scratch directory, and start a server on it: a backup nobody has restored is not a backup yet.
 
@@ -439,7 +446,7 @@ obvious:
 - **Everyone is signed out after moving the server.** Unless you set
   `QUERYCAST_AUTH_SECRET`, the key that signs sessions is generated in the data directory. Set it to the same value
   when you move to a new data directory.
-- **A PostgreSQL or ClickHouse source cannot connect.** The server must reach the database, not your browser. On a server with
+- **A PostgreSQL, ClickHouse or MySQL source cannot connect.** The server must reach the database, not your browser. On a server with
   personal workspaces, private network addresses are refused unless `QUERYCAST_PRIVATE_NETWORKS=allow`. See
   [PostgreSQL sources](#postgresql-sources).
 - **Adding a file fails behind a proxy.** The proxy must accept request bodies as large as the files people add, and pass
