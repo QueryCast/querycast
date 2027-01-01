@@ -81,7 +81,9 @@ const list = (values: readonly string[], max = 40) => values.slice(0, max).join(
 
 function mergePatch(target: unknown, patch: unknown): unknown {
   if (!isObject(patch)) return patch;
-  const out: Json = isObject(target) ? { ...target } : {};
+  // Another kind has other settings: a relative date range keeps none of a fixed one's.
+  const sameKind = isObject(target) && (patch.kind === undefined || patch.kind === target.kind);
+  const out: Json = sameKind ? { ...target } : {};
   for (const [key, value] of Object.entries(patch)) {
     if (value === null) delete out[key];
     else out[key] = mergePatch(out[key], value);
