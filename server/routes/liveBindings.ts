@@ -2,6 +2,7 @@
 import { Hono, type Context } from "hono";
 import { isLiveFreshnessChoice, LIVE_FRESHNESS_CHOICES } from "../../src/data/liveSources";
 import { isBrokenReason, type BrokenReason } from "../../src/data/refreshRules";
+import { isLiveSource, type DataSource } from "../../src/document/types";
 import { allows } from "../access";
 import type { AppBindings, AppDeps } from "../app";
 import { admitsEmail } from "../auth";
@@ -10,7 +11,8 @@ import { dataSourceIdsOf } from "../bindings/store";
 import { changeLiveBinding, getLiveBinding, listLiveBindings, recordLiveBindingError, upsertLiveBinding, type LiveBindingRow } from "../live/bindings";
 import type { LiveConnector, Refusal } from "../live/connector";
 import { ownerNames } from "./bindings";
-import { keeperToChange, SavedSourceRefusal, setOwner } from "../sources/saved";
+import { changeSource, keeperToChange, SavedSourceRefusal, setOwner } from "../sources/saved";
+import type { Db } from "../db/schema";
 import { createGuard, FORBIDDEN } from "./guard";
 import { credentialOwner, CROSS_SITE, crossSite } from "./google";
 
@@ -85,12 +87,12 @@ export function liveBindingRoutes(deps: AppDeps, connectors: readonly LiveConnec
     return { workspaceId: scope.workspaceId, owner, manage: allows(scope.access, "manage") };
   }
 
-  const ownerStillEdits = (binding: LiveBindingRow, workspaceId: string) =>
-    credentialStillEdits(db, editAccess, { credentialOwner: binding.credentialOwner, reportId: binding.reportId, workspaceId });
+  const ownerStillEdits = (binding: LiveBindingRow, workspaceId: string, within: Db = db) =>
+    credentialStillEdits(within, editAccess, { credentialOwner: binding.credentialOwner, reportId: binding.reportId, workspaceId });
 
   /** Someone else may change or remove the source only once its owner can no longer edit the report. */
-  const heldByAnother = async (binding: LiveBindingRow | null, owner: string, workspaceId: string) =>
-    binding !== null && binding.credentialOwner !== owner && (await ownerStillEdits(binding, workspaceId));
+  const heldByAnother = async (binding: LiveBindingRow | null, owner: string, workspaceId: string, within: Db = db) =>
+    binding !== null && binding.credentialOwner !== owner && (await ownerStillEdits(binding, workspaceId, within));
 
   const forbidden = (c: Context<AppBindings>, connector: LiveConnector) => c.json({ error: connector.rebindForbiddenMessage, code: "rebind_forbidden" }, 403);
 
@@ -180,28 +182,36 @@ export function liveBindingRoutes(deps: AppDeps, connectors: readonly LiveConnec
     if ("refusal" in read) return refused(c, read.refusal);
     if (await heldByAnother(existing, auth.owner, auth.workspaceId)) return forbidden(c, connector);
 
-    const keeper = await keeperToChange(db, { reportId, dataSourceId, manage: auth.manage });
+    const change = { workspaceId: auth.workspaceId, reportId, dataSourceId, manage: auth.manage, fits: (ds: DataSource) => ds.kind === connector.id };
+    await keeperToChange(db, change);
     const { connectionId, target, keep } = read;
     try {
       const { target: learned, ...described } = await connector.describe({ connectionId, credentialOwner: auth.owner, target });
       if (described.fields.length === 0) return c.json({ error: "That table has no columns QueryCast can chart.", code: "no_columns" }, 400);
-      const binding = await upsertLiveBinding(
-        db,
-        {
-          reportId: keeper,
-          dataSourceId,
-          connector: connector.id,
-          connectionId,
-          credentialOwner: auth.owner,
-          target: { ...target, ...learned },
-          ...(keep && { keep }),
-          ...(freshnessSeconds !== undefined && { freshnessSeconds }),
-        },
-        nowFn(),
-      );
-      await setOwner(db, keeper, auth.owner);
+      const binding = await changeSource(db, change, async (trx, keeper) => {
+        if (await heldByAnother(await getLiveBinding(trx, reportId, dataSourceId), auth.owner, auth.workspaceId, trx)) return "held" as const;
+        const bound = await upsertLiveBinding(
+          trx,
+          {
+            reportId: keeper,
+            dataSourceId,
+            connector: connector.id,
+            connectionId,
+            credentialOwner: auth.owner,
+            target: { ...target, ...learned },
+            ...(keep && { keep }),
+            ...(freshnessSeconds !== undefined && { freshnessSeconds }),
+          },
+          nowFn(),
+        );
+        await setOwner(trx, keeper, auth.owner);
+        return bound;
+      });
+      if (binding === "held") return forbidden(c, connector);
+      if (!binding) return c.json(NOT_FOUND, 404);
       return c.json({ binding: await editorView(binding, auth.owner), ...described });
     } catch (error) {
+      if (error instanceof SavedSourceRefusal) throw error;
       return connector.failure(c, error, "bind");
     }
   });
@@ -221,7 +231,7 @@ export function liveBindingRoutes(deps: AppDeps, connectors: readonly LiveConnec
     // Live runs every view's queries on the owner's account or database: only they may switch it on.
     const goesLive = freshnessSeconds === 0 && binding.freshnessSeconds !== 0;
     if ((goesLive || change?.ownerOnly) && binding.credentialOwner !== owner) return forbidden(c, connector);
-    await keeperToChange(db, { reportId: bound.reportId, dataSourceId, manage: bound.manage });
+    await keeperToChange(db, { reportId: bound.reportId, dataSourceId, manage: bound.manage, fits: isLiveSource });
     const updated = await changeLiveBinding(
       db,
       binding.reportId,

@@ -5,11 +5,10 @@ import type { SaveResult } from "../../src/persistence/repositories";
 import { allows, type Access, type Principal } from "../access";
 import type { AppDeps } from "../app";
 import { bindingsOfReport, foreignRebindAttempt, isPublicSheet } from "../bindings/store";
-import type { Db } from "../db/schema";
 import { createLimits } from "../limits";
 import { REBIND_FORBIDDEN } from "../routes/bindings";
 import { credentialOwner } from "../routes/google";
-import { createReportStore, type SavedRevision } from "./store";
+import { createReportStore, type SaveExtras } from "./store";
 import { createVersionStore } from "./versions";
 
 const RENAME_FORBIDDEN = "Only the report's owner can rename it";
@@ -63,9 +62,9 @@ export function createReportWrites(deps: Pick<AppDeps, "db" | "blobs" | "setting
       report: Report,
       baseRev: number,
       by: string | null,
-      within?: (trx: Db, saved: SavedRevision) => Promise<void>,
+      extras?: SaveExtras,
     ): Promise<SaveResult> {
-      const result = await (await guardedIn(workspaceId)).save(id, report, baseRev, by, within);
+      const result = await (await guardedIn(workspaceId)).save(id, report, baseRev, by, extras);
       if (result.ok) await versionsIn(workspaceId).recordEdit(id).catch((err) => log.error(`version row for ${id}: ${String(err)}`));
       return result;
     },

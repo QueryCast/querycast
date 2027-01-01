@@ -87,11 +87,17 @@ about it as about a report. What differs is whose it is (`reports.owner`, `repor
   people who edit those: bringing it into a report is the owner's own choice to show it there. `linked_by` records whose
   choice it was.
 - **A grant** reaches the data of its report and nothing of the saved source: not the list, not its page, and not a new
-  file while another report uses it, since that would change reports the person can't see. What a grantee connects
-  themselves stays in the report.
+  file while another report uses it, since that would change reports the person can't see. They can refresh it, as anyone
+  looking at a report does: that reads the same data again. What a grantee adds themselves stays in the report.
+- **Names are unique among everything a person sees**, so the name of one that everyone sees must be free in the whole
+  workspace, private sources included.
 - A view link still reads only what its report shows.
 
-When someone leaves a workspace, what only they could use goes, and what reports still use becomes the workspace's.
+When someone leaves a workspace, what only they could use goes, and what reports still show becomes the workspace's. A
+report that had lost it, because it stopped being shared, doesn't get it back.
+
+Reading a file or a table takes long enough for a source to be shared, deleted or replaced meanwhile. So a change to one is
+checked before the work and again with the workspace held, in the transaction that stores it (`changeSource()`).
 
 ## Deleting an account
 

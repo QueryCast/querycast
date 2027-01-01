@@ -23,8 +23,8 @@ async function serve() {
     const response = await server.request(path, { method, headers: page(headers), ...(body !== undefined && { body: JSON.stringify(body) }) });
     return { status: response.status, body: await response.json().catch(() => null) };
   };
-  const upload = async (reportId: string, csv: string, headers: Headers, query = "") => {
-    const response = await server.request(`/api/reports/${reportId}/sources/orders/upload?name=orders.csv${query}`, { method: "POST", body: csv, headers: page(headers) });
+  const upload = async (reportId: string, csv: string, headers: Headers, query = "", sourceId = "orders") => {
+    const response = await server.request(`/api/reports/${reportId}/sources/${sourceId}/upload?name=orders.csv${query}`, { method: "POST", body: csv, headers: page(headers) });
     return { status: response.status, last: JSON.parse((await response.text()).trim().split("\n").at(-1)!) };
   };
   const create = async (name: string, headers: Headers): Promise<{ id: string; report: Report }> => (await send("POST", "/api/reports", createEmptyReport(name), headers)).body;
@@ -71,6 +71,56 @@ describe("saved sources", () => {
       expect(report.dataSources[0]!.snapshot).toBeUndefined();
       expect(await regions(id, ada)).toBeUndefined();
     }
+  });
+
+  it("gives a deleted source data again only once new data is stored, and never another source's", async () => {
+    const { server, send, upload, reportWithFile, regions, saved } = await serve();
+    const ada = await server.signIn("ada@example.com");
+    const id = await reportWithFile("First", ada);
+    const [orders] = await saved(ada);
+    expect((await upload(orders!.id, FEBRUARY, ada, "", "other")).status).toBe(403);
+
+    await send("DELETE", `/api/data-sources/${orders!.id}`, undefined, ada);
+    expect((await upload(id, "not gzip", ada, "&gzip=1")).last.error).toBeTruthy();
+    expect(await regions(id, ada)).toBeUndefined();
+    expect((await upload(id, FEBRUARY, ada)).last.done).toBe(true);
+    expect(await regions(id, ada)).toEqual(expect.arrayContaining(["East", "West"]));
+  });
+
+  it("leaves what a guest adds to a report in that report", async () => {
+    const { server, send, upload, create, saved } = await serve();
+    const ada = await server.signIn("ada@example.com");
+    const { id, report } = await create("Shared", ada);
+    const link = (await send("POST", `/api/reports/${id}/links`, { label: "Client", role: "edit" }, ada)).body;
+    const guest = await server.signIn("bea@client.test");
+    await server.request("/api/share/join", { method: "POST", headers: { ...guest, "x-querycast-share-token": link.token } });
+    const { fields, snapshot } = (await upload(id, JANUARY, guest)).last;
+    const orders: DataSource = { id: "orders", name: "Theirs", kind: "csv", fileName: "orders.csv", fields, snapshot };
+    expect((await send("PUT", `/api/reports/${id}?baseRev=1`, { ...report, dataSources: [orders] }, guest)).status).toBe(200);
+    expect((await send("PUT", `/api/reports/${id}?baseRev=2`, { ...report, dataSources: [orders] }, ada)).status).toBe(200);
+    expect(await saved(ada)).toEqual([]);
+  });
+
+  it("stays in its owner's reports when they stop sharing it, whoever added it again meanwhile, and its name is taken for everyone while shared", async () => {
+    const { server, send, reportWithFile, regions, saved } = await serve();
+    const ada = await server.signIn("ada@example.com");
+    const grace = await server.signIn("grace@example.com");
+    const id = await reportWithFile("First", ada);
+    const [orders] = await saved(ada);
+    const db = server.database.db;
+    const owner = (await db.selectFrom("users").select("id").where("email", "=", "ada@example.com").executeTakeFirstOrThrow()).id;
+    await db.updateTable("reports").set({ owner }).where("id", "=", orders!.id).execute();
+    expect(await saved(grace)).toEqual([]);
+
+    const theirs = await reportWithFile("Second", grace);
+    expect(await saved(grace)).toMatchObject([{ name: "Orders (2)" }]);
+
+    const share = (shared: boolean) => send("PATCH", `/api/data-sources/${orders!.id}`, { shared }, ada);
+    expect((await share(true)).status).toBe(204);
+    expect((await send("POST", `/api/reports/${id}/data-sources`, { id: orders!.id }, grace)).status).toBe(200);
+    expect((await send("POST", `/api/reports/${theirs}/data-sources`, { id: orders!.id }, grace)).status).toBe(409);
+    expect((await share(false)).status).toBe(204);
+    expect(await regions(id, ada)).toEqual(expect.arrayContaining(["North", "South"]));
   });
 
   it("moves across what reports made before held, once, and copies of a report share one", async () => {

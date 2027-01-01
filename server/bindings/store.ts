@@ -190,6 +190,8 @@ export type BindingTarget = {
   credentialUserId: string;
   fileId: string;
   range: GridRange;
+  /** Who asked for it. */
+  by?: string | null;
 };
 
 export function bindsTo(binding: Binding, target: BindingTarget): boolean {
@@ -209,6 +211,7 @@ export async function saveBinding(db: Db, target: BindingTarget, replacing: Bind
   const at = now.toISOString();
   const where = {
     credential_user_id: target.credentialUserId,
+    bound_by: target.by ?? null,
     file_id: target.fileId,
     sheet_id: target.range.sheetId,
     start_row_index: target.range.startRowIndex ?? null,
@@ -321,7 +324,13 @@ async function liveBindingsOfCredential(db: Db, credentialUserId: string, option
   });
 }
 
-/** Links to saved sources go the same way. A binding whose save is merely late is younger than `before` (the gc grace), so it stays. */
+/** Restoring that version then finds its data, as it finds a file's that was the report's own. */
+async function inSomeVersion(db: Db, { reportId, dataSourceId }: { reportId: string; dataSourceId: string }): Promise<boolean> {
+  const versions = await db.selectFrom("report_versions").select("json").where("report_id", "=", reportId).execute();
+  return versions.some((version) => dataSourceIdsOf(version.json).has(dataSourceId));
+}
+
+/** Links to saved sources go the same way, unless an earlier version has the source. A binding whose save is merely late is younger than `before` (the gc grace), so it stays. */
 export async function dropOrphanBindings(db: Db, before: Date): Promise<number> {
   const cutoff = before.toISOString();
   const sheetRows = await db
@@ -346,6 +355,7 @@ export async function dropOrphanBindings(db: Db, before: Date): Promise<number> 
       .where(`${table}.updated_at`, "<", cutoff)
       .execute();
     for (const orphan of rows.filter((row) => !dataSourceIdsOf(row.json).has(row.dataSourceId))) {
+      if (table === "saved_source_links" && (await inSomeVersion(db, orphan))) continue;
       const del = await db
         .deleteFrom(table)
         .where("report_id", "=", orphan.reportId)

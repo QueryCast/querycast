@@ -6,6 +6,7 @@ import { takeEarlyFetch } from "./earlyFetch";
 import { sha256Hex } from "./sha256";
 import type {
   AiChange,
+  AiChangeReports,
   FileRepository,
   ReportRepository,
   ReportSummary,
@@ -218,10 +219,10 @@ export function createHttpReportRepository(options: HttpRepositoryOptions = {}):
       const res = await request(`/api/reports/${enc(id)}/ai-changes/${enc(changeId)}`);
       if (res.status === 404) return null;
       if (!res.ok) throw await failure(res, "Loading the change");
-      const body = (await res.json()) as { change: AiChange; before: unknown; after: unknown };
+      const body = (await res.json()) as Pick<AiChangeReports, "change" | "sources"> & { before: unknown; after: unknown };
       const [before, after] = [parseReport(JSON.stringify(body.before)), parseReport(JSON.stringify(body.after))];
       if (!before.ok || !after.ok) throw new Error("This change could not be read.");
-      return { change: body.change, before: before.report, after: after.report };
+      return { change: body.change, before: before.report, after: after.report, sources: body.sources };
     },
 
     async settleAiChange(id, changeId) {

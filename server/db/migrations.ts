@@ -846,6 +846,8 @@ const migrations: Record<string, Migration> = {
         .addPrimaryKeyConstraint("saved_source_links_pk", ["report_id", "data_source_id"])
         .execute();
       await db.schema.createIndex("saved_source_links_by_saved").on("saved_source_links").column("saved_id").execute();
+      await db.schema.alterTable("sheet_bindings").addColumn("bound_by", "text").execute();
+      await db.schema.alterTable("ai_changes").addColumn("sources", "text").execute();
     },
   },
 };

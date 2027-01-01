@@ -23,7 +23,7 @@ type UiState = InteractionState & {
   selectedWidgetIds: string[];
   clipboardWidgets: Widget[];
   copiedStyle: CopiedStyle | null;
-  canvasNotice: { id: number; message: string } | null;
+  canvasNotice: { id: number; message: string; done?: boolean } | null;
   activePageId: string | null;
   rightPanelTab: RightPanelTab;
   activeDataSourceId: string | null;
@@ -60,7 +60,8 @@ type UiState = InteractionState & {
   toggleWidgetSelection: (id: string) => void;
   setClipboardWidgets: (widgets: Widget[]) => void;
   setCopiedStyle: (style: CopiedStyle | null) => void;
-  showCanvasNotice: (message: string) => void;
+  /** `done`: something worked, rather than couldn't be done. */
+  showCanvasNotice: (message: string, done?: boolean) => void;
   clearCanvasNotice: (id?: number) => void;
   setActivePage: (id: string | null) => void;
   setRightPanelTab: (tab: RightPanelTab) => void;
@@ -238,7 +239,7 @@ export const useUiStore = create<UiState>()((set) => ({
     }),
   setClipboardWidgets: (clipboardWidgets) => set({ clipboardWidgets }),
   setCopiedStyle: (copiedStyle) => set({ copiedStyle }),
-  showCanvasNotice: (message) => set({ canvasNotice: { id: ++noticeSeq, message } }),
+  showCanvasNotice: (message, done = false) => set({ canvasNotice: { id: ++noticeSeq, message, done } }),
   clearCanvasNotice: (id) =>
     set((s) => (!s.canvasNotice || (id !== undefined && s.canvasNotice.id !== id) ? s : { canvasNotice: null })),
   setActivePage: (activePageId) => set({ activePageId, selectedWidgetId: null, selectedWidgetIds: [], inspectorOverlay: false, viewDataWidgetId: null }),

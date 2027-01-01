@@ -4,6 +4,7 @@
  */
 import { Hono, type Context } from "hono";
 import { parseReport } from "../../src/document/serialize";
+import { isLiveSource, type DataSource } from "../../src/document/types";
 import { UNPACKED_PER_SNAPSHOT, type SourceDraftRequest, type UploadLine } from "../../src/data/sourceProfile";
 import { allows } from "../access";
 import type { AppBindings, AppDeps } from "../app";
@@ -15,7 +16,7 @@ import { draftProblem, snapshotHashOf, snapshotOf } from "../duckdb/service";
 import { LimitExceeded, createLimits, stageBlobs, unstageBlobs } from "../limits";
 import { checkedFields } from "../live/service";
 import { WorkspaceGone, createReportStore } from "../reports/store";
-import { keeperToChange, SavedSourceRefusal, takeData } from "../sources/saved";
+import { keeperToChange, SavedSourceRefusal } from "../sources/saved";
 import { createGuard } from "./guard";
 import { CROSS_SITE, crossSite } from "./google";
 
@@ -102,11 +103,13 @@ export function sourceRoutes(deps: AppDeps): Hono<AppBindings> {
     if (!scope) return c.json(NOT_FOUND, 404);
     if (!allows(scope.access, "edit")) return c.json(VIEW_ONLY, 403);
     const { workspaceId } = scope;
-    const keeper = await keeperToChange(db, { reportId: reportId!, dataSourceId: dataSourceId!, manage: allows(scope.access, "manage") }).catch((error: unknown) => {
-      if (error instanceof SavedSourceRefusal) return error;
+    const change = { manage: allows(scope.access, "manage"), fits: (ds: DataSource) => !isLiveSource(ds) };
+    try {
+      await keeperToChange(db, { reportId: reportId!, dataSourceId: dataSourceId!, ...change });
+    } catch (error) {
+      if (error instanceof SavedSourceRefusal) return c.json({ error: error.wording }, 403);
       throw error;
-    });
-    if (keeper instanceof SavedSourceRefusal) return c.json({ error: keeper.wording }, 403);
+    }
     const { maxUploadBytes } = await limits.limits(workspaceId);
     const source = { name: c.req.query("name") || "file.csv", type: c.req.query("type") ?? "", sheet: c.req.query("sheet") };
     const principal = c.get("principal");
@@ -133,11 +136,13 @@ export function sourceRoutes(deps: AppDeps): Hono<AppBindings> {
       if (gone.signal.aborted) return { error: "The upload was cancelled." };
       const staged = await stageBlobs(db, workspaceId, [{ sha256: parquet.sha256, size: parquet.size }], now);
       if (!staged) return { error: NOT_FOUND.error };
+      const snapshot = { hash: parquet.sha256, rowCount, createdAt: now().toISOString() };
       try {
         await blobs.putFile({ workspaceId, sha256: parquet.sha256 }, parquet.path);
         const store = createReportStore(db, { blobs, workspaceId, now, guard: await limits.guardFor(workspaceId) });
-        const stored = await store.putFile(keeper, dataSourceId!, { name: `${dataSourceId}.parquet`, type: PARQUET_TYPE, sha256: parquet.sha256 }, by, {
+        const stored = await store.putFile(reportId!, dataSourceId!, { name: `${dataSourceId}.parquet`, type: PARQUET_TYPE, sha256: parquet.sha256 }, by, {
           stagedIds: staged.map((s) => s.id),
+          source: { ...change, data: { snapshot, rowCount, ...(c.req.query("replaces") === "1" && { fileName: source.name }) } },
         });
         if (stored !== "ok") {
           await unstageBlobs(db, blobs, workspaceId, staged).catch(() => undefined);
@@ -147,8 +152,6 @@ export function sourceRoutes(deps: AppDeps): Hono<AppBindings> {
         await unstageBlobs(db, blobs, workspaceId, staged).catch(() => undefined);
         throw error;
       }
-      const snapshot = { hash: parquet.sha256, rowCount, createdAt: now().toISOString() };
-      if (keeper !== reportId) await takeData(db, keeper, workspaceId, now(), { snapshot, rowCount, ...(c.req.query("replaces") === "1" && { fileName: source.name }) });
       return { done: true, fields, columns, snapshot };
     };
     const lines = new ReadableStream<Uint8Array>({
@@ -162,7 +165,7 @@ export function sourceRoutes(deps: AppDeps): Hono<AppBindings> {
         try {
           send(await read(send));
         } catch (error) {
-          if (error instanceof ImportError) send({ error: error.wording });
+          if (error instanceof ImportError || error instanceof SavedSourceRefusal) send({ error: error.wording });
           else if (error instanceof LimitExceeded) send({ error: error.refusal.body.error });
           else if (error instanceof WorkspaceGone) send(NOT_FOUND);
           else if (error instanceof SnapshotQueryError) send({ error: PROBLEMS[error.kind].error });

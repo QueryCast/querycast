@@ -110,7 +110,7 @@ async function syncReport(): Promise<boolean> {
 
 function applySent(reportId: string): void {
   void applySentChange(reportId).then(
-    (message) => message && ui().showCanvasNotice(message),
+    (message) => message && ui().showCanvasNotice(message, true),
     (error: unknown) => ui().showCanvasNotice(error instanceof Error ? error.message : "Could not apply the change."),
   );
 }

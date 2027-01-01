@@ -981,6 +981,18 @@ describe("BigQuery live queries: viewer scope, sharing, job races, cache upkeep"
     return { state, wrap, waitUntilHeld, release };
   };
 
+  it("gives no result to a query that was still running when its data was taken away", async () => {
+    const ctx = await setupServer({ accounts: true });
+    await bind(ctx);
+    ctx.bq.makeNextQueryPending();
+    const { jobId } = (await (await query(ctx, { kind: "range", dimension: { fieldId: "order_date" } })).json()) as { jobId: string };
+    await ctx.server.database.db.insertInto("saved_source_links").values({ report_id: ctx.reportId, data_source_id: "ds_bq", saved_id: null, linked_by: null, created_at: "2026-01-01", updated_at: "2026-01-01" }).execute();
+    ctx.bq.completeJob("fake-bq-job-1");
+    const answer = await poll(ctx, jobId);
+    expect(answer.status).toBe(404);
+    expect(await answer.json()).toMatchObject({ status: "error", code: "no_access" });
+  });
+
   it("a viewer's bounds and options apply the widget's inline filters, and never list a field only those filters use", async () => {
     const ctx = await setupServer({ accounts: true, inlineFilters: true });
     await bind(ctx);

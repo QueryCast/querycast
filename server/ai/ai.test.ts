@@ -70,6 +70,8 @@ const bar = (id: string, agg = "sum"): ReportEdit => ({
   widget: { id, type: "bar", query: { dimensions: [{ fieldId: "region" }], metrics: [{ fieldId: "amount", agg }] } },
 });
 
+const withSource = (edit: ReportEdit): ReportEdit => (edit.op === "add_widget" ? { ...edit, widget: { ...edit.widget, dataSourceId: "orders" } } : edit);
+
 describe("connecting", () => {
   it("needs a token of its own: neither reaching the server nor a session opens /mcp, and a removed or expired token stops at once", async () => {
     const { server, send, rpc, connect } = await serve(ACCOUNTS);
@@ -266,6 +268,29 @@ describe("what a tool may touch", () => {
     // Grace edits someone else's report, so hers waits too.
     const hers = await connect(grace);
     expect((await hers.call("edit_report", { reportId: id, changes: [bar("c")] })).status).toBe("waiting for approval");
+  });
+
+  it("saved data in a report shared by link only once the person applies it", async () => {
+    const { server, send, connect, reportWithData, savedId } = await serve(ACCOUNTS);
+    const ada = await server.signIn("ada@example.com");
+    await reportWithData(ada);
+    const savedSourceId = await savedId(ada);
+    const { id, report } = (await send("POST", "/api/reports", reportNamed("Shared"), ada)).body;
+    await send("POST", `/api/reports/${id}/links`, { label: "Team", role: "edit" }, ada);
+    const { call } = await connect(ada);
+    const links = () => server.database.db.selectFrom("saved_source_links").select("saved_id").where("report_id", "=", id).execute();
+
+    expect(await call("edit_report", { reportId: id, changes: [{ op: "add_source", savedSourceId, id: "orders" }, withSource(bar("a"))] })).toMatchObject({ status: "waiting for approval", checks: [{ rowCount: 2 }] });
+    expect(await call("edit_report", { reportId: id, changes: [withSource(bar("b", "max"))] })).toMatchObject({ status: "waiting for approval", checks: [{ rowCount: 2 }] });
+    expect(await call("explore_data", { reportId: id, sourceId: "orders" })).toMatchObject({ sampleRows: { rows: expect.any(Array) } });
+    expect(await links()).toEqual([]);
+
+    const { changes } = (await send("GET", `/api/reports/${id}/sync`, undefined, ada)).body;
+    const proposal = (await send("GET", `/api/reports/${id}/ai-changes/${changes[0].id}`, undefined, ada)).body;
+    expect(proposal.sources).toEqual({ orders: savedSourceId });
+    const named = { ...report, dataSources: proposal.after.dataSources };
+    expect((await send("PUT", `/api/reports/${id}?baseRev=1`, named, ada)).status).toBe(200);
+    expect(await links()).toEqual([]);
   });
 
   it("a database someone else connected only once they share it", async () => {

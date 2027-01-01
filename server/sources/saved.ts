@@ -22,7 +22,7 @@ export class SavedSourceRefusal extends Error {
   }
 }
 
-const NAME_TAKEN = "Another data source already has this name.";
+const nameTaken = (name: string) => `Your workspace already has a data source called "${name}".`;
 
 const sourceIn = (json: string): DataSource | undefined => {
   const parsed = parseReport(json);
@@ -32,36 +32,40 @@ const sourceIn = (json: string): DataSource | undefined => {
 /** Who a save is by, as connections name their owners. `null` is the implicit user, or a save from before they were kept. */
 const personOf = (by: string | null): string => by ?? SERVER_CREDENTIAL_OWNER;
 
+const allSaved = (db: Db, workspaceId: string) => db.selectFrom("reports").where("workspace_id", "=", workspaceId).where("kind", "=", "data");
+
 /** What everyone may use, and what `person` alone may. */
-const usableBy = (db: Db, workspaceId: string, person: string) =>
-  db
-    .selectFrom("reports")
-    .where("workspace_id", "=", workspaceId)
-    .where("kind", "=", "data")
-    .where((eb) => eb.or([eb("owner", "is", null), eb("shared", "=", 1), eb("owner", "=", person)]));
+const usableBy = (db: Db, workspaceId: string, person: string) => allSaved(db, workspaceId).where((eb) => eb.or([eb("owner", "is", null), eb("shared", "=", 1), eb("owner", "=", person)]));
+
+/** Who sees a source: `null` is everyone. */
+const audienceOf = ({ owner, shared }: { owner: string | null; shared?: number | undefined }): string | null => (Number(shared) === 1 ? null : owner);
 
 const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
-async function namesTaken(trx: Db, workspaceId: string, person: string, except?: string): Promise<string[]> {
-  const rows = await usableBy(trx, workspaceId, person).select(["id", "name"]).execute();
-  return rows.filter((row) => row.id !== except).map((row) => row.name);
+/** One that everyone sees appears in every list, so its name has to be free in all of them. */
+async function isNameTaken(trx: Db, { workspaceId, audience, except }: { workspaceId: string; audience: string | null; except?: string }): Promise<(name: string) => boolean> {
+  const beside = audience === null ? allSaved(trx, workspaceId) : usableBy(trx, workspaceId, audience);
+  const taken = (await beside.select(["id", "name"]).execute()).filter((row) => row.id !== except);
+  return (name) => taken.some((row) => sameName(row.name, name));
 }
 
 /** "Orders", or "Orders (2)" when that is taken. */
-async function freeName(trx: Db, workspaceId: string, person: string, wanted: string, except?: string): Promise<string> {
-  const taken = await namesTaken(trx, workspaceId, person, except);
+async function freeName(trx: Db, list: Parameters<typeof isNameTaken>[1], wanted: string): Promise<string> {
+  const taken = await isNameTaken(trx, list);
   const base = wanted.trim() || "Untitled data";
   for (let n = 1; ; n++) {
     const name = n === 1 ? base : `${base} (${n})`;
-    if (!taken.some((other) => sameName(other, name))) return name;
+    if (!taken(name)) return name;
   }
 }
+
+const NOT_SWAPPED = "A saved data source can't be swapped for another. Add the other one on the Data page.";
 
 const named = (report: Report, name: string): Report => ({ ...report, name, dataSources: report.dataSources.map((ds) => ({ ...ds, name })) });
 
 /**
  * Moves the data and connection of each source that has any into a saved source, run in the transaction that saves the
- * report. A connection of someone who isn't in the workspace stays in the report they were given.
+ * report. What someone who was given only this report added to it stays in it.
  */
 export async function saveSources(trx: Db, to: { workspaceId: string; reportId: string; by: string | null; at: string }, report: Report): Promise<void> {
   const { workspaceId, reportId, by, at } = to;
@@ -84,6 +88,8 @@ export async function saveSources(trx: Db, to: { workspaceId: string; reportId: 
     if (!members.has(userId)) members.set(userId, userId === SERVER_CREDENTIAL_OWNER || Boolean(await membershipRole(trx, userId, workspaceId)));
     return members.get(userId)!;
   };
+  const isGuest = async (userId: string) =>
+    !(await isMember(userId)) && Boolean(await trx.selectFrom("report_grants").select("user_id").where("report_id", "=", reportId).where("user_id", "=", userId).executeTakeFirst());
   let moved = false;
   for (const ds of fresh) {
     const table = isLiveSource(ds) ? live.find((row) => row.data_source_id === ds.id) : undefined;
@@ -93,18 +99,20 @@ export async function saveSources(trx: Db, to: { workspaceId: string; reportId: 
     if (!table && !sheet && (!file || ds.sheet?.private)) continue;
     const owner = table?.credential_owner ?? (sheet && !isPublicSheet(bindingOf(sheet)) ? sheet.credential_user_id : null);
     if (owner !== null && !(await isMember(owner))) continue;
+    const addedBy = owner === null ? (sheet ? sheet.bound_by : file?.created_by) : null;
+    if (addedBy && (await isGuest(addedBy))) continue;
 
     const same = file && !sheet ? await copyOf(trx, workspaceId, ds.id, file.sha256) : undefined;
     const savedId = same ?? uuidv7();
+    const given = [...(await heldBlobs(trx, workspaceId, reportId, ds.snapshot ? [ds.snapshot.hash] : [])), ...(sheet?.snapshot_hash ? [sheet.snapshot_hash] : []), ...(file ? [file.sha256] : [])];
     if (!same) {
-      const name = await freeName(trx, workspaceId, owner ?? personOf(by), ds.name);
+      const name = await freeName(trx, { workspaceId, audience: owner }, ds.name);
       const document: Report = { ...createEmptyReport(name), id: savedId, dataSources: [{ ...ds, name }] };
       const json = serializeReport(document);
       await trx
         .insertInto("reports")
         .values({ id: savedId, workspace_id: workspaceId, name, owner, rev: 1, updated_by: by, created_at: at, updated_at: at, json, kind: "data", shared: 0 })
         .execute();
-      const given = [...(await heldBlobs(trx, workspaceId, reportId, ds.snapshot ? [ds.snapshot.hash] : [])), ...(sheet?.snapshot_hash ? [sheet.snapshot_hash] : []), ...(file ? [file.sha256] : [])];
       await holdBlobs(trx, workspaceId, savedId, given);
       if (file) await trx.insertInto("report_files").values({ ...file, size: Number(file.size), report_id: savedId }).execute();
       if (sheet) await trx.updateTable("sheet_bindings").set({ report_id: savedId }).where("id", "=", sheet.id).execute();
@@ -112,6 +120,8 @@ export async function saveSources(trx: Db, to: { workspaceId: string; reportId: 
       if (table) await trx.insertInto("live_bindings").values({ ...table, report_id: savedId }).execute();
       await writeRefs(trx, workspaceId, savedId, { kind: "report", id: savedId }, json);
     }
+    // The report reads it through the saved source only, so once that is deleted nothing it names brings the data back.
+    if (given.length > 0) await trx.deleteFrom("report_blobs").where("report_id", "=", reportId).where("sha256", "in", given).execute();
     if (table) await trx.deleteFrom("live_bindings").where("report_id", "=", reportId).where("data_source_id", "=", ds.id).execute();
     if (file) await trx.deleteFrom("report_files").where("report_id", "=", reportId).where("file_id", "=", ds.id).execute();
     await trx
@@ -147,12 +157,15 @@ export async function keepAlike(trx: Db, { workspaceId, reportId, by, at }: { wo
   for (const ds of next.dataSources) {
     const before = previous.dataSources.find((source) => source.id === ds.id);
     if (!before || (before.name === ds.name && settings.every((key) => sameValue(before[key], ds[key])))) continue;
-    const link = await trx.selectFrom("saved_source_links").select("saved_id").where("report_id", "=", reportId).where("data_source_id", "=", ds.id).executeTakeFirst();
-    if (!link?.saved_id || (await usedElsewhere(trx, link.saved_id, reportId))) continue;
-    const saved = await trx.selectFrom("reports").select(["name", "owner"]).where("id", "=", link.saved_id).executeTakeFirstOrThrow();
+    const savedId = await keeperOf(trx, reportId, ds.id);
+    if (savedId === null || savedId === reportId || (await usedElsewhere(trx, savedId, reportId))) continue;
+    const saved = await trx.selectFrom("reports").select(["name", "owner", "shared"]).where("id", "=", savedId).executeTakeFirstOrThrow();
+    const audience = audienceOf(saved);
+    if (audience !== null && audience !== personOf(by)) continue;
+    if (by !== null && !(await membershipRole(trx, by, workspaceId))) continue;
     const follows = before.name !== ds.name && sameName(saved.name.replace(/ \(\d+\)$/, ""), before.name.trim().replace(/ \(\d+\)$/, ""));
-    const name = follows ? await freeName(trx, workspaceId, personOf(saved.owner ?? by), ds.name, link.saved_id) : saved.name;
-    await changeSaved(trx, link.saved_id, at, (kept) => {
+    const name = follows ? await freeName(trx, { workspaceId, audience, except: savedId }, ds.name) : saved.name;
+    await changeSaved(trx, savedId, at, (kept) => {
       const changed: DataSource = { ...kept, name };
       for (const key of settings) if (sameValue(kept[key], before[key])) Object.assign(changed, { [key]: ds[key] });
       return changed;
@@ -173,17 +186,20 @@ export async function settleSaved(trx: Db, { workspaceId, id, by }: { workspaceI
   const before = parseReport(previous.json);
   const had = before.ok ? before.report.dataSources[0] : undefined;
   const [ds, ...others] = next.dataSources;
-  if (others.length > 0 || (had && ds?.id !== had.id)) throw new SavedSourceRefusal("A saved data source can't be swapped for another. Add the other one on the Data page.");
+  if (others.length > 0 || (had && (ds?.id !== had.id || isLiveSource(ds) !== isLiveSource(had)))) throw new SavedSourceRefusal(NOT_SWAPPED);
   if (!ds) return before.ok ? before.report : next;
   const connected =
     isLiveSource(ds) || ds.sheet?.private || (await trx.selectFrom("sheet_bindings").select("id").where("report_id", "=", id).where("credential_user_id", "!=", PUBLIC_SHEET).executeTakeFirst());
-  if (!connected) await trx.updateTable("reports").set({ owner: null }).where("id", "=", id).execute();
-  const name = had ? previous.name : await freeName(trx, workspaceId, personOf(by), ds.name, id);
+  const row = await trx.selectFrom("reports").select(["owner", "shared"]).where("id", "=", id).executeTakeFirstOrThrow();
+  // Only its owner may give up what ran on their account.
+  const everyones = !connected && (row.owner === null || row.owner === personOf(by));
+  if (everyones) await trx.updateTable("reports").set({ owner: null, shared: 0 }).where("id", "=", id).execute();
+  const name = await freeName(trx, { workspaceId, audience: everyones ? null : audienceOf(row), except: id }, had ? previous.name : ds.name);
   return named({ ...next, pages: before.ok ? before.report.pages : next.pages }, name);
 }
 
 /** Run holding the workspace. An open editor takes the change in, as it does anyone else's save. */
-async function changeSaved(trx: Db, savedId: string, at: string, change: (ds: DataSource) => DataSource): Promise<void> {
+export async function changeSaved(trx: Db, savedId: string, at: string, change: (ds: DataSource) => DataSource): Promise<void> {
   const row = await trx.selectFrom("reports").select(["workspace_id", "json"]).where("id", "=", savedId).where("kind", "=", "data").executeTakeFirst();
   const parsed = row && parseReport(row.json);
   if (!parsed?.ok || !parsed.report.dataSources[0]) return;
@@ -194,39 +210,54 @@ async function changeSaved(trx: Db, savedId: string, at: string, change: (ds: Da
   await writeRefs(trx, row!.workspace_id, savedId, { kind: "report", id: savedId }, json);
 }
 
-/** New data, or another tab, that arrived through a report: the saved source and every other report show it too. */
-export async function takeData(db: Db, savedId: string, workspaceId: string, at: Date, data: Partial<Pick<DataSource, "snapshot" | "rowCount" | "sheet" | "fileName">>): Promise<void> {
-  await db.transaction().execute(async (trx) => {
-    if (await holdWorkspace(trx, workspaceId)) await changeSaved(trx, savedId, at.toISOString(), (ds) => ({ ...ds, ...data }));
-  });
-}
+export type SourceChange = {
+  workspaceId: string;
+  reportId: string;
+  dataSourceId: string;
+  /** May change data that other reports use too, which someone given one report may not. */
+  manage: boolean;
+  /** Whether the new data or connection is for this kind of source. */
+  fits: (source: DataSource) => boolean;
+};
 
-/**
- * Which document a change to a source's data belongs to. Someone given one report may not change data that other reports
- * use. A source that lost its saved source is the report's own again.
- */
-export async function keeperToChange(db: Db, { reportId, dataSourceId, manage }: { reportId: string; dataSourceId: string; manage: boolean }): Promise<string> {
-  const keeper = await keeperOf(db, reportId, dataSourceId);
-  if (keeper === null) {
-    await db.deleteFrom("saved_source_links").where("report_id", "=", reportId).where("data_source_id", "=", dataSourceId).execute();
-    return reportId;
-  }
+/** Which document a change to a source's data belongs to. Ask before the work, and `changeSource` again to store it. */
+export async function keeperToChange(db: Db, { reportId, dataSourceId, manage, fits }: Omit<SourceChange, "workspaceId">): Promise<string> {
+  const keeper = (await keeperOf(db, reportId, dataSourceId)) ?? reportId;
   if (keeper !== reportId && !manage && (await usedElsewhere(db, keeper, reportId))) {
     throw new SavedSourceRefusal("Other reports use this data too, so only the workspace's own members can change it.");
   }
+  const row = await db.selectFrom("reports").select("json").where("id", "=", keeper).where("kind", "=", "data").executeTakeFirst();
+  const source = row && sourceIn(row.json);
+  if (source && (source.id !== dataSourceId || !fits(source))) throw new SavedSourceRefusal(NOT_SWAPPED);
   return keeper;
 }
 
+/**
+ * The same with the workspace held, for storing the change in this transaction: reading a file or a table takes long
+ * enough for the source to be shared, deleted or changed meanwhile. One the report lost becomes its own again.
+ */
+export async function settleKeeper(trx: Db, change: SourceChange): Promise<string> {
+  if ((await keeperOf(trx, change.reportId, change.dataSourceId)) === null) {
+    await trx.deleteFrom("saved_source_links").where("report_id", "=", change.reportId).where("data_source_id", "=", change.dataSourceId).execute();
+  }
+  return keeperToChange(trx, change);
+}
+
+/** `null`: the workspace is gone. */
+export function changeSource<T>(db: Db, change: SourceChange, store: (trx: Db, keeper: string) => Promise<T>): Promise<T | null> {
+  return db.transaction().execute(async (trx) => ((await holdWorkspace(trx, change.workspaceId)) ? store(trx, await settleKeeper(trx, change)) : null));
+}
+
 /** A source connected on another person's account is that person's from then on, in every report that uses it. */
-export async function setOwner(db: Db, savedId: string, owner: string | null): Promise<void> {
-  const changed = await db
+export async function setOwner(trx: Db, savedId: string, owner: string): Promise<void> {
+  const changed = await trx
     .updateTable("reports")
     .set({ owner })
     .where("id", "=", savedId)
     .where("kind", "=", "data")
-    .where((eb) => (owner === null ? eb("owner", "is not", null) : eb.or([eb("owner", "is", null), eb("owner", "!=", owner)])))
+    .where((eb) => eb.or([eb("owner", "is", null), eb("owner", "!=", owner)]))
     .executeTakeFirst();
-  if (Number(changed.numUpdatedRows) > 0 && owner !== null) await db.updateTable("saved_source_links").set({ linked_by: owner }).where("saved_id", "=", savedId).execute();
+  if (Number(changed.numUpdatedRows) > 0) await trx.updateTable("saved_source_links").set({ linked_by: owner }).where("saved_id", "=", savedId).execute();
 }
 
 /** `null` when the person can't use it. */
@@ -240,13 +271,24 @@ async function usable(db: Db, workspaceId: string, savedId: string, person: stri
 export async function linkSaved(trx: Db, to: { workspaceId: string; reportId: string; by: string | null; at: string }, savedId: string): Promise<DataSource> {
   const found = await usable(trx, to.workspaceId, savedId, personOf(to.by));
   if (!found) throw new SavedSourceRefusal("This data source isn't there any more, or isn't shared with you.");
-  const { source } = found;
-  const taken = await trx.selectFrom("saved_source_links").select("saved_id").where("report_id", "=", to.reportId).where("data_source_id", "=", source.id).executeTakeFirst();
-  if (taken?.saved_id && taken.saved_id !== savedId) throw new SavedSourceRefusal(`This report already uses an older copy of "${source.name}". Remove that one first.`);
-  const link = { saved_id: savedId, linked_by: personOf(to.by), updated_at: to.at };
+  const { row, source } = found;
+  const taken = await trx
+    .selectFrom("saved_source_links as link")
+    .innerJoin("reports as report", "report.id", "link.report_id")
+    .select(["link.saved_id as savedId", "link.linked_by as linkedBy", "report.json as json"])
+    .where("link.report_id", "=", to.reportId)
+    .where("link.data_source_id", "=", source.id)
+    .executeTakeFirst();
+  if (taken?.savedId && taken.savedId !== savedId && dataSourceIdsOf(taken.json).has(source.id)) {
+    throw new SavedSourceRefusal(`This report already uses an older copy of "${source.name}". Remove that one first.`);
+  }
+  const person = personOf(to.by);
+  // Someone else adding it again must not take it from its owner's report when it stops being shared.
+  const linkedBy = taken?.savedId === savedId && person !== row.owner ? taken.linkedBy : person;
+  const link = { saved_id: savedId, linked_by: linkedBy, created_at: to.at, updated_at: to.at };
   await trx
     .insertInto("saved_source_links")
-    .values({ report_id: to.reportId, data_source_id: source.id, ...link, created_at: to.at })
+    .values({ report_id: to.reportId, data_source_id: source.id, ...link })
     .onConflict((oc) => oc.columns(["report_id", "data_source_id"]).doUpdateSet(link))
     .execute();
   return source;
@@ -263,19 +305,23 @@ export type SavedSource = {
   reports: { id: string; name: string }[];
 };
 
+/** One removed from a report stays linked for a while, so undo brings it back with its data. That isn't a use. */
+async function reportsUsing(db: Db, savedIds: readonly string[]): Promise<{ savedId: string; id: string; name: string }[]> {
+  if (savedIds.length === 0) return [];
+  const links = await db
+    .selectFrom("saved_source_links as link")
+    .innerJoin("reports as report", "report.id", "link.report_id")
+    .select(["link.saved_id as savedId", "link.data_source_id as dataSourceId", "report.id as id", "report.name as name", "report.json as json"])
+    .where("link.saved_id", "in", savedIds)
+    .orderBy("report.updated_at", "desc")
+    .execute();
+  return links.filter((link) => dataSourceIdsOf(link.json).has(link.dataSourceId)).map(({ savedId, id, name }) => ({ savedId: savedId!, id, name }));
+}
+
 /** Everything the person can use, by name. */
 export async function savedSourcesOf(db: Db, workspaceId: string, person: string): Promise<SavedSource[]> {
   const rows = await usableBy(db, workspaceId, person).selectAll().execute();
-  const links = await db
-    .selectFrom("saved_source_links as link")
-    .innerJoin("reports as saved", "saved.id", "link.saved_id")
-    .innerJoin("reports as report", "report.id", "link.report_id")
-    .select(["link.saved_id as savedId", "link.data_source_id as dataSourceId", "report.id as id", "report.name as name", "report.json as json"])
-    .where("saved.workspace_id", "=", workspaceId)
-    .orderBy("report.updated_at", "desc")
-    .execute();
-  // One removed from a report stays linked for a while, so undo brings it back with its data.
-  const using = links.filter((link) => dataSourceIdsOf(link.json).has(link.dataSourceId));
+  const using = await reportsUsing(db, rows.map((row) => row.id));
   return rows
     .flatMap((row) => {
       const source = sourceIn(row.json);
@@ -286,12 +332,14 @@ export async function savedSourcesOf(db: Db, workspaceId: string, person: string
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
 }
 
-export async function renameSaved(db: Db, workspaceId: string, savedId: string, person: string, name: string, at: Date): Promise<void> {
+export async function renameSaved(db: Db, workspaceId: string, savedId: string, name: string, at: Date): Promise<void> {
   const wanted = name.trim();
   if (!wanted) throw new SavedSourceRefusal("Give the data source a name.");
   await db.transaction().execute(async (trx) => {
     await holdWorkspace(trx, workspaceId);
-    if ((await namesTaken(trx, workspaceId, person, savedId)).some((other) => sameName(other, wanted))) throw new SavedSourceRefusal(NAME_TAKEN);
+    const row = await trx.selectFrom("reports").select(["owner", "shared"]).where("id", "=", savedId).where("kind", "=", "data").executeTakeFirst();
+    if (!row) return;
+    if ((await isNameTaken(trx, { workspaceId, audience: audienceOf(row), except: savedId }))(wanted)) throw new SavedSourceRefusal(nameTaken(wanted));
     await changeSaved(trx, savedId, at.toISOString(), (ds) => ({ ...ds, name: wanted }));
   });
 }
@@ -302,9 +350,7 @@ export async function shareSaved(db: Db, workspaceId: string, savedId: string, o
     await holdWorkspace(trx, workspaceId);
     const row = await trx.selectFrom("reports").select("name").where("id", "=", savedId).where("kind", "=", "data").where("owner", "=", owner).executeTakeFirst();
     if (!row) return false;
-    if (shared && (await usableBy(trx, workspaceId, "").select(["id", "name"]).execute()).filter((other) => other.id !== savedId).map((other) => other.name).some((other) => sameName(other, row.name))) {
-      throw new SavedSourceRefusal(`The workspace already has a data source called "${row.name}". Rename this one first.`);
-    }
+    if (shared && (await isNameTaken(trx, { workspaceId, audience: null, except: savedId }))(row.name)) throw new SavedSourceRefusal(`${nameTaken(row.name)} Rename this one first.`);
     await trx.updateTable("reports").set({ shared: shared ? 1 : 0 }).where("id", "=", savedId).execute();
     return true;
   });
@@ -327,26 +373,43 @@ async function remove(trx: Db, workspaceId: string, savedId: string): Promise<vo
   await trx.deleteFrom("reports").where("id", "=", savedId).execute();
 }
 
-/** Someone is leaving: what only they could use goes, and what reports still use becomes the workspace's. */
-export async function releaseSaved(trx: Db, owner: string, opts: { workspaceId?: string } = {}): Promise<void> {
+/**
+ * Someone is leaving, with their workspaces held: what only they could use goes, and what reports still show becomes the
+ * workspace's. A report that lost it when it stopped being shared doesn't get it back that way.
+ */
+export async function releaseSaved(trx: Db, owner: string, at: string, opts: { workspaceId?: string } = {}): Promise<void> {
   const rows = await trx
     .selectFrom("reports")
-    .select(["id", "workspace_id", "shared"])
+    .select(["id", "name", "workspace_id", "shared"])
     .where("owner", "=", owner)
     .where("kind", "=", "data")
     .$if(opts.workspaceId !== undefined, (query) => query.where("workspace_id", "=", opts.workspaceId!))
     .execute();
   for (const row of rows) {
-    if (Number(row.shared) === 1 || (await usedElsewhere(trx, row.id, row.id))) await trx.updateTable("reports").set({ owner: null }).where("id", "=", row.id).execute();
-    else await remove(trx, row.workspace_id, row.id);
+    if (Number(row.shared) !== 1) {
+      const lost = trx.updateTable("saved_source_links").set({ saved_id: null }).where("saved_id", "=", row.id);
+      await lost.where((eb) => eb.or([eb("linked_by", "is", null), eb("linked_by", "!=", owner)])).execute();
+      if ((await reportsUsing(trx, [row.id])).length === 0) {
+        await remove(trx, row.workspace_id, row.id);
+        continue;
+      }
+    }
+    await trx.updateTable("reports").set({ owner: null, shared: 0 }).where("id", "=", row.id).execute();
+    const name = await freeName(trx, { workspaceId: row.workspace_id, audience: null, except: row.id }, row.name);
+    if (name !== row.name) await changeSaved(trx, row.id, at, (ds) => ({ ...ds, name }));
   }
 }
 
 /** A saved source whose first data never arrived, such as an "Add data" someone cancelled. */
 export async function dropEmptySaved(db: Db, before: Date): Promise<void> {
-  const rows = await db.selectFrom("reports").select(["id", "workspace_id", "json"]).where("kind", "=", "data").where("updated_at", "<", before.toISOString()).execute();
-  for (const row of rows) {
-    if (referencesOf(row.json).fileIds.length === 0) await db.transaction().execute((trx) => remove(trx, row.workspace_id, row.id));
+  const empty = (query: { json: string }) => referencesOf(query.json).fileIds.length === 0;
+  const old = (from: Db) => from.selectFrom("reports").select(["id", "workspace_id", "json"]).where("kind", "=", "data").where("updated_at", "<", before.toISOString());
+  for (const { id, workspace_id } of (await old(db).execute()).filter(empty)) {
+    await db.transaction().execute(async (trx) => {
+      await holdWorkspace(trx, workspace_id);
+      const still = await old(trx).where("id", "=", id).executeTakeFirst();
+      if (still && empty(still)) await remove(trx, workspace_id, id);
+    });
   }
 }
 

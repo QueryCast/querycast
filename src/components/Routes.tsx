@@ -145,7 +145,7 @@ async function resolveRoute(): Promise<Page | "leaving"> {
         window.location.replace(`/r/${encodeURIComponent(proposalRoute.reportId)}`);
         return "leaving";
       }
-      return { kind: "report", initialReport: { stored: found.stored, offline: false }, shareViewOnly: true, preview: { kind: "proposal", change: found.change } };
+      return { kind: "report", initialReport: { stored: found.stored, offline: false }, shareViewOnly: true, preview: { kind: "proposal", change: found.change, sources: found.sources } };
     }
     if (reportId !== null) {
       const initialReport = await loadInitialReport(reportId, {

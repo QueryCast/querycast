@@ -86,7 +86,8 @@ export type LiveBindingInput = {
   freshnessSeconds?: number;
 };
 
-export async function upsertLiveBinding(db: Db, input: LiveBindingInput, now: Date): Promise<LiveBindingRow> {
+/** Run in a transaction. */
+export async function upsertLiveBinding(trx: Db, input: LiveBindingInput, now: Date): Promise<LiveBindingRow> {
   const at = now.toISOString();
   const { reportId, dataSourceId } = input;
   const bound = {
@@ -98,21 +99,19 @@ export async function upsertLiveBinding(db: Db, input: LiveBindingInput, now: Da
     last_error_at: null,
     updated_at: at,
   };
-  await db.transaction().execute(async (trx) => {
-    const current = input.keep && (await readBinding(trx, reportId, dataSourceId, lockRow(trx)));
-    const stored = current && current.connector === input.connector ? (current.target as Record<string, unknown>) : {};
-    const kept = Object.fromEntries((input.keep ?? []).filter((key) => key in stored).map((key) => [key, stored[key]]));
-    const target = JSON.stringify({ ...input.target, ...kept });
-    const updated = await trx
-      .updateTable("live_bindings")
-      .set((eb) => ({ ...bound, target, ...(input.freshnessSeconds !== undefined && { freshness_seconds: input.freshnessSeconds }), revision: nextRevision(eb) }))
-      .where("report_id", "=", reportId)
-      .where("data_source_id", "=", dataSourceId)
-      .executeTakeFirst();
-    if (Number(updated.numUpdatedRows) > 0) {
-      await dropCached(trx, reportId, dataSourceId);
-      return;
-    }
+  const current = input.keep && (await readBinding(trx, reportId, dataSourceId, lockRow(trx)));
+  const stored = current && current.connector === input.connector ? (current.target as Record<string, unknown>) : {};
+  const kept = Object.fromEntries((input.keep ?? []).filter((key) => key in stored).map((key) => [key, stored[key]]));
+  const target = JSON.stringify({ ...input.target, ...kept });
+  const updated = await trx
+    .updateTable("live_bindings")
+    .set((eb) => ({ ...bound, target, ...(input.freshnessSeconds !== undefined && { freshness_seconds: input.freshnessSeconds }), revision: nextRevision(eb) }))
+    .where("report_id", "=", reportId)
+    .where("data_source_id", "=", dataSourceId)
+    .executeTakeFirst();
+  if (Number(updated.numUpdatedRows) > 0) {
+    await dropCached(trx, reportId, dataSourceId);
+  } else {
     await trx
       .insertInto("live_bindings")
       .values({
@@ -127,8 +126,8 @@ export async function upsertLiveBinding(db: Db, input: LiveBindingInput, now: Da
         created_at: at,
       })
       .execute();
-  });
-  return (await readBinding(db, reportId, dataSourceId, false))!;
+  }
+  return (await readBinding(trx, reportId, dataSourceId, false))!;
 }
 
 export type LiveBindingChange = {

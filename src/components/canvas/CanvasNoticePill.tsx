@@ -24,7 +24,7 @@ export function CanvasNoticePill() {
         aria-live="polite"
         className="pointer-events-auto inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--qc-border)] bg-[var(--qc-surface)] py-1.5 pl-3 pr-2 text-xs font-medium text-[var(--qc-text)] shadow-lg shadow-zinc-950/15 ring-1 ring-black/5"
       >
-        <Icon name="warning" size={14} className="shrink-0 text-amber-500" />
+        <Icon name={notice.done ? "check" : "warning"} size={14} className={`shrink-0 ${notice.done ? "text-emerald-600" : "text-amber-500"}`} />
         <span className="truncate">{notice.message}</span>
         <button
           type="button"

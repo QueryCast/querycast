@@ -1,5 +1,5 @@
 import { runLiveQuery } from "../data/liveQuery";
-import { withSource } from "../data/sourceRequest";
+import { readThrough, withSource } from "../data/sourceRequest";
 import { isDataWidget } from "../document/selectors";
 import { isLiveSource, type Report } from "../document/types";
 import { sqlSourceFor } from "../hooks/useSqlSource";
@@ -131,7 +131,7 @@ export function prefetchInitialQueries(
           ...(sendsDrafts && widget.query.filters.length > 0 && { filters: widget.query.filters }),
           ...(savedFilters.length > 0 && { savedFilters: savedFilters.map((p) => p.filter) }),
         }),
-        { reportId },
+        { reportId: readThrough(opts.preview, ds.id, reportId) },
       ).catch(() => undefined);
     }
     if ((plan.kind === "ready" || plan.kind === "anchor") && plan.queries) {
@@ -146,7 +146,7 @@ export function prefetchInitialQueries(
           ...(namedPeriods && namedPeriods.length > 0 && { namedPeriods }),
           today,
         }),
-        { reportId },
+        { reportId: readThrough(opts.preview, ds.id, reportId) },
       ).catch(() => undefined);
     }
   }

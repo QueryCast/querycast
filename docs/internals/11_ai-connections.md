@@ -50,6 +50,10 @@ A change waits as a proposal when the report has a share link in force or the pe
 made meanwhile can't publish an unapproved change. A proposal is a row in `ai_changes`, seen only by the person whose tool
 made it. Applying one is an ordinary edit in their editor, merged into the report as it is by then.
 
+Saved data that a proposal adds isn't linked to the report until it is applied: everyone who can open the report could
+query it from then on. The proposal records which saved sources it wants, and its preview and the tool's own checks read
+them through the saved source, which only people who may use it can open.
+
 `ai_changes` keeps the documents on both sides of a change and holds references to their blobs, and gc drops rows after its
 grace, when a removed source's binding is gone as well. The files a proposal alone uses are left out of the report's file
 list, because an opening editor deletes listed files that its document doesn't use.

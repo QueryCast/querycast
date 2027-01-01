@@ -781,21 +781,26 @@ export function removeDataSource(dsId: string): void {
 
 const addSavedGuard = createInFlightGuard();
 
+/** Lets the open report read saved data, and keeps its connection ready for when the report names it. `null`: another report is open. */
+export async function bringSavedSource(reportId: string, savedId: string): Promise<DataSource | null> {
+  const stillOpen = sameReport();
+  const { source, binding } = await linkSavedSource(reportId, savedId);
+  const live = isLiveSource(source) ? (await loadLiveBindings(bindingStatusDeps(), reportId))?.[source.id] : undefined;
+  if (!stillOpen()) return null;
+  if (binding) useBoundSources.getState().add(source.id, binding);
+  if (live) useLiveBindings.getState().set(source.id, live);
+  status().setSource(source.id, { state: isLiveSource(source) || source.snapshot ? "ready" : "needs-file", error: undefined, phase: undefined });
+  return source;
+}
+
 /** Saved data, as it was set up. The report can then change its names, types and formulas for itself. */
 export function addSavedSource(savedId: string): Promise<void> {
   return addSavedGuard.run(savedId, async () => {
     const stillOpen = sameReport();
     const reportId = await savedReportId("Could not save the report before adding data.");
-    const { source, binding } = await linkSavedSource(reportId, savedId);
-    if (!stillOpen() || doc().report.dataSources.some((ds) => ds.id === source.id)) return;
-    if (binding) useBoundSources.getState().add(source.id, binding);
-    if (isLiveSource(source)) {
-      const live = (await loadLiveBindings(bindingStatusDeps(), reportId))?.[source.id];
-      if (!stillOpen()) return;
-      if (live) useLiveBindings.getState().set(source.id, live);
-    }
+    const source = await bringSavedSource(reportId, savedId);
+    if (!source || !stillOpen() || doc().report.dataSources.some((ds) => ds.id === source.id)) return;
     doc().addDataSource(withFreeParameters(source, doc().report));
-    status().setSource(source.id, { state: isLiveSource(source) || source.snapshot ? "ready" : "needs-file", error: undefined, phase: undefined });
     flushAutosave();
   });
 }

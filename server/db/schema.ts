@@ -208,6 +208,8 @@ export interface SheetBindingsTable {
   report_id: string;
   data_source_id: string;
   credential_user_id: string;
+  /** Who added the sheet. `null` for the implicit user and older rows. */
+  bound_by: string | null;
   file_id: string;
   /** The tab's sheet id (never its title) and zero-based, end-exclusive grid indices; `null` = to the edge of the tab. */
   sheet_id: number;
@@ -330,6 +332,8 @@ export interface AiChangesTable {
   /** `null`: the tool made the report. */
   before_json: string | null;
   after_json: string;
+  /** JSON, source id to saved source id: saved data a proposal adds, which the report gets only once it is applied. */
+  sources: string | null;
   created_at: string;
 }
 

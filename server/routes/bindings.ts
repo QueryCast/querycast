@@ -6,6 +6,7 @@
 import { Hono, type Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { isFreshnessChoice, isRefreshReason, FRESHNESS_CHOICES, reasonMessage, reasonStatus, type BrokenReason, type RefreshReason } from "../../src/data/refreshRules";
+import type { DataSource } from "../../src/document/types";
 import { allows, type Principal } from "../access";
 import type { AppBindings, AppDeps } from "../app";
 import type { BlobStore, SignedRequest } from "../blobs/blobStore";
@@ -17,7 +18,7 @@ import { createCredentials, SERVER_CREDENTIAL_OWNER } from "../google/credential
 import { readPublicSheetTarget, readSheetTarget } from "../google/sheetTarget";
 import { viewerHash } from "../reports/forViewer";
 import { createGuard, FORBIDDEN } from "./guard";
-import { keeperToChange, SavedSourceRefusal, setOwner, takeData } from "../sources/saved";
+import { changeSaved, changeSource, keeperToChange, SavedSourceRefusal, setOwner } from "../sources/saved";
 import { credentialOwner, CROSS_SITE, crossSite, googleConnectEnabled } from "./google";
 
 /** `download`: editors only, since a view link never reads a source's rows. */
@@ -46,6 +47,7 @@ const NOT_SET_UP = { error: "Google connection is not set up on this server" } a
 const NOT_FOUND = { error: "Report not found" } as const;
 /** Per person, across their reports. Adding a sheet makes the server fetch from Google at once. */
 const PUBLIC_LIMITS = { bindingPerMin: 60, bindingPerHour: 600, bindingMaxInFlight: 20, viewLinkPerMin: 60, viewLinkPerHour: 600 };
+const isSheet = (source: DataSource) => source.kind === "sheets";
 const DATA_SOURCE_ID = /^[A-Za-z0-9_-]{1,100}$/;
 
 /** `viewer`: someone who can't edit this report gets a hash only it uses. */
@@ -313,26 +315,34 @@ export function bindingRoutes(deps: AppDeps, refresher: Refresher | null): Hono<
     // Only the credential owner can repoint a bound source. On `none` both are the shared `"server"`.
     const existing = await bindingFor(db, id, dataSourceId);
     if (existing && !isPublicSheet(existing) && existing.credentialUserId !== owner) return c.json({ error: REBIND_FORBIDDEN, code: "rebind_forbidden" }, 403);
-    const keeper = await keeperToChange(db, { reportId: id, dataSourceId, manage: allows(scope.access, "manage") });
-    const to = { workspaceId: scope.workspaceId, reportId: keeper, dataSourceId, ...target };
-    if (isPublic) {
-      return asPublicReader(c, owner, async () => {
-        const next = { ...to, credentialUserId: PUBLIC_SHEET };
+    const principal = c.get("principal")!;
+    const by = principal.kind === "user" ? principal.userId : null;
+    const change = { workspaceId: scope.workspaceId, reportId: id, dataSourceId, manage: allows(scope.access, "manage"), fits: isSheet };
+    await keeperToChange(db, change);
+    const bind = (credentialUserId: string, and?: (trx: Db, keeper: string) => Promise<void>) =>
+      changeSource(db, change, async (trx, keeper) => {
+        const current = await bindingFor(trx, id, dataSourceId);
+        const to = { workspaceId: scope.workspaceId, reportId: keeper, dataSourceId, credentialUserId, by, ...target };
+        const changed = current?.id !== existing?.id || current?.revision !== existing?.revision;
         // Two editors opening the report at once ask for the same sheet: the second joins the first's read.
-        return firstRefresh(c, existing && bindsTo(existing, next) ? existing : await saveBinding(db, next, existing ?? null, nowFn()));
+        if (current && (isPublic || changed) && bindsTo(current, to)) return current;
+        if (changed) return null;
+        const bound = await saveBinding(trx, to, current, nowFn());
+        if (bound) await and?.(trx, keeper);
+        return bound;
       });
-    }
+    if (isPublic) return asPublicReader(c, owner, async () => firstRefresh(c, await bind(PUBLIC_SHEET)));
     if (!credentials) return c.json(NOT_SET_UP, 404);
     const credential = await credentials.get(owner);
     if (!credential) return c.json({ error: reasonMessage("not_connected"), code: "not_connected", reason: "not_connected" }, 409);
     if (credential.status !== "active") return c.json({ error: reasonMessage("credential_broken"), code: "reconnect", reason: "credential_broken" }, 409);
-    const bound = await saveBinding(db, { ...to, credentialUserId: owner }, existing ?? null, nowFn());
-    if (bound) await setOwner(db, keeper, owner);
-    if (bound && keeper !== id && typeof body?.tabName === "string") {
-      const range = (body as { range?: unknown }).range;
-      const sheet = { id: target.fileId, published: false, private: true, gid: String(target.range.sheetId), tabName: body.tabName, ...(typeof range === "string" && range && { range }) };
-      await takeData(db, keeper, scope.workspaceId, nowFn(), { sheet });
-    }
+    const { tabName, range } = body as { tabName?: unknown; range?: unknown };
+    const bound = await bind(owner, async (trx, keeper) => {
+      await setOwner(trx, keeper, owner);
+      if (keeper === id || typeof tabName !== "string") return;
+      const sheet = { id: target.fileId, published: false, private: true, gid: String(target.range.sheetId), tabName, ...(typeof range === "string" && range && { range }) };
+      await changeSaved(trx, keeper, nowFn().toISOString(), (ds) => ({ ...ds, sheet }));
+    });
     return firstRefresh(c, bound);
   });
 
@@ -344,7 +354,7 @@ export function bindingRoutes(deps: AppDeps, refresher: Refresher | null): Hono<
     const dataSourceId = c.req.param("dataSourceId");
     const scope = await editing(c, id, dataSourceId);
     if (scope instanceof Response) return scope;
-    await keeperToChange(db, { reportId: id, dataSourceId, manage: allows(scope.access, "manage") });
+    await keeperToChange(db, { reportId: id, dataSourceId, manage: allows(scope.access, "manage"), fits: isSheet });
     const binding = await bindingFor(db, id, dataSourceId);
     if (!binding || !(await setFreshness(db, binding.id, freshness.freshnessSeconds, nowFn()))) {
       return c.json({ error: "This source is not kept up to date by the server", code: "not_bound" }, 404);

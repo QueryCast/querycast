@@ -3,7 +3,8 @@ import { describeConflicts } from "../document/describeChange";
 import { mergeReports } from "../document/merge";
 import { useDocumentStore } from "../document/store";
 import type { Report } from "../document/types";
-import type { AiChange, AiChangeReports, StoredReport } from "../persistence/repositories";
+import type { AiChange, AiChangeReports, ProposedSources, StoredReport } from "../persistence/repositories";
+import { bringSavedSource } from "../data/actions";
 import { createInFlightGuard } from "./inFlight";
 import { reportRepository, reportSession } from "./library";
 
@@ -51,6 +52,12 @@ export function dismissAiChange(id: string): void {
 
 const guard = createInFlightGuard();
 
+/** Before the report names the data, as adding it by hand does. */
+async function linkProposed(reportId: string, { after, sources }: AiChangeReports): Promise<void> {
+  const has = (id: string) => useDocumentStore.getState().report.dataSources.some((ds) => ds.id === id);
+  for (const { id } of after.dataSources) if (sources[id] !== undefined && !has(id)) await bringSavedSource(reportId, sources[id]);
+}
+
 /** Merges a change into the open report, or back out of it, as one undo step. Where the person changed the same thing, theirs stays. */
 async function mergeIntoReport(change: AiChange, sides: (found: AiChangeReports) => { from: Report; to: Report }): Promise<string[]> {
   const found = await reportRepository.getAiChange(change.reportId, change.id);
@@ -59,6 +66,7 @@ async function mergeIntoReport(change: AiChange, sides: (found: AiChangeReports)
     throw new Error(GONE);
   }
   const { from, to } = sides(found);
+  await linkProposed(change.reportId, found);
   const mine = useDocumentStore.getState().report;
   const { report, conflicts } = mergeReports(from, mine, { ...to, id: mine.id });
   useDocumentStore.getState().replaceReport({ ...report, id: mine.id });
@@ -85,11 +93,11 @@ export function discardAiChange(change: AiChange): Promise<void> {
 }
 
 /** The saved report with the proposed change in it, for its preview. `null` once the proposal is gone. */
-export async function loadProposal(reportId: string, changeId: string): Promise<{ stored: StoredReport; change: AiChange } | null> {
+export async function loadProposal(reportId: string, changeId: string): Promise<{ stored: StoredReport; change: AiChange; sources: ProposedSources } | null> {
   const [current, found] = await Promise.all([reportRepository.get(reportId), reportRepository.getAiChange(reportId, changeId)]);
   if (!current || found?.change.status !== "proposed") return null;
   const { report } = mergeReports(found.before, current.report, found.after);
-  return { stored: { ...current, report: { ...report, id: current.report.id } }, change: found.change };
+  return { stored: { ...current, report: { ...report, id: current.report.id } }, change: found.change, sources: found.sources };
 }
 
 /** Applied in the editor, so it is an edit of that person like any other: saved, and undone with Undo. */

@@ -43,9 +43,11 @@ source, not a private and a shared one.
   (`withSavedData()`). Until a second report uses a source, what someone sets up in the report goes to the saved source too
   (`keepAlike()`), so the next report starts from it.
 - **A link to nothing means no data.** After a saved source is deleted the link stays, pointing nowhere. Without it
-  the report would count as having data of its own, and what its JSON still names would be trusted again.
+  the report would count as having data of its own, and what its JSON still names would be trusted again. New data for it
+  removes the link, in the transaction that stores the data.
 - **Who may use one** is in [05_auth-and-sharing.md](05_auth-and-sharing.md#saved-sources).
-- Removing a source from a report leaves its link to gc's grace, so undo and restoring a version bring the data back.
+- Removing a source from a report leaves its link to gc's grace, or for as long as a version has the source, so undo and
+  restoring a version bring the data back.
 
 Rejected: tables of their own, which would have given bindings, uploads, versions and references a second owner to handle
 everywhere, and copying each change into every report that uses a source, which leaves reports disagreeing when one copy fails.

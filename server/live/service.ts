@@ -1602,25 +1602,20 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
       : "This data source isn't connected on the server. Reconnect it to run queries.";
   }
 
+  const noAccess = async ({ reportId, dataSourceId, isEditor }: PendingJob): Promise<LiveServiceResponse> => ({
+    status: 404,
+    body: { status: "error", error: await notConnected(reportId, dataSourceId, isEditor), code: "no_access" },
+  });
+
   /** Re-reads the live binding before submitting any fresh statement on poll so account replacement, cap updates, or unbinds take effect. */
   async function refreshPollTarget(jobId: string, job: PendingJob): Promise<{ ok: true; target: LiveTarget } | { ok: false; response: LiveServiceResponse }> {
     const fresh = await job.backend.find(job.reportId, job.dataSourceId, job.savedReport, job.draft);
     if (!fresh) {
       if (jobs.get(jobId) === job) jobs.delete(jobId);
       await cancelSlotsBestEffort(job.slots.values());
-      return {
-        ok: false,
-        response: {
-          status: 404,
-          body: {
-            status: "error",
-            error: await notConnected(job.reportId, job.dataSourceId, job.isEditor),
-            code: "no_access",
-          },
-        },
-      };
+      return { ok: false, response: await noAccess(job) };
     }
-    if (fresh.table !== job.target.table || fresh.binding.revision !== job.target.binding.revision) {
+    if (fresh.binding.reportId !== job.target.binding.reportId || fresh.table !== job.target.table || fresh.binding.revision !== job.target.binding.revision) {
       if (jobs.get(jobId) === job) jobs.delete(jobId);
       await cancelSlotsBestEffort(job.slots.values());
       return { ok: false, response: JOB_NOT_FOUND };
@@ -1741,8 +1736,12 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
     if ([...job.slots.values()].some((slot) => slot.status === "pending")) {
       return { status: 200, body: { status: "pending", pollAfterMs: DEFAULT_POLL_AFTER_MS } };
     }
+    // It may have taken minutes, and the data been deleted or stopped being shared since.
+    const still = await job.backend.find(job.reportId, job.dataSourceId, job.savedReport, job.draft);
+    if (!live()) return JOB_NOT_FOUND;
     jobs.delete(jobId);
-    return readySingle(job);
+    if (!still) return noAccess(job);
+    return still.binding.reportId === job.target.binding.reportId ? readySingle(job) : JOB_NOT_FOUND;
   }
 
   async function executeBatch(

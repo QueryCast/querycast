@@ -1,13 +1,13 @@
 import { createEmptyReport } from "../../src/document/factory";
 import { parseReport, serializeReport } from "../../src/document/serialize";
-import type { Report } from "../../src/document/types";
+import type { DataSource, Report } from "../../src/document/types";
 import type { ReportSummary, SaveResult } from "../../src/persistence/repositories";
 import type { BlobStore } from "../blobs/blobStore";
 import { blobKindOf } from "../blobs/kind";
 import { deleteReportRefs, heldBlobs, holdBlobs, referencesOf, registered, writeRefs } from "../blobs/refs";
 import { bindingsOfReport, keepRemovedSourceBindings, withBindingSnapshots } from "../bindings/store";
 import { keeperOf, keepersOf, readThrough, withSavedData } from "../sources/links";
-import { keepAlike, linkSaved, SavedSourceRefusal, saveSources, settleSaved } from "../sources/saved";
+import { changeSaved, keepAlike, linkSaved, SavedSourceRefusal, saveSources, settleKeeper, settleSaved, type SourceChange } from "../sources/saved";
 import { DEFAULT_WORKSPACE_ID, type BlobKind, type Db, type ReportsTable } from "../db/schema";
 import { holdWorkspace } from "../db/workspaceLock";
 import { uuidv7 } from "../ids";
@@ -40,6 +40,16 @@ export type CreateOptions = {
   /** Makes a saved source rather than a report; whose it is until it is known to be everyone's. */
   savedSourceOf?: string;
 };
+
+export type SaveExtras = {
+  /** Saved sources the report is gaining, which `by` may use. */
+  links?: readonly string[];
+  /** Runs in the same transaction once the row is written, and stops the save by throwing. */
+  within?: (trx: Db, saved: SavedRevision) => Promise<void>;
+};
+
+/** An upload for a data source, which goes wherever the source is kept by the time it is stored. */
+export type SourceUpload = Pick<SourceChange, "manage" | "fits"> & { data: Pick<DataSource, "snapshot" | "rowCount"> & Partial<Pick<DataSource, "fileName">> };
 
 const ignoreRefusal = (error: unknown) => {
   if (!(error instanceof SavedSourceRefusal)) throw error;
@@ -141,17 +151,15 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
       }
     },
 
-    /**
-     * One compare-and-set UPDATE: of two saves from the same `baseRev`, exactly one matches the row. `within` runs in
-     * the same transaction once the row is written, and stops the save by throwing.
-     */
-    async save(id: string, report: Report, baseRev: number, by: string | null = null, within?: (trx: Db, saved: SavedRevision) => Promise<void>): Promise<SaveResult> {
+    /** One compare-and-set UPDATE: of two saves from the same `baseRev`, exactly one matches the row. */
+    async save(id: string, report: Report, baseRev: number, by: string | null = null, { links = [], within }: SaveExtras = {}): Promise<SaveResult> {
       const at = now().toISOString();
       const updated = await guarded(async (trx) => {
         const previous = await inWorkspace(trx.selectFrom("reports").select(["json", "kind", "name"]))
           .where("id", "=", id)
           .where("rev", "=", baseRev)
           .executeTakeFirst();
+        for (const savedId of previous ? links : []) await linkSaved(trx, { workspaceId, reportId: id, by, at }, savedId);
         const saving: Report = { ...report, id };
         const document = previous?.kind === "data" ? await settleSaved(trx, { workspaceId, id, by }, previous, saving) : saving;
         const nextJson = serializeReport(document);
@@ -352,19 +360,20 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
      * report, so knowing the hash of data another one uses doesn't attach it here.
      */
     async putFile(
-      reportId: string,
+      toReport: string,
       fileId: string,
       file: Omit<StoredFile, "size">,
       by: string | null = null,
-      opts: { grantee?: boolean; stagedIds?: readonly string[] } = {},
+      opts: { grantee?: boolean; stagedIds?: readonly string[]; source?: SourceUpload } = {},
     ): Promise<PutFileResult> {
       const stored = await options.blobs.head({ workspaceId, sha256: file.sha256 });
       if (!stored) return "no-blob";
       // Registering is a use: an old blob someone is re-registering must not be collected out from under them.
       await options.blobs.touch({ workspaceId, sha256: file.sha256 });
       return guarded(async (trx): Promise<PutFileResult> => {
-        const owner = await trx.selectFrom("reports").select("id").where("workspace_id", "=", workspaceId).where("id", "=", reportId).executeTakeFirst();
+        const owner = await trx.selectFrom("reports").select("id").where("workspace_id", "=", workspaceId).where("id", "=", toReport).executeTakeFirst();
         if (!owner) return "no-report";
+        const reportId = opts.source ? await settleKeeper(trx, { workspaceId, reportId: toReport, dataSourceId: fileId, ...opts.source }) : toReport;
         const known = await trx.selectFrom("blobs").select("kind").where("workspace_id", "=", workspaceId).where("sha256", "=", file.sha256).executeTakeFirst();
         if (opts.grantee && known && known.kind !== "image" && (await heldBlobs(trx, workspaceId, reportId, [file.sha256])).length === 0) return "no-blob";
         // Checked again under the workspace lock, which gc and `unstageBlobs` delete under, so the bytes can't go
@@ -397,6 +406,7 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
             oc.columns(["report_id", "file_id"]).doUpdateSet({ name: values.name, type: values.type, size: values.size, sha256: values.sha256, created_at: values.created_at, created_by: by }),
           )
           .execute();
+        if (reportId !== toReport) await changeSaved(trx, reportId, timestamp, (ds) => ({ ...ds, ...opts.source!.data }));
         return "ok";
       });
     },
