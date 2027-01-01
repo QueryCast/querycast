@@ -1,5 +1,6 @@
 import type { DataWidget, DimensionRef, FilterState } from "../document/types";
 import { filtersFromOtherWidgets } from "./effectiveSpec";
+import { orderedBy } from "./dialect";
 import type { SavedFilterPredicate } from "./savedFilters";
 import { buildDistinctValuesQuery, containsExpr, dialectOf, dimensionExpr, filterExpr, type FilterPredicate, type SqlSource } from "./sql";
 
@@ -20,14 +21,13 @@ export function buildOptionsSearchQuery(
   const expr = dimensionExpr(dim, source);
   const extraPreds = filters.map((clause) => filterExpr(clause, source)).filter((p) => p !== "TRUE");
   const predicates = [containsExpr(expr, search.trim(), source), ...extraPreds];
-  return [
+  const select = [
     `SELECT ${expr} AS value, COUNT(*) AS count`,
     `FROM ${dialectOf(source).tableRef(source.table)}`,
     `WHERE ${predicates.join(" AND ")}`,
     `GROUP BY ${expr}`,
-    "ORDER BY count DESC, value ASC NULLS LAST",
-    `LIMIT ${limit}`,
   ].join(" ");
+  return `${orderedBy(dialectOf(source), select, "count DESC, value ASC NULLS LAST")} LIMIT ${limit}`;
 }
 
 export function buildControlOptionsQuery(

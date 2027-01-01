@@ -907,6 +907,7 @@ describe("live-source scan guards", () => {
       ...bqSource.fields,
       { id: "cost", sourceName: "cost", name: "Cost", type: "number" as const, role: "metric" as const },
       { id: "margin", sourceName: "", name: "Margin", type: "number" as const, role: "metric" as const, formula: "[revenue] - [cost]" },
+      { id: "m0", sourceName: "m0", name: "Named like a result", type: "number" as const, role: "metric" as const },
       ...extraCols,
     ];
     const wideLive: DataSource = { ...bqSource, fields };
@@ -923,7 +924,7 @@ describe("live-source scan guards", () => {
     };
 
     const liveReq = withSource(wideLive, viewing, query);
-    expect(liveReq.fields?.map((f) => f.id)).toEqual(["cost", "margin", "order_date", "region", "revenue"]);
+    expect(liveReq.fields?.map((f) => f.id)).toEqual(["cost", "m0", "margin", "order_date", "region", "revenue"]);
 
     const localReq = withSource(wideLocal, viewing, query);
     expect(localReq.fields).toHaveLength(fields.length);

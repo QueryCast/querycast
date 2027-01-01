@@ -4,7 +4,7 @@ import { DialectError } from "../dialectError";
 import { builtin, checkArity, dateUnit, requireType, roundHalfAway, sameType, scalar, textOf, type Call, type CompileCall, type CompiledExpression, type CompileExpression, type ExpressionType } from "./calls";
 import { FormulaError, type FormulaExpression } from "./parser";
 
-function conditional(node: Call, compile: CompileExpression): CompiledExpression {
+function conditional(node: Call, compile: CompileExpression, dialect: SqlDialect): CompiledExpression {
   if (node.args.length < 2) {
     throw new FormulaError(`${node.name} requires a condition and result`, node.position);
   }
@@ -15,7 +15,7 @@ function conditional(node: Call, compile: CompileExpression): CompiledExpression
     const value = compile(expr);
     requireType(value.type, type, expr.position);
     if (type === "null") type = value.type;
-    return value.sql;
+    return dialect.formula.commonType?.(value.sql, value.type) ?? value.sql;
   }
 
   for (let i = 0; i < node.args.length; i += 2) {

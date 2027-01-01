@@ -117,7 +117,7 @@ Run `querycast --help` for current options. Flags take precedence over environme
 | `--google-client-id` | `QUERYCAST_GOOGLE_CLIENT_ID` | unset (private sheets hidden) |
 | `--google-api-key` | `QUERYCAST_GOOGLE_API_KEY` | unset |
 | `--google-client-secret` | `QUERYCAST_GOOGLE_CLIENT_SECRET` | unset (server refresh of private sheets off; see below) |
-| `--credentials-key` | `QUERYCAST_CREDENTIALS_KEY` | unset (server refresh of private sheets and PostgreSQL sources off; 32 bytes as base64 or hex, or the path of a file outside the data dir holding them) |
+| `--credentials-key` | `QUERYCAST_CREDENTIALS_KEY` | unset (server refresh of private sheets, PostgreSQL and ClickHouse sources off; 32 bytes as base64 or hex, or the path of a file outside the data dir holding them) |
 | `--private-networks` | `QUERYCAST_PRIVATE_NETWORKS` | `deny` with `--workspaces personal`, otherwise `allow` (whether data sources such as PostgreSQL may connect to loopback and private network addresses; see [PostgreSQL sources](#postgresql-sources). The variable's earlier name, `QUERYCAST_POSTGRES_PRIVATE_NETWORKS`, still works) |
 | `--oidc-issuer` | `QUERYCAST_OIDC_ISSUER` | unset (sign in with any OpenID Connect provider; exactly as the provider's tokens name it) |
 | `--oidc-client-id` | `QUERYCAST_OIDC_CLIENT_ID` | unset (required with `--oidc-issuer`) |
@@ -271,6 +271,21 @@ With a credentials key set (step 3 above; no Google setup needed), editors can a
 - **The connection stays on the server.** Its password is encrypted with the credentials key, it belongs to the editor who added it, and viewers never see it. Only that editor can change the table a source uses or switch it to Live; a co-editor can reconnect the source with their own connection once that editor can no longer edit the report.
 - **SSL**: `verify-full` (the default) encrypts and checks the certificate and host name, `require` encrypts without checking it, and `disable` sends everything, password included, in the clear. The certificate must come from a public certificate authority, unless the editor adds a CA certificate (PEM, one or several, up to 256 KB) to the connection: then only that one is trusted. It is encrypted with the rest of the connection, and there is no server-wide setting for it.
 - **Network**: allow connections from the QueryCast server to the database. `QUERYCAST_PRIVATE_NETWORKS=deny` (the default with personal workspaces) refuses loopback and private addresses, so people who sign up on a hosted server can't use the connection form to probe the network QueryCast runs in. Link-local and cloud metadata addresses are always refused.
+
+### ClickHouse sources
+
+A credentials key alone also lets editors add a ClickHouse table or view: **ClickHouse** under **Add data**, then the URL of the server's HTTP interface, a database, user and password. QueryCast needs ClickHouse 26.3 or later. What is said above about the connection, the network, and the limits of 60 seconds and 10,000 rows applies here too.
+
+- **Use a read-only user** with `SELECT` on what reports should show:
+
+  ```sql
+  CREATE USER report_reader IDENTIFIED BY '...' SETTINGS readonly = 2;
+  GRANT SELECT ON analytics.* TO report_reader;
+  ```
+
+  Don't use `readonly = 1`: it refuses every setting QueryCast sends, among them its own time limit. A constraint that keeps the user from changing one of them has the same effect, and the message names the setting.
+- **Encryption**: `https://` checks the certificate against the public certificate authorities. `http://` sends everything, password included, in the clear. A server with its own certificate authority works when `NODE_EXTRA_CA_CERTS` names its certificate file.
+- **Redirects are not followed**, so enter the address that answers.
 
 ### Storing files in a bucket (MinIO, S3, R2)
 
@@ -432,7 +447,7 @@ obvious:
 - **Everyone is signed out after moving the server.** Unless you set
   `QUERYCAST_AUTH_SECRET`, the key that signs sessions is generated in the data directory. Set it to the same value
   when you move to a new data directory.
-- **A PostgreSQL source cannot connect.** The server must reach the database, not your browser. On a server with
+- **A PostgreSQL or ClickHouse source cannot connect.** The server must reach the database, not your browser. On a server with
   personal workspaces, private network addresses are refused unless `QUERYCAST_PRIVATE_NETWORKS=allow`. See
   [PostgreSQL sources](#postgresql-sources).
 - **Adding a file fails behind a proxy.** The proxy must accept request bodies as large as the files people add, and pass

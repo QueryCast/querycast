@@ -51,7 +51,7 @@ reviews:
         src/hooks or src/ui. Browser APIs such as indexedDB are allowed there.
     - path: "src/document/**/*.ts"
       instructions: "Hold changes to the Report shape, store and migrations to docs/internals/02_document-model.md."
-    - path: "{src/query,src/data,server/live,server/duckdb,server/bigquery,server/postgres,server/bindings}/**/*.ts"
+    - path: "{src/query,src/data,server/live,server/duckdb,server/bigquery,server/postgres,server/clickhouse,server/bindings}/**/*.ts"
       instructions: "Hold data source, planner and snapshot changes to docs/internals/03_data-sources.md."
     - path: "server/{access.ts,auth.ts,accounts.ts,users.ts,abuse.ts,links/**,routes/**}"
       instructions: "Hold auth, workspace, share link and access-check changes to docs/internals/05_auth-and-sharing.md."
@@ -129,7 +129,7 @@ knowledge_base:
       - files: "docs/internals/02_document-model.md"
         applyTo: "src/document/**/*.ts"
       - files: "docs/internals/03_data-sources.md"
-        applyTo: "{src/query,src/data,server/live,server/duckdb,server/bigquery,server/postgres,server/bindings}/**/*.ts"
+        applyTo: "{src/query,src/data,server/live,server/duckdb,server/bigquery,server/postgres,server/clickhouse,server/bindings}/**/*.ts"
       - files: "docs/internals/04_server.md"
         applyTo: "server/**/*.ts"
       - files: "docs/internals/05_auth-and-sharing.md"

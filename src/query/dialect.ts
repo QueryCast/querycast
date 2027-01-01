@@ -21,7 +21,7 @@ export type DateComparison = ">=" | ">" | "<" | "<=";
 export type IntervalUnit = "DAY" | "MONTH";
 
 export type SqlDialect = {
-  readonly id: "duckdb" | "bigquery" | "postgres";
+  readonly id: "duckdb" | "bigquery" | "postgres" | "clickhouse";
   /** For messages: "BigQuery sources can't…". */
   readonly label: string;
   readonly types: { readonly double: string; readonly bigint: string; readonly integer: string; readonly text: string; readonly timestamp: string; readonly boolean: string };
@@ -70,24 +70,39 @@ export type SqlDialect = {
     avgIf(value: string, condition: string): string;
     median(value: string): string;
     percentile(value: string, fraction: number): string;
+    joinText(value: string, separator: string): string;
   };
   readonly formula: FormulaDialect;
   /** The date type of a column its database calls `nativeType`. Undefined when unknown. */
   dateKind(nativeType: string): DateKind | undefined;
+  /** A column as a dimension or in a filter, where its own type wouldn't compare or show as other engines' does. Absent = as it is. */
+  dimensionColumn?(column: string, nativeType: string): string;
+  /** What SUM or AVG adds up, where the engine would overflow or truncate silently. Absent = the value itself. */
+  addend?(value: string, agg: "sum" | "avg", nativeType: string | undefined): string;
+  /** A condition as a value in a result, where the engine has no boolean result of its own. */
+  asBoolean?(condition: string): string;
+  /** An expression as a key of GROUPING SETS, and in their `GROUPING()`. */
+  groupingKey?(expr: string): string;
+  /** Joins days a whole number of months apart: the same day of the month, or both NULL. Absent = that condition with an OR. */
+  sameDayJoin?(current: string, previous: string, shiftedPrevious: string): string;
+  /** `select` sorted by its output columns, for an engine whose own ORDER BY wouldn't do that. Absent = `select ORDER BY …`. */
+  ordered?(select: string, orderBy: string): string;
 };
+
+export const orderedBy = (dialect: SqlDialect, select: string, orderBy: string) => dialect.ordered?.(select, orderBy) ?? `${select} ORDER BY ${orderBy}`;
 
 const ISO_DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const ISO_DATE_TIME_RE = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?))?$/;
 
 /** Days to add so a week starting on this day starts on DuckDB's Monday instead. */
-const WEEK_SHIFT_DAYS = { monday: 0, sunday: 1, saturday: 2 } as const;
+export const WEEK_SHIFT_DAYS = { monday: 0, sunday: 1, saturday: 2 } as const;
 
 /** The table's entry for `key`, or undefined: never an inherited property like `toString` for an unchecked value. */
-function own<T extends object>(table: T, key: string | undefined): T[keyof T] | undefined {
+export function own<T extends object>(table: T, key: string | undefined): T[keyof T] | undefined {
   return key !== undefined && Object.hasOwn(table, key) ? table[key as keyof T] : undefined;
 }
 
-function fiscalStartMonth(calendar: Partial<CalendarSettings> | undefined): number {
+export function fiscalStartMonth(calendar: Partial<CalendarSettings> | undefined): number {
   const start = calendar?.fiscalYearStartMonth ?? 1;
   if (!Number.isInteger(start) || start < 1 || start > 12) throw new Error(`Invalid fiscal year start month: ${String(start)}`);
   return start;
@@ -133,7 +148,7 @@ export const duckdbDialect: SqlDialect = {
     return `${expr} ${op} ${literal}`;
   },
 
-  addInterval: (expr, n, unit) => `(${expr} + INTERVAL ${n} ${unit})`,
+  addInterval: (expr, n, unit) => `(${expr} ${n < 0 ? "-" : "+"} INTERVAL ${Math.abs(n)} ${unit})`,
   asTimestamp: (column) => column,
   materializedCte: (name, body) => `${name} AS MATERIALIZED (${body})`,
   qualify: (select, condition) => `${select} QUALIFY ${condition}`,
@@ -154,6 +169,7 @@ export const duckdbDialect: SqlDialect = {
     avgIf: (value, condition) => `AVG(${value}) FILTER (WHERE ${condition})`,
     median: (value) => `MEDIAN(${value})`,
     percentile: (value, fraction) => `quantile_cont(${value}, ${fraction})`,
+    joinText: (value, separator) => `STRING_AGG(${value}, '${separator}')`,
   },
   formula: {
     functions: new Map(),
@@ -196,7 +212,7 @@ function bigqueryTableRef(table: string): string {
   return `\`${table}\``;
 }
 
-function parseIsoDateTime(value: string): { date: string; time: string | undefined } {
+export function parseIsoDateTime(value: string): { date: string; time: string | undefined } {
   const m = ISO_DATE_TIME_RE.exec(value);
   if (!m) throw new DialectError(`"${value}" is not an ISO date or date-time`);
   const date = m[1]!;
@@ -344,6 +360,7 @@ export const bigqueryDialect: SqlDialect = {
     percentile: () => {
       throw new DialectError("Percentile isn't available on BigQuery sources yet: BigQuery computes percentiles only as window functions.");
     },
+    joinText: (value, separator) => `STRING_AGG(${value}, '${separator}')`,
   },
   formula: bigqueryFormula,
   dateKind: (nativeType) => own(BIGQUERY_DATE_KINDS, nativeType.toUpperCase()),
@@ -478,6 +495,7 @@ export const postgresDialect: SqlDialect = {
     avgIf: (value, condition) => `AVG(${value}) FILTER (WHERE ${condition})`,
     median: (value) => `percentile_cont(0.5) WITHIN GROUP (ORDER BY ${value})`,
     percentile: (value, fraction) => `percentile_cont(${fraction}) WITHIN GROUP (ORDER BY ${value})`,
+    joinText: (value, separator) => `STRING_AGG(${value}, '${separator}')`,
   },
   formula: postgresFormula,
   dateKind: (nativeType) => own(POSTGRES_DATE_KINDS, nativeType),

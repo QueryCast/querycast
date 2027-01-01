@@ -18,6 +18,8 @@ import { createGoogleApi } from "./google/google";
 import type { SheetFetch } from "./google/publicSheet";
 import { createAccessTokenCache } from "./google/tokenCache";
 import type { GoogleConnectDeps } from "./routes/google";
+import type { ClickHouseDeps } from "./clickhouse/connector";
+import { createClickHouseServers } from "./clickhouse/client";
 import type { PostgresDeps } from "./postgres/connector";
 import { createPostgresPools } from "./postgres/client";
 import { serverRefreshConfigured, type Settings } from "./settings";
@@ -71,6 +73,14 @@ export function postgresFrom(settings: Settings, log: Logger): PostgresDeps | un
   return { cipher: createAesGcmCipher(key), pools: createPostgresPools({ privateNetworks: settings.privateNetworks }) };
 }
 
+/** As PostgreSQL sources, ClickHouse ones need only the credentials key. */
+export function clickhouseFrom(settings: Settings, log: Logger): ClickHouseDeps | undefined {
+  const key = loadCredentialsKey(settings);
+  if (!key) return undefined;
+  log.info(`ClickHouse sources: on (private network addresses ${settings.privateNetworks === "allow" ? "allowed" : "refused"})`);
+  return { cipher: createAesGcmCipher(key), servers: createClickHouseServers({ privateNetworks: settings.privateNetworks }) };
+}
+
 /**
  * Bun's default of 10 s counts a handler still working. A BigQuery cache miss can wait 8 s for a slot and then 10 s in
  * `jobs.query`, so 10 s would reset it mid-request while its job keeps running.
@@ -81,6 +91,7 @@ export async function startServer(settings: Settings, log: Logger, assets: Asset
   const rawGoogle = overrides.googleConnect ?? googleConnectFrom(settings, log);
   const googleConnect = rawGoogle ? { ...rawGoogle, tokenCache: rawGoogle.tokenCache ?? createAccessTokenCache() } : undefined;
   const postgres = overrides.postgres ?? postgresFrom(settings, log);
+  const clickhouse = clickhouseFrom(settings, log);
   const { store: blobs, description: blobStoreDescription } = createBlobStore(settings);
   const target = selectDatabase(settings);
   const database = await openDatabase(target);
@@ -112,7 +123,7 @@ export async function startServer(settings: Settings, log: Logger, assets: Asset
   const importer = createImporter(snapshots);
   const refresher = refresherFor({ db: database.db, settings, blobs, log, googleConnect, importer, sheetFetch: overrides.sheetFetch, ...(extensions && { extensions }) });
   const liveCacheWrites = new Set<Promise<unknown>>();
-  const app = createApp({ db: database.db, settings, log, assets, auth, blobs, googleConnect, postgres, snapshots, importer, refresher, liveCacheWrites, sheetFetch: overrides.sheetFetch, ...(extensions && { extensions }) });
+  const app = createApp({ db: database.db, settings, log, assets, auth, blobs, googleConnect, postgres, clickhouse, snapshots, importer, refresher, liveCacheWrites, sheetFetch: overrides.sheetFetch, ...(extensions && { extensions }) });
   const warmed = Promise.withResolvers<void>();
   let server;
   try {
@@ -155,7 +166,7 @@ export async function startServer(settings: Settings, log: Logger, assets: Asset
         const remaining = Math.max(0, deadline - Date.now());
         if (refresher) await withTimeout(refresher.idle(), remaining);
         if (liveCacheWrites.size > 0) await withTimeout(Promise.allSettled([...liveCacheWrites]), Math.max(0, deadline - Date.now()));
-        await Promise.allSettled([postgres?.pools.close(), snapshots.close(), gc]);
+        await Promise.allSettled([postgres?.pools.close(), clickhouse?.servers.close(), snapshots.close(), gc]);
         await database.close();
       })();
       return stopping;

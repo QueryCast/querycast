@@ -196,7 +196,7 @@ export function buildHistogramQuery(
     ),
     `hist_out AS (SELECT hist_g.__bin AS __bin, hist_g.__bins AS __bins, hist_top.__brk AS __brk, ANY_VALUE(hist_top.__d1) AS __d1, ` +
       `CAST(SUM(hist_g.__m0) AS ${bi}) AS __m0` +
-      (others ? ", hist_top.__brk IS NULL AS __other" : "") +
+      (others ? `, ${dialect.asBoolean?.("hist_top.__brk IS NULL") ?? "hist_top.__brk IS NULL"} AS __other` : "") +
       ` FROM hist_g ${others ? "LEFT JOIN" : "JOIN"} hist_top ON hist_g.__d1 IS NOT DISTINCT FROM hist_top.__d1 ` +
       `WHERE hist_g.__bin < ${MAX_HISTOGRAM_BINS} ` +
       `GROUP BY hist_g.__bin, hist_g.__bins, hist_top.__brk)`,

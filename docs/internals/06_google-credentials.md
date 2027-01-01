@@ -20,9 +20,9 @@ What leaks if the server is compromised: control of the running server, or a cop
 and write every sheet users picked (`drive.file` has no read-only variant) and query what the live-source scope allows.
 Not the rest of their Drive.
 
-PostgreSQL connections (`server/live/connections.ts`) are sealed with the same key, with the owner and connection id as
+Saved database connections (`server/live/connections.ts`) are sealed with the same key, with the owner and connection id as
 associated data. They hold a database password rather than a token, so there is no client secret to rotate: after a
-leak, change the passwords of the database roles people connected.
+leak, change the passwords of the database users people connected.
 
 ## Bindings: nothing the server acts on comes from report JSON
 

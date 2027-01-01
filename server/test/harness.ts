@@ -11,6 +11,7 @@ import type { Authorise } from "../access";
 import { createImporter } from "../duckdb/importer";
 import type { SheetFetch } from "../google/publicSheet";
 import { createApp, refresherFor, type AppEnv } from "../app";
+import type { ClickHouseDeps } from "../clickhouse/connector";
 import type { PostgresDeps } from "../postgres/connector";
 import { createAccessTokenCache } from "../google/tokenCache";
 import type { ServerExtensions } from "../extensions";
@@ -98,6 +99,8 @@ export type TestServerOptions = {
   credentialsKey?: Uint8Array | null;
   /** Absent: PostgreSQL sources are off. The caller closes the pools. */
   postgres?: PostgresDeps;
+  /** Absent: ClickHouse sources are off. The caller closes the servers. */
+  clickhouse?: ClickHouseDeps;
   /** Answers for Google's public sheet pages. */
   sheetFetch?: SheetFetch;
   logLines?: string[];
@@ -244,6 +247,7 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
       log,
       googleConnect,
       ...(options.postgres && { postgres: options.postgres }),
+      ...(options.clickhouse && { clickhouse: options.clickhouse }),
       snapshots,
       importer,
       refresher,

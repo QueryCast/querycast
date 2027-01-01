@@ -1,4 +1,5 @@
 import type { QuerySpec } from "../document/types";
+import { orderedBy } from "./dialect";
 import { buildWhereClause, dialectOf, dimensionExpr, validateLimit, type FilterPredicate, type SqlSource } from "./sql";
 
 export const BOXPLOT_KIND_COLUMN = "__kind";
@@ -87,8 +88,7 @@ export function buildBoxplotQuery(
     )})`,
   );
 
-  return (
-    `WITH ${ctes.join(", ")} ` +
+  const boxesAndOutliers =
     `SELECT 'box' AS ${BOXPLOT_KIND_COLUMN}, __d0 AS d0, __low AS low, __q1 AS q1, __med AS median, __q3 AS q3, ` +
     `__high AS high, __min AS min, __max AS max, __n AS n, CAST(NULL AS ${dbl}) AS outlier, __pos AS ${BOXPLOT_POS_COLUMN} ` +
     `FROM bp_whiskers ` +
@@ -96,7 +96,6 @@ export function buildBoxplotQuery(
     `SELECT 'outlier' AS ${BOXPLOT_KIND_COLUMN}, __d0 AS d0, CAST(NULL AS ${dbl}) AS low, CAST(NULL AS ${dbl}) AS q1, ` +
     `CAST(NULL AS ${dbl}) AS median, CAST(NULL AS ${dbl}) AS q3, CAST(NULL AS ${dbl}) AS high, ` +
     `CAST(NULL AS ${dbl}) AS min, CAST(NULL AS ${dbl}) AS max, CAST(NULL AS ${bi}) AS n, __v AS outlier, __pos AS ${BOXPLOT_POS_COLUMN} ` +
-    `FROM bp_out ` +
-    `ORDER BY ${BOXPLOT_POS_COLUMN} ASC, ${BOXPLOT_KIND_COLUMN} ASC, outlier ASC NULLS LAST`
-  );
+    `FROM bp_out`;
+  return `WITH ${ctes.join(", ")} ${orderedBy(dialect, boxesAndOutliers, `${BOXPLOT_POS_COLUMN} ASC, ${BOXPLOT_KIND_COLUMN} ASC, outlier ASC NULLS LAST`)}`;
 }
