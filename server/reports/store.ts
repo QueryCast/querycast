@@ -3,12 +3,12 @@ import { createEmptyReport } from "../../src/document/factory";
 import { parseReport, serializeReport } from "../../src/document/serialize";
 import type { DataSource, Report } from "../../src/document/types";
 import type { ReportSummary, SaveResult } from "../../src/persistence/repositories";
-import type { BlobStore } from "../blobs/blobStore";
+import { SHA256_PATTERN, type BlobStore } from "../blobs/blobStore";
 import { blobKindOf } from "../blobs/kind";
 import { deleteReportRefs, heldBlobs, holdBlobs, readableBlobs, referencesOf, registered, writeRefs } from "../blobs/refs";
 import { bindingsOfReport, keepRemovedSourceBindings, withBindingSnapshots } from "../bindings/store";
 import { keeperOf, keepersOf, readThrough, withSavedData } from "../sources/links";
-import { changeSaved, keepAlike, linkSame, linkSaved, SavedSourceRefusal, saveSources, settleKeeper, settleSaved, type SourceChange } from "../sources/saved";
+import { changeSaved, copyLinks, keepAlike, linkAll, linkSame, saveSources, settleKeeper, settleSaved, type SourceChange } from "../sources/saved";
 import { DEFAULT_WORKSPACE_ID, type BlobKind, type Db, type ReportsTable } from "../db/schema";
 import { holdWorkspace } from "../db/workspaceLock";
 import { uuidv7 } from "../ids";
@@ -67,10 +67,6 @@ async function ownSnapshots(db: Db, reportId: string, json: string): Promise<str
   const keepers = await keepersOf(db, reportId);
   return [...new Set(referencesOf(json).snapshots.filter(({ sourceId }) => !keepers.has(sourceId)).map(({ hash }) => hash))];
 }
-
-const ignoreRefusal = (error: unknown) => {
-  if (!(error instanceof SavedSourceRefusal)) throw error;
-};
 
 const SUMMARY_COLUMNS = ["id", "name", "rev", "created_at", "updated_at", "taken_down_at", "kind"] as const;
 type SummaryRow = Pick<ReportsTable, (typeof SUMMARY_COLUMNS)[number]>;
@@ -131,7 +127,7 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
     return guarded(async (trx) => {
       const result = await trx.insertInto("reports").values(values).onConflict((oc) => oc.column("id").doNothing()).executeTakeFirst();
       if (Number(result.numInsertedOrUpdatedRows ?? 0) === 0) return null;
-      for (const savedId of opts.links ?? []) await linkSaved(trx, { workspaceId, reportId: id, by, at: timestamp }, savedId);
+      await linkAll(trx, { workspaceId, reportId: id, by, at: timestamp }, opts.links ?? []);
       await linkSame(trx, { workspaceId, reportId: id, by, at: timestamp }, document);
       await holdBlobs(trx, workspaceId, id, await readableBlobs(trx, workspaceId, by, await registered(trx, workspaceId, await ownSnapshots(trx, id, values.json))));
       await writeRefs(trx, workspaceId, id, { kind: "report", id }, values.json);
@@ -184,7 +180,7 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
           .where("id", "=", id)
           .where("rev", "=", baseRev)
           .executeTakeFirst();
-        for (const savedId of previous ? links : []) await linkSaved(trx, { workspaceId, reportId: id, by, at }, savedId);
+        await linkAll(trx, { workspaceId, reportId: id, by, at }, previous ? links : []);
         const saving: Report = { ...report, id };
         const document = previous?.kind === "data" ? await settleSaved(trx, { workspaceId, id, by }, previous, saving) : saving;
         const nextJson = serializeReport(document);
@@ -256,16 +252,13 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
         };
         await trx.insertInto("reports").values(values).execute();
         const { fileIds } = referencesOf(values.json);
-        for (const [sourceId, savedId] of await keepersOf(trx, id)) {
-          // One that isn't shared with them stays behind, as a connection does.
-          if (savedId !== null && fileIds.includes(sourceId)) await linkSaved(trx, { workspaceId, reportId: copyId, by, at: timestamp }, savedId).catch(ignoreRefusal);
-        }
+        await copyLinks(trx, id, { workspaceId, reportId: copyId, by, at: timestamp }, fileIds);
         const files = await trx.selectFrom("report_files").selectAll().where("workspace_id", "=", workspaceId).where("report_id", "=", id).execute();
         for (const file of files.filter((candidate) => fileIds.includes(candidate.file_id))) {
           await trx.insertInto("report_files").values({ ...file, size: Number(file.size), report_id: copyId, created_at: timestamp }).execute();
         }
         await holdBlobs(trx, workspaceId, copyId, [
-          ...(await heldBlobs(trx, workspaceId, await readThrough(trx, id), await ownSnapshots(trx, copyId, values.json))),
+          ...(await heldBlobs(trx, workspaceId, id, await ownSnapshots(trx, id, values.json))),
           ...files.filter((file) => fileIds.includes(file.file_id)).map((file) => file.sha256),
         ]);
         await writeRefs(trx, workspaceId, copyId, { kind: "report", id: copyId }, values.json);
@@ -394,16 +387,20 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
       // Registering is a use: an old blob someone is re-registering must not be collected out from under them.
       await options.blobs.touch({ workspaceId, sha256: file.sha256 });
       const { from } = opts;
-      const proved = from?.proof !== undefined && from.proof === (await proofOf(toReport, file.sha256));
+      const mayName = async (within: Db) => {
+        if (!from) return true;
+        const known = await within.selectFrom("blobs").select("kind").where("workspace_id", "=", workspaceId).where("sha256", "=", file.sha256).executeTakeFirst();
+        if (!known || known.kind === "image") return true;
+        const readable = from.guest ? await heldBlobs(within, workspaceId, await readThrough(within, toReport), [file.sha256]) : await readableBlobs(within, workspaceId, from.person, [file.sha256]);
+        return readable.length > 0;
+      };
+      // Checking a proof reads all the bytes, so only when one is needed, and before the workspace is held.
+      const proved = from?.proof !== undefined && SHA256_PATTERN.test(from.proof) && !(await mayName(db)) && from.proof === (await proofOf(toReport, file.sha256));
       return guarded(async (trx): Promise<PutFileResult> => {
         const owner = await trx.selectFrom("reports").select("json").where("workspace_id", "=", workspaceId).where("id", "=", toReport).executeTakeFirst();
         if (!owner) return "no-report";
         const reportId = opts.source ? await settleKeeper(trx, { workspaceId, reportId: toReport, dataSourceId: fileId, ...opts.source }) : toReport;
-        const known = await trx.selectFrom("blobs").select("kind").where("workspace_id", "=", workspaceId).where("sha256", "=", file.sha256).executeTakeFirst();
-        if (from && !proved && known && known.kind !== "image") {
-          const readable = from.guest ? await heldBlobs(trx, workspaceId, await readThrough(trx, toReport), [file.sha256]) : await readableBlobs(trx, workspaceId, from.person, [file.sha256]);
-          if (readable.length === 0) return "unproved";
-        }
+        if (!proved && !(await mayName(trx))) return "unproved";
         if (from) {
           const keeper = await keeperOf(trx, toReport, fileId);
           if (keeper !== null && keeper !== toReport && (await heldBlobs(trx, workspaceId, keeper, [file.sha256])).length > 0) return "ok";

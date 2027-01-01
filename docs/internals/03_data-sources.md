@@ -50,6 +50,7 @@ source, not a private and a shared one.
   restoring a version bring the data back.
 - **A copy of a report, or an import of its export,** gets links to the sources it still has, never their bytes, or deleting
   a source would leave its data in every copy. An import whose source is gone or has other data by now saves its own.
+  What a copy's maker may not use arrives with no data, as if it were deleted.
 
 Rejected: tables of their own, which would have given bindings, uploads, versions and references a second owner to handle
 everywhere, and copying each change into every report that uses a source, which leaves reports disagreeing when one copy fails.

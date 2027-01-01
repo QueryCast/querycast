@@ -2,6 +2,7 @@
 import { Hono, type Context } from "hono";
 import { isLiveFreshnessChoice, LIVE_FRESHNESS_CHOICES } from "../../src/data/liveSources";
 import { isBrokenReason, type BrokenReason } from "../../src/data/refreshRules";
+import { sameValue } from "../../src/document/history";
 import { isLiveSource, type DataSource } from "../../src/document/types";
 import { allows } from "../access";
 import type { AppBindings, AppDeps } from "../app";
@@ -20,6 +21,8 @@ const LIST = "/api/reports/:reportId/live-bindings";
 const ONE = `${LIST}/:dataSourceId`;
 const NOT_SET_UP = { error: "This kind of data source is not set up on this server" } as const;
 const NOT_FOUND = { error: "Report not found" } as const;
+const connectedTo = ({ connector, connectionId, credentialOwner: by, target }: LiveBindingRow) => [connector, connectionId, by, target];
+
 const NOT_BOUND = { error: "This data source is not connected on the server.", code: "not_bound" } as const;
 const BAD_BODY = { error: "Expected JSON body" } as const;
 const BAD_FRESHNESS = { error: `freshnessSeconds must be one of ${LIVE_FRESHNESS_CHOICES.join(", ")}` } as const;
@@ -219,27 +222,29 @@ export function liveBindingRoutes(deps: AppDeps, connectors: readonly LiveConnec
   app.patch(ONE, async (c) => {
     const bound = await requireBinding(c);
     if (bound instanceof Response) return bound;
-    const { binding, connector, owner, dataSourceId } = bound;
+    const { connector, owner, dataSourceId } = bound;
     const body = await readBody(c);
     if (!body) return c.json(BAD_BODY, 400);
     const { freshnessSeconds } = body;
     if (freshnessSeconds !== undefined && !isLiveFreshnessChoice(freshnessSeconds)) return c.json(BAD_FRESHNESS, 400);
-    const change = connector.readChange?.(body, binding) ?? null;
-    if (change && "refusal" in change) return refused(c, change.refusal);
-    if (freshnessSeconds === undefined && !change) return c.json({ error: "Send at least one setting to update." }, 400);
-
-    // Live runs every view's queries on the owner's account or database: only they may switch it on.
-    const goesLive = freshnessSeconds === 0 && binding.freshnessSeconds !== 0;
-    if ((goesLive || change?.ownerOnly) && binding.credentialOwner !== owner) return forbidden(c, connector);
-    const updated = await changeSource(db, { ...bound, fits: isLiveSource }, (trx, keeper) =>
-      changeLiveBinding(
+    const updated = await changeSource(db, { ...bound, fits: isLiveSource }, async (trx, keeper) => {
+      const binding = await getLiveBinding(trx, keeper, dataSourceId);
+      if (binding?.connector !== connector.id) return null;
+      const change = connector.readChange?.(body, binding) ?? null;
+      if (change && "refusal" in change) return refused(c, change.refusal);
+      if (freshnessSeconds === undefined && !change) return c.json({ error: "Send at least one setting to update." }, 400);
+      // Live runs every view's queries on the owner's account or database: only they may switch it on.
+      const goesLive = freshnessSeconds === 0 && binding.freshnessSeconds !== 0;
+      if ((goesLive || change?.ownerOnly) && binding.credentialOwner !== owner) return forbidden(c, connector);
+      return changeLiveBinding(
         trx,
         keeper,
         dataSourceId,
         { ...(freshnessSeconds !== undefined && { freshnessSeconds }), ...(change && { target: change.target, startsRevision: change.startsRevision }) },
         nowFn(),
-      ),
-    );
+      );
+    });
+    if (updated instanceof Response) return updated;
     if (!updated) return c.json(NOT_BOUND, 404);
     return c.json({ binding: await editorView(updated, owner) });
   });
@@ -254,7 +259,13 @@ export function liveBindingRoutes(deps: AppDeps, connectors: readonly LiveConnec
     await keeperToChange(db, change);
     try {
       const { target, ...described } = await connector.describe(binding);
-      const updated = await changeSource(db, change, (trx, keeper) => changeLiveBinding(trx, keeper, dataSourceId, { ...(target && { target }), startsRevision: true, synced: true }, nowFn()));
+      const updated = await changeSource(db, change, async (trx, keeper) => {
+        const current = await getLiveBinding(trx, keeper, dataSourceId);
+        // Connected to something else while the table was read: what was learned isn't about that.
+        if (current && !sameValue(connectedTo(current), connectedTo(binding))) return "changed" as const;
+        return changeLiveBinding(trx, keeper, dataSourceId, { ...(target && { target }), startsRevision: true, synced: true }, nowFn());
+      });
+      if (updated === "changed") return c.json({ error: "This data source was changed while it was refreshing. Try again.", code: "changed" }, 409);
       if (!updated) return c.json(NOT_BOUND, 404);
       return c.json({ binding: await editorView(updated, owner), ...described });
     } catch (error) {

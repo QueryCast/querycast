@@ -39,7 +39,12 @@ async function serve() {
   };
   const regions = async (reportId: string, headers: Headers) => (await send("POST", `/api/reports/${reportId}/sources/orders/sample`, { column: "region" }, headers)).body.values as string[] | undefined;
   const saved = async (headers: Headers): Promise<SavedSourceView[]> => (await send("GET", "/api/data-sources", undefined, headers)).body.dataSources;
-  return { server, send, upload, create, reportWithFile, regions, saved };
+  /** As if it read with their access, like a database or a private sheet. */
+  const makePrivate = async (savedId: string, email: string) => {
+    const owner = (await server.database.db.selectFrom("users").select("id").where("email", "=", email).executeTakeFirstOrThrow()).id;
+    await server.database.db.updateTable("reports").set({ owner }).where("id", "=", savedId).execute();
+  };
+  return { server, send, upload, create, reportWithFile, regions, saved, makePrivate };
 }
 
 describe("saved sources", () => {
@@ -105,7 +110,7 @@ describe("saved sources", () => {
   });
 
   it("opens nothing to someone who only knows its fingerprint, and takes back a file they can show they have", async () => {
-    const { server, send, create, reportWithFile, regions, saved } = await serve();
+    const { server, send, create, reportWithFile, regions, saved, makePrivate } = await serve();
     const ada = await server.signIn("ada@example.com");
     const grace = await server.signIn("grace@example.com");
     await reportWithFile("First", ada);
@@ -113,8 +118,7 @@ describe("saved sources", () => {
     const db = server.database.db;
     const { sha256 } = await db.selectFrom("report_files").select("sha256").where("report_id", "=", orders!.id).executeTakeFirstOrThrow();
     const source = (await send("GET", `/api/reports/${orders!.id}`, undefined, ada)).body.report.dataSources[0] as DataSource;
-    const owner = (await db.selectFrom("users").select("id").where("email", "=", "ada@example.com").executeTakeFirstOrThrow()).id;
-    await db.updateTable("reports").set({ owner }).where("id", "=", orders!.id).execute();
+    await makePrivate(orders!.id, "ada@example.com");
 
     const fetchBytes = (headers: Headers) => send("GET", `/api/blobs/${sha256}`, undefined, headers);
     const theirs = await create("Second", grace);
@@ -150,6 +154,22 @@ describe("saved sources", () => {
     expect(await regions(copy, ada)).toEqual(expect.arrayContaining(["East", "West"]));
   });
 
+  it("gives a copy of a report made by someone it isn't shared with no data of it", async () => {
+    const { server, send, reportWithFile, regions, saved, makePrivate } = await serve();
+    const ada = await server.signIn("ada@example.com");
+    const grace = await server.signIn("grace@example.com");
+    const id = await reportWithFile("First", ada);
+    const [orders] = await saved(ada);
+    await makePrivate(orders!.id, "ada@example.com");
+    const { hash } = ((await send("GET", `/api/reports/${id}`, undefined, grace)).body.report as Report).dataSources[0]!.snapshot!;
+
+    const copy = (await send("POST", `/api/reports/${id}/duplicate`, undefined, grace)).body.id as string;
+    expect((await send("GET", `/api/reports/${copy}`, undefined, grace)).body.report.dataSources[0].snapshot).toBeUndefined();
+    expect(await regions(copy, grace)).toBeUndefined();
+    expect(await regions(id, grace)).toEqual(expect.arrayContaining(["North", "South"]));
+    expect((await send("GET", `/api/blobs/${hash}`, undefined, grace)).status).toBe(404);
+  });
+
   it("is what an export of a report reads again: the same one while it is there, and saved anew once it was deleted", async () => {
     const { server, send, reportWithFile, regions, saved } = await serve();
     const ada = await server.signIn("ada@example.com");
@@ -175,24 +195,27 @@ describe("saved sources", () => {
   });
 
   it("is added to a report with the others asked for, or none is", async () => {
-    const { server, send, create, reportWithFile, saved } = await serve();
+    const { server, send, create, reportWithFile, saved, makePrivate } = await serve();
     const ada = await server.signIn("ada@example.com");
     await reportWithFile("First", ada);
     const [orders] = await saved(ada);
-    const { id } = await create("Second", ada);
-    expect((await send("POST", `/api/reports/${id}/data-sources`, { ids: [orders!.id, "gone"] }, ada)).status).toBeGreaterThanOrEqual(400);
+    await makePrivate(orders!.id, "ada@example.com");
+    await reportWithFile("Second", ada);
+    const sameSource = (await saved(ada)).find((source) => source.id !== orders!.id)!;
+    const { id } = await create("Third", ada);
+    for (const other of ["gone", sameSource.id]) {
+      expect((await send("POST", `/api/reports/${id}/data-sources`, { ids: [orders!.id, other] }, ada)).status).toBe(409);
+    }
     expect((await send("GET", `/api/reports/${id}/data-sources`, undefined, ada)).body.used).toEqual({});
   });
 
   it("stays in its owner's reports when they stop sharing it, whoever added it again meanwhile, and its name is taken for everyone while shared", async () => {
-    const { server, send, reportWithFile, regions, saved } = await serve();
+    const { server, send, reportWithFile, regions, saved, makePrivate } = await serve();
     const ada = await server.signIn("ada@example.com");
     const grace = await server.signIn("grace@example.com");
     const id = await reportWithFile("First", ada);
     const [orders] = await saved(ada);
-    const db = server.database.db;
-    const owner = (await db.selectFrom("users").select("id").where("email", "=", "ada@example.com").executeTakeFirstOrThrow()).id;
-    await db.updateTable("reports").set({ owner }).where("id", "=", orders!.id).execute();
+    await makePrivate(orders!.id, "ada@example.com");
     expect(await saved(grace)).toEqual([]);
 
     const theirs = await reportWithFile("Second", grace);

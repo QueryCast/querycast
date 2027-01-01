@@ -959,7 +959,7 @@ describe("BigQuery live queries: viewer scope, sharing, job races, cache upkeep"
     query: { dimensions: [{ fieldId: "order_date" }], metrics: [], filters: [], sort: [] },
     style: {},
   };
-  const holdable = (method: "pollQueryJob" | "startQuery") => {
+  const holdable = (method: "pollQueryJob" | "startQuery" | "getTable") => {
     const state = { hold: false, waiting: [] as (() => void)[], arrived: [] as (() => void)[] };
     const wrap = (api: BigQueryApi): BigQueryApi => ({
       ...api,
@@ -980,6 +980,22 @@ describe("BigQuery live queries: viewer scope, sharing, job races, cache upkeep"
     };
     return { state, wrap, waitUntilHeld, release };
   };
+
+  it("stores nothing from a refresh whose source was connected to another table meanwhile", async () => {
+    const tables = holdable("getTable");
+    const ctx = await setupServer({ accounts: true, wrapApi: tables.wrap });
+    await bind(ctx);
+    const other = { ...TABLE_REF, tableId: "orders_eu" };
+    ctx.bq.setTable({ ref: other, schema: SALES_SCHEMA, rows: SALES_ROWS, location: "EU" });
+    tables.state.hold = true;
+    const refreshing = ctx.server.request(`/api/reports/${ctx.reportId}/live-bindings/ds_bq/refresh`, { method: "POST", headers: ctx.authHeaders(), body: "{}" });
+    await tables.waitUntilHeld();
+    tables.state.hold = false;
+    await bind(ctx, other);
+    tables.release();
+    expect((await refreshing).status).toBe(409);
+    expect(JSON.parse((await ctx.server.database.db.selectFrom("live_bindings").select("target").executeTakeFirstOrThrow()).target)).toMatchObject({ tableId: "orders_eu", location: "EU" });
+  });
 
   it("gives no result to a query that was still running when its data was taken away", async () => {
     const ctx = await setupServer({ accounts: true });

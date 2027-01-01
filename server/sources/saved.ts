@@ -294,6 +294,30 @@ export async function linkSaved(trx: Db, to: { workspaceId: string; reportId: st
   return source;
 }
 
+/** All of them or none. */
+export async function linkAll(trx: Db, to: { workspaceId: string; reportId: string; by: string | null; at: string }, savedIds: readonly string[]): Promise<DataSource[]> {
+  const linked = new Map<string, DataSource>();
+  for (const savedId of new Set(savedIds)) {
+    const source = await linkSaved(trx, to, savedId);
+    const other = linked.get(source.id);
+    if (other) throw new SavedSourceRefusal(`"${other.name}" and "${source.name}" are copies of the same data source, so a report can use only one of them.`);
+    linked.set(source.id, source);
+  }
+  return [...linked.values()];
+}
+
+/**
+ * For a copy of a report: what the copy's maker may use goes on working. The rest has no data, as when it is deleted,
+ * until they connect their own.
+ */
+export async function copyLinks(trx: Db, from: string, to: { workspaceId: string; reportId: string; by: string | null; at: string }, sourceIds: readonly string[]): Promise<void> {
+  for (const [dataSourceId, savedId] of await keepersOf(trx, from)) {
+    if (!sourceIds.includes(dataSourceId)) continue;
+    if (savedId !== null && (await usable(trx, to.workspaceId, savedId, personOf(to.by)))) await linkSaved(trx, to, savedId);
+    else await trx.insertInto("saved_source_links").values({ report_id: to.reportId, data_source_id: dataSourceId, saved_id: null, linked_by: null, created_at: to.at, updated_at: to.at }).execute();
+  }
+}
+
 /** For a report made from an export: what it names that is still saved, with the same data, it reads from there. */
 export async function linkSame(trx: Db, to: { workspaceId: string; reportId: string; by: string | null; at: string }, report: Report): Promise<void> {
   const person = personOf(to.by);

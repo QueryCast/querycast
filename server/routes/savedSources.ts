@@ -7,7 +7,7 @@ import type { AppBindings, AppDeps } from "../app";
 import { bindingsOfReport } from "../bindings/store";
 import { holdWorkspace } from "../db/workspaceLock";
 import { createReportStore } from "../reports/store";
-import { deleteSaved, linkSaved, renameSaved, savedSourcesOf, SavedSourceRefusal, shareSaved, type SavedSource } from "../sources/saved";
+import { deleteSaved, linkAll, renameSaved, savedSourcesOf, SavedSourceRefusal, shareSaved, type SavedSource } from "../sources/saved";
 import { keepersOf } from "../sources/links";
 import { bindingsView, ownerNames } from "./bindings";
 import { createGuard, FORBIDDEN } from "./guard";
@@ -133,10 +133,7 @@ export function savedSourceRoutes(deps: AppDeps): Hono<AppBindings> {
     if (ids.length === 0 || !ids.every((id) => typeof id === "string")) return c.json({ error: "Expected the saved data sources' ids." }, 400);
     const sources = await db.transaction().execute(async (trx) => {
       await holdWorkspace(trx, scope.workspaceId);
-      const to = { workspaceId: scope.workspaceId, reportId, by: principal.kind === "user" ? principal.userId : null, at: now().toISOString() };
-      const linked = [];
-      for (const id of ids) linked.push(await linkSaved(trx, to, id));
-      return linked;
+      return linkAll(trx, { workspaceId: scope.workspaceId, reportId, by: principal.kind === "user" ? principal.userId : null, at: now().toISOString() }, ids);
     });
     // Sheets only: the editor asks for a live source's connection itself.
     const bindings = await bindingsView(deps, reportId, principal, { editor: true });
