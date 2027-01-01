@@ -5,7 +5,7 @@
 import type { QueryResult } from "../../src/query/result";
 
 export type CoalesceOptions = {
-  /** True for GoogleSQL (backslash escapes in single-quoted strings); false for standard SQL / PostgreSQL. */
+  /** True for GoogleSQL and ClickHouse (backslash escapes in single-quoted strings); false for standard SQL / PostgreSQL. */
   backslashEscapes?: boolean;
 };
 

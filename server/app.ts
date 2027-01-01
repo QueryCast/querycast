@@ -21,6 +21,7 @@ import { bindingRoutes } from "./routes/bindings";
 import { liveRoutes, liveServiceFor, queryCooldownMiddleware } from "./routes/live";
 import { liveBindingRoutes } from "./routes/liveBindings";
 import { liveConnectors } from "./live/connectors";
+import type { ClickHouseDeps } from "./clickhouse/connector";
 import type { PostgresDeps } from "./postgres/connector";
 import { createRefresher, type Refresher } from "./bindings/refresh";
 import { createCredentials } from "./google/credentials";
@@ -92,6 +93,8 @@ export type AppDeps = {
   googleConnect?: GoogleConnectDeps;
   /** Absent (no credentials key): PostgreSQL sources are not offered. */
   postgres?: PostgresDeps;
+  /** Absent, as above. */
+  clickhouse?: ClickHouseDeps;
   /** Answers queries on local sources. Absent only in tests that don't need it. */
   snapshots?: SnapshotEngine;
   /** One per app, so its limits on files read at once are the instance's. */

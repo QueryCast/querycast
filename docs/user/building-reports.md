@@ -44,7 +44,8 @@ Select a chart to edit it in the panel. The **Data** tab says what it shows:
 - **Breakdown dimension** (bar, line, area and histogram charts; **Subgroup** on a treemap) splits each category or bin
   into one series per value: revenue by month, one line per region. **Top values** keeps the largest ones, and **Group
   the rest as Others** adds them up into one more series.
-- **Optional metrics**: extra metrics viewers can switch on from the chart.
+- **Optional metrics** let viewers switch on extra metrics. While a table shows a custom selection,
+  clicking a header sorts just that selection, even in edit mode. Reset the metrics to return to the saved sort.
 - **Sort & limit**: the order, and how many categories, rows or slices to show.
 - **Widget date range**, **Comparison**, **Drill down**, **Filters** and **Interactions**: covered below.
 
@@ -148,7 +149,8 @@ Some things still differ. On a local source, `power`, `sqrt`, `ln` and `log10` o
 `power(0, -1)` or `ln(0)`, give an empty value. On PostgreSQL tables they stop the chart with an error, as `sqrt`, `ln`
 and `log10` do on BigQuery tables; so does a `power` result too large or too small to hold. On PostgreSQL tables,
 `text` writes numbers from 10^15 up to 10^16 with an exponent, such as `1.5e+15`, and `%` works in decimals, so
-`1 % 0.001` is 0 where a local source gives 0.0009999999999999792.
+`1 % 0.001` is 0 where a local source gives 0.0009999999999999792. ClickHouse tables work as local sources do here,
+except that `%` loses digits when the first number is many times the second: past about 10^15 times, none are right.
 
 When the digits of `round` come from a field, each source rounds its own way, so `round(2.675, [digits])` can be 2.67
 on a local source and 2.68 on PostgreSQL. With digits, `round` works on x × 10^digits, so a result with more than about
@@ -160,6 +162,10 @@ When the start is a negative number written in the formula and the length comes 
 a negative length stops the chart with an error.
 On BigQuery tables, a start of 0, or one that counts back past the first character, starts at the first character, so
 `substring("EMEA", 0, 2)` is `EM` where other sources give `E`.
+
+On ClickHouse tables, a `regexExtract` pattern must be written in the formula or come from a parameter, not from a field.
+A stored NaN makes a sum, an average or a `max` empty. On ClickHouse tables `min` and `max` leave it out instead, though
+before ClickHouse 26.8 they can also be empty.
 
 `date` reads text the way each source's database does. Only plain dates and times, such as `2024-01-31` or
 `2024-01-31 09:30:00`, read the same everywhere.

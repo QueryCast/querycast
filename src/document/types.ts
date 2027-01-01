@@ -101,7 +101,7 @@ export type DataSource = {
   /** What a row is and what to watch for, in the author's words. AI tools read it too. */
   description?: string;
   /** "csv" is any file added from disk (CSV, TSV, Excel, Parquet or JSON); the name predates the other formats. */
-  kind: "csv" | "sheets" | "bigquery" | "postgres";
+  kind: "csv" | "sheets" | "bigquery" | "postgres" | "clickhouse";
   fileName: string;
   rowCount?: number;
   fields: Field[];
@@ -115,7 +115,7 @@ export type DataSource = {
   parameters?: Parameter[];
 };
 
-export const LIVE_SOURCE_KINDS = ["bigquery", "postgres"] as const satisfies readonly DataSource["kind"][];
+export const LIVE_SOURCE_KINDS = ["bigquery", "postgres", "clickhouse"] as const satisfies readonly DataSource["kind"][];
 export type LiveSourceKind = (typeof LIVE_SOURCE_KINDS)[number];
 
 export const isLiveSource = (ds: Pick<DataSource, "kind"> | undefined): boolean => ds !== undefined && (LIVE_SOURCE_KINDS as readonly string[]).includes(ds.kind);

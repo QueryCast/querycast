@@ -302,6 +302,14 @@ describe("table period comparison (widget-results seam)", () => {
     expect(res.main.rows).toEqual([["2024-03-01", 490, 320, 170, 170 / 320]]);
   });
 
+  it("matches a weekly row to the week containing its start a year earlier", async () => {
+    const table = makeTable({ comparison: "previousYear" });
+    table.query.dimensions = [{ fieldId: "ordered", granularity: "week" }];
+    const res = await run(table);
+    if (!("main" in res)) throw new Error("expected a chart result");
+    expect(res.main.rows.find(([week]) => week === "2024-03-04")).toEqual(["2024-03-04", 310, 75, 235, 235 / 75]);
+  });
+
   it("suppresses comparison and falls back to plain columns when there is no current period", async () => {
     const table = makeTable({
       dateRange: undefined,

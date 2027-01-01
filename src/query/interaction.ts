@@ -1,5 +1,5 @@
 import { findDataWidget, isDataWidget } from "../document/selectors";
-import type { ActiveFilter, CalendarSettings, DrillState, FilterClause, FilterState, MetricChoiceState, NamedDateRange, NamedPeriod, NumericRange, Parameter, ParameterState, RelativeDateRange, Report, ScalarValue, SortSpec, TableSortState, DataWidget, WidgetType } from "../document/types";
+import type { ActiveFilter, CalendarSettings, DrillState, FilterClause, FilterState, MetricChoiceState, MetricRef, NamedDateRange, NamedPeriod, NumericRange, Parameter, ParameterState, RelativeDateRange, Report, ScalarValue, SortSpec, TableSortState, DataWidget, WidgetType } from "../document/types";
 import { CHART_META, chartMeta, CONTROL_TYPES_LIST, isChartType } from "../widgets/meta";
 import { tableViewKey } from "../widgets/charts/tablePager";
 import { crossFilterKey, currentDimension, drillDepth, drillLevels, sameScalar } from "./effectiveSpec";
@@ -377,9 +377,7 @@ function applyAction(state: InteractionState, report: Report, action: Interactio
 }
 
 function resetChangedTablePages(state: InteractionState, next: InteractionState, before: Report, after: Report): InteractionState {
-  const oldSort = state.mode === "view" ? state.tableSort : undefined;
-  const newSort = next.mode === "view" ? next.tableSort : undefined;
-  if (before === after && state.filters === next.filters && state.drill === next.drill && oldSort === newSort && state.metricChoice === next.metricChoice) return next;
+  if (before === after && state.filters === next.filters && state.drill === next.drill && state.tableSort === next.tableSort && state.metricChoice === next.metricChoice) return next;
 
   let tablePage = next.tablePage;
   for (const id of Object.keys(tablePage)) {
@@ -387,8 +385,8 @@ function resetChangedTablePages(state: InteractionState, next: InteractionState,
     const newWidget = before === after ? oldWidget : findDataWidget(after, id);
     if (!oldWidget || !newWidget) continue;
     if (oldWidget.type !== "table" || newWidget.type !== "table" ||
-      tableViewKey(oldWidget, state.filters, state.drill, oldSort, state.metricChoice, before.namedPeriods) !==
-        tableViewKey(newWidget, next.filters, next.drill, newSort, next.metricChoice, after.namedPeriods)) {
+      tableViewKey(oldWidget, state.filters, state.drill, state.tableSort, state.metricChoice, before.namedPeriods) !==
+        tableViewKey(newWidget, next.filters, next.drill, next.tableSort, next.metricChoice, after.namedPeriods)) {
       tablePage = withoutKey(tablePage, id);
     }
   }
@@ -463,7 +461,10 @@ function reconcileNamedPeriods(state: InteractionState, before: Report, after: R
   return nextFilters ? withFilters(state, nextFilters) : state;
 }
 
-const querySig = (w: DataWidget) => JSON.stringify([w.dataSourceId, queryWithoutLabels(w.query), w.drill ?? null]);
+/** Names and number formats change only how a metric reads, so they keep the reader's sort and drill path. */
+const metricsSig = (metrics: readonly MetricRef[] = []) =>
+  JSON.stringify(metrics.map(({ label: _label, numberFormat: _numberFormat, currency: _currency, ...queried }) => queried));
+const querySig = (w: DataWidget) => JSON.stringify([w.dataSourceId, { ...queryWithoutLabels(w.query), metrics: metricsSig(w.query.metrics) }, w.drill ?? null]);
 const fieldSig = (w: DataWidget) => JSON.stringify([w.dataSourceId, queryWithoutLabels(w.query).dimensions[0] ?? null, w.drill ?? null]);
 const controlSig = (w: DataWidget) => JSON.stringify([w.dataSourceId, w.query.dimensions[0] ?? null]);
 
@@ -494,6 +495,7 @@ export function reconcileInteraction(state: InteractionState, before: Report, af
     }
     if (querySig(widget) !== querySig(old)) next = resetWidgetInteraction(next, id);
     if (Object.hasOwn(next.metricChoice, id)) {
+      if (metricsSig(widget.optionalMetrics) !== metricsSig(old.optionalMetrics)) next = clearTableSort(next, id);
       if (widget.dataSourceId !== old.dataSourceId || !hasOptionalMetrics(widget)) {
         next = clearMetricChoice(next, id);
       } else if (

@@ -4,7 +4,7 @@ QueryCast is a report builder. You connect a data source, place charts and contr
 This guide covers using QueryCast. To run it yourself, see [Self-hosting](self-hosting.md).
 
 - **Getting started** (this page): a sample report, the report library, and edit and view mode.
-- [Adding data](adding-data.md): files, Google Sheets, BigQuery and PostgreSQL, and keeping data up to date.
+- [Adding data](adding-data.md): files, Google Sheets, BigQuery, PostgreSQL and ClickHouse, and keeping data up to date.
 - [Building a report](building-reports.md): pages, charts, the panel, formulas, comparisons, controls and filters.
 - [Sharing](sharing.md): share links, workspaces, links with filters, and saving a copy.
 - [AI tools](ai-tools.md): let an AI tool build and edit your reports.

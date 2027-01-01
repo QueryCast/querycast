@@ -54,6 +54,9 @@ Interfaces with more than one implementation share one test suite that every imp
 - Server tests run on SQLite by default, and on Postgres when `TEST_DATABASE_URL` is set. CI runs both. PostgreSQL
   source tests run only then, against that database in a schema of their own (PGlite lacks the cursor and cancel support
   they need).
+- ClickHouse source tests run when `TEST_CLICKHOUSE_URL` (`http://user:password@host:port`) is set, as in CI's Postgres
+  job. The user must be able to create databases and users. ClickHouse is one binary, so
+  `clickhouse server` in a scratch directory is enough.
 - With no local Postgres, use a PGlite wire server. Install `@electric-sql/pglite` and `@electric-sql/pglite-socket` in a
   scratch directory outside the repo, run `bunx pglite-server -p <port> -m 20` there, then
   `TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:<port>/postgres bun test ./server/<path>`.

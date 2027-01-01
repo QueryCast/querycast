@@ -6,6 +6,7 @@ import {
   resolveSourceParameters,
   type LiveRequestBase,
 } from "../query/liveProtocol";
+import { isBaseColumn } from "../query/sql";
 import { sendsDraftQueries, type useUiStore } from "../ui/store";
 
 export type Viewing = Pick<ReturnType<typeof useUiStore.getState>, "shareViewOnly" | "preview" | "parameters">;
@@ -17,12 +18,13 @@ const namesOf = ({ id }: Field) => [id, id.replaceAll("]", "]]")].map((name) => 
 
 /**
  * Drops fields a query doesn't use. Local sources still keep every raw column so DuckDB shares one typed table per
- * source; live sources keep only referenced fields (plus the default date field fallback) so wide schemas stay small on the wire.
+ * source; live sources keep only referenced fields (plus the default date field fallback) so wide schemas stay small on the wire,
+ * and columns named like a result's own (`d0`, `m0`), which some engines would sort by instead.
  */
 function usedSource(ds: DataSource, query: Record<string, unknown>): DataSource {
   let text = JSON.stringify(query);
   const pruneRaw = isLiveSource(ds) && Object.keys(query).length > 0;
-  const fields = new Set<Field>(pruneRaw ? [] : ds.fields.filter((field) => field.formula === undefined));
+  const fields = new Set<Field>(ds.fields.filter((field) => field.formula === undefined && (!pruneRaw || isBaseColumn(field.id))));
   if (pruneRaw) {
     const firstDate = ds.fields.find((field) => field.type === "date");
     if (firstDate) {

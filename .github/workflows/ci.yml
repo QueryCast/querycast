@@ -63,6 +63,20 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      # The oldest version QueryCast supports.
+      clickhouse:
+        image: clickhouse/clickhouse-server:26.3-alpine
+        env:
+          CLICKHOUSE_USER: querycast
+          CLICKHOUSE_PASSWORD: querycast
+          CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+        ports:
+          - 8123:8123
+        options: >-
+          --health-cmd "wget -q --spider http://127.0.0.1:8123/ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -77,6 +91,7 @@ jobs:
       - name: Run server tests on Postgres
         env:
           TEST_DATABASE_URL: postgres://querycast:querycast@127.0.0.1:5432/querycast_test
+          TEST_CLICKHOUSE_URL: http://querycast:querycast@127.0.0.1:8123
         run: bun run test:server
 
   blob-store-s3:
@@ -91,6 +106,8 @@ jobs:
         env:
           MINIO_ROOT_USER: querycast
           MINIO_ROOT_PASSWORD: querycast-secret
+          # Otherwise setup runs a server of its own first, and stops it while the tests are using it.
+          MINIO_SKIP_CLIENT: "yes"
         ports:
           - 9000:9000
     env:

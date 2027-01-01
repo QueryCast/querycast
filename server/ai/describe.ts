@@ -20,7 +20,7 @@ const fieldView = ({ id, name, type, role, semantic, description, formula, defau
   ...(currency && { currency }),
 });
 
-const KIND_NAMES: Record<DataSource["kind"], string> = { csv: "file", sheets: "Google Sheet", bigquery: "BigQuery", postgres: "PostgreSQL" };
+const KIND_NAMES: Record<DataSource["kind"], string> = { csv: "file", sheets: "Google Sheet", bigquery: "BigQuery", postgres: "PostgreSQL", clickhouse: "ClickHouse" };
 
 export const sourceView = (ds: DataSource) => ({
   id: ds.id,

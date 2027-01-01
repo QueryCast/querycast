@@ -2,6 +2,7 @@ import type { ComponentType } from "react";
 import { FILE_FORMATS } from "../../data/fileFormats";
 import type { DataSource, LiveSourceKind } from "../../document/types";
 import { BigQueryConnectDialog } from "../BigQueryConnectDialog";
+import { ClickHouseConnectDialog } from "../ClickHouseConnectDialog";
 import { PostgresConnectDialog } from "../PostgresConnectDialog";
 import type { IconName } from "../ui/Icon";
 import { SampleDataDialog } from "./SampleDataDialog";
@@ -86,6 +87,17 @@ export const CONNECTORS: readonly Connector[] = [
     featured: 4,
     unavailable: (env) => (env.offers("bigquery") ? null : NOT_SET_UP),
     start: { kind: "dialog", Dialog: BigQueryConnectDialog },
+  },
+  {
+    id: "clickhouse",
+    name: "ClickHouse",
+    description: "Tables and views",
+    category: "databases",
+    icon: "server",
+    live: true,
+    keywords: "clickhouse click house warehouse olap sql database",
+    unavailable: (env) => (env.offers("clickhouse") ? null : NOT_SET_UP),
+    start: { kind: "dialog", Dialog: ClickHouseConnectDialog },
   },
   {
     id: "sample",

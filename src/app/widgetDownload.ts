@@ -41,11 +41,8 @@ export async function downloadWidgetData(widgetId: string): Promise<WidgetDownlo
   const today = todayIso(undefined, calendar.timeZone);
   const pageId = resolvePage(report.pages, ui.activePageId)?.id ?? null;
   const savedFilters = savedFilterPredicates(appliedFilters(report, pageId, widget));
-  const { filters, drill, metricChoice } = ui;
-  const tableSort = (widget.type === "table" || widget.type === "pivot") && ui.mode === "view" && ui.tableSort[widget.id] !== undefined
-    ? { [widget.id]: ui.tableSort[widget.id]! }
-    : undefined;
-  const interaction = { filters, drill, ...(tableSort && { tableSort }), ...(metricChoice && { metricChoice }) };
+  const { filters, drill, metricChoice, tableSort } = ui;
+  const interaction = { filters, drill, tableSort, metricChoice };
   const source = sqlSourceFor(ds, report.calendar, ui.parameters);
   if (!source) throw new Error("This chart has no data to download.");
 

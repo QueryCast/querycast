@@ -1,6 +1,6 @@
 import { defineRule, type ESTree } from "@oxlint/plugins";
 
-const LIVE_KINDS = new Set(["bigquery", "postgres"]);
+const LIVE_KINDS = new Set(["bigquery", "postgres", "clickhouse"]);
 
 const isKindAccess = (node: ESTree.Node): boolean =>
   (node.type === "MemberExpression" && !node.computed && node.property.type === "Identifier" && node.property.name === "kind") ||

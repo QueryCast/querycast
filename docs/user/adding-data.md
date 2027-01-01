@@ -1,7 +1,7 @@
 # Adding data
 
-A report reads from one or more data sources: a file (CSV, TSV, Excel, Parquet or JSON), a Google Sheet, or a BigQuery
-or PostgreSQL table. An empty report shows a few sources to start from, and **All connectors** lists every one, with
+A report reads from one or more data sources: a file (CSV, TSV, Excel, Parquet or JSON), a Google Sheet, or a BigQuery,
+PostgreSQL or ClickHouse table. An empty report shows a few sources to start from, and **All connectors** lists every one, with
 search. Later, **Add data** in the **Data** menu opens the same list. A source that isn't set up where you run QueryCast
 stays in the list and says why.
 
@@ -16,7 +16,7 @@ Data sources come in two kinds, and the kind decides how fast the report is and 
 
 - **Local sources** (files and Google Sheets) are stored on the server as a **data snapshot**. Every chart, filter and
   drill-down is answered from that copy, which takes a fraction of a second even on a million rows.
-- **Live sources** (BigQuery and PostgreSQL tables) stay where they are. Each chart asks the server, which runs the
+- **Live sources** (BigQuery, PostgreSQL and ClickHouse tables) stay where they are. Each chart asks the server, which runs the
   query in the database and caches the result. A table of any size works, but an interaction that isn't
   cached takes a second or more.
 
@@ -126,6 +126,23 @@ In the data source editor, the **PostgreSQL live** section sets **Data freshness
 now** re-reads the table's columns and clears cached results. The same query limits apply. Columns QueryCast can't
 chart, such as arrays, are left out.
 
+## ClickHouse
+
+On a server with a [credentials key](self-hosting.md#clickhouse-sources) set, choose **ClickHouse**. Enter the URL of the
+server's HTTP interface, such as `https://clickhouse.example.com:8443`, and the database, user and password, then pick a
+table or view from any database that user can read. The connection is saved on the server, as for PostgreSQL.
+
+Every viewer sees what the user you entered can read, so use one that can only read the tables you want to report on.
+QueryCast only reads, and needs ClickHouse 26.3 or later. A user limited with `readonly = 2` works. One locked to
+`readonly = 1` doesn't, because that level also refuses the time and size limits QueryCast sets.
+
+With `https://`, QueryCast checks the server's certificate. `http://` sends the password and the data unencrypted, so use
+it only for a server on a network you trust.
+
+Date-times are shown and grouped in UTC, whatever time zone their column has. Columns QueryCast can't chart, such as
+arrays, maps, tuples and JSON, are left out. **Data freshness**, **Refresh now** and the query limits work as for
+PostgreSQL.
+
 ## Fields
 
 The data source editor opens after you add a file, and from **Edit fields** on any data source in the **Data** menu. For
@@ -152,7 +169,7 @@ How fresh a report's data is depends on the source:
 | File | When you replace it. |
 | Public Google Sheet | Each time the report opens: it shows the last copy at once, then loads the sheet again. **Refresh sheet** in the **Data** menu loads it on demand. |
 | Private Google Sheet | On a server with a Google connection, as often as its **Data freshness** setting says. Otherwise, only when an editor chooses **Refresh sheet** in the **Data** menu. |
-| BigQuery, PostgreSQL | Queries are live; cached results are reused for the source's **Data freshness**. |
+| BigQuery, PostgreSQL, ClickHouse | Queries are live; cached results are reused for the source's **Data freshness**. |
 
 ### Private sheets on a server
 
