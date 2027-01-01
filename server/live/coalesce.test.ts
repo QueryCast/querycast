@@ -214,6 +214,13 @@ describe("coalesceLiveSql", () => {
     expect(rewritten!).not.toContain("LEFT JOIN");
   });
 
+  it("names every column of a rewritten comparison table, past the tenth metric", () => {
+    const metrics = Array.from({ length: 11 }, () => ({ fieldId: "revenue", agg: "sum" as const }));
+    const tbl = makeWidget("t", "table", { dimensions: [{ fieldId: "campaign" }], metrics, filters: [], sort: [] }, { dateRangeDimension: "event_ts", dateRange, comparison: "previousPeriod" });
+    const sql = buildChartQueryBundle(tbl, bqSource, emptyInteraction, { today: "2026-12-16" }).queries!.main;
+    expect(rewriteComparisonTable(sql, { backslashEscapes: true })).toContain("m10 AS m10, m10_prev AS m10_prev");
+  });
+
   it("refuses to rewrite compound aggregate expressions or unexpected comparison totals columns", () => {
     const compound1 = "SELECT SUM(`revenue`) + (1) AS m0 FROM `p.d.t` WHERE `region` = 'North'";
     const compound2 = "SELECT SUM(`revenue`) + (1) AS m0 FROM `p.d.t` WHERE `region` = 'South'";
