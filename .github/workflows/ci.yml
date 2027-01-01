@@ -91,6 +91,8 @@ jobs:
         env:
           MINIO_ROOT_USER: querycast
           MINIO_ROOT_PASSWORD: querycast-secret
+          # Otherwise setup runs a server of its own first, and stops it while the tests are using it.
+          MINIO_SKIP_CLIENT: "yes"
         ports:
           - 9000:9000
     env:
