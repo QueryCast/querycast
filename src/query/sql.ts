@@ -576,11 +576,15 @@ export function onComparisonAxis(previous: string, axis: string, dim: DimensionR
   if (dim.fieldId !== alignment.fieldId) {
     return `SELECT p.* FROM (${previous}) AS p JOIN (${axis}) AS c ON ${dialect.nullSafeEq("p", "c", ["d0"])}`;
   }
+  // Charts match dates without a granularity by day.
+  const kind = dimensionDateKind(dim, findField(dim.fieldId, source), source);
+  const bucket = (expr: string) => (dim.granularity ? expr : dialect.dateBucket("day", expr, source.calendar, kind));
+  const bucketed: DimensionRef = { ...dim, granularity: dim.granularity ?? "day" };
   // Charts fill gaps between dates, including comparison points with no current row.
-  const start = previousBucket("MIN(d0)", dim, alignment.offset, source);
-  const end = previousBucket("MAX(d0)", dim, alignment.offset, source);
+  const start = previousBucket(bucket("MIN(d0)"), bucketed, alignment.offset, source);
+  const end = previousBucket(bucket("MAX(d0)"), bucketed, alignment.offset, source);
   const bounds = `SELECT ${start} AS lo, ${end} AS hi FROM (${axis}) AS c`;
-  return `SELECT p.* FROM (${previous}) AS p CROSS JOIN (${bounds}) AS dates WHERE p.d0 BETWEEN dates.lo AND dates.hi`;
+  return `SELECT p.* FROM (${previous}) AS p CROSS JOIN (${bounds}) AS dates WHERE ${bucket("p.d0")} BETWEEN dates.lo AND dates.hi`;
 }
 
 function tableJoinCondition(

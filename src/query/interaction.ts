@@ -1,5 +1,5 @@
 import { findDataWidget, isDataWidget } from "../document/selectors";
-import type { ActiveFilter, CalendarSettings, DrillState, FilterClause, FilterState, MetricChoiceState, NamedDateRange, NamedPeriod, NumericRange, Parameter, ParameterState, RelativeDateRange, Report, ScalarValue, SortSpec, TableSortState, DataWidget, WidgetType } from "../document/types";
+import type { ActiveFilter, CalendarSettings, DrillState, FilterClause, FilterState, MetricChoiceState, MetricRef, NamedDateRange, NamedPeriod, NumericRange, Parameter, ParameterState, RelativeDateRange, Report, ScalarValue, SortSpec, TableSortState, DataWidget, WidgetType } from "../document/types";
 import { CHART_META, chartMeta, CONTROL_TYPES_LIST, isChartType } from "../widgets/meta";
 import { tableViewKey } from "../widgets/charts/tablePager";
 import { crossFilterKey, currentDimension, drillDepth, drillLevels, sameScalar } from "./effectiveSpec";
@@ -461,7 +461,10 @@ function reconcileNamedPeriods(state: InteractionState, before: Report, after: R
   return nextFilters ? withFilters(state, nextFilters) : state;
 }
 
-const querySig = (w: DataWidget) => JSON.stringify([w.dataSourceId, queryWithoutLabels(w.query), w.drill ?? null]);
+/** Names and number formats change only how a metric reads, so they keep the reader's sort and drill path. */
+const metricsSig = (metrics: readonly MetricRef[] = []) =>
+  JSON.stringify(metrics.map(({ label: _label, numberFormat: _numberFormat, currency: _currency, ...queried }) => queried));
+const querySig = (w: DataWidget) => JSON.stringify([w.dataSourceId, { ...queryWithoutLabels(w.query), metrics: metricsSig(w.query.metrics) }, w.drill ?? null]);
 const fieldSig = (w: DataWidget) => JSON.stringify([w.dataSourceId, queryWithoutLabels(w.query).dimensions[0] ?? null, w.drill ?? null]);
 const controlSig = (w: DataWidget) => JSON.stringify([w.dataSourceId, w.query.dimensions[0] ?? null]);
 
@@ -492,7 +495,7 @@ export function reconcileInteraction(state: InteractionState, before: Report, af
     }
     if (querySig(widget) !== querySig(old)) next = resetWidgetInteraction(next, id);
     if (Object.hasOwn(next.metricChoice, id)) {
-      if (widget.optionalMetrics !== old.optionalMetrics) next = clearTableSort(next, id);
+      if (metricsSig(widget.optionalMetrics) !== metricsSig(old.optionalMetrics)) next = clearTableSort(next, id);
       if (widget.dataSourceId !== old.dataSourceId || !hasOptionalMetrics(widget)) {
         next = clearMetricChoice(next, id);
       } else if (

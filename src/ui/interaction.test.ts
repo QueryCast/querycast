@@ -322,6 +322,9 @@ describe("table header sorting", () => {
     expect(useDocumentStore.getState().report).toBe(before);
     expect(tableSort().tbl).toEqual([{ column: "m0", dir: "desc" }]);
     expect(useUiStore.getState().tablePage).toEqual({});
+    useDocumentStore.getState().updateWidget("tbl", (w) => void (w.optionalMetrics![0]!.numberFormat = "percent"));
+    useDocumentStore.getState().updateWidget("tbl", (w) => void (w.query.metrics[0]!.numberFormat = "percent"));
+    expect(tableSort().tbl).toEqual([{ column: "m0", dir: "desc" }]);
     ui.resetMetricChoice("tbl");
     expect(tableSort()).toEqual({});
   });

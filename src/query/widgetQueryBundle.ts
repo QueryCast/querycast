@@ -173,13 +173,13 @@ export function buildChartQueryBundle(
       } else {
         comparisonPlan = plan;
         const prevFilters = withSaved(plan.extraFilters);
-        // A running total along dates reads the earlier period through its last date the axis reaches, so a category
-        // limit must not cut that period's later dates.
-        const throughDates =
-          plan.spec.metrics.some((m) => m.showAs === "runningTotal") &&
-          source.fields.find((f) => f.id === plan.spec.dimensions[0]?.fieldId)?.type === "date";
         const dim = plan.spec.dimensions[0];
-        const alignment = dim && plan.spec.limit !== undefined && !throughDates
+        // The chart reads a running total through dates, or carries a breakdown series over categories it has no rows
+        // in, so it needs the earlier period's other categories, in order.
+        const carriesTotals =
+          plan.spec.metrics.some((m) => m.showAs === "runningTotal") &&
+          (breakdown || source.fields.find((f) => f.id === dim?.fieldId)?.type === "date");
+        const alignment = dim && plan.spec.limit !== undefined && !carriesTotals
           ? { fieldId: plan.dateFieldId, offset: plan.offset }
           : undefined;
         if (breakdown) {
