@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import type { Field, FieldType, Parameter } from "../../document/types";
+import { clickhouseDialect } from "../clickhouseDialect";
 import { bigqueryDialect, duckdbDialect, postgresDialect } from "../dialect";
 import { parameterBindings } from "../parameters";
 import { compileFormula, displayFormula, FormulaError, formulaFunctionNames, isAggregatedField } from "./index";
@@ -141,7 +142,7 @@ it("writes each argument once on every engine, so a chain of calculated fields g
       id: `s${i + 1}`, name: `S${i + 1}`, sourceName: "", type, role: "dimension",
       formula: step.replaceAll("[prev]", i > 0 ? `[s${i}]` : type === "number" ? "[revenue]" : "[region]"),
     }));
-    const dialects = step.startsWith("regexExtract") ? [duckdbDialect, postgresDialect] : [duckdbDialect, postgresDialect, bigqueryDialect];
+    const dialects = step.startsWith("regexExtract") ? [duckdbDialect, postgresDialect, clickhouseDialect] : [duckdbDialect, postgresDialect, bigqueryDialect, clickhouseDialect];
     for (const dialect of dialects) {
       const length = (depth: number) => compileFormula(`[s${depth}]`, [...sales, ...chain], { dialect }).sql.length;
       expect(length(8), `${step} on ${dialect.id}`).toBeLessThanOrEqual(2.5 * length(4));

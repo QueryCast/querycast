@@ -172,7 +172,8 @@ export function compileFormula(
           requireType(right.type, "number", node.right.position);
           if (node.operator === "%") return { sql: remainder(dialect, left.sql, right.sql, node.position), type: "number" };
           const lhs = dialect.formula.leftOperand(left.sql);
-          const rhs = node.operator === "/" ? `NULLIF(${right.sql}, 0)` : right.sql;
+          const operand = dialect.formula.rightOperand?.(right.sql) ?? right.sql;
+          const rhs = node.operator === "/" ? `NULLIF(${operand}, 0)` : operand;
           const [a, b] = [left.constant, right.constant];
           const constant = a === undefined || b === undefined ? undefined
             : node.operator === "+" ? a + b : node.operator === "-" ? a - b : node.operator === "*" ? a * b

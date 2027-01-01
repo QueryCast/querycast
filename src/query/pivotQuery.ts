@@ -1,3 +1,4 @@
+import { orderedBy } from "./dialect";
 import type { QuerySpec } from "../document/types";
 import { buildWhereClause, dialectOf, dimensionExpr, metricExpr, reaggregation, validateLimit, type FilterPredicate, type SqlSource } from "./sql";
 
@@ -61,12 +62,13 @@ export function buildPivotQuery(
   const columnTotals = options.columnTotals !== false;
   const detailOnly = options.detailOnly === true;
 
-  const rowExprs = spec.dimensions.slice(0, r).map((d) => dimensionExpr(d, source));
-  const colExprs = spec.dimensions.slice(r).map((d) => dimensionExpr(d, source));
+  const dialect = dialectOf(source);
+  const keyExprs = spec.dimensions.map((d) => dimensionExpr(d, source)).map((e) => dialect.groupingKey?.(e) ?? e);
+  const rowExprs = keyExprs.slice(0, r);
+  const colExprs = keyExprs.slice(r);
   const metricExprs = spec.metrics.map((m) => metricExpr(m, source));
   const isDate = (k: number) => source.fields.find((f) => f.id === spec.dimensions[k]!.fieldId)?.type === "date";
 
-  const dialect = dialectOf(source);
   const table = dialect.tableRef(source.table);
   const where = buildWhereClause([...spec.filters, ...extraFilters], source);
   const from = `FROM ${table}${where ? ` ${where}` : ""}`;
@@ -354,7 +356,7 @@ export function buildPivotQuery(
       const texts = metricAliases.map((m) => `COALESCE(${dialect.castText(`pv_cc.${m}`)}, '')`).join(", ',', ");
       const cell = `CASE WHEN pv_cc.__cn IS NOT NULL THEN CONCAT(${dialect.castText("pv_cc.__cn")}, ':'${texts && `, ${texts}`}) END`;
       parts.push(
-        `${select("row", [...rowDims.map((d) => `ANY_VALUE(${d})`), ...nulls(c)], metricsFrom("pv_rows").map((m) => `ANY_VALUE(${m})`), ["pv_rows.__rn", "NULL", "ANY_VALUE(pv_rows.__nrows)", "NULL", "ANY_VALUE(pv_rows.__lvl)"], `STRING_AGG(${cell}, '|')`)} ` +
+        `${select("row", [...rowDims.map((d) => `ANY_VALUE(${d})`), ...nulls(c)], metricsFrom("pv_rows").map((m) => `ANY_VALUE(${m})`), ["pv_rows.__rn", "NULL", "ANY_VALUE(pv_rows.__nrows)", "NULL", "ANY_VALUE(pv_rows.__lvl)"], dialect.aggregates.joinText(cell, "|"))} ` +
           `FROM pv_rows LEFT JOIN (${packedCellsJoin}) AS pv_cc ON pv_rows.__lvl = pv_cc.__lvl AND ${same("pv_rows", "pv_cc", rowAliases)} GROUP BY pv_rows.__rn`,
       );
     } else {
@@ -371,5 +373,5 @@ export function buildPivotQuery(
   }
 
   // Totals and column headers come first, so a source's row cap only cuts rows off the bottom.
-  return `WITH ${ctes.join(", ")} ${parts.join(" UNION ALL ")} ORDER BY __rn NULLS FIRST, __cn NULLS FIRST`;
+  return `WITH ${ctes.join(", ")} ${orderedBy(dialect, parts.join(" UNION ALL "), "__rn NULLS FIRST, __cn NULLS FIRST")}`;
 }

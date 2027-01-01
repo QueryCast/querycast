@@ -308,9 +308,9 @@ export const SETTINGS: readonly SettingDef[] = [
     key: "credentialsKey",
     flag: "credentials-key",
     env: "QUERYCAST_CREDENTIALS_KEY",
-    defaultText: "unset (server refresh of private sheets and PostgreSQL sources off)",
+    defaultText: "unset (server refresh of private sheets, PostgreSQL and ClickHouse sources off)",
     description:
-      "The key that encrypts stored Google tokens and PostgreSQL connections: 32 bytes as base64 or hex (openssl rand -base64 32), or the path of a file holding it, outside the data dir. Never in the database or backups; changing it means everyone reconnects Google and re-adds their PostgreSQL connections.",
+      "The key that encrypts stored Google tokens and database connections: 32 bytes as base64 or hex (openssl rand -base64 32), or the path of a file holding it, outside the data dir. Never in the database or backups; changing it means everyone reconnects Google and re-adds their database connections.",
   },
   {
     key: "privateNetworks",
@@ -779,7 +779,7 @@ export function helpText(): string {
     "      Print a link where the account's owner sets a new password. Their sessions end when they do.",
     "  user remove <email>",
     "      Delete an account, however it signs in, and end its sessions. With personal workspaces, its workspace and",
-    "      reports go too; otherwise Google Sheets it connected stop refreshing and BigQuery or PostgreSQL sources it",
+    "      reports go too; otherwise Google Sheets it connected stop refreshing and BigQuery or database sources it",
     "      connected stop working, until someone reconnects them.",
     "  user suspend|unsuspend <email>",
     "      Sign the account out and stop it signing in. With personal workspaces, its reports' links and grants show",

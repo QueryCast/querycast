@@ -14,7 +14,7 @@ Add a chart type through the seams below, not with `switch (widget.type)` branch
    what it supports. The Data tab, `specIssue` and the add menu read it, so nothing else needs a branch.
 3. **Query planning** ([`widgetQueryBundle.ts`](../../src/query/widgetQueryBundle.ts)): most charts use the shared query
    builders unchanged. A chart that needs its own query shape branches in `buildChartQueryBundle` and compiles through
-   [`dialect.ts`](../../src/query/dialect.ts), so DuckDB, BigQuery and PostgreSQL run the same plan.
+   [`dialect.ts`](../../src/query/dialect.ts), so every engine runs the same plan.
 4. **Model and renderer** ([`charts/`](../../src/widgets/charts), [`registry.ts`](../../src/widgets/registry.ts)):
    renderers are pure presentation over `ChartRendererProps`. They never query and never read stores. Most ECharts
    charts are a pure `ChartModelBuilder` wrapped with `createModelRenderer` and registered in `RENDERERS`.

@@ -12,11 +12,11 @@ or server and why, so no add-data button decides that for itself.
 | Where queries run | DuckDB in the server, on the source's data snapshot | Where the data lives, through the server |
 | What reaches the browser | Query results | Query results |
 | Caching | The browser's results; the typed table on the server | The browser's results; a result cache in the server database, per binding |
-| Today | Files (CSV, TSV, Excel, Parquet, JSON), Google Sheets | BigQuery, PostgreSQL |
+| Today | Files (CSV, TSV, Excel, Parquet, JSON), Google Sheets | BigQuery, PostgreSQL, ClickHouse |
 
 Both kinds go down one path. The browser sends query specs, never SQL (`src/query/liveProtocol.ts`,
 `src/data/liveQuery.ts`); `server/live/service.ts` works out what the caller may ask, compiles it with the shared planner
-and hands the statements to the source's backend (`server/duckdb/`, `server/bigquery/`, `server/postgres/`).
+and hands the statements to the source's backend (`server/duckdb/`, `server/bigquery/`, `server/postgres/`, `server/clickhouse/`).
 
 - **Editors send drafts.** A signed-in editor's chart, fields, filters and parameters are compiled as sent, saved or not.
   Which table or data snapshot they run on still comes from the server's own rows: a request can pick among the
@@ -55,8 +55,8 @@ only the pieces that differ (quoting, date functions, casts). There is no second
   while compiling (a written number, a parameter, or arithmetic on them) is folded, so `round` digits and a
   `substring` start given that way get the fixed behaviour. `formula.test.ts` checks that a chain of each function
   the rule touches grows in step with its length on every dialect.
-  `server/postgres/dialectParity.test.ts` runs every formula and chart shape on DuckDB and a real PostgreSQL; BigQuery
-  is checked by its SQL. Every `ORDER BY` ends with the dimensions it doesn't already sort on, so a limit keeps the
+  Each `server/*/dialectParity.test.ts` runs every formula and chart shape on DuckDB and a real server of its engine;
+  BigQuery is checked by its SQL. Every `ORDER BY` ends with the dimensions it doesn't already sort on, so a limit keeps the
   same rows on every engine unless rows tie on text: PostgreSQL sorts text by its collation, DuckDB and BigQuery by
   code point. Results carry no NaN, Infinity or -0: results travel as JSON, which can't hold them, so every engine's
   decoder turns them into null and 0, and the server reads what the browser gets.
@@ -163,6 +163,27 @@ neither it nor its host reaches viewers or the report JSON.
 - **Text sorts by the database's collation.** DuckDB and BigQuery sort by code point, so the order of text values (and
   which ties make a top N) can differ from a CSV of the same rows. Accepted: forcing `COLLATE "C"` would surprise anyone
   used to their database's order and defeat its indexes.
+
+### ClickHouse
+
+A ClickHouse source points at a stored connection too (URL, database, user, password), and is read over the HTTP
+interface with no driver (`server/clickhouse/client.ts`). Where it may connect and the budget for what arrives are
+PostgreSQL's; redirects are never followed.
+
+- **Its settings are part of the dialect.** Each request sends the settings `clickhouseDialect.ts` is written for: NULLs
+  from joins, empty aggregates and grouping sets, UTC, and column names that win over aliases. Without them the same SQL gives
+  other numbers without an error, so run a query by hand only with them.
+- **`readonly = 2`, never 1.** Level 1 refuses the settings above. A user locked to it, or one whose profile constrains
+  one of them, gets an error that says what to change. Running with fewer settings instead would drop our own limits.
+- **Cancelling is closing the connection**, which stops a query only with `cancel_http_readonly_queries_on_client_close`.
+- **Errors can follow a 200.** `wait_end_of_query` makes the server hold its answer until it is sure; a line that isn't a
+  row is read as an error anyway.
+- **The row cap overshoots.** `max_result_rows` with `break` stops at the end of a block, so the client cuts at the cap.
+- **ClickHouse 26.3 or later**, the oldest long-term release where `IN` takes a list with a column in it, which 25.8 refuses.
+  CI runs that version.
+- **Date-times are instants.** ClickHouse has no civil date-time: a column's time zone only says how it is written, so
+  every one is read in UTC. Up to 26.3 dates end at 2299-12-31, and a later one in a filter becomes that day.
+- **Integers wrap without an error.** 64-bit columns are widened before they are added up or negated.
 
 Rejected for live sources: copying a table into a local snapshot (only works for tables already summed down), a local
 summary table (distinct counts, medians and percentiles don't roll up), a local cache of control values (can't answer

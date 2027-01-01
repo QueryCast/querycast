@@ -69,7 +69,7 @@ Live queries wait on the warehouse, so speed and cost both depend on caching, sh
   (per signed-in person and per view link) before report lookup and compilation, so invalid and refused requests count
   too and a tight retry loop skips auth database lookups during a short cool-down. Warehouse rate limits count
   statements on cache misses alone (`rateLimit.ts`, set through `QUERYCAST_BIGQUERY_*` in `settings.ts`) and apply to
-  every live source. Each PostgreSQL connection also runs at most a few statements at once per server instance; the rest
+  every live source. Each saved connection also runs at most a few statements at once per server instance; the rest
   queue. A caller refused only by the in-flight cap waits briefly before a 429, so a page of widgets doesn't fail at
   once. BigQuery enforces each source's `maximumBytesBilled` itself.
 - **Box plot quartiles stay exact, with outliers off by default on live sources.** `quartilesCte`

@@ -45,6 +45,7 @@ function combiner(m: MetricRef, source: SqlSource): { combine: Combine; partials
     case "count":
       return { combine: (g) => `CAST(SUM(${g}.__m0) AS ${dialect.types.bigint})`, partials: [] };
     case "avg":
+      col = dialect.addend?.(col, "avg", undefined) ?? col;
       return { combine: (g) => `SUM(${g}.__s) / NULLIF(SUM(${g}.__n), 0)`, partials: [`SUM(${col}) AS __s`, `COUNT(${col}) AS __n`] };
     default:
       return null;
@@ -92,8 +93,8 @@ export function buildHeatmapQuery(spec: QuerySpec, source: SqlSource, extraFilte
   const metric = spec.metrics[0];
   if (!dim0 || !dim1 || !metric) return buildQuery({ ...spec, limit: undefined }, source, extraFilters);
 
-  const e0 = dimensionExpr(dim0, source);
-  const e1 = dimensionExpr(dim1, source);
+  let e0 = dimensionExpr(dim0, source);
+  let e1 = dimensionExpr(dim1, source);
   const value = metricExpr(metric, source);
   const dialect = dialectOf(source);
   const table = dialect.tableRef(source.table);
@@ -125,6 +126,7 @@ export function buildHeatmapQuery(spec: QuerySpec, source: SqlSource, extraFilte
       axis("hm_y", "SELECT __d1 AS __v, __m0 AS __a FROM hm_g"),
     ];
   } else {
+    [e0, e1] = [e0, e1].map((e) => dialect.groupingKey?.(e) ?? e) as [string, string];
     // GROUPING(e0, e1): 0 for an (X, Y) cell, 1 for an X total (Y not grouped), 2 for a Y total.
     ctes = [
       dialect.materializedCte(
