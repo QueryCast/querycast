@@ -99,7 +99,8 @@ export function handleTableSort(
     const expected = sortColumnIdentity(shown, shown.query, column);
     if (expected === null || expected !== sortColumnIdentity(widget, liveSpec, column)) return;
   }
-  if (mode === "view") {
+  // A temporary metric selection can put another metric at the saved column index.
+  if (mode === "view" || liveSpec.metrics !== widget.query.metrics) {
     const current = Object.hasOwn(tableSort, widgetId) ? tableSort[widgetId]! : liveSpec.sort;
     ui().setTableSort(widgetId, nextTableSort(current, column, additive));
     return;

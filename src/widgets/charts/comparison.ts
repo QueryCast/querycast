@@ -76,7 +76,8 @@ export function alignComparison({ categories, comparison, metricCount, breakdown
       s.values.map((values, m) => {
         if (!runningTotals?.[m]) return positions.map((p) => (p === undefined ? null : (values[p] ?? null)));
         let last: number | null = null;
-        const held = values.map((v) => (last = v ?? last));
+        // Without a breakdown every category has its own total, and the rows may come back in any order.
+        const held = breakdown ? values.map((v) => (last = v ?? last)) : values;
         return (through ?? positions).map((p) => (p === undefined ? null : (held[p] ?? null)));
       }),
     );

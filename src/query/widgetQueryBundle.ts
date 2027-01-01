@@ -11,7 +11,7 @@ import { matchNamedPeriod } from "./namedPeriods";
 import { buildPivotQuery } from "./pivotQuery";
 import type { SavedFilterPredicate } from "./savedFilters";
 import { planSparkline, type SparklineMeta } from "./sparkline";
-import { buildBreakdownQuery, buildPieQuery, buildQuery, buildRangeQuery, buildRowCountQuery, buildTableComparisonQuery, hasBreakdown, ROW_COUNT_COLUMN, type FilterPredicate, type QueryPage, type SqlSource } from "./sql";
+import { buildBreakdownQuery, buildPieQuery, buildQuery, buildRangeQuery, buildRowCountQuery, buildTableComparisonQuery, hasBreakdown, onComparisonAxis, ROW_COUNT_COLUMN, type FilterPredicate, type QueryPage, type SqlSource } from "./sql";
 import { activeDateRangeControl, widgetDateClause, type DateRangeAnchors } from "./widgetDateRange";
 
 export type { SparklineMeta } from "./sparkline";
@@ -173,15 +173,21 @@ export function buildChartQueryBundle(
       } else {
         comparisonPlan = plan;
         const prevFilters = withSaved(plan.extraFilters);
-        // A running total along dates reads the earlier period through its last date the axis reaches, so a category
-        // limit must not cut that period's later dates.
-        const throughDates =
+        const dim = plan.spec.dimensions[0];
+        // The chart reads a running total through dates, or carries a breakdown series over categories it has no rows
+        // in, so it needs the earlier period's other categories, in order.
+        const carriesTotals =
           plan.spec.metrics.some((m) => m.showAs === "runningTotal") &&
-          source.fields.find((f) => f.id === plan.spec.dimensions[0]?.fieldId)?.type === "date";
-        // Both periods show the current period's Top N breakdown values, so the comparison ranks them over the current rows.
-        comparison = breakdown
-          ? buildBreakdownQuery(plan.spec, source, prevFilters, filters, throughDates)
-          : buildQuery(throughDates ? { ...plan.spec, limit: undefined } : plan.spec, source, prevFilters);
+          (breakdown || source.fields.find((f) => f.id === dim?.fieldId)?.type === "date");
+        const alignment = dim && plan.spec.limit !== undefined && !carriesTotals
+          ? { fieldId: plan.dateFieldId, offset: plan.offset }
+          : undefined;
+        if (breakdown) {
+          comparison = buildBreakdownQuery(plan.spec, source, prevFilters, filters, alignment);
+        } else {
+          comparison = buildQuery({ ...plan.spec, limit: undefined }, source, prevFilters);
+          if (comparison && dim && alignment) comparison = onComparisonAxis(comparison, main, dim, alignment, source);
+        }
         comparisonStatus = { state: "on", offset: plan.offset, dateFieldId: plan.dateFieldId };
       }
     }

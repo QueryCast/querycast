@@ -44,7 +44,8 @@ Select a chart to edit it in the panel. The **Data** tab says what it shows:
 - **Breakdown dimension** (bar, line, area and histogram charts; **Subgroup** on a treemap) splits each category or bin
   into one series per value: revenue by month, one line per region. **Top values** keeps the largest ones, and **Group
   the rest as Others** adds them up into one more series.
-- **Optional metrics**: extra metrics viewers can switch on from the chart.
+- **Optional metrics** let viewers switch on extra metrics. While a table shows a custom selection,
+  clicking a header sorts just that selection, even in edit mode. Reset the metrics to return to the saved sort.
 - **Sort & limit**: the order, and how many categories, rows or slices to show.
 - **Widget date range**, **Comparison**, **Drill down**, **Filters** and **Interactions**: covered below.
 

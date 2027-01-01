@@ -556,42 +556,59 @@ export function buildRowCountQuery(spec: QuerySpec, source: SqlSource, extraFilt
   return `SELECT ${count} AS n FROM (${inner})`;
 }
 
-export type TableDateAlignment = {
+export type DateAlignment = {
   fieldId: string;
   offset: PeriodOffset;
 };
 
+function previousBucket(expr: string, dim: DimensionRef, offset: PeriodOffset, source: SqlSource): string {
+  const dialect = dialectOf(source);
+  const kind = dimensionDateKind(dim, findField(dim.fieldId, source), source);
+  const shifted = "days" in offset
+    ? dialect.addInterval(expr, -validateLimit(-offset.days), "DAY", kind)
+    : dialect.addInterval(expr, -validateLimit(-offset.months), "MONTH", kind);
+  return dim.granularity ? dialect.dateBucket(dim.granularity, shifted, source.calendar, kind) : shifted;
+}
+
+/** Limit the finished comparison to the current axis, after each period's window calculations. */
+export function onComparisonAxis(previous: string, axis: string, dim: DimensionRef, alignment: DateAlignment, source: SqlSource): string {
+  const dialect = dialectOf(source);
+  if (dim.fieldId !== alignment.fieldId) {
+    return `SELECT p.* FROM (${previous}) AS p JOIN (${axis}) AS c ON ${dialect.nullSafeEq("p", "c", ["d0"])}`;
+  }
+  // Charts match dates without a granularity by day.
+  const kind = dimensionDateKind(dim, findField(dim.fieldId, source), source);
+  const bucket = (expr: string) => (dim.granularity ? expr : dialect.dateBucket("day", expr, source.calendar, kind));
+  const bucketed: DimensionRef = { ...dim, granularity: dim.granularity ?? "day" };
+  // Charts fill gaps between dates, including comparison points with no current row.
+  const start = previousBucket(bucket("MIN(d0)"), bucketed, alignment.offset, source);
+  const end = previousBucket(bucket("MAX(d0)"), bucketed, alignment.offset, source);
+  const bounds = `SELECT ${start} AS lo, ${end} AS hi FROM (${axis}) AS c`;
+  return `SELECT p.* FROM (${previous}) AS p CROSS JOIN (${bounds}) AS dates WHERE ${bucket("p.d0")} BETWEEN dates.lo AND dates.hi`;
+}
+
 function tableJoinCondition(
   dim: DimensionRef,
   alias: string,
-  alignment: TableDateAlignment | undefined,
+  alignment: DateAlignment | undefined,
   source: SqlSource,
 ): string {
   if (!alignment || dim.fieldId !== alignment.fieldId) {
     return `__cur.${alias} IS NOT DISTINCT FROM __prev.${alias}`;
   }
   const { offset } = alignment;
-  const g = dim.granularity;
+  // Moving a bucket start can land inside a bucket, e.g. Monday a year ago was a weekend.
+  if (dim.granularity && dim.granularity !== "day") {
+    return `${previousBucket(`__cur.${alias}`, dim, offset, source)} IS NOT DISTINCT FROM __prev.${alias}`;
+  }
   const dialect = dialectOf(source);
   const kind = dimensionDateKind(dim, findField(dim.fieldId, source), source);
-  const prevShifted = (n: number, unit: "DAY" | "MONTH") => dialect.addInterval(`__prev.${alias}`, n, unit, kind);
-  if ("days" in offset && offset.days < 0) {
-    const n = validateLimit(-offset.days);
-    if (g === undefined || g === "day" || (g === "week" && n % 7 === 0)) {
-      return `__cur.${alias} IS NOT DISTINCT FROM ${prevShifted(n, "DAY")}`;
-    }
-  } else if ("months" in offset && offset.months < 0) {
-    const n = validateLimit(-offset.months);
-    const quarters = g === "quarter" || g === "fiscalQuarter";
-    const years = g === "year" || g === "fiscalYear";
-    if (g === "month" || g === "fiscalPeriod" || (quarters && n % 3 === 0) || (years && n % 12 === 0)) {
-      return `__cur.${alias} IS NOT DISTINCT FROM ${prevShifted(n, "MONTH")}`;
-    }
-    if (g === undefined || g === "day") {
-      return `((__cur.${alias} IS NULL AND __prev.${alias} IS NULL) OR (__cur.${alias} = ${prevShifted(n, "MONTH")} AND EXTRACT(DAY FROM __cur.${alias}) = EXTRACT(DAY FROM __prev.${alias})))`;
-    }
+  if ("days" in offset) {
+    const shifted = dialect.addInterval(`__prev.${alias}`, validateLimit(-offset.days), "DAY", kind);
+    return `__cur.${alias} IS NOT DISTINCT FROM ${shifted}`;
   }
-  return `__cur.${alias} IS NOT DISTINCT FROM __prev.${alias}`;
+  const shifted = dialect.addInterval(`__prev.${alias}`, validateLimit(-offset.months), "MONTH", kind);
+  return `((__cur.${alias} IS NULL AND __prev.${alias} IS NULL) OR (__cur.${alias} = ${shifted} AND EXTRACT(DAY FROM __cur.${alias}) = EXTRACT(DAY FROM __prev.${alias})))`;
 }
 
 /** Joined in SQL so sorting by comparison columns, row limits and pages operate on the full result. */
@@ -600,7 +617,7 @@ export function buildTableComparisonQuery(
   source: SqlSource,
   curExtraFilters: readonly FilterPredicate[],
   prevExtraFilters: readonly FilterPredicate[],
-  dateAlignment?: TableDateAlignment,
+  dateAlignment?: DateAlignment,
   page?: QueryPage,
   totalsOf: readonly DimensionRef[] = [],
 ): string | null {
@@ -742,8 +759,7 @@ export function buildBreakdownQuery(
   source: SqlSource,
   extraFilters: readonly FilterPredicate[] = [],
   rankingFilters?: readonly FilterPredicate[],
-  /** Keep every category of this period, while the ranking still uses the limited ranking categories. */
-  allCategories = false,
+  alignment?: DateAlignment,
 ): string | null {
   const [dim0, dim1] = spec.dimensions;
   if (!dim0 || !dim1 || spec.metrics.length === 0) return buildQuery(spec, source, extraFilters);
@@ -779,23 +795,29 @@ export function buildBreakdownQuery(
   const shares = shareIndices(spec);
   const ranked = (name: string, selectCats: string) => {
     const select = `SELECT __d0, ROW_NUMBER() OVER (ORDER BY ${sortTerms.join(", ")}) AS __crk FROM (${selectCats})`;
-    const keep = allCategories && name === "bd_cats" ? undefined : keepCats;
+    const keep = rankingFilters && name === "bd_cats" ? undefined : keepCats;
     return keep === undefined ? select : dialect.qualify(select, keep);
   };
   const others = Boolean(spec.breakdownOthers);
   const rankCats = rankingFilters === undefined ? "bd_cats" : "bd_rank_cats";
 
   const selectSeries = (ctes: string, values: string[], from: string, shareTotals: string) => {
+    const finish = (query: string) => {
+      const rows = alignment && keepCats && rankingFilters
+        ? onComparisonAxis(query, "SELECT __d0 AS d0 FROM bd_rank_cats", dim0, alignment, source)
+        : query;
+      return `WITH ${ctes} ${rows}`;
+    };
     const select = `SELECT bd_cats.__d0 AS d0, bd_top.__d1 AS d1, ${values.join(", ")}` +
       (others ? ", bd_top.__brk IS NULL AS other" : "");
     const group = `${from} GROUP BY bd_cats.__d0, bd_cats.__crk, bd_top.__d1, bd_top.__brk`;
-    if (!calculate) return `WITH ${ctes} ${select} ${group} ORDER BY bd_cats.__crk, bd_top.__brk NULLS LAST`;
+    if (!calculate) return finish(`${select} ${group} ORDER BY bd_cats.__crk, bd_top.__brk NULLS LAST`);
 
     // Each series runs along its categories; the series rank tells a real NULL breakdown value from Others (no rank).
     const totals = shares.map((i) => `, ANY_VALUE(${shareTotals}.__t${i}) AS __t${i}`).join("");
     const grouped = `${select}, bd_cats.__crk, bd_top.__brk${totals} ${group}`;
     const metrics = spec.metrics.map((m, i) => `${shownMetric(m, i, source, "ORDER BY __crk", "PARTITION BY __brk", `__t${i}`)} AS m${i}`);
-    return `WITH ${ctes} SELECT d0, d1, ${metrics.join(", ")}${others ? ", other" : ""} FROM (${grouped}) AS __base ORDER BY __crk, __brk NULLS LAST`;
+    return finish(`SELECT d0, d1, ${metrics.join(", ")}${others ? ", other" : ""} FROM (${grouped}) AS __base ORDER BY __crk, __brk NULLS LAST`);
   };
 
   const reaggregations = spec.metrics.map((m) => reaggregation(m, source));

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createEmptyReport, createPage } from "../document/factory";
 import type { DataSource, DataWidget, QuerySpec } from "../document/types";
+import { alignComparison, seriesKey } from "../widgets/charts/comparison";
 import { runWidgetQuery } from "./widgetResults";
 
 const source: DataSource = {
@@ -47,9 +48,9 @@ function chart(type: "line" | "bar", query: Partial<QuerySpec> = {}, extra: Part
   };
 }
 
-async function run(widget: DataWidget) {
-  const report = { ...createEmptyReport(), dataSources: [source], pages: [{ ...createPage(), widgets: [widget] }] };
-  const result = await runWidgetQuery({ report, widgetId: widget.id, interaction: { filters: {}, drill: {} }, rows });
+async function run(widget: DataWidget, ds = source, data: Parameters<typeof runWidgetQuery>[0]["rows"] = rows) {
+  const report = { ...createEmptyReport(), dataSources: [ds], pages: [{ ...createPage(), widgets: [widget] }] };
+  const result = await runWidgetQuery({ report, widgetId: widget.id, interaction: { filters: {}, drill: {} }, rows: data });
   if (!("main" in result)) throw new Error("expected a chart result");
   return result;
 }
@@ -67,6 +68,21 @@ describe("comparison series on line and bar charts", () => {
   it("runs the comparison for every metric of a chart without a breakdown", async () => {
     const result = await run(chart("bar", { metrics: [{ fieldId: "revenue", agg: "sum" }, { fieldId: "units", agg: "sum" }] }));
     expect(result.comparison?.rows).toEqual([["2024-02-03", 10, 1], ["2024-02-10", 20, 2], ["2024-02-15", 5, 1], ["2024-02-20", 100, 9]]);
+  });
+
+  it("compares the current top region even when a different region led last month", async () => {
+    const result = await run(chart("bar", { dimensions: [{ fieldId: "region" }], limit: 1 }));
+    expect(result.main.rows).toEqual([["North", 50]]);
+    expect(result.comparison?.rows).toEqual([["North", 10]]);
+  });
+
+  it("matches timestamps without a granularity by day", async () => {
+    const result = await run(chart("bar", { dimensions: [{ fieldId: "ordered" }], limit: 1 }), source, [
+      { Region: "North", Revenue: 10, Units: 1, Ordered: "2024-02-10 09:00:00" },
+      { Region: "North", Revenue: 30, Units: 1, Ordered: "2024-03-10 12:00:00" },
+    ]);
+    expect(result.main.rows).toHaveLength(1);
+    expect(result.comparison?.rows.map((r) => r[1])).toEqual([10]);
   });
 
   it("keeps every earlier date for a running total, past the category limit", async () => {
@@ -99,6 +115,33 @@ describe("comparison series on line and bar charts", () => {
         ["2024-02-03", "North", 10],
         ["2024-02-10", "South", 20],
       ]);
+    });
+
+    it("compares the winning day and series even when last month's peak fell on a different day", async () => {
+      const result = await run(withBreakdown(1, { limit: 1, sort: [{ column: "m0", dir: "desc" }], breakdownOthers: true }));
+      expect(result.main.rows).toEqual([["2024-03-10", "South", 40, false]]);
+      expect(result.comparison?.rows).toEqual([["2024-02-10", "South", 20, false]]);
+    });
+
+    it("carries a running total into a category whose series last had rows in a category the limit leaves out", async () => {
+      const dated = [
+        { Region: "A", Team: "North", Revenue: 10, Ordered: "2024-02-03" },
+        { Region: "B", Team: "South", Revenue: 20, Ordered: "2024-02-04" },
+        { Region: "C", Team: "North", Revenue: 30, Ordered: "2024-02-05" },
+        { Region: "B", Team: "North", Revenue: 1, Ordered: "2024-03-04" },
+        { Region: "C", Team: "South", Revenue: 2, Ordered: "2024-03-05" },
+      ];
+      const teams: DataSource = { ...source, fields: [...source.fields, { id: "team", sourceName: "Team", name: "Team", type: "text", role: "dimension" }] };
+      const widget = chart("bar", {
+        dimensions: [{ fieldId: "region" }, { fieldId: "team" }],
+        metrics: [{ fieldId: "revenue", agg: "sum", showAs: "runningTotal" }],
+        sort: [{ column: "d0", dir: "asc" }],
+        limit: 2,
+      });
+      const result = await run(widget, teams, dated);
+      const { series } = alignComparison({ categories: ["B", "C"], comparison: result.comparison!, metricCount: 1, breakdown: true, runningTotals: [true] });
+      expect(series.get(seriesKey("North", false))).toEqual([[10, 40]]);
+      expect(series.get(seriesKey("South", false))).toEqual([[20, 20]]);
     });
 
     it("groups the rest of the previous period as Others when Others is on", async () => {

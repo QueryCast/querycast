@@ -170,7 +170,7 @@ export function WidgetContent({ widget, ds, theme, title }: Props) {
     useShallow((s) => ({
       filters: s.filters,
       drill: s.drill,
-      sort: (widget.type === "table" || widget.type === "pivot") && s.mode === "view" ? s.tableSort[widget.id] : undefined,
+      sort: s.tableSort[widget.id],
       tablePage: widget.type === "table" ? (s.tablePage[widget.id] ?? 0) : 0,
       metricChoice: s.metricChoice[widget.id],
       parameters: ds?.parameters?.length ? s.parameters : NO_PARAMETERS,
