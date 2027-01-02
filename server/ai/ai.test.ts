@@ -192,7 +192,9 @@ describe("building", () => {
     const made = await call("create_report", args);
     expect(made.checks).toMatchObject([{ widgetId: "total", rows: [[60]] }, { widgetId: "by_region", rows: [["North", 40], ["South", 20]] }]);
     expect((await call("create_report", args)).id).toBe(made.id);
-    expect(await server.reports.list()).toHaveLength(2);
+    const [one, other] = await Promise.all([1, 2].map(() => call("create_report", { ...args, name: "At once" })));
+    expect(one.id).toBe(other.id);
+    expect(await server.reports.list()).toHaveLength(3);
     // Its data is its own now: the report it came from can go.
     await server.reports.delete(from);
     expect((await call("check_page", { reportId: made.id })).widgets[0].rows).toEqual([[60]]);

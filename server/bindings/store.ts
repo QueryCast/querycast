@@ -141,13 +141,13 @@ export async function keepRemovedSourceBindings(trx: Db, reportId: string, previ
   const removed = [...dataSourceIdsOf(previousJson)].filter((id) => !kept.has(id));
   if (removed.length === 0) return;
   for (const table of ["sheet_bindings", "live_bindings"] as const) {
-    await trx.updateTable(table).set({ updated_at: at }).where("report_id", "=", reportId).where("data_source_id", "in", removed).execute();
+    await trx.updateTable(table).set({ removed_at: at, updated_at: at }).where("report_id", "=", reportId).where("data_source_id", "in", removed).execute();
   }
 }
 
 /**
  * Before someone new can edit the report, so they can't bring back a source that was removed first and query it on its
- * owner's account. A binding never touched since it was made belongs to a source whose first save hasn't landed yet.
+ * owner's account. A binding no save has removed belongs to a source whose first save hasn't landed yet.
  */
 export async function dropDetachedBindings(trx: Db, reportId: string): Promise<void> {
   const report = await trx.selectFrom("reports").select("json").where("id", "=", reportId).executeTakeFirst();
@@ -157,10 +157,33 @@ export async function dropDetachedBindings(trx: Db, reportId: string): Promise<v
     await trx
       .deleteFrom(table)
       .where("report_id", "=", reportId)
-      .whereRef("updated_at", ">", "created_at")
+      .where("removed_at", "is not", null)
       .$if(kept.length > 0, (query) => query.where("data_source_id", "not in", kept))
       .execute();
   }
+}
+
+/** As `dropDetachedBindings`, for someone who can now edit every report in the workspace. */
+export async function dropDetachedBindingsIn(trx: Db, workspaceId: string): Promise<void> {
+  const reports = await trx
+    .selectFrom("reports")
+    .select("id")
+    .where("workspace_id", "=", workspaceId)
+    .where((eb) =>
+      eb.or(
+        (["sheet_bindings", "live_bindings"] as const).map((table) =>
+          eb.exists(eb.selectFrom(table).select(`${table}.report_id`).whereRef(`${table}.report_id`, "=", "reports.id").where(`${table}.removed_at`, "is not", null)),
+        ),
+      ),
+    )
+    .execute();
+  for (const { id } of reports) await dropDetachedBindings(trx, id);
+}
+
+/** An AI tool's change can bring back a source it added or removed for as long as the change is kept. */
+async function inSomeChange(db: Db, { reportId, dataSourceId }: { reportId: string; dataSourceId: string }): Promise<boolean> {
+  const changes = await db.selectFrom("ai_changes").select(["before_json", "after_json"]).where("report_id", "=", reportId).execute();
+  return changes.some((change) => [change.before_json, change.after_json].some((json) => json && dataSourceIdsOf(json).has(dataSourceId)));
 }
 
 export async function bindingFor(db: Db, reportId: string, dataSourceId: string): Promise<Binding | null> {
@@ -318,10 +341,11 @@ export async function dropOrphanBindings(db: Db, before: Date): Promise<number> 
   const sheetRows = await db
     .selectFrom("sheet_bindings")
     .innerJoin("reports", "reports.id", "sheet_bindings.report_id")
-    .select(["sheet_bindings.id as id", "sheet_bindings.data_source_id as dataSourceId", "reports.json as json"])
+    .select(["sheet_bindings.id as id", "sheet_bindings.report_id as reportId", "sheet_bindings.data_source_id as dataSourceId", "reports.json as json"])
     .where("sheet_bindings.updated_at", "<", cutoff)
     .execute();
-  const sheetOrphans = sheetRows.filter((row) => !dataSourceIdsOf(row.json).has(row.dataSourceId)).map((row) => row.id);
+  const sheetOrphans: string[] = [];
+  for (const row of sheetRows) if (!dataSourceIdsOf(row.json).has(row.dataSourceId) && !(await inSomeChange(db, row))) sheetOrphans.push(row.id);
   let deleted = 0;
   if (sheetOrphans.length > 0) {
     // Still untouched: a rebind or save since the read keeps it.
@@ -336,6 +360,7 @@ export async function dropOrphanBindings(db: Db, before: Date): Promise<number> 
     .where("live_bindings.updated_at", "<", cutoff)
     .execute();
   for (const orphan of liveRows.filter((row) => !dataSourceIdsOf(row.json).has(row.dataSourceId))) {
+    if (await inSomeChange(db, orphan)) continue;
     const del = await db
       .deleteFrom("live_bindings")
       .where("report_id", "=", orphan.reportId)

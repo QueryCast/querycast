@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { createEmptyReport } from "./factory";
 import { mergeReports } from "./merge";
+import { parseReport, serializeReport } from "./serialize";
 import { useDocumentStore } from "./store";
 import type { DataWidget, Report, WidgetLayout } from "./types";
 
@@ -124,6 +125,41 @@ describe("mergeReports", () => {
     const { report, conflicts } = mergeReports(after, current, base);
     expect(conflicts).toEqual([]);
     expect(report).toEqual(edit(titled("b", "Later")));
+  });
+});
+
+describe("a merged report", () => {
+  const control = (id: string, extra: Partial<DataWidget>): DataWidget => ({ ...chart(id, { x: 0, y: 30, w: 6, h: 2 }), type: "dropdown", query: { dimensions: [{ fieldId: "f1" }], metrics: [], filters: [], sort: [] }, ...extra });
+  const from = edit((r) => {
+    r.dataSources[0]!.fields.push({ id: "margin", sourceName: "", name: "Margin", type: "number", role: "metric", formula: "sum([@rate])" });
+    r.dataSources[0]!.parameters = [{ id: "rate", name: "Rate", type: "number", defaultValue: 1 }, { id: "goal", name: "Goal", type: "number", defaultValue: 1 }];
+    r.pages[0]!.widgets.push(control("everywhere", { reportControl: true }));
+    r.filters = ["f", "g"].map((id) => ({ id, name: id, dataSourceId: "ds1", mode: "include", match: "all", conditions: [{ fieldId: "f1", op: "contains", value: "x" }] }));
+  });
+  const period = (id: string) => ({ id, name: id === "mine" ? "Campaign" : "campaign", from: "2026-01-01", to: "2026-01-31" });
+
+  it("can always be saved, whatever one side removed while the other used it", () => {
+    const local = edit((r) => {
+      r.dataSources[0]!.fields.pop();
+      delete r.dataSources[0]!.parameters;
+      r.pages.pop();
+      r.namedPeriods = [period("mine")];
+      r.filters![0]!.name = "North";
+    }, from);
+    const remote = edit((r) => {
+      widget(r, "a")!.query.metrics = [{ fieldId: "margin" }];
+      r.pages[0]!.widgets.push(control("goal", { type: "parameter", parameterId: "goal", query: { dimensions: [], metrics: [], filters: [], sort: [] } }));
+      Object.assign(widget(r, "everywhere")!, { hiddenPageIds: ["p1"], pageLayouts: { p2: { x: 0, y: 0, w: 6, h: 2 } } });
+      r.namedPeriods = [period("theirs")];
+      r.filters![1]!.name = "north";
+    }, from);
+    for (const [mine, theirs] of [[local, remote], [remote, local]] as const) {
+      const { report } = mergeReports(from, mine, theirs);
+      const read = parseReport(serializeReport(report));
+      expect(read.ok ? null : read.error).toBeNull();
+      expect(report.dataSources[0]!.fields.map((field) => field.id)).toContain("margin");
+      expect(report.namedPeriods!.map((p) => p.name)).toEqual(expect.arrayContaining([mine.namedPeriods![0]!.name]));
+    }
   });
 });
 

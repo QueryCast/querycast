@@ -1,16 +1,21 @@
 import { normalizeRuns } from "./richText";
 import type { HeadingLevel, TextBlock, TextRun } from "./types";
 
-const MARK = /(\*\*\*|___)(?=\S)(.+?)(?<=\S)\1|(\*\*|__)(?=\S)(.+?)(?<=\S)\3|(?<![\w*])(\*|_)(?=\S)(.+?)(?<=\S)\5(?![\w*])/;
+const MARK = /(\*\*\*|___)(?=\S)(.+?)(?<=\S)\1|(\*\*|__)(?=\S)(.+?)(?<=\S)\3|(?<![\w*])(\*)(?=\S)(.+?)(?<=\S)\*(?![\w*])|(?<!\w)_(?=\S)(.+?)(?<=\S)_(?!\w)/;
+
+/** What a backslash keeps as itself. Such a character sits out the parsing as one nobody types. */
+const PLAIN = "\\*_#+•.)[-";
+const hidden = (line: string) => line.replace(/\\([\\*_#+•.)[-])/g, (_, char: string) => String.fromCharCode(0xe000 + PLAIN.indexOf(char)));
+const shown = (text: string) => text.replace(/[\ue000-\ue009]/g, (char) => PLAIN[char.charCodeAt(0) - 0xe000]!);
 
 function runsOf(text: string, marks: Omit<TextRun, "text"> = {}): TextRun[] {
   const match = MARK.exec(text);
   if (!match) return text ? [{ text, ...marks }] : [];
-  const [whole, both, bothText, bold, boldText, , italicText] = match;
+  const [whole, both, bothText, bold, boldText, , starText, lineText] = match;
   const inner = both ? { bold: true, italic: true } : bold ? { bold: true } : { italic: true };
   return [
     ...runsOf(text.slice(0, match.index), marks),
-    ...runsOf((bothText ?? boldText ?? italicText)!, { ...marks, ...inner }),
+    ...runsOf((bothText ?? boldText ?? starText ?? lineText)!, { ...marks, ...inner }),
     ...runsOf(text.slice(match.index + whole.length), marks),
   ];
 }
@@ -19,28 +24,33 @@ function runsOf(text: string, marks: Omit<TextRun, "text"> = {}): TextRun[] {
 export function blocksFromMarkdown(markdown: string): TextBlock[] {
   const blocks: TextBlock[] = [];
   for (const raw of markdown.split(/\r?\n/)) {
-    const line = raw.trim().replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1");
+    const line = hidden(raw.trim()).replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1");
     if (line === "") continue;
     const heading = /^(#{1,6})\s+(.*)$/.exec(line);
     const item = /^(?:[-*+•]|\d+[.)])\s+(.*)$/.exec(line);
-    const runs = normalizeRuns(runsOf(heading?.[2] ?? item?.[1] ?? line));
+    const runs = normalizeRuns(runsOf(heading?.[2] ?? item?.[1] ?? line)).map((run) => ({ ...run, text: shown(run.text) }));
     if (heading) blocks.push({ type: "heading", level: Math.min(heading[1]!.length, 3) as HeadingLevel, runs });
     else blocks.push({ type: item ? "listItem" : "paragraph", runs });
   }
   return blocks.length > 0 ? blocks : [{ type: "paragraph", runs: [] }];
 }
 
+const escaped = (text: string) =>
+  text.replace(/\\(?=[\\*_#+•.)[-])|\*|(?<!\w)_|_(?!\w)|__+|\[(?=[^\]]*\]\()/g, (found) => found.replace(/./g, "\\$&"));
+const startsPlain = (line: string) => line.replace(/^(\d*)([#+•.)-])(?=#*\s)/, "$1\\$2");
+
 /** The words of a text widget as `blocksFromMarkdown` reads them back. Links and alignment have no form here. */
 export function markdownFromBlocks(blocks: readonly TextBlock[]): string {
-  const marked = ({ text, bold, italic }: TextRun) => {
-    const mark = `${bold ? "**" : ""}${italic ? "*" : ""}`;
+  const marked = ({ text, bold, italic }: TextRun, at: number, runs: readonly TextRun[]) => {
+    // `*a***b**` would read as something else.
+    const mark = `${bold ? "**" : ""}${italic ? (!bold && runs[at + 1]?.bold ? "_" : "*") : ""}`;
     const [, before, words, after] = /^(\s*)(.*?)(\s*)$/s.exec(text)!;
-    return mark && words ? `${before}${mark}${words}${[...mark].reverse().join("")}${after}` : text;
+    return mark && words ? `${before}${mark}${escaped(words)}${[...mark].reverse().join("")}${after}` : escaped(text);
   };
   return blocks
     .map((block) => {
       const words = block.runs.map(marked).join("");
-      return block.type === "heading" ? `${"#".repeat(block.level)} ${words}` : block.type === "listItem" ? `- ${words}` : words;
+      return block.type === "heading" ? `${"#".repeat(block.level)} ${words}` : block.type === "listItem" ? `- ${words}` : startsPlain(words);
     })
     .join("\n");
 }

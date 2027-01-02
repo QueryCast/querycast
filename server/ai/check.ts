@@ -8,7 +8,7 @@ import { appliedFilters } from "../../src/query/savedFilters";
 import { resolveCalendar, todayIso, type ClosedDateRange } from "../../src/query/calendar";
 import { COMPARISON_SERIES_SUFFIX, type ComparisonStatus } from "../../src/query/comparisonSpec";
 import { filtersFromDefaults, isControlType } from "../../src/query/interaction";
-import { liveQuerySchemaSignature, MAX_LIVE_BATCH_ITEMS, projectFieldsForQuery, projectParametersForQuery, type LiveQueryRequest } from "../../src/query/liveProtocol";
+import { liveQuerySchemaSignature, MAX_LIVE_BATCH_ITEMS, projectFieldsForQuery, projectParametersForQuery, scopeControlFilters, type LiveQueryRequest } from "../../src/query/liveProtocol";
 import type { QueryResult } from "../../src/query/result";
 import { isLiveSource, type DataSource, type DataWidget, type FilterState, type Report } from "../../src/document/types";
 import { autoTitle, metricDisplayName } from "../../src/widgets/title";
@@ -76,13 +76,14 @@ async function settled(live: LiveService, reportId: string, first: LiveServiceRe
   let answer: LiveServiceResponse = first ?? { status: 500, body: { status: "error", error: "The query didn't run." } };
   if (answer.body.status !== "pending" || !("jobId" in answer.body)) return answer;
   const { jobId } = answer.body;
+  const gone = new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
   while (answer.body.status === "pending") {
     if (signal.aborted) {
       await live.cancelJob(reportId, jobId, caller);
       return answer;
     }
     await sleep(POLL_MS, undefined, { signal }).catch(() => undefined);
-    answer = signal.aborted ? answer : await live.pollJob(reportId, jobId, caller);
+    if (!signal.aborted) answer = await Promise.race([live.pollJob(reportId, jobId, caller), gone.then(() => answer)]);
   }
   return answer;
 }
@@ -109,7 +110,7 @@ function requestFor(report: Report, pageId: string, whole: DataWidget, ds: DataS
     return { ...base, kind: "widget", widget, interaction: { filters: active, drill: {} }, today, ...(report.namedPeriods?.length && { namedPeriods: report.namedPeriods }) };
   }
   const dimension = widget.query.dimensions[0];
-  if (widget.type === "dropdown" || widget.type === "multiselect" || widget.type === "fixedlist") return { ...base, kind: "controlOptions", widget, filters: {} };
+  if (widget.type === "dropdown" || widget.type === "multiselect" || widget.type === "fixedlist") return { ...base, kind: "controlOptions", widget, filters: scopeControlFilters(widget, active) };
   if ((widget.type === "daterange" || widget.type === "slider") && dimension) return { ...base, kind: "range", dimension: { fieldId: dimension.fieldId } };
   return null;
 }

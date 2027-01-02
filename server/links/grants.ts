@@ -6,6 +6,7 @@
 import { reportReferencesBlob, versionReferencesBlob } from "../blobs/refs";
 import { deleteBindingsForReportUser, dropDetachedBindings } from "../bindings/store";
 import type { Db } from "../db/schema";
+import { holdWorkspace } from "../db/workspaceLock";
 
 export type GrantMember = { userId: string; email: string; joinedAt: string };
 
@@ -57,8 +58,9 @@ export async function grantReferencesBlob(
 /** Joining again moves the grant to the new link, so someone whose first link expired gets back in with another. */
 export async function addGrant(db: Db, grant: { reportId: string; userId: string; linkId: string; now: Date }): Promise<void> {
   await db.transaction().execute(async (trx) => {
-    const known = await trx.selectFrom("report_grants").select("report_id").where("report_id", "=", grant.reportId).where("user_id", "=", grant.userId).executeTakeFirst();
-    if (!known) await dropDetachedBindings(trx, grant.reportId);
+    const report = await trx.selectFrom("reports").select("workspace_id").where("id", "=", grant.reportId).executeTakeFirst();
+    if (!report || !(await holdWorkspace(trx, report.workspace_id))) return;
+    if (!(await hasGrant(trx, grant.userId, grant.reportId, grant.now))) await dropDetachedBindings(trx, grant.reportId);
     await trx
       .insertInto("report_grants")
       .values({ report_id: grant.reportId, user_id: grant.userId, link_id: grant.linkId, created_at: grant.now.toISOString() })

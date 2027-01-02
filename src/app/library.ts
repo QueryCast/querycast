@@ -190,6 +190,9 @@ export function registerTakenIn(fn: (remote: StoredReport, before: Report) => vo
   takenInHandler = fn;
 }
 
+/** As `registerTakenIn`, for what an AI tool's change brought in. */
+export const tookIn = (remote: StoredReport, before: Report): void => takenInHandler?.(remote, before);
+
 export const reportSession = createReportSession({
   reports: reportRepository,
   files: fileRepository,

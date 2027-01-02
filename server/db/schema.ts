@@ -211,6 +211,8 @@ export interface SheetBindingsTable {
   last_failure_at: string | null;
   created_at: string;
   updated_at: string;
+  /** When a save last took the source out of the report. */
+  removed_at: string | null;
 }
 
 /** A server someone connected with their own login. Its address, user and password are sealed in `secret`. */
@@ -242,6 +244,8 @@ export interface LiveBindingsTable {
   last_error_at: string | null;
   created_at: string;
   updated_at: string;
+  /** When a save last took the source out of the report. */
+  removed_at: string | null;
 }
 
 export interface LiveQueryCacheTable {

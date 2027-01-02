@@ -107,7 +107,7 @@ export function flowWidgets(report: Pick<Report, "pages">, page: Page, unplaced:
     for (const row of rowsOf(band, items.slice(i, end).map(({ item }) => item))) {
       const sizes = stretch(band, row);
       const strip = { x: 0, y, w: GRID_COLS, h: Math.max(...sizes.map((size) => size.h)) };
-      while (occupied.some((layout) => overlaps(strip, layout))) strip.y++;
+      for (let hit; (hit = occupied.filter((layout) => overlaps(strip, layout))).length > 0; ) strip.y = Math.max(...hit.map((layout) => layout.y + layout.h));
       let x = 0;
       row.forEach((item, at) => {
         layouts.set(item.id, { x, y: strip.y, ...sizes[at]! });

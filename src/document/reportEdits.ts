@@ -3,7 +3,8 @@
  * shape and partial updates are JSON merge patches, so what a tool reads is what it can write.
  */
 import { compileFormula, FormulaError, isAggregatedField, isCalculatedField } from "../query/formula";
-import { isControlType } from "../query/interaction";
+import { filtersFromOtherWidgets } from "../query/effectiveSpec";
+import { filtersFromDefaults, isControlType } from "../query/interaction";
 import { parameterBindings } from "../query/parameters";
 import { takenUrlNames, uniqueUrlName } from "../query/urlNames";
 import { uniqueSlug } from "../data/infer";
@@ -447,8 +448,9 @@ function setCalculatedField(ds: DataSource, edit: Extract<ReportEdit, { op: "set
 function validated(report: Report): Report {
   const parsed = parseReport(serializeReport(report));
   if (!parsed.ok) return refuse(readable(parsed.error, report));
-  const ignored = droppedPaths(JSON.parse(serializeReport(report)), parsed.report);
-  if (ignored.length > 0) refuse(`these settings don't exist: ${list(ignored.map((path) => readable(path, report)))}`);
+  const asked: unknown = JSON.parse(serializeReport(report));
+  const ignored = droppedPaths(asked, parsed.report).filter((keys) => !(isEmpty(valueAt(asked, keys)) && isReadAt(asked, keys)));
+  if (ignored.length > 0) refuse(`these settings don't exist: ${list(ignored.map((keys) => readable(pathOf(keys), report)))}`);
   const ids = parsed.report.pages.flatMap((page) => page.widgets.map((widget) => widget.id));
   if (new Set(ids).size !== ids.length) refuse("two widgets have the same id");
   return parsed.report;
@@ -465,15 +467,24 @@ function readable(message: string, report: Report): string {
   });
 }
 
-function droppedPaths(asked: unknown, kept: unknown, path = ""): string[] {
-  if (Array.isArray(asked)) return Array.isArray(kept) ? asked.flatMap((value, i) => droppedPaths(value, kept[i], `${path}[${i}]`)) : [];
+type Keys = readonly (string | number)[];
+
+function droppedPaths(asked: unknown, kept: unknown, path: Keys = []): Keys[] {
+  if (Array.isArray(asked)) return Array.isArray(kept) ? asked.flatMap((value, i) => droppedPaths(value, kept[i], [...path, i])) : [];
   if (!isObject(asked) || !isObject(kept)) return [];
-  return Object.entries(asked).flatMap(([key, value]) => {
-    const at = path ? `${path}.${key}` : key;
-    const empty = value === false || value === null || (typeof value === "object" && Object.keys(value).length === 0);
-    if (kept[key] === undefined) return empty ? [] : [at];
-    return droppedPaths(value, kept[key], at);
-  });
+  return Object.entries(asked).flatMap(([key, value]) => (kept[key] === undefined ? [[...path, key]] : droppedPaths(value, kept[key], [...path, key])));
+}
+
+const pathOf = (keys: Keys) => keys.map((key, i) => (typeof key === "number" ? `[${key}]` : i === 0 ? key : `.${key}`)).join("");
+const valueAt = (root: unknown, keys: Keys) => keys.reduce<unknown>((value, key) => (value as Record<string | number, unknown> | undefined)?.[key], root);
+const isEmpty = (value: unknown) => value === false || value === null || (typeof value === "object" && Object.keys(value as object).length === 0);
+
+/** A real setting that is off is left out of a report, as an unknown one is. Turned on, the real one is kept or refused. */
+function isReadAt(asked: unknown, keys: Keys): boolean {
+  const probe = structuredClone(asked);
+  (valueAt(probe, keys.slice(0, -1)) as Json)[keys.at(-1)!] = true;
+  const parsed = parseReport(JSON.stringify(probe));
+  return !parsed.ok || valueAt(parsed.report, keys) !== undefined;
 }
 
 function labelOf(widget: Widget): string {
@@ -482,15 +493,16 @@ function labelOf(widget: Widget): string {
   return title ? `"${title}" (${type}, ${widget.id})` : `${widget.id} (${type})`;
 }
 
-/** Data widgets whose results may differ: they changed, or their source's fields or a filter did. */
+/** Data widgets whose results may differ: they changed, or their source's fields, a filter or what a control starts on did. */
 function changedWidgets(before: Report, after: Report): DataWidget[] {
   const filtersOf = (report: Report, page: Page, widget: DataWidget) => {
     const ids = new Set([...(report.filterIds ?? []), ...(page.filterIds ?? []), ...(widget.filterIds ?? [])]);
     return (report.filters ?? []).filter((filter) => ids.has(filter.id) && filter.dataSourceId === widget.dataSourceId);
   };
+  const starts = new Map([before, after].map((report) => [report, filtersFromDefaults(report)]));
   const reads = (report: Report, page: Page, { layout: _layout, ...widget }: DataWidget) => {
     const ds = report.dataSources.find((d) => d.id === widget.dataSourceId);
-    return { widget, fields: ds?.fields, parameters: ds?.parameters, filters: filtersOf(report, page, widget as DataWidget), periods: report.namedPeriods, calendar: report.calendar };
+    return { widget, fields: ds?.fields, parameters: ds?.parameters, filters: filtersOf(report, page, widget as DataWidget), controls: filtersFromOtherWidgets(widget, starts.get(report)!), periods: report.namedPeriods, calendar: report.calendar };
   };
   return after.pages.flatMap((page) =>
     page.widgets.filter(isDataWidget).filter((widget) => {
@@ -578,14 +590,17 @@ function sourceProblems(before: Report, after: Report): string[] {
     }
   }
   for (const filter of after.filters ?? []) {
-    if (sameValue(filter, before.filters?.find((f) => f.id === filter.id))) continue;
+    const same = sameValue(filter, before.filters?.find((f) => f.id === filter.id));
     const ds = after.dataSources.find((d) => d.id === filter.dataSourceId)!;
-    const missing = filter.conditions.find((condition) => !ds.fields.some((f) => f.id === condition.fieldId));
+    const had = same ? before.dataSources.find((d) => d.id === ds.id)?.fields : undefined;
+    const missing = filter.conditions.find(({ fieldId }) => !ds.fields.some((f) => f.id === fieldId) && (!same || had?.some((f) => f.id === fieldId)));
     if (missing) problems.push(`filter "${filter.name}": ${unknownField(ds, missing.fieldId)}`);
-    if (filter.conditions.length === 0) problems.push(`filter "${filter.name}" needs at least one condition`);
+    if (!same && filter.conditions.length === 0) problems.push(`filter "${filter.name}" needs at least one condition`);
   }
   return problems;
 }
+
+const MAX_PAGE_ROWS = 10_000;
 
 function layoutProblems(before: Report, after: Report): string[] {
   const problems: string[] = [];
@@ -598,6 +613,7 @@ function layoutProblems(before: Report, after: Report): string[] {
       const min = isDataWidget(widget) ? minSizeFor(widget.type) : { w: 1, h: 1 };
       if (![x, y, w, h].every(Number.isInteger)) problems.push(`${labelOf(widget)}: layout is in whole grid steps`);
       else if (x + w > GRID_COLS) problems.push(`${labelOf(widget)}: x + w is ${x + w}, and the page is ${GRID_COLS} columns wide`);
+      else if (y + h > MAX_PAGE_ROWS) problems.push(`${labelOf(widget)}: y + h is ${y + h}, and a page is at most ${MAX_PAGE_ROWS} rows long`);
       else if (w < min.w || h < min.h) problems.push(`${labelOf(widget)}: too small. The least is w ${min.w}, h ${min.h}`);
     }
     solid.forEach((a, i) => {

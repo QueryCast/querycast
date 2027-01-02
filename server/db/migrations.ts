@@ -829,6 +829,8 @@ const migrations: Record<string, Migration> = {
         .execute();
       await db.schema.createIndex("ai_changes_by_report").on("ai_changes").columns(["report_id", "created_at"]).execute();
       await db.schema.createIndex("ai_changes_by_request").on("ai_changes").columns(["owner", "request_hash"]).execute();
+
+      for (const table of ["sheet_bindings", "live_bindings"]) await db.schema.alterTable(table).addColumn("removed_at", "text").execute();
     },
   },
 };

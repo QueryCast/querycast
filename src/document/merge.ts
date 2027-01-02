@@ -2,7 +2,9 @@
  * Three-way merge of reports: what changed from `base` to `remote` is brought into `local`. It takes an AI tool's or
  * another editor's save into an open report, applies a proposed change, and undoes one (from after it to before it).
  */
+import { fieldsReferencingParameter } from "../query/parameters";
 import { findFreeSpot, overlaps } from "../widgets/placement";
+import { tidyReportControl } from "./changes";
 import { sameValue } from "./history";
 import { canvasWidgets, isDataWidget } from "./selectors";
 import type { DataSource, Page, Report, Widget } from "./types";
@@ -136,6 +138,13 @@ export function mergeReports(base: Report, local: Report, remote: Report, prefer
   report.pages = pages.map((page) => ({ ...page, widgets: makeRoom(tidyGroups(page.widgets), arrived) }));
 
   keepWhatIsUsed(report, filters, namedPeriods, [local, remote, base]);
+  if (report.filters) report.filters = distinctNames(report.filters, local.filters);
+  if (report.namedPeriods) report.namedPeriods = distinctNames(report.namedPeriods, local.namedPeriods);
+  report.dataSources = report.dataSources.map((ds) =>
+    ds.parameters ? { ...ds, parameters: distinctNames(ds.parameters, local.dataSources.find((other) => other.id === ds.id)?.parameters) } : ds,
+  );
+  const pageIds = new Set(pages.map((page) => page.id));
+  report.pages = report.pages.map((page) => ({ ...page, widgets: page.widgets.map((widget) => onKnownPages(widget, pageIds)) }));
   return { report, conflicts };
 }
 
@@ -168,6 +177,32 @@ function mergeSet(base: readonly string[] = [], local: readonly string[] = [], r
   return [...kept, ...remote.filter((id) => !local.includes(id) && !base.includes(id))];
 }
 
+/** Both sides may have given one the same name: the one that has it here keeps it. */
+function distinctNames<T extends WithId & { name: string }>(items: readonly T[], here: readonly T[] = []): T[] {
+  const key = (name: string) => name.trim().toLowerCase();
+  const isHere = (item: T) => here.some((other) => other.id === item.id && other.name === item.name);
+  const names = new Map<string, string>();
+  const taken = new Set<string>();
+  for (const { id, name: asked } of [...items.filter(isHere), ...items.filter((item) => !isHere(item))]) {
+    let name = asked;
+    for (let n = 2; taken.has(key(name)); n++) name = `${asked.trim()} (${n})`;
+    taken.add(key(name));
+    names.set(id, name);
+  }
+  return items.map((item) => (names.get(item.id) === item.name ? item : { ...item, name: names.get(item.id)! }));
+}
+
+/** One side may have removed a page where the other hid or moved a report control. */
+function onKnownPages(widget: Widget, pages: ReadonlySet<string>): Widget {
+  if (!isDataWidget(widget) || !(widget.hiddenPageIds || widget.pageLayouts)) return widget;
+  const next = { ...widget };
+  if (next.hiddenPageIds) next.hiddenPageIds = next.hiddenPageIds.filter((id) => pages.has(id));
+  if (next.hiddenPageIds && next.hiddenPageIds.length >= pages.size) delete next.hiddenPageIds;
+  if (next.pageLayouts) next.pageLayouts = Object.fromEntries(Object.entries(next.pageLayouts).filter(([id]) => pages.has(id)));
+  tidyReportControl(next);
+  return next;
+}
+
 function tidyGroups(widgets: Widget[]): Widget[] {
   const members = new Map<string, number>();
   for (const { groupId } of widgets) if (groupId) members.set(groupId, (members.get(groupId) ?? 0) + 1);
@@ -193,7 +228,7 @@ function makeRoom(widgets: Widget[], arrived: ReadonlySet<string>): Widget[] {
   return moved.size === 0 ? widgets : widgets.map((widget) => (moved.has(widget.id) ? { ...widget, layout: moved.get(widget.id)! } : widget));
 }
 
-/** One side may have removed a source, filter or period the other just started using. */
+/** One side may have removed a source, calculated field, parameter, filter or period the other just started using. */
 function keepWhatIsUsed(report: Report, filters: NonNullable<Report["filters"]>, periods: NonNullable<Report["namedPeriods"]>, from: readonly Report[]): void {
   const widgets = report.pages.flatMap((page) => page.widgets).filter(isDataWidget);
   const restore = <T extends WithId>(kept: T[], used: Iterable<string>, listOf: (report: Report) => readonly T[] | undefined) => {
@@ -213,6 +248,20 @@ function keepWhatIsUsed(report: Report, filters: NonNullable<Report["filters"]>,
   restore(periods, usedPeriods, (side) => side.namedPeriods);
   report.dataSources = [...report.dataSources];
   restore(report.dataSources, new Set([...widgets, ...filters].map((user) => user.dataSourceId)), (side) => side.dataSources);
+  report.dataSources = report.dataSources.map((ds) => {
+    const users = JSON.stringify([...widgets, ...filters].filter((user) => user.dataSourceId === ds.id));
+    const sides = from.flatMap((side) => side.dataSources.find((other) => other.id === ds.id) ?? []);
+    const fields = [...ds.fields];
+    const gone = new Map(sides.flatMap((side) => side.fields).filter((field) => field.formula !== undefined && !fields.some((kept) => kept.id === field.id)).map((field) => [field.id, field]));
+    // A field brought back may read another that went with it.
+    const uses = (id: string) => users.includes(JSON.stringify(id)) || fields.some((field) => field.formula?.includes(`[${id.replaceAll("]", "]]")}]`));
+    for (let found; (found = [...gone.values()].find((field) => uses(field.id))); gone.delete(found.id)) fields.push(found);
+    const parameters = [...(ds.parameters ?? [])];
+    const known = new Set(sides.flatMap((side) => side.parameters ?? []).map((parameter) => parameter.id));
+    const used = [...known].filter((id) => widgets.some((widget) => widget.dataSourceId === ds.id && widget.parameterId === id) || fieldsReferencingParameter(fields, id).length > 0);
+    restore(parameters, used, (side) => side.dataSources.find((other) => other.id === ds.id)?.parameters);
+    return { ...ds, fields, ...(parameters.length > 0 && { parameters }) };
+  });
   if (filters.length > 0) report.filters = filters;
   if (periods.length > 0) report.namedPeriods = periods;
 }

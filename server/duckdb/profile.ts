@@ -59,6 +59,7 @@ const COUNTED_ROWS = 200_000;
 const LISTED_VALUES = 20;
 const LISTED_LENGTH = 80;
 const SEPARATOR = "\u001f";
+const cutShort = (value: string) => (value.length > LISTED_LENGTH ? `${value.slice(0, LISTED_LENGTH)}…` : value);
 
 /** What an AI tool needs to pick charts and filters by: how full and how varied each column is, and what it spans. */
 export async function fieldFactsOf(engine: SnapshotEngine, snapshot: Snapshot, fields: readonly Field[]): Promise<Record<string, FieldFacts>> {
@@ -83,7 +84,7 @@ export async function fieldFactsOf(engine: SnapshotEngine, snapshot: Snapshot, f
   const listed = counted.filter((fact) => fact.field.type === "text" && few(fact));
   const exact = [
     ...counted.map(({ field }) => `count(DISTINCT ${quoteIdent(field.id)})`),
-    ...listed.map(({ field }) => `string_agg(DISTINCT left(${quoteIdent(field.id)}, ${LISTED_LENGTH}), chr(${SEPARATOR.charCodeAt(0)}))`),
+    ...listed.map(({ field }) => `string_agg(DISTINCT left(${quoteIdent(field.id)}, ${LISTED_LENGTH + 1}), chr(${SEPARATOR.charCodeAt(0)}))`),
   ];
   const second = exact.length > 0 ? ((await engine.query(table, `SELECT ${exact.join(", ")} FROM ${TYPED}`).result).rows[0] ?? []) : [];
   return Object.fromEntries(
@@ -91,7 +92,7 @@ export async function fieldFactsOf(engine: SnapshotEngine, snapshot: Snapshot, f
       const at = counted.indexOf(fact);
       const distinct = at >= 0 ? Number(second[at] ?? 0) : `about ${Math.min(fact.estimate, fact.filled)}`;
       const list = second[counted.length + listed.indexOf(fact)];
-      const names = listed.includes(fact) && typeof list === "string" && Number(distinct) <= LISTED_VALUES ? list.split(SEPARATOR).sort() : null;
+      const names = listed.includes(fact) && typeof list === "string" && Number(distinct) <= LISTED_VALUES ? list.split(SEPARATOR).map(cutShort).sort() : null;
       return [fact.field.id, { filled: fact.filled, distinct, ...(names && { values: names }), ...fact.span }];
     }),
   );

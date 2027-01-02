@@ -17,7 +17,7 @@ import { preloadECharts } from "../widgets/charts/EChart";
 import { reportHasECharts, resolveBootReport, type InitialReportLoad } from "./earlyStart";
 import { releaseImageUrlsExcept } from "./imageUrls";
 import { createInFlightGuard } from "./inFlight";
-import { applySentChange, useAiChanges } from "./aiChanges";
+import { applySentChange, showAiChanges } from "./aiChanges";
 import { bindingStatusDeps, fileRepository, notifyReportClosed, readCachedFile, registerAutosaveFlush, registerTakenIn, reportRepository, reportSession, warmGoogleConnect } from "./library";
 import { loadLiveBindingsFor, useLiveBindings } from "./liveBindings";
 import { startReportSync } from "./reportSync";
@@ -94,18 +94,19 @@ function autosave(): AutosaveHandle {
 // Sources can come and go with a save made elsewhere. What the browser keeps beside them is loaded again only then,
 // since doing so also restarts their polling.
 function followSources(remote: StoredReport, before: Report): void {
-  const known = new Set(before.dataSources.map((ds) => ds.id));
+  const known = new Map(before.dataSources.map((ds) => [ds.id, ds]));
   const report = doc().report;
   const added = report.dataSources.filter((ds) => !known.has(ds.id));
+  const gotData = report.dataSources.filter((ds) => ds.snapshot && known.has(ds.id) && !known.get(ds.id)!.snapshot);
+  markSourcesReady({ dataSources: [...added, ...gotData] });
   if (added.length === 0 && report.dataSources.length === known.size) return;
   useBoundSources.getState().reset(remote.bindings);
   loadLiveBindingsOf({ ...remote, report });
-  markSourcesReady({ dataSources: added });
 }
 
 async function syncReport(): Promise<boolean> {
   const changes = await reportSession.sync();
-  if (changes) useAiChanges.setState({ changes });
+  if (changes) showAiChanges(changes);
   return changes !== null;
 }
 
@@ -145,7 +146,13 @@ export function reloadChangedReport(): Promise<void> {
 async function finishSaving(): Promise<{ ok: true } | { ok: false; error: string }> {
   const unsaved = (stopAutosave?.hasUnsaved() ?? false) || reportSession.status() !== "saved";
   stopAutosave?.();
-  return unsaved ? reportSession.save(doc().report) : { ok: true };
+  if (!unsaved) return { ok: true };
+  for (;;) {
+    const report = doc().report;
+    const saved = await reportSession.save(report);
+    // Still editable meanwhile, with no autosave to notice.
+    if (doc().report === report) return saved;
+  }
 }
 
 /**

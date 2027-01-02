@@ -2,9 +2,10 @@ import { describe, expect, it } from "vitest";
 import { widgetsOnPage } from "../widgets/reportControls";
 import { overlaps } from "../widgets/placement";
 import { createEmptyReport } from "./factory";
+import { blocksFromMarkdown, markdownFromBlocks } from "./markdown";
 import { applyReportEdits, ReportEditError, type ReportEdit } from "./reportEdits";
 import { findDataWidget, findWidget, isDataWidget } from "./selectors";
-import type { DataSource, Report } from "./types";
+import type { DataSource, Report, TextBlock } from "./types";
 
 const sales: DataSource = {
   id: "ds_sales",
@@ -88,6 +89,8 @@ describe("applyReportEdits", () => {
 
   it("refuses settings the report would silently drop", () => {
     expect(problems(start(), { op: "add_widget", pageId: "p1", widget: bar("b", { style: { colour: "#fff" } }) })).toMatch(/don't exist: .*style\.colour/);
+    expect(problems(start(), { op: "add_widget", pageId: "p1", widget: bar("b", { style: { showLegnd: false } }) })).toMatch(/don't exist: .*style\.showLegnd/);
+    expect(problems(start(), { op: "add_widget", pageId: "p1", widget: bar("b", { locked: false, filterIds: [], style: { showLegend: false } }) })).toBe("");
   });
 
   it("changes only the settings in a patch", () => {
@@ -141,5 +144,25 @@ describe("applyReportEdits", () => {
       { op: "update_page", pageId: "p1", patch: { filterIds: ["north"] } },
     ]);
     expect(filtered.changedWidgetIds).toHaveLength(filtered.report.pages[0]!.widgets.filter(isDataWidget).length);
+    const starting = applyReportEdits(report, [
+      { op: "add_widget", pageId: "p1", widget: { id: "pick", type: "dropdown", query: { dimensions: [{ fieldId: "region" }] }, defaultFilter: { kind: "in", dimension: { fieldId: "region" }, values: ["North"] } } },
+    ]);
+    expect(starting.changedWidgetIds.sort()).toEqual(["b", "c", "pick"]);
+  });
+
+  it("places a widget past one that is absurdly far down, and adds none there", () => {
+    const report = edit(start(), { op: "add_widget", pageId: "p1", widget: bar("b") });
+    findWidget(report, "b")!.layout = { x: 0, y: 0, w: 48, h: 1e15 };
+    expect(problems(report, { op: "add_widget", pageId: "p1", widget: bar("c") })).toContain("rows long");
+    expect(problems(report, { op: "add_widget", pageId: "p1", widget: bar("c") }, { op: "add_widget", pageId: "p1", widget: bar("d") })).toContain("rows long");
+  });
+
+  it("gives back the same text when a tool writes what it read", () => {
+    const blocks: TextBlock[] = [
+      { type: "paragraph", runs: [{ text: "Up", italic: true }, { text: "20%", bold: true }, { text: " on order_id, 2 ** 3 * [a](b) __x__ \\*" }] },
+      { type: "paragraph", runs: [{ text: "1. Not a list" }] },
+      { type: "listItem", runs: [{ text: "# Not a heading" }] },
+    ];
+    expect(blocksFromMarkdown(markdownFromBlocks(blocks))).toEqual(blocks);
   });
 });

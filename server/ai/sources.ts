@@ -72,16 +72,30 @@ function withFreeParameters(ds: DataSource, taken: ReadonlySet<string>): DataSou
   };
 }
 
+/** `parameterIds`: the ones the report already used for something else, and what they are called in it. */
+export type RealIds = { id: string; parameterIds: ReadonlyMap<string, string> };
+
+export const realIdsOf = (from: DataSource, added: DataSource): RealIds => ({
+  id: added.id,
+  parameterIds: new Map((from.parameters ?? []).map((parameter, i) => [parameter.id, added.parameters![i]!.id])),
+});
+
 /**
  * The id a tool gives a new source is only a name for it within the request, so the real one takes its place wherever the
- * later changes say which source they mean.
+ * later changes say which source they mean. So do its parameters' ids.
  */
-export function withRealSourceIds(edits: readonly ReportEdit[], realIds: ReadonlyMap<string, string>): ReportEdit[] {
-  const walk = (value: unknown, key?: string): unknown => {
-    if (typeof value === "string") return key === "dataSourceId" || key === "sourceId" ? (realIds.get(value) ?? value) : value;
-    if (Array.isArray(value)) return value.map((item) => walk(item));
+export function withRealSourceIds(edits: readonly ReportEdit[], realIds: ReadonlyMap<string, RealIds>): ReportEdit[] {
+  const walk = (value: unknown, key?: string, parameterIds?: RealIds["parameterIds"]): unknown => {
+    if (typeof value === "string") {
+      if (key === "dataSourceId" || key === "sourceId") return realIds.get(value)?.id ?? value;
+      if (key === "parameterId") return parameterIds?.get(value) ?? value;
+      return key === "formula" ? value.replace(/\[@([^\]]+)\]/g, (all, id: string) => (parameterIds?.has(id) ? `[@${parameterIds.get(id)}]` : all)) : value;
+    }
+    if (Array.isArray(value)) return value.map((item) => walk(item, undefined, parameterIds));
     if (typeof value !== "object" || value === null) return value;
-    return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, walk(item, name)]));
+    const { dataSourceId, sourceId } = value as { dataSourceId?: unknown; sourceId?: unknown };
+    const within = realIds.get(String(dataSourceId ?? sourceId))?.parameterIds ?? parameterIds;
+    return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, walk(item, key === "parameter" && name === "id" ? "parameterId" : name, within)]));
   };
   return edits.map((edit) => (edit.op === "add_source" ? edit : (walk(edit) as ReportEdit)));
 }
