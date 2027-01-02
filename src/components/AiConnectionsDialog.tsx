@@ -84,7 +84,7 @@ export function AiConnectionsDialog({ onClose }: { onClose: () => void }) {
   const [data, setData] = useState<AiConnections | null>(null);
   const [name, setName] = useState("");
   const [days, setDays] = useState<`${TokenDays}`>("90");
-  const [token, setToken] = useState<string | null>(null);
+  const [token, setToken] = useState<{ id: string; value: string } | null>(null);
   const action = useAsyncAction<ActionKey>();
 
   const load = () => action.run(async () => setData(await loadAiConnections(deps)), { key: "load" });
@@ -103,7 +103,7 @@ export function AiConnectionsDialog({ onClose }: { onClose: () => void }) {
       async () => {
         const created = await createAccessToken(deps, name.trim(), Number(days) as TokenDays);
         setData((now) => now && { ...now, connections: [created.connection, ...now.connections] });
-        setToken(created.token);
+        setToken({ id: created.connection.id, value: created.token });
         setName("");
       },
       { key: "create" },
@@ -116,7 +116,7 @@ export function AiConnectionsDialog({ onClose }: { onClose: () => void }) {
         await removeAiConnection(deps, connection.id);
         setData((now) => now && { ...now, connections: now.connections.filter((other) => other.id !== connection.id) });
         // The token shown below may be the one just removed.
-        if (connection.kind === "token") setToken(null);
+        setToken((shown) => (shown?.id === connection.id ? null : shown));
       },
       { key: `remove:${connection.id}`, successMessage: `${connection.name} is disconnected.` },
     );
@@ -166,7 +166,7 @@ export function AiConnectionsDialog({ onClose }: { onClose: () => void }) {
               <p className="text-xs text-pretty text-muted-foreground">
                 {data.signIn
                   ? "Add it to your AI tool as a connector or MCP server, then sign in here when the tool asks."
-                  : "This server has no accounts, so a tool needs an access token as well as this address."}
+                  : "Tools can't sign in to this server, so each needs an access token as well as this address."}
                 {!reachableFromOutside(data.address) && " Only tools on your computer or network can reach this address. Claude and ChatGPT on the web need a public https address."}
               </p>
             </section>
@@ -202,8 +202,8 @@ export function AiConnectionsDialog({ onClose }: { onClose: () => void }) {
               {token ? (
                 <>
                   <Notice tone="warning">Copy it now. It isn't shown again.</Notice>
-                  <CopyField label="Token" value={token} />
-                  <CopyField label="Or connect Claude Code with it" value={`claude mcp add --transport http querycast ${data.address} --header "Authorization: Bearer ${token}"`} />
+                  <CopyField label="Token" value={token.value} />
+                  <CopyField label="Or connect Claude Code with it" value={`claude mcp add --transport http querycast ${data.address} --header "Authorization: Bearer ${token.value}"`} />
                   <Button className="self-start" onClick={() => setToken(null)}>
                     Done
                   </Button>

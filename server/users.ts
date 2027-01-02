@@ -1,6 +1,6 @@
 import { PostgresAdapter } from "kysely";
 import { deleteChangesOf } from "./ai/changes";
-import { deleteBindingsForCredential } from "./bindings/store";
+import { deleteBindingsForCredential, dropDetachedBindingsIn } from "./bindings/store";
 import { deleteLiveSourcesOf } from "./live/connections";
 import { releaseSaved } from "./sources/saved";
 import type { Db, MembershipRole } from "./db/schema";
@@ -9,7 +9,10 @@ import { holdWorkspace } from "./db/workspaceLock";
 /** Safe to call on every request and from concurrent first requests. */
 export async function ensureMember(db: Db, userId: string, workspaceId: string, role: MembershipRole): Promise<void> {
   if (await membershipRole(db, userId, workspaceId)) return;
-  await addMembership(db, workspaceId, userId, role);
+  await db.transaction().execute(async (trx) => {
+    await holdWorkspace(trx, workspaceId);
+    if (await addMembership(trx, workspaceId, userId, role)) await dropDetachedBindingsIn(trx, workspaceId);
+  });
 }
 
 /** The workspace's id is its owner's user id, so concurrent first requests create one workspace, not two. */
@@ -26,12 +29,13 @@ export async function ensurePersonalWorkspace(db: Db, userId: string): Promise<v
 
 export const personalWorkspaceId = (userId: string): string => userId;
 
-async function addMembership(db: Db, workspaceId: string, userId: string, role: MembershipRole): Promise<void> {
-  await db
+async function addMembership(db: Db, workspaceId: string, userId: string, role: MembershipRole): Promise<boolean> {
+  const added = await db
     .insertInto("memberships")
     .values({ workspace_id: workspaceId, user_id: userId, role, created_at: new Date().toISOString() })
     .onConflict((oc) => oc.columns(["workspace_id", "user_id"]).doNothing())
-    .execute();
+    .executeTakeFirst();
+  return Number(added.numInsertedOrUpdatedRows ?? 0) > 0;
 }
 
 export async function membershipRole(db: Db, userId: string, workspaceId: string): Promise<MembershipRole | null> {

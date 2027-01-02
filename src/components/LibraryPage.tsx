@@ -278,7 +278,7 @@ function usageSummary(count: number, usage: WorkspaceUsage | null | undefined): 
 }
 
 const toastCopied = (message: string, copyId: string) =>
-  void toast.success(message, { id: OUTCOME, ...UNHURRIED, action: { label: "Open", href: `/r/${encodeURIComponent(copyId)}` } });
+  void toast.success(message, { ...OUTCOME, ...UNHURRIED, action: { label: "Open", href: `/r/${encodeURIComponent(copyId)}` } });
 
 const toastError = (message: string) => toastOutcome({ kind: "error", message });
 
@@ -297,7 +297,7 @@ function toastFailure(err: unknown, fallback: string): void {
   const { message, upgradeUrl } = err;
   if (!upgradeUrl) return toastError(message);
   const look: ToastLook = { pending: "Opening…" };
-  toast.error(message, { id: OUTCOME, ...UNHURRIED, action: { label: "Upgrade", onAction: () => openPlan(upgradeUrl) }, data: look });
+  toast.error(message, { ...OUTCOME, ...UNHURRIED, action: { label: "Upgrade", onAction: () => openPlan(upgradeUrl) }, data: look });
 }
 
 export function LibraryPage({ reports, shared = [], showSignOut, onCreate, onCreateSample, onRename, onDuplicate, onDelete, onSaveCopy, usage }: LibraryPageProps) {

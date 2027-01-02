@@ -43,10 +43,11 @@ editor then [merges](11_ai-connections.md#one-merge) and saves again, and asks t
 per-report count and JSON-size cap (always keeping the newest two so restoring can be undone, and preferring the last of
 each day over a busy day's older versions). With a storage limit, files only versions hold are capped at that limit too. A restore is a save like any other:
 it records the revision it replaces as a version first, saves the old content under the current name (renaming is the
-owner's), and records itself, so restoring is undone by restoring again. Unlike an edit, it leaves the bindings of
-sources it removes to gc's grace rather than deleting them, so restoring back finds them still bound. The editor
-reloads the restored report, which starts its undo history afresh; another tab with the report open merges it like any
-other change.
+owner's), and records itself, so restoring is undone by restoring again. Any save leaves the bindings of sources it
+removes to gc's grace rather than deleting them, so undoing it or restoring back finds them still bound. They go at once
+when someone new can edit the report, who could otherwise bring the source back and query it on its owner's account. The
+editor reloads the restored report, which starts its undo history afresh; another tab with the report open merges it
+like any other change.
 
 ## Blob store
 

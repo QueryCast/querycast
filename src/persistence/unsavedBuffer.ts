@@ -44,8 +44,7 @@ export function createUnsavedBuffer(store: KeyValueStore<UnsavedRecord>, now: ()
     },
 
     async delete(reportId, key) {
-      if (key !== undefined && (await store.get(reportId))?.key !== key) return;
-      await store.delete(reportId);
+      await store.delete(reportId, key === undefined ? undefined : (record) => record.key === key);
     },
 
     ids: () => store.keys(),

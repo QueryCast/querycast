@@ -29,9 +29,11 @@ export function describeChange(before: Report, after: Report): string {
   const old = new Map(partsOf(before).map((part) => [part.id, part]));
   const now = partsOf(after);
   const kept = new Set(now.map((part) => part.id));
+  const pageIds = (report: Report, other: Report) => report.pages.map(({ id }) => id).filter((id) => other.pages.some((page) => page.id === id));
   const settings = [
     ...(before.name !== after.name ? ["the name"] : []),
     ...(sameValue(before.theme, after.theme) ? [] : ["the theme"]),
+    ...(sameValue(pageIds(before, after), pageIds(after, before)) ? [] : ["the order of the pages"]),
     ...(sameValue([before.layout, before.calendar, before.filterIds], [after.layout, after.calendar, after.filterIds]) ? [] : ["the report settings"]),
   ];
   const changed = joined([counts(now.filter((part) => old.has(part.id) && !sameValue(old.get(part.id)!.value, part.value))), ...settings].filter(Boolean));

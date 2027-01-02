@@ -30,7 +30,7 @@ import { changeOfRequest, proposalOf, ProposalMoved, recordChange, type AiChange
 import { checkWidgets, type CheckTarget, type WidgetCheck } from "./check";
 import { reportView, sourceView } from "./describe";
 import { AiRefusal } from "./refusal";
-import { isAddSource, withRealSourceIds, type AddedSource, type OpenedReport } from "./sources";
+import { isAddSource, realIdsOf, withRealSourceIds, type AddedSource, type OpenedReport, type RealIds } from "./sources";
 
 export type AiCaller = {
   principal: Principal;
@@ -146,7 +146,7 @@ export function createAiReports(deps: Pick<AppDeps, "db" | "blobs" | "authorise"
 
   async function withSources(caller: AiCaller, edits: readonly ReportEdit[], target: { workspaceId: string; report: Report }): Promise<{ edits: ReportEdit[]; added: AddedSource[]; byEdit: Map<number, AddedSource>; ids: Record<string, string> }> {
     const byEdit = new Map<number, AddedSource>();
-    const names = new Map<string, string>();
+    const names = new Map<string, RealIds>();
     for (const [index, edit] of edits.entries()) {
       if (!isAddSource(edit)) continue;
       if (typeof edit.savedSourceId !== "string") throw new AiRefusal(`changes[${index}] (add_source): "savedSourceId" is missing. explore_data lists the ids.`);
@@ -154,11 +154,12 @@ export function createAiReports(deps: Pick<AppDeps, "db" | "blobs" | "authorise"
       if (saved.workspaceId !== target.workspaceId) throw new AiRefusal(`"${source.name}" can't be used in this report, because the report belongs to someone else's workspace.`);
       const name = edit.id ?? source.id;
       if (names.has(name) || target.report.dataSources.some((ds) => ds.id === name)) throw new AiRefusal(`changes[${index}] (add_source): "${name}" already means a data source here. Use the one that is there, or give this one a different id.`);
-      names.set(name, source.id);
       const dataSources = [...target.report.dataSources, ...[...byEdit.values()].map((earlier) => earlier.source)];
-      byEdit.set(index, { source: withFreeParameters(source, { dataSources }), saved });
+      const added = withFreeParameters(source, { dataSources });
+      names.set(name, realIdsOf(source, added));
+      byEdit.set(index, { source: added, saved });
     }
-    return { edits: withRealSourceIds(edits, names), added: [...byEdit.values()], byEdit, ids: Object.fromEntries(names) };
+    return { edits: withRealSourceIds(edits, names), added: [...byEdit.values()], byEdit, ids: Object.fromEntries([...names].map(([name, { id }]) => [name, id])) };
   }
 
   const applied = (report: Report, prepared: Awaited<ReturnType<typeof withSources>>) =>
@@ -202,10 +203,10 @@ export function createAiReports(deps: Pick<AppDeps, "db" | "blobs" | "authorise"
   });
 
   /** What this same request already did, when a tool asks again because it never got the answer. */
-  async function repeated(caller: AiCaller, requestHash: string) {
-    const change = await changeOfRequest(db, caller.owner, requestHash);
+  async function repeated(caller: AiCaller, requestHash: string, at: Db = db) {
+    const change = await changeOfRequest(at, caller.owner, requestHash);
     if (!change || now().getTime() - Date.parse(change.createdAt) > RETRY_MS) return null;
-    const row = await db.selectFrom("reports").select("rev").where("id", "=", change.reportId).executeTakeFirst();
+    const row = await at.selectFrom("reports").select("rev").where("id", "=", change.reportId).executeTakeFirst();
     // Anything saved since means it may be a new request that happens to read the same.
     return row && Number(row.rev) === (change.revAfter ?? change.revBefore) ? change : null;
   }
@@ -281,8 +282,9 @@ export function createAiReports(deps: Pick<AppDeps, "db" | "blobs" | "authorise"
         throw new AiRefusal("This person has no workspace of their own on this server, so they can only edit reports shared with them.");
       }
       const requestHash = hashOf("create", name, changes);
+      const alreadyMade = (id: string) => ({ status: "created" as const, id, url: urlOf(caller, id), note: "You already made this report." });
       const done = await repeated(caller, requestHash);
-      if (done) return { status: "created" as const, id: done.reportId, url: urlOf(caller, done.reportId), note: "You already made this report." };
+      if (done) return alreadyMade(done.reportId);
       const refused = await writes.limits.refuseNewReport(caller.workspaceId);
       if (refused) throw new AiRefusal(refused.body.error);
 
@@ -298,9 +300,18 @@ export function createAiReports(deps: Pick<AppDeps, "db" | "blobs" | "authorise"
       const links = prepared.added.map(({ saved }) => saved.reportId);
       const created = await (await writes.guardedIn(caller.workspaceId, { newReport: true })).create(report, byOf(caller.principal), { links }).catch(refusing);
       try {
-        await db.transaction().execute((trx) =>
-          recordChange(trx, { workspaceId: caller.workspaceId, reportId: created.id, owner: caller.owner, tool: caller.tool, requestHash, summary: "Made this report", revBefore: 0, before: null, after: serializeReport(created.report), at: now(), status: "applied", revAfter: created.rev }),
-        );
+        const twin = await db.transaction().execute(async (trx) => {
+          if (!(await holdWorkspace(trx, caller.workspaceId))) throw new WorkspaceGone();
+          // The same request, sent again while this one was still checking its charts.
+          const first = await repeated(caller, requestHash, trx);
+          if (first) return first;
+          await recordChange(trx, { workspaceId: caller.workspaceId, reportId: created.id, owner: caller.owner, tool: caller.tool, requestHash, summary: "Made this report", revBefore: 0, before: null, after: serializeReport(created.report), at: now(), status: "applied", revAfter: created.rev });
+          return null;
+        });
+        if (twin) {
+          await writes.storeIn(caller.workspaceId).delete(created.id);
+          return alreadyMade(twin.reportId);
+        }
       } catch (error) {
         await writes.storeIn(caller.workspaceId).delete(created.id);
         throw error;

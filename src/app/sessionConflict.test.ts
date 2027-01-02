@@ -209,13 +209,20 @@ describe("edits from two places", () => {
     expect((await reports.get(other.id))?.report).toEqual(other.report);
   });
 
-  it("doesn't bring back an edit that failed to save and was then undone", async () => {
-    const { session, reports, stored } = await editor();
-    const save = vi.spyOn(reports, "save").mockResolvedValue({ ok: false, reason: "error", error: "offline" });
-    expect((await session.save(withPage(stored.report, "undone"))).ok).toBe(false);
-    save.mockRestore();
+  it.each(["never arrived", "landed without an answer"])("doesn't bring back an edit that was undone after its save %s", async (how) => {
+    const { session, reports, stored, shown, edit } = await editor();
+    const { save } = reports;
+    reports.save = async (...args) => {
+      if (how !== "never arrived") await save(...args);
+      return { ok: false, reason: "error", error: "offline" };
+    };
+    expect((await session.save(edit((r) => withPage(r, "undone")))).ok).toBe(false);
+    reports.save = save;
     expect(await session.recover(stored)).not.toBeNull();
-    expect(await session.save(stored.report)).toEqual({ ok: true });
+    expect(await session.save(edit(() => stored.report))).toEqual({ ok: true });
+    await session.sync();
+    expect(pagesOf(shown())).toEqual([]);
+    expect(pagesOf((await reports.get(stored.id))?.report)).toEqual([]);
     expect(await session.recover(stored)).toBeNull();
   });
 

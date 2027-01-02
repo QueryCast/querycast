@@ -96,6 +96,8 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
   let pending = 0;
   /** This session's entry in the unsaved buffer, until what is saved catches up with the report. */
   let unsavedKey: string | undefined;
+  /** Saves sent without an answer. The server may have any of them, so until it says, the report may not be saved as `base`. */
+  let unconfirmed: Report[] = [];
   /** How many times `bringIn` changed the report on screen. */
   let takenIn = 0;
   let tail: Promise<unknown> = Promise.resolve();
@@ -143,9 +145,14 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
     return read.ok && serializeReport(a) === serializeReport(read.report);
   };
 
+  /** What an edit was made on. One that takes back a save still without an answer undoes that save, if it landed. */
+  const madeOn = (report: Report) => (base !== null && unconfirmed.length > 0 && sameValue(base, report) ? unconfirmed.at(-1)! : base);
+
   /** Merges `remote` into the open report. `null` leaves both as they were, with the conflict pending. */
   function bringIn(remote: StoredReport, mine: Report, prefer?: Prefer): Report | null {
     const theirs = { ...remote.report, id: mine.id };
+    // Our own save, whose answer never came.
+    if (unconfirmed.some((sent) => sameContent(remote.report, sent))) base = theirs;
     if (!base) {
       setConflict({ currentRev: remote.rev, clashes: null });
       return null;
@@ -156,6 +163,7 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
       return null;
     }
     const before = base;
+    unconfirmed = [];
     takenIn++;
     base = theirs;
     rev = remote.rev;
@@ -167,6 +175,7 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
 
   function settled(report: Report) {
     base = report;
+    unconfirmed = [];
     confirmedFileIds = referencedFileIds(report);
     for (const fileId of confirmedFileIds) addedImages.delete(fileId);
     cancelRetry();
@@ -185,16 +194,18 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
     };
     try {
       for (let attempt = 1; ; attempt++) {
-        if (conflict === null && base !== null && sameValue(base, report)) {
+        if (conflict === null && base !== null && unconfirmed.length === 0 && sameValue(base, report)) {
           settled(report);
           await clearBuffered();
           return { ok: true };
         }
         setStatus("saving");
         // First thing, and synchronously started: a save from `pagehide` has to reach IndexedDB before the page goes.
-        if (attempt > 1 || key === undefined) key = await buffer.put(reportId, report, rev, base).catch(() => undefined);
+        if (attempt > 1 || key === undefined) key = await buffer.put(reportId, report, rev, madeOn(report)).catch(() => undefined);
         if (started === epoch) unsavedKey = key;
+        if (started === epoch) unconfirmed = [...unconfirmed, report];
         let result = await reports.save(reportId, report, rev);
+        if (started === epoch && !result.ok && (result.reason !== "error" || result.retryable === false)) unconfirmed = unconfirmed.filter((sent) => sent !== report);
         if (!result.ok && result.reason === "conflict") {
           const current = await reports.get(reportId).catch(() => null);
           if (current && sameContent(current.report, report)) {
@@ -308,6 +319,7 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
     await buffer.delete(reportId).catch(() => undefined);
     epoch++;
     unsavedKey = undefined;
+    unconfirmed = [];
     cancelRetry();
     rev = current.rev;
     base = current.report;
@@ -336,6 +348,7 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
     activate(stored) {
       epoch++;
       unsavedKey = undefined;
+      unconfirmed = [];
       cancelRetry();
       id = stored?.id ?? null;
       rev = stored?.rev ?? 0;
@@ -536,12 +549,12 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
     },
 
     flushOnUnload(report) {
-      if (id === null || (base !== null && sameValue(base, report))) return;
+      if (id === null || (base !== null && unconfirmed.length === 0 && sameValue(base, report))) return;
       const reportId = id;
       const baseRev = rev;
-      const madeOn = base;
       // Bypass the queue so an in-flight upload or slow save cannot block writing to IndexedDB before unload.
-      void buffer.put(reportId, report, baseRev, madeOn).catch(() => undefined);
+      void buffer.put(reportId, report, baseRev, madeOn(report)).catch(() => undefined);
+      unconfirmed = [...unconfirmed, report];
       void reports.save(reportId, report, baseRev, { keepalive: true }).catch(() => undefined);
     },
   };

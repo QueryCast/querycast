@@ -829,6 +829,8 @@ const migrations: Record<string, Migration> = {
         .execute();
       await db.schema.createIndex("ai_changes_by_report").on("ai_changes").columns(["report_id", "created_at"]).execute();
       await db.schema.createIndex("ai_changes_by_request").on("ai_changes").columns(["owner", "request_hash"]).execute();
+
+      for (const table of ["sheet_bindings", "live_bindings"]) await db.schema.alterTable(table).addColumn("removed_at", "text").execute();
     },
   },
   "023_saved_sources": {
@@ -843,6 +845,7 @@ const migrations: Record<string, Migration> = {
         .addColumn("linked_by", "text")
         .addColumn("created_at", "text", (col) => col.notNull())
         .addColumn("updated_at", "text", (col) => col.notNull())
+        .addColumn("removed_at", "text")
         .addPrimaryKeyConstraint("saved_source_links_pk", ["report_id", "data_source_id"])
         .execute();
       await db.schema.createIndex("saved_source_links_by_saved").on("saved_source_links").column("saved_id").execute();

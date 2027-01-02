@@ -90,7 +90,7 @@ export function TopBar() {
       async () => {
         const copy = await saveCopyOfOpenReport(reportId);
         toast.success(`Saved a copy to your library as “${copy.name}”`, {
-          id: OUTCOME,
+          ...OUTCOME,
           ...UNHURRIED,
           action: { label: "Open copy", href: `/r/${encodeURIComponent(copy.id)}` },
         });
@@ -146,7 +146,7 @@ export function TopBar() {
         const missing = await exportReportWithData(useDocumentStore.getState().report);
         if (missing.length > 0) {
           toast.warning(`Exported without the data of ${missing.join(", ")}`, {
-            id: OUTCOME,
+            ...OUTCOME,
             description: "It was not loaded or stored, so opening the bundle will ask for the file again.",
             ...UNHURRIED,
           });

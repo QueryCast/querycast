@@ -10,9 +10,10 @@ import { buildBundle, importBundle, readBundle } from "../../src/persistence/bun
 import { createHttpFileRepository, createHttpReportRepository, SNAPSHOT_TYPE } from "../../src/persistence/httpRepositories";
 import { collectGarbage, GC_GRACE_MS } from "../jobs/gc";
 import { createFakeGoogle, type FakeGoogle } from "../test/fakeGoogle";
+import { DEFAULT_WORKSPACE_ID } from "../db/schema";
 import { ORIGIN, startTestServer, type TestServer, type TestServerOptions } from "../test/harness";
 import { ensureMember, removeMember } from "../users";
-import { brokenSourceCounts, brokenSourcesOf, countBindingsForCredential, deleteBindingsForCredential, dropDetachedBindings } from "./store";
+import { brokenSourceCounts, brokenSourcesOf, countBindingsForCredential, deleteBindingsForCredential } from "./store";
 
 const open: TestServer[] = [];
 /** Servers restarted on an open database close with it, so their blob folders are cleaned up here. */
@@ -751,9 +752,16 @@ describe("a removed bound source", () => {
 
     server.advanceSeconds(1);
     expect((await server.reports.save(created.id, without, rev + 2)).ok).toBe(true);
-    await server.database.db.transaction().execute((trx) => dropDetachedBindings(trx, created.id));
-    expect((await server.reports.save(created.id, report, rev + 3)).ok).toBe(true);
-    expect((await readStored(server, created.id)).bindings).toEqual({});
+    // Just added, and already refreshed once, but not in a save yet: that one isn't removed.
+    expect((await bindSheet(server, created.id, "ds3", { fileId: FILE, sheetId: 7 })).status).toBe(200);
+    const { db } = server.database;
+    await db.updateTable("sheet_bindings").set({ updated_at: new Date(server.now().getTime() + 1000).toISOString() }).where("data_source_id", "=", "ds3").execute();
+    const at = server.now().toISOString();
+    await sql`insert into users (id, name, email, email_verified, created_at, updated_at) values ('grace', 'Grace', 'grace@example.com', false, ${at}, ${at})`.execute(db);
+    await ensureMember(db, "grace", DEFAULT_WORKSPACE_ID, "editor");
+    const both = { ...report, dataSources: [...report.dataSources, sheetSource("ds3")] };
+    expect((await server.reports.save(created.id, both, rev + 3)).ok).toBe(true);
+    expect(Object.keys((await readStored(server, created.id)).bindings)).toEqual(["ds3"]);
   });
 
   it("restoring a version without a bound source keeps its binding, so restoring back finds the source bound", async () => {

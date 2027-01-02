@@ -1,12 +1,13 @@
 import { create } from "zustand";
 import { describeConflicts } from "../document/describeChange";
+import { sameValue } from "../document/history";
 import { mergeReports } from "../document/merge";
 import { useDocumentStore } from "../document/store";
 import type { Report } from "../document/types";
 import type { AiChange, AiChangeReports, ProposedSources, StoredReport } from "../persistence/repositories";
 import { bringSavedSources } from "../data/actions";
 import { createInFlightGuard } from "./inFlight";
-import { reportRepository, reportSession } from "./library";
+import { reportRepository, reportSession, tookIn } from "./library";
 
 const DISMISSED_KEY = "querycast:ai-changes-dismissed";
 const APPLY_KEY = "querycast:apply-ai-change";
@@ -21,11 +22,13 @@ function stored(kind: "localStorage" | "sessionStorage", key: string): string | 
   }
 }
 
-function store(kind: "localStorage" | "sessionStorage", key: string, value: string | null): void {
+function store(kind: "localStorage" | "sessionStorage", key: string, value: string | null): boolean {
   try {
     if (value === null) window[kind].removeItem(key);
     else window[kind].setItem(key, value);
+    return true;
   } catch {
+    return false;
   }
 }
 
@@ -41,6 +44,15 @@ function dismissedIds(): string[] {
 /** What AI tools changed in the open report, newest first, and what they want to change. */
 export const useAiChanges = create<{ changes: AiChange[]; dismissed: string[] }>(() => ({ changes: [], dismissed: dismissedIds() }));
 
+/** In the report already, though the server may not know yet: the report isn't saved, or telling it failed. */
+const merged = new Set<string>();
+
+export function showAiChanges(changes: AiChange[]): void {
+  useAiChanges.setState({ changes: changes.filter(({ id }) => !merged.has(id)) });
+  if (reportSession.status() !== "saved") return;
+  for (const { id, reportId } of changes) if (merged.has(id)) void reportRepository.settleAiChange(reportId, id).catch(() => undefined);
+}
+
 const drop = (id: string) => useAiChanges.setState((state) => ({ changes: state.changes.filter((change) => change.id !== id) }));
 
 /** Only hides what was made so far, here. The changes stay, and Version history can still go back to before them. */
@@ -52,6 +64,7 @@ export function dismissAiChanges(): void {
 }
 
 const guard = createInFlightGuard();
+const sourcesIn = (report: Report) => report.dataSources.map(({ id }) => id);
 
 /** Before the report names the data, as adding it by hand does. */
 async function linkProposed(reportId: string, { after, sources }: AiChangeReports): Promise<void> {
@@ -76,10 +89,13 @@ async function mergeIntoReport(change: AiChange, done: string, sides: (found: Ai
   const saved = await reportSession.save(useDocumentStore.getState().report);
   const retried = !saved.ok && saved.reason === "error" && saved.retryable !== false;
   if (!saved.ok && !retried) throw new Error(saved.error);
-  // Unsaved, it is an edit like any other, kept and retried. The server goes on offering the change until it is saved.
-  if (saved.ok) {
-    await reportRepository.settleAiChange(change.reportId, change.id).catch(() => undefined);
-    drop(change.id);
+  // Unsaved, it is an edit like any other, kept and retried. `showAiChanges` tells the server once it is saved.
+  merged.add(change.id);
+  drop(change.id);
+  if (saved.ok) await reportRepository.settleAiChange(change.reportId, change.id).catch(() => undefined);
+  if (!sameValue(sourcesIn(mine), sourcesIn(report))) {
+    const current = await reportRepository.get(change.reportId).catch(() => null);
+    if (current && reportSession.activeId() === change.reportId) tookIn(current, mine);
   }
   const clashes = describeConflicts(conflicts, [mine, from, to]);
   return [
@@ -110,7 +126,7 @@ export async function loadProposal(reportId: string, changeId: string): Promise<
 
 /** Applied in the editor, so it is an edit of that person like any other: saved, and undone with Undo. */
 export function applyInEditor(change: AiChange): void {
-  store("sessionStorage", APPLY_KEY, change.id);
+  if (!store("sessionStorage", APPLY_KEY, change.id)) throw new Error("Your browser blocks storage for this site. Allow it, then apply the change again.");
   window.location.assign(`/r/${encodeURIComponent(change.reportId)}`);
 }
 

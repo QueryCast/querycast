@@ -285,7 +285,7 @@ export async function linkSaved(trx: Db, to: { workspaceId: string; reportId: st
   const person = personOf(to.by);
   // Someone else adding it again must not take it from its owner's report when it stops being shared.
   const linkedBy = taken?.savedId === savedId && person !== row.owner ? taken.linkedBy : person;
-  const link = { saved_id: savedId, linked_by: linkedBy, created_at: to.at, updated_at: to.at };
+  const link = { saved_id: savedId, linked_by: linkedBy, created_at: to.at, updated_at: to.at, removed_at: null };
   await trx
     .insertInto("saved_source_links")
     .values({ report_id: to.reportId, data_source_id: source.id, ...link })
