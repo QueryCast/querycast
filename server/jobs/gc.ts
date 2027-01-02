@@ -6,6 +6,7 @@ import { pruneExpiredLiveCache } from "../live/cache";
 import { dropOrphanBindings } from "../bindings/store";
 import { openDatabase, selectDatabase } from "../db";
 import { holdWorkspace } from "../db/workspaceLock";
+import { dropEmptySaved } from "../sources/saved";
 import type { Db } from "../db/schema";
 import { pruneVersions } from "../reports/versions";
 import type { Settings } from "../settings";
@@ -29,6 +30,7 @@ export async function collectGarbage(db: Db, blobs: BlobStore, now = Date.now(),
   if (signal?.aborted) return 0;
   // A binding whose source no saved revision holds (removed, or bound and undone before saving) stops keeping its snapshot.
   await dropOrphanBindings(db, new Date(cutoff));
+  await dropEmptySaved(db, new Date(cutoff));
   if (signal?.aborted) return 0;
   let deleted = 0;
   const kept = new Set<string>();

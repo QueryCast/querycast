@@ -4,7 +4,8 @@ import { sameValue } from "../document/history";
 import { mergeReports } from "../document/merge";
 import { useDocumentStore } from "../document/store";
 import type { Report } from "../document/types";
-import type { AiChange, AiChangeReports, StoredReport } from "../persistence/repositories";
+import type { AiChange, AiChangeReports, ProposedSources, StoredReport } from "../persistence/repositories";
+import { bringSavedSources } from "../data/actions";
 import { createInFlightGuard } from "./inFlight";
 import { reportRepository, reportSession, tookIn } from "./library";
 
@@ -65,6 +66,21 @@ export function dismissAiChanges(): void {
 const guard = createInFlightGuard();
 const sourcesIn = (report: Report) => report.dataSources.map(({ id }) => id);
 
+/** Before the report names the data, as adding it by hand does. Returns `to` with what that data holds now, which may have changed since the proposal. */
+async function linkProposed(reportId: string, { after, sources }: AiChangeReports, to: Report): Promise<Report> {
+  const has = (id: string) => useDocumentStore.getState().report.dataSources.some((ds) => ds.id === id);
+  const savedIds = after.dataSources.flatMap(({ id }) => (sources[id] !== undefined && !has(id) ? [sources[id]] : []));
+  if (savedIds.length === 0) return to;
+  const linked = new Map((await bringSavedSources(reportId, savedIds)).map((source) => [source.id, source]));
+  const dataSources = to.dataSources.map((ds) => {
+    const now = linked.get(ds.id);
+    if (!now) return ds;
+    const { rowCount, snapshot, fileName, workbookSheet, sheet } = now;
+    return { ...ds, rowCount, snapshot, fileName, workbookSheet, sheet };
+  });
+  return { ...to, dataSources };
+}
+
 /** Merges a change into the open report, or back out of it, as one undo step. Where the person changed the same thing, theirs stays. */
 async function mergeIntoReport(change: AiChange, done: string, sides: (found: AiChangeReports) => { from: Report; to: Report }): Promise<string> {
   const found = await reportRepository.getAiChange(change.reportId, change.id);
@@ -72,8 +88,13 @@ async function mergeIntoReport(change: AiChange, done: string, sides: (found: Ai
     drop(change.id);
     throw new Error(GONE);
   }
-  const { from, to } = sides(found);
-  if (reportSession.activeId() !== change.reportId) throw new Error("Another report was opened first.");
+  const { from, to: wanted } = sides(found);
+  const stillOpen = () => {
+    if (reportSession.activeId() !== change.reportId) throw new Error("Another report was opened first.");
+  };
+  stillOpen();
+  const to = await linkProposed(change.reportId, found, wanted);
+  stillOpen();
   const mine = useDocumentStore.getState().report;
   const { report, conflicts } = mergeReports(from, mine, { ...to, id: mine.id });
   useDocumentStore.getState().replaceReport({ ...report, id: mine.id });
@@ -108,11 +129,11 @@ export function discardAiChange(change: AiChange): Promise<void> {
 }
 
 /** The saved report with the proposed change in it, for its preview. `null` once the proposal is gone. */
-export async function loadProposal(reportId: string, changeId: string): Promise<{ stored: StoredReport; change: AiChange } | null> {
+export async function loadProposal(reportId: string, changeId: string): Promise<{ stored: StoredReport; change: AiChange; sources: ProposedSources } | null> {
   const [current, found] = await Promise.all([reportRepository.get(reportId), reportRepository.getAiChange(reportId, changeId)]);
   if (!current || found?.change.status !== "proposed") return null;
   const { report } = mergeReports(found.before, current.report, found.after);
-  return { stored: { ...current, report: { ...report, id: current.report.id } }, change: found.change };
+  return { stored: { ...current, report: { ...report, id: current.report.id } }, change: found.change, sources: found.sources };
 }
 
 /** Applied in the editor, so it is an edit of that person like any other: saved, and undone with Undo. */

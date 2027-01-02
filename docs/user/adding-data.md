@@ -5,6 +5,9 @@ PostgreSQL, ClickHouse or MySQL table. An empty report shows a few sources to st
 search. Later, **Add data** in the **Data** menu opens the same list. A source that isn't set up where you run QueryCast
 stays in the list and says why.
 
+**Saved data** is at the top of the list: everything you've already added, ready to use again. See
+[Using data again](#using-data-again).
+
 **Sample data** loads a generated sales table to experiment with, from 10,000 to 1,000,000 rows.
 
 ## Local and live sources
@@ -19,6 +22,33 @@ Data sources come in two kinds, and the kind decides how fast the report is and 
 
 Either way, only results reach a browser, so people you share with get only
 [what the report shows](sharing.md#share-links).
+
+## Using data again
+
+Data you add to a report is saved on the **Data** page, next to **Reports** in the library. You can also add a file, sheet
+or database there first, with **Add data**. To use it in another report, pick it under **Saved data** when you add data.
+Data added by someone outside your workspace, through an edit link, stays in that report only.
+
+- **Update it once.** Replace a file, refresh a sheet, or change the data freshness or connection, and every report that uses
+  it shows the new data. A report that is already open shows a replaced file the next time you open it.
+- **Each report has its own fields.** A new report starts with the saved names, types and calculated fields. Changing them in
+  the report doesn't change them anywhere else, unless it is the only report using the data.
+- **Name and describe it.** Two sources can't have the same name. The description is for your team and for
+  [AI tools](ai-tools.md): say what one row is and what the numbers mean, such as "One row per order, refunds are negative,
+  amounts in AUD".
+- **Deleting it** on the Data page lists the reports that will lose their data. They keep their charts, and ask for the data
+  again. Removing a source from a report, or deleting a report, leaves what is on the Data page. Data that is only
+  in the report is deleted with it.
+
+### Who can use it
+
+In a [shared workspace](sharing.md#workspaces), everyone can use saved files and public Google Sheets.
+
+A database or a private Google Sheet reads with your access, so only you can use it until you choose **Share with workspace**.
+Others can then build reports on it, and it still reads with your access. **Stop sharing** takes it back: reports other people
+added it to lose their data, and reports you added it to keep working.
+
+People you send a [share link](sharing.md#share-links) see the report only, never the Data page.
 
 ## Files
 
@@ -35,7 +65,8 @@ one file may hold (500 MB once stored, unless they changed it).
 
 The server keeps the file's rows as a data snapshot, so people you share the report with never need the original file.
 
-A file is a fixed copy: it doesn't change after you add it. For data that changes, use a Google Sheet or a live source.
+A file is a fixed copy: it changes only when you choose **Replace file** in the data source editor, or drop a new one on its
+page under **Data**. For data that changes by itself, use a Google Sheet or a live source.
 
 ## Google Sheets
 
@@ -153,7 +184,7 @@ How fresh a report's data is depends on the source:
 
 | Source | When it updates |
 | --- | --- |
-| File | Never: it is the file you added. |
+| File | When you replace it. |
 | Public Google Sheet | Each time the report opens: it shows the last copy at once, then loads the sheet again. **Refresh sheet** in the **Data** menu loads it on demand. |
 | Private Google Sheet | On a server with a Google connection, as often as its **Data freshness** setting says. Otherwise, only when an editor chooses **Refresh sheet** in the **Data** menu. |
 | BigQuery, PostgreSQL, ClickHouse, MySQL | Queries are live; cached results are reused for the source's **Data freshness**. |

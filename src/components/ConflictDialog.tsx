@@ -28,12 +28,12 @@ const SHOWN = 5;
 
 // No close on Escape: the change is unsaved until a choice is made. Open exactly while the session holds a conflict,
 // so a choice that conflicts again keeps it open.
-export function ConflictDialog() {
+export function ConflictDialog({ copies = true }: { copies?: boolean }) {
   const conflict = useUiStore((s) => s.saveConflict);
   const action = useAsyncAction<ChoiceId>();
   if (!conflict) return null;
   const { clashes } = conflict;
-  const choices = clashes ? MERGE_CHOICES : CHOICES;
+  const choices = (clashes ? MERGE_CHOICES : CHOICES).filter((choice) => copies || choice !== COPY);
 
   const choose = (choice: Choice) => {
     void action.run(() => choice.run(), { key: choice.id });

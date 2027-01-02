@@ -13,6 +13,8 @@ export type ReportSummary = {
   brokenSources?: number;
   /** The operator took it down, so its links and grants don't open it. */
   takenDown?: boolean;
+  /** A saved data source rather than a report: it opens on the Data page. */
+  savedSource?: boolean;
 };
 
 export type StoredReport = ReportSummary & {
@@ -30,7 +32,7 @@ export type SharedReportSummary = ReportSummary & { owner: string | null };
 export type ReportVersion = { id: string; rev: number; kind: "edit" | "close" | "restore"; createdAt: string; by: string | null };
 
 /** What a read-only page shows instead of the saved report. */
-export type ReportPreview = ReportVersion | { kind: "proposal"; change: AiChange };
+export type ReportPreview = ReportVersion | { kind: "proposal"; change: AiChange; sources: ProposedSources };
 
 export type ReportVersionList = { currentRev: number; versions: ReportVersion[] };
 
@@ -43,7 +45,10 @@ export type SaveResult =
 /** What an AI tool changed in a report, or wants to change (`proposed`). */
 export type AiChange = { id: string; reportId: string; tool: string; status: "applied" | "proposed"; summary: string; createdAt: string; revAfter: number | null };
 
-export type AiChangeReports = { change: AiChange; before: Report; after: Report };
+/** Saved data a proposal adds, by the source's id in the report. The report can read it only once the change is applied. */
+export type ProposedSources = Record<string, string>;
+
+export type AiChangeReports = { change: AiChange; before: Report; after: Report; sources: ProposedSources };
 
 export type SaveOptions = {
   keepalive?: boolean;

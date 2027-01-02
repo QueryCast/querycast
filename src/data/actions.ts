@@ -1,4 +1,5 @@
 import { useDocumentStore } from "../document/store";
+import { withFreeParameters } from "../document/changes";
 import { newId } from "../document/ids";
 import { isAggregatedField, isCalculatedField } from "../query/formula";
 import { bigQueryTablePath, liveQuerySchemaSignature } from "../query/liveProtocol";
@@ -9,8 +10,10 @@ import { isLiveSource, type DataSource, type LiveSourceKind, type Report } from 
 import { readBigQueryDetails, type ParsedBigQueryRef } from "./bigquery";
 import { liveRelationPath, mergeLiveFields, type LiveRelation } from "./liveSources";
 import { clearLiveQueryCache, invalidateLiveSource } from "./liveQuery";
-import { bindLiveTable, deleteLiveBinding, refreshLiveBinding, updateLiveBinding, useLiveBindings, type BoundLiveTable } from "../app/liveBindings";
+import { bindLiveTable, loadLiveBindings, refreshLiveBinding, updateLiveBinding, useLiveBindings, type BoundLiveTable } from "../app/liveBindings";
+import { linkSavedSources } from "../app/savedSources";
 import {
+  bindingStatusDeps,
   flushAutosave,
   googleConnectFlow,
   googleConnectOffered,
@@ -239,6 +242,7 @@ function bindToServer(dsId: string): Promise<void> {
         fileId: ds.sheet.id,
         sheetId: Number(ds.sheet.gid),
         ...(ds.sheet.range && { range: ds.sheet.range }),
+        ...(ds.sheet.tabName && { tabName: ds.sheet.tabName }),
       });
       if (!stillOpen()) return;
       if (!result.ok) {
@@ -270,14 +274,6 @@ function failureFromBind(reason: RefreshReason | undefined): BoundSourceFailure 
 function sameReport(): () => boolean {
   const id = doc().report.id;
   return () => doc().report.id === id;
-}
-
-function unbindFromServer(dsId: string): void {
-  if (!isBoundSource(dsId)) return;
-  const reportId = librarySession.activeId();
-  if (!reportId) return;
-  useBoundSources.getState().mark(dsId, false);
-  void unbindSheetSource(googleConnectionDeps(), reportId, dsId).catch(() => undefined);
 }
 
 function adoptServerSnapshot(dsId: string, server: ServerSnapshot): void {
@@ -443,19 +439,21 @@ export function reconnectBoundSheet(dsId: string): Promise<RefreshSheetOutcome> 
     try {
       const token = await pickerAccessToken(googleConnectionDeps(), googleConnectFlow);
       if (!token || !stillOpen()) return null;
-      let gid = ds.sheet.gid;
+      let { gid, tabName } = ds.sheet;
       if (gid === undefined) {
         const tabs = await listPrivateSheetTabs(ds.sheet.id, { interactive: true });
         if (!stillOpen()) return null;
         if (tabs.length === 0) return { ok: false, error: "This spreadsheet has no tabs with data." };
         const first = tabs[0]!;
         gid = String(first.sheetId);
+        tabName = first.title;
         doc().setSheetTab(dsId, { gid, tabName: first.title, ...(ds.sheet.range ? { range: ds.sheet.range } : {}) });
       }
       const result = await bindSheetSource(googleConnectionDeps(), reportId, dsId, {
         fileId: ds.sheet.id,
         sheetId: Number(gid),
         ...(ds.sheet.range && { range: ds.sheet.range }),
+        ...(tabName && { tabName }),
       });
       if (!stillOpen()) return null;
       if (!result.ok) return { ok: false, error: result.error };
@@ -524,7 +522,7 @@ export function refreshSheet(dsId: string, opts: RefreshSheetOptions = {}): Prom
       const current = doc().report.dataSources.find((d) => d.id === dsId);
       if (!current) return null;
       // attachFile starts from a clean status (while keeping refreshingSheet), which clears refreshError and needsAuth.
-      await attachFile(current, sheetFile(csv), () => tab && doc().setSheetTab(dsId, tab));
+      await attachFile(current, sheetFile(csv), { onStored: () => tab && doc().setSheetTab(dsId, tab) });
       if (session !== reportSession) return null;
       const after = doc().report.dataSources.find((d) => d.id === dsId);
       const latestStatus = status().sources[dsId];
@@ -617,14 +615,22 @@ export function listSourceSheetTabs(dsId: string, opts: { google?: GoogleDriveDe
   return listPrivateSheetTabs(ds.sheet.id, { interactive: true, deps: opts.google });
 }
 
-/** `onStored` runs just before the source takes the new rows, so what it changes is saved with them or not at all. */
-export function attachFile(ds: DataSource, file: File, onStored?: () => void): Promise<void> {
+type AttachOptions = {
+  /** Runs just before the source takes the new rows, so what it changes is saved with them or not at all. */
+  onStored?: () => void;
+  /** The source is called after this file from now on. */
+  replaces?: boolean;
+};
+
+export function attachFile(ds: DataSource, file: File, opts: AttachOptions = {}): Promise<void> {
   return attachFileGuard.run(ds.id, async () => {
     const session = reportSession;
     if (status().sources[ds.id]?.state === "loading") return;
+    const sheet = opts.replaces ? await sheetToRead(ds, file) : ds.workbookSheet;
+    if (sheet === null || session !== reportSession) return;
     status().setSource(ds.id, { state: "loading", fileName: file.name, phase: "reading", startedAt: Date.now() });
     try {
-      await attachByUpload(ds, file, session, onStored);
+      await attachByUpload(ds, file, sheet, session, opts);
     } catch (e) {
       // The server keeps the data from before until a new file is read.
       if (session === reportSession) status().setSource(ds.id, { state: ds.snapshot ? "ready" : "needs-file", error: message(e), phase: undefined });
@@ -632,15 +638,25 @@ export function attachFile(ds: DataSource, file: File, onStored?: () => void): P
   });
 }
 
-async function attachByUpload(ds: DataSource, file: File, session: number, onStored?: () => void): Promise<void> {
+/** The same sheet as before while the new workbook has it. `null`: asked which one, and cancelled. */
+async function sheetToRead(ds: DataSource, file: File): Promise<string | null | undefined> {
+  if (fileFormatOf(file).id !== "excel") return ds.workbookSheet;
+  const { listWorkbookSheets } = await import("./xlsx");
+  const sheets = await listWorkbookSheets(file).catch(() => []);
+  if (sheets.length === 0 || sheets.some(({ name }) => name === ds.workbookSheet)) return ds.workbookSheet;
+  if (sheets.length === 1) return ds.workbookSheet === undefined ? undefined : sheets[0]!.name;
+  return chooseWorkbookSheet(file.name, sheets);
+}
+
+async function attachByUpload(ds: DataSource, file: File, sheet: string | undefined, session: number, { onStored, replaces }: AttachOptions): Promise<void> {
   const reportId = await savedReportId("Could not save the report before adding data.");
-  const { columns, snapshot } = await uploadFile({ reportId, dataSourceId: ds.id }, file, { sheet: ds.workbookSheet, onPhase: showPhase(ds.id, session) });
+  const { columns, snapshot } = await uploadFile({ reportId, dataSourceId: ds.id }, file, { sheet, replaces, onPhase: showPhase(ds.id, session) });
   if (session !== reportSession) return;
   const current = doc().report.dataSources.find((source) => source.id === ds.id);
   if (!current) return;
   onStored?.();
   // New rows are data, not an undo step.
-  doc().setDataSourceSnapshot(ds.id, snapshot);
+  doc().setDataSourceSnapshot(ds.id, snapshot, replaces ? { fileName: file.name, workbookSheet: sheet } : undefined);
   doc().setDataSourceRowCount(ds.id, snapshot.rowCount);
   status().setSource(ds.id, { state: "ready", warning: columnsWarning(columns, savedColumnNames(current)), error: undefined, phase: undefined });
   flushAutosave();
@@ -769,17 +785,38 @@ export async function changeFieldTypeOption(dsId: string, fieldId: string, optio
 
 const typePickTickets = new Map<string, number>();
 
+/** It stays connected for a while, so undo brings it back working. */
 export function removeDataSource(dsId: string): void {
-  const ds = doc().report.dataSources.find((d) => d.id === dsId);
-  unbindFromServer(dsId);
-  if (ds && isLiveSource(ds)) {
-    const reportId = librarySession.activeId();
-    useLiveBindings.getState().remove(dsId);
-    invalidateLiveSource(dsId);
-    if (reportId && !useUiStore.getState().shareViewOnly) void deleteLiveBinding(googleConnectionDeps(), reportId, dsId);
-  }
   doc().removeDataSource(dsId);
   if (useUiStore.getState().activeDataSourceId === dsId) useUiStore.getState().closeDataSource();
+}
+
+const addSavedGuard = createInFlightGuard();
+
+/** Lets the open report read saved data, and keeps its connections ready for when the report names it. Nothing when another report is open by then. */
+export async function bringSavedSources(reportId: string, savedIds: readonly string[]): Promise<DataSource[]> {
+  const stillOpen = sameReport();
+  const linked = await linkSavedSources(reportId, savedIds);
+  const live = linked.some(({ source }) => isLiveSource(source)) ? await loadLiveBindings(bindingStatusDeps(), reportId) : null;
+  if (!stillOpen()) return [];
+  for (const { source, binding } of linked) {
+    if (binding) useBoundSources.getState().add(source.id, binding);
+    if (live?.[source.id]) useLiveBindings.getState().set(source.id, live[source.id]!);
+    status().setSource(source.id, { state: isLiveSource(source) || source.snapshot ? "ready" : "needs-file", error: undefined, phase: undefined });
+  }
+  return linked.map(({ source }) => source);
+}
+
+/** Saved data, as it was set up. The report can then change its names, types and formulas for itself. */
+export function addSavedSource(savedId: string): Promise<void> {
+  return addSavedGuard.run(`${reportSession}:${savedId}`, async () => {
+    const stillOpen = sameReport();
+    const reportId = await savedReportId("Could not save the report before adding data.");
+    const [source] = await bringSavedSources(reportId, [savedId]);
+    if (!source || !stillOpen() || doc().report.dataSources.some((ds) => ds.id === source.id)) return;
+    doc().addDataSource(withFreeParameters(source, doc().report));
+    flushAutosave();
+  });
 }
 
 const refreshLiveGuard = createInFlightGuard();

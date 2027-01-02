@@ -11,6 +11,7 @@ import type { Db, Schema } from "./db/schema";
 import { holdWorkspace } from "./db/workspaceLock";
 import type { ServerExtensions } from "./extensions";
 import { uuidv7 } from "./ids";
+import { keepersOf } from "./sources/links";
 import type { Settings } from "./settings";
 
 const MB = 1024 * 1024;
@@ -200,7 +201,7 @@ export function createLimits(db: Db, settings: Pick<Settings, "maxSnapshotMb">, 
   }
 
   async function reportCount(workspaceId: string, executor: Db = db): Promise<number> {
-    const row = await executor.selectFrom("reports").select((eb) => eb.fn.countAll<number | string>().as("n")).where("workspace_id", "=", workspaceId).executeTakeFirst();
+    const row = await executor.selectFrom("reports").select((eb) => eb.fn.countAll<number | string>().as("n")).where("workspace_id", "=", workspaceId).where("kind", "=", "report").executeTakeFirst();
     return Number(row?.n ?? 0);
   }
 
@@ -373,6 +374,10 @@ export function createLimits(db: Db, settings: Pick<Settings, "maxSnapshotMb">, 
 
     /** Bytes a copy of `reportId` would add to `to`: what the report uses now that `to` doesn't already count. */
     async bytesToCopy(from: string, reportId: string, to: string): Promise<number> {
+      const report = await db.selectFrom("reports").select("json").where("id", "=", reportId).executeTakeFirst();
+      const named = new Set(report && referencesOf(report.json).fileIds);
+      // One removed from the report stays linked for undo, and isn't copied.
+      const kept = [reportId, ...[...(await keepersOf(db, reportId))].flatMap(([sourceId, savedId]) => (savedId !== null && named.has(sourceId) ? [savedId] : []))];
       const row = await db
         .selectFrom("blobs as src")
         .select((eb) => eb.fn.sum<number | string | null>("src.size").as("bytes"))
@@ -386,7 +391,7 @@ export function createLimits(db: Db, settings: Pick<Settings, "maxSnapshotMb">, 
                 .whereRef("blob_refs.sha256", "=", "src.sha256")
                 .where("blob_refs.workspace_id", "=", from)
                 .where("blob_refs.owner_kind", "=", "report")
-                .where("blob_refs.owner_id", "=", reportId),
+                .where("blob_refs.owner_id", "in", kept),
             ),
             eb.exists(
               eb
@@ -394,7 +399,7 @@ export function createLimits(db: Db, settings: Pick<Settings, "maxSnapshotMb">, 
                 .select("report_files.sha256")
                 .whereRef("report_files.sha256", "=", "src.sha256")
                 .where("report_files.workspace_id", "=", from)
-                .where("report_files.report_id", "=", reportId),
+                .where("report_files.report_id", "in", kept),
             ),
             eb.exists(
               eb
@@ -402,7 +407,7 @@ export function createLimits(db: Db, settings: Pick<Settings, "maxSnapshotMb">, 
                 .select("sheet_bindings.id")
                 .whereRef("sheet_bindings.snapshot_hash", "=", "src.sha256")
                 .where("sheet_bindings.workspace_id", "=", from)
-                .where("sheet_bindings.report_id", "=", reportId),
+                .where("sheet_bindings.report_id", "in", kept),
             ),
           ]),
         )

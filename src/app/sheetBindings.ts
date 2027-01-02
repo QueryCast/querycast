@@ -1,12 +1,13 @@
 import { create } from "zustand";
 import { DEFAULT_FRESHNESS_SECONDS, isBrokenReason, isCredentialReason, isRefreshReason, type BrokenReason, type RefreshReason } from "../data/refreshRules";
-import type { BoundSourceFailure, BoundSources } from "../persistence/boundSources";
+import type { BoundSource, BoundSourceFailure, BoundSources } from "../persistence/boundSources";
 import { SHARE_TOKEN_HEADER } from "../persistence/httpRepositories";
 import { noteConnectionBroken, type GoogleConnectionDeps } from "./googleConnection";
 
 export type ServerSnapshot = { hash: string; rowCount: number; asOf: string };
 
-export type BindingTarget = { fileId: string; sheetId: number; range?: string } | { public: true; fileId: string; sheetId?: number; range?: string };
+/** `tabName` is for the reports that use the same saved data: they show it beside the tab's data. */
+export type BindingTarget = { fileId: string; sheetId: number; range?: string; tabName?: string } | { public: true; fileId: string; sheetId?: number; range?: string };
 
 export type BindResult =
   | { ok: true; snapshot: ServerSnapshot | null; freshnessSeconds: number | null; refreshError?: string; refreshReason?: RefreshReason; refreshLimitMb?: number }
@@ -159,11 +160,23 @@ function sameBoundState(a: BoundState, b: BoundState): boolean {
   return [...keys].every((key) => JSON.stringify(a[key]) === JSON.stringify(b[key]));
 }
 
+const stateOf = (b: BoundSource): BoundState => ({
+  freshnessSeconds: b.freshnessSeconds,
+  refreshing: b.refreshing,
+  canRebind: b.canRebind !== false,
+  ...(b.owner ? { owner: b.owner } : {}),
+  ...(b.public ? { public: true as const } : {}),
+  ...(b.failure ? { failure: b.failure } : {}),
+  pendingUpdate: null,
+});
+
 export const useBoundSources = create<{
   bound: Record<string, BoundState>;
   generation: number;
   reset(bindings: BoundSources | undefined): void;
   mark(dataSourceId: string, bound: boolean, state?: Partial<BoundState>): void;
+  /** One more, as the server describes it. */
+  add(dataSourceId: string, binding: BoundSource): void;
   update(dataSourceId: string, state: Partial<BoundState>): void;
   clearOwned(): void;
   clearReconnected(): void;
@@ -178,21 +191,9 @@ export const useBoundSources = create<{
     set((current) => ({
       generation: current.generation + 1,
       bannerDismissed: false,
-      bound: Object.fromEntries(
-        Object.entries(bindings ?? {}).map(([id, b]) => [
-          id,
-          {
-            freshnessSeconds: b.freshnessSeconds,
-            refreshing: b.refreshing,
-            canRebind: b.canRebind !== false,
-            ...(b.owner ? { owner: b.owner } : {}),
-            ...(b.public ? { public: true as const } : {}),
-            ...(b.failure ? { failure: b.failure } : {}),
-            pendingUpdate: null,
-          },
-        ]),
-      ),
+      bound: Object.fromEntries(Object.entries(bindings ?? {}).map(([id, binding]) => [id, stateOf(binding)])),
     })),
+  add: (dataSourceId, binding) => set((current) => ({ bound: { ...current.bound, [dataSourceId]: stateOf(binding) } })),
   dismissBanner: () => set({ bannerDismissed: true }),
   mark: (dataSourceId, bound, state) =>
     set((current) => {

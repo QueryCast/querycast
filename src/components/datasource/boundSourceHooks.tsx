@@ -56,7 +56,7 @@ export function useReconnect(dsId: string) {
   return { start, running: action.running, outcome: action.outcome };
 }
 
-export type Reconnect = ReturnType<typeof useReconnect>;
+type Reconnect = ReturnType<typeof useReconnect>;
 
 export function ReconnectButton({
   reconnect,

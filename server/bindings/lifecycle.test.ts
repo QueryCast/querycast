@@ -759,7 +759,9 @@ describe("a removed bound source", () => {
     const at = server.now().toISOString();
     await sql`insert into users (id, name, email, email_verified, created_at, updated_at) values ('grace', 'Grace', 'grace@example.com', false, ${at}, ${at})`.execute(db);
     await ensureMember(db, "grace", DEFAULT_WORKSPACE_ID, "editor");
-    expect(await db.selectFrom("sheet_bindings").select("data_source_id").execute()).toEqual([{ data_source_id: "ds3" }]);
+    const both = { ...report, dataSources: [...report.dataSources, sheetSource("ds3")] };
+    expect((await server.reports.save(created.id, both, rev + 3)).ok).toBe(true);
+    expect(Object.keys((await readStored(server, created.id)).bindings)).toEqual(["ds3"]);
   });
 
   it("restoring a version without a bound source keeps its binding, so restoring back finds the source bound", async () => {

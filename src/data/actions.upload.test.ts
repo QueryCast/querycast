@@ -3,8 +3,10 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { createEmptyReport } from "../document/factory";
 import { useDocumentStore } from "../document/store";
 import { attachFile } from "./actions";
+import { useWorkbookSheetPrompt } from "../ui/workbookSheetPrompt";
 import { useDataStatus } from "./status";
 import { UploadError, uploadFile } from "./uploadFile";
+import { listWorkbookSheets } from "./xlsx";
 
 const mockedServerConfig = vi.fn<() => { maxSnapshotMb: number | null } | null>(() => null);
 vi.mock("../app/library", async (importOriginal) => {
@@ -16,6 +18,7 @@ vi.mock("../app/library", async (importOriginal) => {
     serverConfig: () => mockedServerConfig(),
   };
 });
+vi.mock("./xlsx", async (importOriginal) => ({ ...(await importOriginal<typeof import("./xlsx")>()), listWorkbookSheets: vi.fn() }));
 vi.mock("./uploadFile", async (importOriginal) => ({ ...(await importOriginal<typeof import("./uploadFile")>()), uploadFile: vi.fn() }));
 
 const snapshot = (hash: string) => ({ hash: hash.repeat(64), rowCount: 3, createdAt: "2026-12-01T00:00:00.000Z" });
@@ -54,4 +57,21 @@ it("refuses a file over the server's maxSnapshotMb limit before starting an uplo
   ).rejects.toThrow(/this server can read/);
   expect(onPhase).not.toHaveBeenCalled();
   mockedServerConfig.mockReturnValue(null);
+});
+
+it("replaces a workbook with one whose sheets have other names by asking which to read", async () => {
+  useDocumentStore.getState().setDataSourceSnapshot("ds", snapshot("a"), { fileName: "sales.xlsx", workbookSheet: "January" });
+  vi.mocked(listWorkbookSheets).mockResolvedValue(["February", "Notes"].map((name) => ({ name, hidden: false })));
+  vi.mocked(uploadFile).mockClear().mockResolvedValue({ fields: [], columns: ["region", "sales"], snapshot: snapshot("b") });
+  const replace = async (sheet: string | null) => {
+    const replaced = attachFile(source(), new File(["x"], "feb.xlsx"), { replaces: true });
+    await vi.waitFor(() => expect(useWorkbookSheetPrompt.getState().prompt).not.toBeNull());
+    useWorkbookSheetPrompt.getState().prompt!.answer(sheet);
+    await replaced;
+  };
+  await replace(null);
+  expect(uploadFile).not.toHaveBeenCalled();
+  await replace("February");
+  expect(uploadFile).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ sheet: "February" }));
+  expect(source()).toMatchObject({ fileName: "feb.xlsx", workbookSheet: "February", snapshot: snapshot("b") });
 });

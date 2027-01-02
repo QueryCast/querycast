@@ -23,7 +23,7 @@ function SheetChoice({ prompt }: { prompt: NonNullable<ReturnType<typeof useWork
           <h2 className="text-[15px] font-semibold text-zinc-900 text-balance">Choose a sheet</h2>
           <p id="workbook-sheet-label" className="mt-1.5 text-[13px] leading-5 text-zinc-600 text-pretty">
             <span className="break-all font-medium text-zinc-800">{prompt.fileName}</span> has {prompt.sheets.length} sheets. Pick the one
-            to add as a data source.
+            to read.
           </p>
           <div className="mt-3">
             <ChoiceList
@@ -39,7 +39,7 @@ function SheetChoice({ prompt }: { prompt: NonNullable<ReturnType<typeof useWork
             Cancel
           </Button>
           <Button type="submit" variant="primary" size="lg" disabled={selected === undefined}>
-            Add sheet
+            Use sheet
           </Button>
         </div>
       </form>

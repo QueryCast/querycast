@@ -38,6 +38,7 @@ import { mcpRoutes } from "./routes/mcp";
 import { meRoutes } from "./routes/me";
 import { reportRoutes } from "./routes/reports";
 import { sourceRoutes } from "./routes/sources";
+import { savedSourceRoutes } from "./routes/savedSources";
 import type { Settings } from "./settings";
 
 /** Facts about the connection that a `Request` does not carry. */
@@ -191,6 +192,7 @@ export function createApp(options: AppOptions): Hono<AppBindings> {
   app.route("/", liveRoutes(deps, live, queryRequestLimiter, jsonLimit));
   const reportReadCache = createReportReadCache();
   app.route("/", sourceRoutes(deps));
+  app.route("/", savedSourceRoutes(deps));
   app.route("/", reportRoutes(deps, { report: reportRequestLimiter, share: shareRequestLimiter }, reportReadCache));
   app.route("/", aiRoutes(deps));
   app.route("/", mcpRoutes(deps, live, jsonLimit));

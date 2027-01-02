@@ -1,6 +1,6 @@
 import type { ComponentType } from "react";
 import { FILE_FORMATS } from "../../data/fileFormats";
-import type { LiveSourceKind } from "../../document/types";
+import type { DataSource, LiveSourceKind } from "../../document/types";
 import { BigQueryConnectDialog } from "../BigQueryConnectDialog";
 import { ClickHouseConnectDialog } from "../ClickHouseConnectDialog";
 import { MysqlConnectDialog } from "../MysqlConnectDialog";
@@ -123,6 +123,12 @@ export const CONNECTORS: readonly Connector[] = [
     start: { kind: "dialog", Dialog: SampleDataDialog },
   },
 ];
+
+/** How a source of this kind was added. */
+export const connectorOf = (kind: DataSource["kind"]): Connector => CONNECTORS.find((c) => c.id === (kind === "sheets" ? "google-sheets" : kind)) ?? CONNECTORS[0]!;
+
+/** Data that is already here: a file shows as a table, not as something to upload. */
+export const savedSourceIcon = (connector: Connector): IconName => (connector.id === "files" ? "table" : connector.icon);
 
 /** The empty state shows this many connectors beside "All connectors". */
 export const FEATURED_COUNT = 3;

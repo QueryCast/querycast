@@ -17,6 +17,7 @@ import { LimitExceeded } from "../limits";
 import { createQueryRequestLimiter, type QueryRequestLimiter } from "../live/requestLimit";
 import { createReportReadCache, type ReportReadCache } from "../reports/readCache";
 import { WorkspaceGone } from "../reports/store";
+import { SavedSourceRefusal } from "../sources/saved";
 import { createReportWrites } from "../reports/writes";
 import { FORBIDDEN, createGuard } from "./guard";
 import { bindingsView } from "./bindings";
@@ -71,6 +72,7 @@ export function reportRoutes(
   app.onError((err, c) => {
     if (err instanceof LimitExceeded) return c.json({ ok: false, reason: "error", ...err.refusal.body }, err.refusal.status);
     if (err instanceof WorkspaceGone) return c.json(NOT_FOUND, 404);
+    if (err instanceof SavedSourceRefusal) return c.json({ ok: false, reason: "error", error: err.wording }, 409);
     throw err;
   });
 
@@ -102,7 +104,7 @@ export function reportRoutes(
       if (!body.ok) return c.json({ error: body.error }, 400);
       const full = await limits.refuseNewReport(scope.workspaceId);
       if (full) return c.json(full.body, full.status);
-      const created = await (await guardedIn(scope.workspaceId, { newReport: true })).create(body.report);
+      const created = await (await guardedIn(scope.workspaceId, { newReport: true })).create(body.report, byOf(c));
       log.debug(`created report ${created.id}`);
       return c.json({ ...created, access: scope.access }, 201);
     } finally {
@@ -254,7 +256,7 @@ export function reportRoutes(
       if (await isRemoved(db, scope.workspaceId, c.req.param("id"))) return c.json(NO_COPY, 403);
       const full = await limits.refuseNewReport(scope.workspaceId);
       if (full) return c.json(full.body, full.status);
-      const summary = await (await guardedIn(scope.workspaceId, { newReport: true })).duplicate(c.req.param("id"));
+      const summary = await (await guardedIn(scope.workspaceId, { newReport: true })).duplicate(c.req.param("id"), byOf(c));
       return summary ? c.json(summary, 201) : c.json(NOT_FOUND, 404);
     } finally {
       release();
@@ -304,21 +306,29 @@ export function reportRoutes(
   });
 
   app.put("/api/reports/:id/files/:fileId", async (c) => {
-    const body = await c.req.json<{ sha256?: unknown; name?: unknown; type?: unknown }>().catch(() => null);
+    const body = await c.req.json<{ sha256?: unknown; name?: unknown; type?: unknown; proof?: unknown }>().catch(() => null);
     if (!body || typeof body.sha256 !== "string" || !SHA256_PATTERN.test(body.sha256) || typeof body.name !== "string") {
       return c.json({ error: "Expected { sha256, name, type }" }, 400);
     }
     const scope = await guard.report(c, c.req.param("id"));
     if (!scope) return c.json(NOT_FOUND, 404);
     if (!allows(scope.access, "edit")) return c.json(FORBIDDEN, 403);
-    const result = await (await guardedIn(scope.workspaceId)).putFile(c.req.param("id"), c.req.param("fileId"), {
-      name: body.name,
-      type: typeof body.type === "string" ? body.type : "",
-      sha256: body.sha256,
-    }, byOf(c), { grantee: !allows(scope.access, "manage") });
-    if (result === "no-report") return c.json(NOT_FOUND, 404);
-    if (result === "no-blob") return c.json({ error: "The file's bytes were not uploaded" }, 409);
-    return c.body(null, 204);
+    // Checking a proof reads the whole file.
+    const release = typeof body.proof === "string" ? admit(c) : () => {};
+    if (release instanceof Response) return release;
+    try {
+      const result = await (await guardedIn(scope.workspaceId)).putFile(c.req.param("id"), c.req.param("fileId"), {
+        name: body.name,
+        type: typeof body.type === "string" ? body.type : "",
+        sha256: body.sha256,
+      }, byOf(c), { from: { person: byOf(c), guest: !allows(scope.access, "manage"), signal: c.req.raw.signal, ...(typeof body.proof === "string" && { proof: body.proof }) } });
+      if (result === "no-report") return c.json(NOT_FOUND, 404);
+      if (result === "unproved") return c.json({ error: "The file's bytes were not uploaded", code: "prove" }, 409);
+      if (result === "no-blob") return c.json({ error: "The file's bytes were not uploaded" }, 409);
+      return c.body(null, 204);
+    } finally {
+      release();
+    }
   });
 
   app.get("/api/reports/:id/files/:fileId", async (c) => {

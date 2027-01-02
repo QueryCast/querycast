@@ -62,6 +62,11 @@ _Avoid_: Data element
 A table of rows a report reads from, with its list of fields.
 _Avoid_: Dataset, connection, file
 
+**Saved source**:
+A data source kept once in a workspace, for every report there that uses it: its data and connection, and the name,
+description and field settings a new report starts from. Listed on the Data page. In the product, "saved data".
+_Avoid_: Shared dataset, template, library item
+
 **Local source**:
 A data source whose rows the server stores as a data snapshot and queries with its own DuckDB: a file (CSV, TSV, Excel,
 Parquet or JSON), or a Google Sheet.

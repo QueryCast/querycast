@@ -211,7 +211,7 @@ describe("BigQuery server routes: bindings, preview, queries, cache, jobs, secur
     expect(res.status).toBe(404);
   });
 
-  it("requires bigquery.readonly scope on bind, binds table, lists, patches, refreshes, previews, and deletes", async () => {
+  it("requires bigquery.readonly scope on bind, binds table, lists, patches, refreshes and previews", async () => {
     const sheetsOnly = await setupServer({ connectScope: CONNECT_SCOPES.join(" ") });
     const refused = await sheetsOnly.server.request(`/api/reports/${sheetsOnly.reportId}/live-bindings`, {
       method: "POST",
@@ -294,16 +294,6 @@ describe("BigQuery server routes: bindings, preview, queries, cache, jobs, secur
     const refreshed = (await refreshRes.json()) as { binding: { revision: number }; fields: { id: string }[] };
     expect(refreshed.binding.revision).toBe(firstRevision + 2);
     expect(refreshed.fields.map((f) => f.id)).toContain("channel");
-
-    const delRes = await ctx.server.request(`/api/reports/${ctx.reportId}/live-bindings/ds_bq`, {
-      method: "DELETE",
-      headers: ctx.authHeaders(),
-    });
-    expect(delRes.status).toBe(204);
-    const afterList = (await (await ctx.server.request(`/api/reports/${ctx.reportId}/live-bindings`)).json()) as {
-      bindings: Record<string, unknown>;
-    };
-    expect(afterList.bindings).toEqual({});
   });
 
   it("executes widget, controlOptions, optionsSearch, range, distinctValues, and sparkline onlyKeys specs with DB cache", async () => {
@@ -969,7 +959,7 @@ describe("BigQuery live queries: viewer scope, sharing, job races, cache upkeep"
     query: { dimensions: [{ fieldId: "order_date" }], metrics: [], filters: [], sort: [] },
     style: {},
   };
-  const holdable = (method: "pollQueryJob" | "startQuery") => {
+  const holdable = (method: "pollQueryJob" | "startQuery" | "getTable") => {
     const state = { hold: false, waiting: [] as (() => void)[], arrived: [] as (() => void)[] };
     const wrap = (api: BigQueryApi): BigQueryApi => ({
       ...api,
@@ -990,6 +980,69 @@ describe("BigQuery live queries: viewer scope, sharing, job races, cache upkeep"
     };
     return { state, wrap, waitUntilHeld, release };
   };
+
+  it("stores nothing from a refresh whose source was connected to another table meanwhile", async () => {
+    const tables = holdable("getTable");
+    const ctx = await setupServer({ accounts: true, wrapApi: tables.wrap });
+    await bind(ctx);
+    const other = { ...TABLE_REF, tableId: "orders_eu" };
+    ctx.bq.setTable({ ref: other, schema: SALES_SCHEMA, rows: SALES_ROWS, location: "EU" });
+    tables.state.hold = true;
+    const refreshing = ctx.server.request(`/api/reports/${ctx.reportId}/live-bindings/ds_bq/refresh`, { method: "POST", headers: ctx.authHeaders(), body: "{}" });
+    await tables.waitUntilHeld();
+    tables.state.hold = false;
+    await bind(ctx, other);
+    tables.release();
+    expect((await refreshing).status).toBe(409);
+    expect(JSON.parse((await ctx.server.database.db.selectFrom("live_bindings").select("target").executeTakeFirstOrThrow()).target)).toMatchObject({ tableId: "orders_eu", location: "EU" });
+  });
+
+  it("gives no result to a query that was still running when its data was taken away", async () => {
+    const ctx = await setupServer({ accounts: true });
+    await bind(ctx);
+    ctx.bq.makeNextQueryPending();
+    const { jobId } = (await (await query(ctx, { kind: "range", dimension: { fieldId: "order_date" } })).json()) as { jobId: string };
+    await ctx.server.database.db.insertInto("saved_source_links").values({ report_id: ctx.reportId, data_source_id: "ds_bq", saved_id: null, linked_by: null, created_at: "2026-01-01", updated_at: "2026-01-01" }).execute();
+    ctx.bq.completeJob("fake-bq-job-1");
+    const answer = await poll(ctx, jobId);
+    expect(answer.status).toBe(404);
+    expect(await answer.json()).toMatchObject({ status: "error", code: "no_access" });
+  });
+
+  it("marks the saved source broken when a query that took a while finds its table gone", async () => {
+    const ctx = await setupServer({ accounts: true });
+    await bind(ctx);
+    const { db } = ctx.server.database;
+    const row = await db.selectFrom("reports").selectAll().where("id", "=", ctx.reportId).executeTakeFirstOrThrow();
+    await db.insertInto("reports").values({ ...row, id: "saved", kind: "data" }).execute();
+    await db.insertInto("saved_source_links").values({ report_id: ctx.reportId, data_source_id: "ds_bq", saved_id: "saved", linked_by: row.owner, created_at: "2026-01-01", updated_at: "2026-01-01" }).execute();
+    await db.updateTable("live_bindings").set({ report_id: "saved" }).execute();
+    ctx.bq.makeNextQueryPending();
+    const { jobId } = (await (await query(ctx, { kind: "range", dimension: { fieldId: "order_date" } })).json()) as { jobId: string };
+    ctx.bq.failJob("fake-bq-job-1", new BigQueryError("not_found", "gone", 404));
+    expect((await poll(ctx, jobId)).status).not.toBe(200);
+    expect(await db.selectFrom("live_bindings").select(["report_id", "last_error_reason"]).execute()).toEqual([{ report_id: "saved", last_error_reason: "not_found" }]);
+  });
+
+  it("doesn't let someone with an edit link start the data over for the other reports that use it", async () => {
+    const ctx = await setupServer({ accounts: true });
+    await bind(ctx);
+    const { db } = ctx.server.database;
+    const at = "2026-01-01";
+    const guest = headers(await ctx.server.signIn("bea@client.test"));
+    const row = await db.selectFrom("reports").selectAll().where("id", "=", ctx.reportId).executeTakeFirstOrThrow();
+    const link = { data_source_id: "ds_bq", saved_id: "saved", linked_by: null, created_at: at, updated_at: at };
+    await db.insertInto("reports").values([{ ...row, id: "saved", kind: "data" }, { ...row, id: "other" }]).execute();
+    await db.insertInto("saved_source_links").values([{ ...link, report_id: ctx.reportId }, { ...link, report_id: "other" }]).execute();
+    await db.updateTable("live_bindings").set({ report_id: "saved" }).execute();
+    const made = await ctx.server.request(`/api/reports/${ctx.reportId}/links`, { method: "POST", headers: ctx.authHeaders(), body: JSON.stringify({ label: "Client", role: "edit" }) });
+    const { token } = (await made.json()) as { token: string };
+    expect((await ctx.server.request("/api/share/join", { method: "POST", headers: { ...guest, "x-querycast-share-token": token } })).status).toBe(200);
+
+    const refresh = (as: Record<string, string>) => ctx.server.request(`/api/reports/${ctx.reportId}/live-bindings/ds_bq/refresh`, { method: "POST", headers: as, body: "{}" });
+    expect((await refresh(guest)).status).toBe(403);
+    expect((await refresh(ctx.authHeaders())).status).toBe(200);
+  });
 
   it("a viewer's bounds and options apply the widget's inline filters, and never list a field only those filters use", async () => {
     const ctx = await setupServer({ accounts: true, inlineFilters: true });

@@ -548,6 +548,7 @@ function validateDataSource(raw: unknown, path: string, seenParameterIds: Set<st
     fileName: expectString(obj.fileName, `${path}.fileName`),
     fields: fieldsRaw.map((f, i) => validateField(f, `${path}.fields[${i}]`)),
   };
+  if (obj.description !== undefined) ds.description = expectString(obj.description, `${path}.description`);
   // The server leaves it out for someone who can't edit.
   if (kind === "sheets" && obj.sheet !== undefined) ds.sheet = validateSheetRef(obj.sheet, `${path}.sheet`);
   if (kind === "bigquery") ds.bigquery = validateBigQueryRef(obj.bigquery, `${path}.bigquery`);

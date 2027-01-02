@@ -11,10 +11,11 @@ import { isCalculatedField } from "../../src/query/formula";
 import { bindingFor } from "../bindings/store";
 import { createBigQueryRateLimiter } from "../bigquery/rateLimit";
 import type { BlobStore } from "../blobs/blobStore";
-import { heldBlobs } from "../blobs/refs";
+import { heldBlobs, referencesOf } from "../blobs/refs";
 import type { Db } from "../db/schema";
 import { SOURCE_UNAVAILABLE, type LiveBackend, type SavedReport } from "../live/service";
 import { startWithin } from "../live/start";
+import { keeperOf } from "../sources/links";
 import { SnapshotQueryError, type Snapshot, type SnapshotEngine, type SnapshotTable } from "./engine";
 
 /** Every table file names its one table the same, whichever source it came from. */
@@ -36,21 +37,30 @@ export async function snapshotHashOf(
   { report, workspaceId }: SavedReport,
   editor: { wanted?: string | undefined } | null,
 ): Promise<string | undefined> {
-  const bound = (await bindingFor(db, reportId, dataSourceId))?.snapshotHash;
+  const keeper = await keeperOf(db, reportId, dataSourceId);
+  if (keeper === null) return undefined;
+  const bound = (await bindingFor(db, keeper, dataSourceId))?.snapshotHash;
   const named = report.dataSources.find((source) => source.id === dataSourceId)?.snapshot?.hash;
-  const saved = async () => (named ? (await heldBlobs(db, workspaceId, reportId, [named]))[0] : undefined);
-  if (!editor) return bound ?? (await saved());
+  const saved = async () => (named ? (await heldBlobs(db, workspaceId, keeper, [named]))[0] : undefined);
+  if (!editor && (bound || keeper === reportId)) return bound ?? (await saved());
   const file = await db
     .selectFrom("report_files")
     .innerJoin("blobs", (join) => join.onRef("blobs.workspace_id", "=", "report_files.workspace_id").onRef("blobs.sha256", "=", "report_files.sha256"))
     .select("report_files.sha256")
     .where("report_files.workspace_id", "=", workspaceId)
-    .where("report_files.report_id", "=", reportId)
+    .where("report_files.report_id", "=", keeper)
     .where("report_files.file_id", "=", dataSourceId)
     .where("blobs.kind", "=", "snapshot")
     .executeTakeFirst();
-  const known = [bound, await saved(), file?.sha256].filter((hash): hash is string => Boolean(hash));
-  return known.find((hash) => hash === editor.wanted) ?? known[0];
+  // A report names a saved source's data as it was when the report was last saved, so the newest upload comes first.
+  const known = (keeper === reportId ? [bound, await saved(), file?.sha256] : [bound, file?.sha256, await lastOf(db, keeper), await saved()]).filter((hash): hash is string => Boolean(hash));
+  return known.find((hash) => hash === editor?.wanted) ?? known[0];
+}
+
+/** What a private sheet's saved source had when its Google account was disconnected. */
+async function lastOf(db: Db, savedId: string): Promise<string | undefined> {
+  const saved = await db.selectFrom("reports").select(["workspace_id", "json"]).where("id", "=", savedId).executeTakeFirst();
+  return saved && (await heldBlobs(db, saved.workspace_id, savedId, referencesOf(saved.json).hashes))[0];
 }
 
 export function snapshotOf(blobs: Pick<BlobStore, "stream">, workspaceId: string, sha256: string): Snapshot {

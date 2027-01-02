@@ -71,7 +71,7 @@ export function aiRoutes(deps: AppDeps): Hono<AppBindings> {
     const found = await changeDocuments(db, id, c.req.param("changeId"), ownerOf(c)!);
     const [before, after] = [found?.before && parseReport(found.before), found && parseReport(found.after)];
     if (!found || !before || !before.ok || !after || !after.ok) return c.json(GONE, 404);
-    return c.json({ change: found.change, before: before.report, after: after.report });
+    return c.json({ change: found.change, before: before.report, after: after.report, sources: found.sources });
   });
 
   app.delete("/api/reports/:id/ai-changes/:changeId", async (c) => {

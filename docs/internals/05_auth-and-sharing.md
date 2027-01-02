@@ -74,6 +74,38 @@ a route that doesn't.
   stop working, but its rows stay so the operator can undo it. Only workspace members still see it. `server/abuse.ts`
   holds the check; share-link lookup, `authorise` and the shared-with-me list each apply it.
 
+## Saved sources
+
+A [saved source](03_data-sources.md#saved-sources) is opened and edited through the report routes, so `authorise()` decides
+about it as about a report. What differs is whose it is (`reports.owner`, `reports.shared`).
+
+- **Files and public Sheets are everyone's** in the workspace: nobody's access is being lent.
+- **One that reads with a person's access** (a database, a private Sheet) is that person's until they share it. To anyone
+  else in the workspace it doesn't exist. Shared, others can use it, rename it and change its settings, but only its owner
+  can share or delete it.
+- **Taking it back** stops it in the reports other people added it to, and not in those its owner added it to, even for the
+  people who edit those: bringing it into a report is the owner's own choice to show it there. `linked_by` records whose
+  choice it was.
+- **A grant** reaches the data of its report and nothing of the saved source: not the list, not its page, and not a new
+  file while another report uses it, since that would change reports the person can't see. They can refresh a file
+  or a Sheet, as anyone looking at a report does: that reads the same data again. They can't refresh a live source another
+  report uses, since that starts every report's charts over. What someone outside the workspace added stays in the report,
+  also after they lose access.
+- **Names are unique among everything a person sees**, so the name of one that everyone sees must be free in the whole
+  workspace, private sources included.
+- A view link still reads only what its report shows.
+
+When someone leaves a workspace, what only they could use goes, and what reports still show becomes the workspace's. A
+report that had lost it, because it stopped being shared, doesn't get it back.
+
+Reading a file or a table takes long enough for a source to be shared, deleted or replaced meanwhile. So a change to one is
+checked before the work and again with the workspace held, in the transaction that stores it (`changeSource()`).
+
+**Knowing a hash opens nothing to a member either.** They read a data snapshot by its hash only while a report, or a saved
+source they can use, has it (`readableBlobs()`). Otherwise deleted or unshared data would stay within reach of anyone who had
+seen a report that used it. Importing an export has to work after the data was deleted, so registering such bytes takes proof
+of having them: a hash of the report's id and the bytes.
+
 ## Deleting an account
 
 With personal workspaces, deleting an account removes its workspace, reports, share links and grants. Its stored files go

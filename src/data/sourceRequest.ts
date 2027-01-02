@@ -47,6 +47,10 @@ function usedSource(ds: DataSource, query: Record<string, unknown>): DataSource 
   return { ...ds, fields: ds.fields.filter((field) => fields.has(field)) };
 }
 
+/** The document a source is read through: the open report, or the saved data a previewed proposal would add to it. */
+export const readThrough = (preview: Viewing["preview"], dataSourceId: string, reportId: string): string =>
+  (preview?.kind === "proposal" && preview.sources[dataSourceId]) || reportId;
+
 /** Adds an editor's unsaved fields, parameters and data to a query; the server ignores them from a viewer. */
 export function withSource<Q extends object>(whole: DataSource, viewing: Viewing, query: Q): Q & SourcePart {
   const ds = usedSource(whole, query as Record<string, unknown>);

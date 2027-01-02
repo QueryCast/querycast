@@ -29,7 +29,7 @@ async function gzipped(file: File): Promise<Blob> {
 export async function uploadFile(
   target: { reportId: string; dataSourceId: string },
   file: File,
-  opts: { sheet?: string | undefined; onPhase: (phase: Pick<SourceStatus, "phase" | "progress">) => void },
+  opts: { sheet?: string | undefined; replaces?: boolean | undefined; onPhase: (phase: Pick<SourceStatus, "phase" | "progress">) => void },
 ): Promise<UploadedFile> {
   const limitMb = (serverConfig()?.maxSnapshotMb ?? Infinity) * UNPACKED_PER_SNAPSHOT;
   if (file.size > limitMb * MB) throw new UploadError(`This file is ${Math.ceil(file.size / MB)} MB, over the ${limitMb} MB this server can read.`);
@@ -42,7 +42,7 @@ export async function uploadFile(
   } catch {
     throw new UploadError("This file could not be read from your device. Add it again.");
   }
-  const query = new URLSearchParams({ name: file.name, type: file.type, ...(opts.sheet !== undefined && { sheet: opts.sheet }), ...(compress && { gzip: "1" }) });
+  const query = new URLSearchParams({ name: file.name, type: file.type, ...(opts.sheet !== undefined && { sheet: opts.sheet }), ...(opts.replaces && { replaces: "1" }), ...(compress && { gzip: "1" }) });
   const url = `/api/reports/${encodeURIComponent(target.reportId)}/sources/${encodeURIComponent(target.dataSourceId)}/upload?${query}`;
   return new Promise((resolve, reject) => {
     // `fetch` can't say how much of a request it has sent.

@@ -1,9 +1,11 @@
 import { Fragment, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { toast } from "@ui-sdk/react/toast";
 import { formatExactTime, formatLastEdited } from "../app/formatTime";
 import { googleConnectOffered, hasPersonalWorkspace, hasSignIn, isShareViewSession, openPlanUrl, serverAuthMode, warmGoogleConnect, type WorkspaceUsage } from "../app/library";
 import { useAsyncAction } from "../hooks/useAsyncAction";
 import { LimitError } from "../persistence/httpRepositories";
 import type { ReportSummary, SharedReportSummary } from "../persistence/repositories";
+import { OUTCOME, toastOutcome, UNHURRIED, type ToastLook } from "../ui/toasts";
 import { Button, IconButton } from "./ui/Button";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { AccountMenu } from "./AccountMenu";
@@ -44,16 +46,49 @@ function AiConnectionsButton() {
   );
 }
 
-function LibraryShell({ showSignOut = false, children }: { showSignOut?: boolean; children: ReactNode }) {
+const SECTIONS = [
+  { id: "reports", label: "Reports", href: "/", icon: "bar" },
+  { id: "data", label: "Data", href: "/data", icon: "database" },
+] as const;
+
+/** The title of a library page, which also switches between its lists. */
+export function LibraryHeading({ section, action, children }: { section: (typeof SECTIONS)[number]["id"]; action?: ReactNode; children?: ReactNode }) {
+  return (
+    <div className="mb-6">
+      <h1 className="sr-only">{SECTIONS.find(({ id }) => id === section)!.label}</h1>
+      <div className="flex items-end justify-between gap-4 border-b border-border">
+        <nav aria-label="Library" className="flex gap-5 sm:gap-7">
+          {SECTIONS.map(({ id, label, href, icon }) => (
+            <a
+              key={id}
+              href={href}
+              aria-current={id === section ? "page" : undefined}
+              className={`-mb-px inline-flex h-12 items-center gap-2 border-b-2 text-base font-semibold transition-colors duration-200 motion-reduce:transition-none ${
+                id === section ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:border-border-strong hover:text-foreground"
+              }`}
+            >
+              <Icon name={icon} size={16} className={`shrink-0 ${id === section ? "text-primary" : ""}`} />
+              {label}
+            </a>
+          ))}
+        </nav>
+        {action && <div className="pb-2">{action}</div>}
+      </div>
+      {children && <p className="mt-3 text-sm text-muted-foreground text-pretty">{children}</p>}
+    </div>
+  );
+}
+
+export function LibraryShell({ showSignOut = false, children }: { showSignOut?: boolean; children: ReactNode }) {
   // Google sign-in ready before Connect is clicked, so its window opens inside the click.
   useEffect(() => warmGoogleConnect(), []);
   return (
-    <div className="flex min-h-full flex-col bg-zinc-50 text-zinc-900">
-      <header className="flex h-12 shrink-0 items-center border-b border-zinc-200 bg-white">
+    <div className="flex min-h-full flex-col bg-canvas text-foreground">
+      <header className="flex h-12 shrink-0 items-center border-b border-border bg-background">
         <div className="mx-auto flex w-full max-w-4xl items-center justify-between gap-4 px-4 sm:px-6">
           <a
             href="/"
-            className="-ml-1.5 inline-flex h-8 items-center gap-2 rounded-md px-1.5 text-zinc-900 transition-colors duration-200 hover:bg-zinc-100 motion-reduce:transition-none"
+            className="-ml-1.5 inline-flex h-8 items-center gap-2 rounded-md px-1.5 text-foreground transition-colors duration-200 hover:bg-muted motion-reduce:transition-none"
           >
             <img src="/wordmark.svg" alt="QueryCast" className="h-7 w-auto" />
           </a>
@@ -74,24 +109,27 @@ export function LibraryLoading() {
   return (
     <LibraryShell>
       <main aria-busy="true" className="mx-auto w-full max-w-4xl flex-1 px-4 py-8 sm:px-6 sm:py-12">
-        <span className="sr-only">Loading reports</span>
-        <div className="mb-6 flex items-center justify-between gap-4">
-          <div className="space-y-2">
-            <div className="h-7 w-28 animate-pulse rounded-md bg-zinc-200 motion-reduce:animate-none" />
-            <div className="h-4 w-20 animate-pulse rounded bg-zinc-100 motion-reduce:animate-none" />
+        <span className="sr-only">Loading</span>
+        <div className="mb-6">
+          <div className="flex h-[53px] items-center justify-between gap-4 border-b border-border">
+            <div className="flex gap-5 sm:gap-7">
+              <div className="h-5 w-20 animate-pulse rounded bg-border motion-reduce:animate-none" />
+              <div className="h-5 w-14 animate-pulse rounded bg-border motion-reduce:animate-none" />
+            </div>
+            <div className="h-9 w-28 animate-pulse rounded-md bg-border motion-reduce:animate-none" />
           </div>
-          <div className="h-9 w-28 animate-pulse rounded-md bg-zinc-200 motion-reduce:animate-none" />
+          <div className="mt-3 h-5 w-20 animate-pulse rounded bg-muted motion-reduce:animate-none" />
         </div>
-        <div className="overflow-hidden rounded-xl border border-zinc-200 bg-white">
-          <ul className="divide-y divide-zinc-100" aria-hidden="true">
+        <div className="overflow-hidden rounded-xl border border-border bg-background">
+          <ul className="divide-y divide-border-subtle" aria-hidden="true">
             {[0, 1, 2].map((i) => (
               <li key={i} className="flex items-center gap-3 px-4 py-3">
-                <div className="size-9 shrink-0 animate-pulse rounded-lg bg-zinc-100 motion-reduce:animate-none" />
+                <div className="size-9 shrink-0 animate-pulse rounded-lg bg-muted motion-reduce:animate-none" />
                 <div className="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                  <div className={`h-4 animate-pulse rounded bg-zinc-200 motion-reduce:animate-none ${i === 1 ? "w-52" : "w-40"}`} />
-                  <div className="h-3 w-24 animate-pulse rounded bg-zinc-100 motion-reduce:animate-none" />
+                  <div className={`h-4 animate-pulse rounded bg-border motion-reduce:animate-none ${i === 1 ? "w-52" : "w-40"}`} />
+                  <div className="h-3 w-24 animate-pulse rounded bg-muted motion-reduce:animate-none" />
                 </div>
-                <div className="size-8 shrink-0 animate-pulse rounded-md bg-zinc-100 motion-reduce:animate-none" />
+                <div className="size-8 shrink-0 animate-pulse rounded-md bg-muted motion-reduce:animate-none" />
               </li>
             ))}
           </ul>
@@ -101,24 +139,24 @@ export function LibraryLoading() {
   );
 }
 
-export function LibraryNotFound({ showSignOut }: { showSignOut: boolean }) {
+export function LibraryNotFound({ showSignOut, data = false }: { showSignOut: boolean; data?: boolean }) {
   return (
     <LibraryShell showSignOut={showSignOut}>
       <main className="mx-auto flex w-full max-w-4xl flex-1 items-center justify-center px-4 py-12 sm:px-6">
-        <section className="w-full max-w-md rounded-2xl border border-zinc-200 bg-white px-6 py-12 text-center shadow-xs">
-          <div className="mx-auto mb-4 flex size-12 items-center justify-center rounded-xl bg-zinc-100 text-zinc-500">
-            <Icon name="page" size={24} />
+        <section className="w-full max-w-md rounded-2xl border border-border bg-background px-6 py-12 text-center shadow-xs">
+          <div className="mx-auto mb-4 flex size-12 items-center justify-center rounded-xl bg-muted text-muted-foreground">
+            <Icon name={data ? "database" : "page"} size={24} />
           </div>
-          <h1 className="text-lg font-semibold text-zinc-900 text-balance">Report not found</h1>
-          <p className="mt-2 text-sm text-zinc-500 text-pretty">
-            This report may have been deleted, or the link may be incorrect.
+          <h1 className="text-lg font-semibold text-foreground text-balance">{data ? "Data not found" : "Report not found"}</h1>
+          <p className="mt-2 text-sm text-muted-foreground text-pretty">
+            {data ? "It may have been deleted, or its owner hasn’t shared it with the workspace." : "This report may have been deleted, or the link may be incorrect."}
           </p>
           <a
-            href="/"
+            href={data ? "/data" : "/"}
             className="mt-6 inline-flex h-9 items-center justify-center gap-2 rounded-md bg-primary px-4 text-sm font-semibold text-white shadow-sm transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-primary-hover active:bg-primary-pressed active:scale-[0.98] motion-reduce:transition-none motion-reduce:transform-none"
           >
             <Icon name="arrowLeft" size={14} className="shrink-0" />
-            Back to library
+            {data ? "Back to data" : "Back to library"}
           </a>
         </section>
       </main>
@@ -128,18 +166,18 @@ export function LibraryNotFound({ showSignOut }: { showSignOut: boolean }) {
 
 function StatusPage({ icon, title, children }: { icon: IconName; title: string; children: ReactNode }) {
   return (
-    <div className="flex min-h-full flex-col bg-zinc-50 text-zinc-900">
-      <header className="flex h-12 shrink-0 items-center border-b border-zinc-200 bg-white">
+    <div className="flex min-h-full flex-col bg-canvas text-foreground">
+      <header className="flex h-12 shrink-0 items-center border-b border-border bg-background">
         <div className="mx-auto flex w-full max-w-4xl items-center gap-2 px-4 sm:px-6">
           <img src="/wordmark.svg" alt="QueryCast" className="h-7 w-auto" />
         </div>
       </header>
       <main className="mx-auto flex w-full max-w-4xl flex-1 items-center justify-center px-4 py-12 sm:px-6">
-        <section className="w-full max-w-md rounded-2xl border border-zinc-200 bg-white px-6 py-12 text-center shadow-xs">
-          <div className="mx-auto mb-4 flex size-12 items-center justify-center rounded-xl bg-zinc-100 text-zinc-500">
+        <section className="w-full max-w-md rounded-2xl border border-border bg-background px-6 py-12 text-center shadow-xs">
+          <div className="mx-auto mb-4 flex size-12 items-center justify-center rounded-xl bg-muted text-muted-foreground">
             <Icon name={icon} size={24} />
           </div>
-          <h1 className="text-lg font-semibold text-zinc-900 text-balance">{title}</h1>
+          <h1 className="text-lg font-semibold text-foreground text-balance">{title}</h1>
           {children}
         </section>
       </main>
@@ -169,7 +207,7 @@ export function ShareLinkStatusPage({ status }: { status: keyof typeof SHARE_STA
   const copy = SHARE_STATUS[status];
   return (
     <StatusPage icon={copy.icon} title={copy.title}>
-      <p className="mt-2 text-sm text-zinc-500 text-pretty">{copy.body}</p>
+      <p className="mt-2 text-sm text-muted-foreground text-pretty">{copy.body}</p>
     </StatusPage>
   );
 }
@@ -177,7 +215,7 @@ export function ShareLinkStatusPage({ status }: { status: keyof typeof SHARE_STA
 export function AppErrorPage() {
   return (
     <StatusPage icon="warning" title="Something went wrong">
-      <p className="mt-2 text-sm text-zinc-500 text-pretty">QueryCast hit an unexpected problem. Reload the page to try again.</p>
+      <p className="mt-2 text-sm text-muted-foreground text-pretty">QueryCast hit an unexpected problem. Reload the page to try again.</p>
       <div className="mt-6 flex justify-center">
         <Button variant="primary" size="xl" onClick={() => window.location.reload()}>
           <Icon name="refresh" size={14} className="shrink-0" />
@@ -192,12 +230,12 @@ export function LibraryError({ showSignOut, retrying, onRetry }: { showSignOut: 
   return (
     <LibraryShell showSignOut={showSignOut}>
       <main className="mx-auto flex w-full max-w-4xl flex-1 items-center justify-center px-4 py-12 sm:px-6">
-        <section className="w-full max-w-md rounded-2xl border border-zinc-200 bg-white px-6 py-12 text-center shadow-xs">
-          <div className="mx-auto mb-4 flex size-12 items-center justify-center rounded-xl bg-red-50 text-red-600">
+        <section className="w-full max-w-md rounded-2xl border border-border bg-background px-6 py-12 text-center shadow-xs">
+          <div className="mx-auto mb-4 flex size-12 items-center justify-center rounded-xl bg-destructive-subtle text-destructive">
             <Icon name="warning" size={24} />
           </div>
-          <h1 className="text-lg font-semibold text-zinc-900 text-balance">Could not load reports</h1>
-          <p className="mt-2 text-sm text-zinc-500 text-pretty">
+          <h1 className="text-lg font-semibold text-foreground text-balance">Could not load reports</h1>
+          <p className="mt-2 text-sm text-muted-foreground text-pretty">
             Check your connection or storage access and try again.
           </p>
           <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
@@ -211,13 +249,6 @@ export function LibraryError({ showSignOut, retrying, onRetry }: { showSignOut: 
     </LibraryShell>
   );
 }
-
-type Feedback = {
-  kind: "success" | "error";
-  message: string;
-  href?: string;
-  upgradeUrl?: string;
-};
 
 type LibraryPageProps = {
   /** `null` when they have no library of their own, only reports shared with them. */
@@ -246,21 +277,38 @@ function usageSummary(count: number, usage: WorkspaceUsage | null | undefined): 
   return parts.join(" · ");
 }
 
-const errorFeedback = (err: unknown, fallback: string): Feedback =>
-  err instanceof LimitError
-    ? { kind: "error", message: err.message, ...(err.upgradeUrl && { upgradeUrl: err.upgradeUrl }) }
-    : { kind: "error", message: fallback };
+const toastCopied = (message: string, copyId: string) =>
+  void toast.success(message, { ...OUTCOME, ...UNHURRIED, action: { label: "Open", href: `/r/${encodeURIComponent(copyId)}` } });
+
+const toastError = (message: string) => toastOutcome({ kind: "error", message });
+
+async function openPlan(url: string): Promise<void> {
+  try {
+    await openPlanUrl(url);
+  } catch (err) {
+    toastError(err instanceof Error ? err.message : "Could not open plan settings. Try again.");
+    throw err;
+  }
+}
+
+/** A limit says what it is, and where to raise it. Anything else says what didn't happen. */
+function toastFailure(err: unknown, fallback: string): void {
+  if (!(err instanceof LimitError)) return toastError(fallback);
+  const { message, upgradeUrl } = err;
+  if (!upgradeUrl) return toastError(message);
+  const look: ToastLook = { pending: "Opening…" };
+  toast.error(message, { ...OUTCOME, ...UNHURRIED, action: { label: "Upgrade", onAction: () => openPlan(upgradeUrl) }, data: look });
+}
 
 export function LibraryPage({ reports, shared = [], showSignOut, onCreate, onCreateSample, onRename, onDuplicate, onDelete, onSaveCopy, usage }: LibraryPageProps) {
   const [now, setNow] = useState(() => Date.now());
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<ReportSummary | null>(null);
   const [recentCopyId, setRecentCopyId] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState<Feedback | null>(null);
-  const [leavingPlan, setLeavingPlan] = useState(false);
   const createAction = useAsyncAction<"blank" | "sample">();
-  const rowAction = useAsyncAction<string>();
   const planAction = useAsyncAction();
+  const [leavingPlan, setLeavingPlan] = useState(false);
+  const rowAction = useAsyncAction<string>();
   const creating = createAction.running;
   const creatingSample = createAction.runningKey === "sample";
   const busyId = rowAction.runningKey;
@@ -271,20 +319,6 @@ export function LibraryPage({ reports, shared = [], showSignOut, onCreate, onCre
     window.addEventListener("pageshow", reset);
     return () => window.removeEventListener("pageshow", reset);
   }, []);
-
-  const openPlan = (url: string) => {
-    if (leavingPlan) return;
-    void planAction.run(
-      async () => {
-        try {
-          await openPlanUrl(url);
-          setLeavingPlan(true);
-        } catch (err) {
-          setFeedback({ kind: "error", message: err instanceof Error ? err.message : "Could not open plan settings. Try again." });
-        }
-      },
-    );
-  };
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 30_000);
@@ -298,13 +332,13 @@ export function LibraryPage({ reports, shared = [], showSignOut, onCreate, onCre
   }, [recentCopyId]);
 
   const handleCreate = (sample = false) => {
-    setFeedback(null);
+    toastOutcome(null);
     void createAction.run(
       async () => {
         try {
           await (sample ? onCreateSample() : onCreate());
         } catch (err) {
-          setFeedback(errorFeedback(err, sample ? "Could not create the sample report. Try again." : "Could not create a new report. Try again."));
+          toastFailure(err, sample ? "Could not create the sample report. Try again." : "Could not create a new report. Try again.");
         }
       },
       { key: sample ? "sample" : "blank" },
@@ -312,15 +346,15 @@ export function LibraryPage({ reports, shared = [], showSignOut, onCreate, onCre
   };
 
   const handleRename = (report: ReportSummary, nextName: string) => {
-    setFeedback(null);
+    toastOutcome(null);
     void rowAction.run(
       async () => {
         try {
           await onRename(report.id, nextName);
           setRenamingId(null);
-          setFeedback({ kind: "success", message: `Renamed to “${nextName}”` });
+          toastOutcome({ kind: "success", message: `Renamed to “${nextName}”` });
         } catch {
-          setFeedback({ kind: "error", message: `Could not rename “${report.name}”. Try again.` });
+          toastError(`Could not rename “${report.name}”. Try again.`);
         }
       },
       { key: report.id },
@@ -328,21 +362,17 @@ export function LibraryPage({ reports, shared = [], showSignOut, onCreate, onCre
   };
 
   const handleDuplicate = (report: ReportSummary) => {
-    setFeedback(null);
+    toastOutcome(null);
     void rowAction.run(
       async () => {
         try {
           const copy = await onDuplicate(report.id);
           if (copy) {
             setRecentCopyId(copy.id);
-            setFeedback({
-              kind: "success",
-              message: `Duplicated as “${copy.name}”`,
-              href: `/r/${encodeURIComponent(copy.id)}`,
-            });
+            toastCopied(`Duplicated as “${copy.name}”`, copy.id);
           }
         } catch (err) {
-          setFeedback(errorFeedback(err, `Could not duplicate “${report.name}”. Try again.`));
+          toastFailure(err, `Could not duplicate “${report.name}”. Try again.`);
         }
       },
       { key: report.id },
@@ -351,15 +381,15 @@ export function LibraryPage({ reports, shared = [], showSignOut, onCreate, onCre
 
   const handleSaveCopy = (report: SharedReportSummary) => {
     if (!onSaveCopy) return;
-    setFeedback(null);
+    toastOutcome(null);
     void rowAction.run(
       async () => {
         try {
           const copy = await onSaveCopy(report.id);
           setRecentCopyId(copy.id);
-          setFeedback({ kind: "success", message: `Saved a copy as “${copy.name}”`, href: `/r/${encodeURIComponent(copy.id)}` });
+          toastCopied(`Saved a copy as “${copy.name}”`, copy.id);
         } catch (err) {
-          setFeedback(errorFeedback(err, `Could not save a copy of “${report.name}”. Try again.`));
+          toastFailure(err, `Could not save a copy of “${report.name}”. Try again.`);
         }
       },
       { key: report.id },
@@ -377,8 +407,8 @@ export function LibraryPage({ reports, shared = [], showSignOut, onCreate, onCre
 
   const sharedList =
     shared.length > 0 ? (
-      <div className="overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-xs">
-        <ul className="divide-y divide-zinc-100" aria-label="Shared with me">
+      <div className="overflow-hidden rounded-xl border border-border bg-background shadow-xs">
+        <ul className="divide-y divide-border-subtle" aria-label="Shared with me">
           {shared.map((report) => (
             <ReportRow
               key={report.id}
@@ -397,71 +427,24 @@ export function LibraryPage({ reports, shared = [], showSignOut, onCreate, onCre
       </div>
     ) : null;
 
-  const feedbackBanner = feedback && (
-    <div
-      role={feedback.kind === "error" ? "alert" : "status"}
-      aria-live="polite"
-      className={`mb-4 flex items-center gap-2 rounded-lg border px-3 py-2 text-sm shadow-xs ${
-        feedback.kind === "error"
-          ? "border-red-200 bg-red-50 text-red-800"
-          : "border-zinc-200 bg-white text-zinc-700"
-      }`}
-    >
-      <Icon
-        name={feedback.kind === "error" ? "warning" : "check"}
-        size={16}
-        className={`shrink-0 ${feedback.kind === "error" ? "text-red-600" : "text-emerald-600"}`}
-      />
-      <span className="min-w-0 flex-1 break-words">{feedback.message}</span>
-      {feedback.href && (
-        <a
-          href={feedback.href}
-          className="shrink-0 rounded-md px-2 py-1 text-xs font-semibold text-indigo-600 transition-colors duration-200 hover:bg-indigo-50 hover:text-indigo-700"
-        >
-          Open
-        </a>
-      )}
-      {feedback.upgradeUrl && (
-        <button
-          type="button"
-          disabled={openingPlan}
-          aria-busy={openingPlan || undefined}
-          onClick={() => openPlan(feedback.upgradeUrl!)}
-          className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold text-primary transition-colors duration-200 hover:bg-red-100/70 hover:text-primary-hover disabled:opacity-60"
-        >
-          {openingPlan && <Spinner size={12} className="shrink-0" />}
-          {openingPlan ? "Opening…" : "Upgrade"}
-        </button>
-      )}
-      <IconButton
-        label={feedback.kind === "error" ? "Dismiss error" : "Dismiss notice"}
-        className="shrink-0"
-        onClick={() => setFeedback(null)}
-      >
-        <Icon name="x" size={14} />
-      </IconButton>
-    </div>
-  );
-
   if (reports === null) {
     // No library of their own (someone outside a self-host allow-list): only what was shared with them.
     return (
       <LibraryShell showSignOut={showSignOut}>
         <main className="mx-auto w-full max-w-4xl flex-1 px-4 py-8 sm:px-6 sm:py-12">
           <div className="mb-6 min-w-0">
-            <h1 className="text-2xl font-semibold tracking-tight text-zinc-900 text-balance">Shared with me</h1>
-            <p className="mt-1 text-sm text-zinc-500">
+            <h1 className="text-2xl font-semibold tracking-tight text-foreground text-balance">Shared with me</h1>
+            <p className="mt-1 text-sm text-muted-foreground">
               {shared.length} {shared.length === 1 ? "report" : "reports"}
             </p>
           </div>
-          {feedbackBanner}
           {sharedList ?? (
-            <section className="rounded-2xl border border-zinc-200 bg-white px-6 py-12 text-center shadow-xs sm:py-16">
-              <div className="mx-auto mb-4 flex size-12 items-center justify-center rounded-xl bg-zinc-100 text-zinc-500">
+            <section className="rounded-2xl border border-border bg-background px-6 py-12 text-center shadow-xs sm:py-16">
+              <div className="mx-auto mb-4 flex size-12 items-center justify-center rounded-xl bg-muted text-muted-foreground">
                 <Icon name="link" size={24} />
               </div>
-              <h2 className="text-base font-semibold text-zinc-900 text-balance">Nothing is shared with you</h2>
-              <p className="mx-auto mt-1 max-w-sm text-sm text-zinc-500 text-pretty">
+              <h2 className="text-base font-semibold text-foreground text-balance">Nothing is shared with you</h2>
+              <p className="mx-auto mt-1 max-w-sm text-sm text-muted-foreground text-pretty">
                 Reports appear here once someone sends you an edit link and you open it.
               </p>
             </section>
@@ -474,16 +457,16 @@ export function LibraryPage({ reports, shared = [], showSignOut, onCreate, onCre
   const handleDelete = () => {
     if (!deleting) return;
     const target = deleting;
-    setFeedback(null);
+    toastOutcome(null);
     void rowAction.run(
       async () => {
         try {
           await onDelete(target.id);
           setDeleting(null);
-          setFeedback({ kind: "success", message: `Deleted “${target.name}”` });
+          toastOutcome({ kind: "success", message: `Deleted “${target.name}”` });
         } catch {
           setDeleting(null);
-          setFeedback({ kind: "error", message: `Could not delete “${target.name}”. Try again.` });
+          toastError(`Could not delete “${target.name}”. Try again.`);
         }
       },
       { key: target.id },
@@ -493,54 +476,53 @@ export function LibraryPage({ reports, shared = [], showSignOut, onCreate, onCre
   return (
     <LibraryShell showSignOut={showSignOut}>
       <main className="mx-auto w-full max-w-4xl flex-1 px-4 py-8 sm:px-6 sm:py-12">
-        <div className="mb-6 flex items-center justify-between gap-4">
-          <div className="min-w-0">
-            <h1 className="text-2xl font-semibold tracking-tight text-zinc-900 text-balance">Reports</h1>
-            {(reports.length > 0 || usage) && (
-              <p className="mt-1 text-sm text-zinc-500">
-                {usageSummary(reports.length, usage)}
-                {(usage?.upgradeUrl || usage?.manageUrl) && (
-                  <>
-                    {" · "}
-                    <button
-                      type="button"
-                      disabled={openingPlan}
-                      aria-busy={openingPlan || undefined}
-                      onClick={() => openPlan((usage.upgradeUrl ?? usage.manageUrl)!)}
-                      className="inline-flex items-center gap-1 font-medium text-primary transition-colors duration-200 hover:text-primary-hover disabled:opacity-60"
-                    >
-                      {openingPlan && <Spinner size={12} className="shrink-0" />}
-                      {openingPlan ? "Opening…" : usage.upgradeUrl ? "Upgrade" : "Manage plan"}
-                    </button>
-                  </>
-                )}
-              </p>
-            )}
-          </div>
-          {reports.length > 0 && (
-            <Button
-              variant="primary"
-              size="xl"
-              className="shrink-0 whitespace-nowrap"
-              onClick={() => handleCreate()}
-              disabled={creating}
-              aria-busy={creating || undefined}
-            >
-              {creating ? <Spinner size={14} className="shrink-0" /> : <Icon name="plus" size={14} className="shrink-0" />}
-              {creating ? "Creating…" : "New report"}
-            </Button>
+        <LibraryHeading
+          section="reports"
+          action={
+            reports.length > 0 && (
+              <Button
+                variant="primary"
+                size="xl"
+                className="shrink-0 whitespace-nowrap"
+                onClick={() => handleCreate()}
+                disabled={creating}
+                aria-busy={creating || undefined}
+              >
+                {creating ? <Spinner size={14} className="shrink-0" /> : <Icon name="plus" size={14} className="shrink-0" />}
+                {creating ? "Creating…" : "New report"}
+              </Button>
+            )
+          }
+        >
+          {(reports.length > 0 || usage) && (
+            <>
+              {usageSummary(reports.length, usage)}
+              {(usage?.upgradeUrl || usage?.manageUrl) && (
+                <>
+                  {" · "}
+                  <button
+                    type="button"
+                    disabled={openingPlan}
+                    aria-busy={openingPlan || undefined}
+                    onClick={() => void planAction.run(() => openPlan((usage.upgradeUrl ?? usage.manageUrl)!).then(() => setLeavingPlan(true)))}
+                    className="inline-flex items-center gap-1 font-medium text-primary transition-colors duration-200 hover:text-primary-hover disabled:opacity-60"
+                  >
+                    {openingPlan && <Spinner size={12} className="shrink-0" />}
+                    {openingPlan ? "Opening…" : usage.upgradeUrl ? "Upgrade" : "Manage plan"}
+                  </button>
+                </>
+              )}
+            </>
           )}
-        </div>
-
-        {feedbackBanner}
+        </LibraryHeading>
 
         {reports.length === 0 ? (
-          <section className="rounded-2xl border border-zinc-200 bg-white px-6 py-12 text-center shadow-xs sm:py-16">
-            <div className="mx-auto mb-4 flex size-12 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
+          <section className="rounded-2xl border border-border bg-background px-6 py-12 text-center shadow-xs sm:py-16">
+            <div className="mx-auto mb-4 flex size-12 items-center justify-center rounded-xl bg-primary-subtle text-primary">
               <Icon name="bar" size={24} />
             </div>
-            <h2 className="text-base font-semibold text-zinc-900 text-balance">Create your first report</h2>
-            <p className="mx-auto mt-1 max-w-sm text-sm text-zinc-500 text-pretty">
+            <h2 className="text-base font-semibold text-foreground text-balance">Create your first report</h2>
+            <p className="mx-auto mt-1 max-w-sm text-sm text-muted-foreground text-pretty">
               Add a data source, place charts on pages, and share your work. New here? Start from a sample report
               on a fictional shop’s orders.
             </p>
@@ -556,14 +538,14 @@ export function LibraryPage({ reports, shared = [], showSignOut, onCreate, onCre
                 {creating && !creatingSample ? "Creating…" : "New report"}
               </Button>
               <Button size="xl" onClick={() => handleCreate(true)} disabled={creating} aria-busy={creatingSample || undefined}>
-                {creatingSample ? <Spinner size={14} className="shrink-0 text-indigo-600" /> : <Icon name="bar" size={14} className="shrink-0" />}
+                {creatingSample ? <Spinner size={14} className="shrink-0 text-primary" /> : <Icon name="bar" size={14} className="shrink-0" />}
                 {creatingSample ? "Creating…" : "Try a sample report"}
               </Button>
             </div>
           </section>
         ) : (
-          <div className="overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-xs">
-            <ul className="divide-y divide-zinc-100">
+          <div className="overflow-hidden rounded-xl border border-border bg-background shadow-xs">
+            <ul className="divide-y divide-border-subtle">
               {reports.map((report) => (
                 <ReportRow
                   key={report.id}
@@ -584,10 +566,10 @@ export function LibraryPage({ reports, shared = [], showSignOut, onCreate, onCre
         {sharedList && (
           <section aria-labelledby="shared-with-me-heading" className="mt-10">
             <div className="mb-3 flex items-baseline justify-between gap-4">
-              <h2 id="shared-with-me-heading" className="text-base font-semibold tracking-tight text-zinc-900">
+              <h2 id="shared-with-me-heading" className="text-base font-semibold tracking-tight text-foreground">
                 Shared with me
               </h2>
-              <p className="text-sm text-zinc-500">
+              <p className="text-sm text-muted-foreground">
                 {shared.length} {shared.length === 1 ? "report" : "reports"}
               </p>
             </div>
@@ -605,14 +587,18 @@ export function LibraryPage({ reports, shared = [], showSignOut, onCreate, onCre
           onConfirm={handleDelete}
           onCancel={() => setDeleting(null)}
         >
-          <span className="font-medium text-zinc-900">{deleting.name}</span> and its stored data will be deleted. This can’t be undone.
+          <span className="font-medium text-foreground">{deleting.name}</span> will be deleted, along with any data that isn’t on the{" "}
+          <a href="/data" className="font-medium text-primary-strong hover:underline">
+            Data
+          </a>{" "}
+          page. This can’t be undone.
         </ConfirmDialog>
       )}
     </LibraryShell>
   );
 }
 
-type RowAction = { label: string; icon: IconName; onSelect: () => void; danger?: boolean };
+export type RowAction = { label: string; icon: IconName; onSelect: () => void; danger?: boolean };
 
 function ReportRow({
   report,
@@ -643,7 +629,8 @@ function ReportRow({
   if (renaming) {
     return (
       <InlineRenameRow
-        report={report}
+        name={report.name}
+        label="Report name"
         busy={busy}
         onCancel={onCancelRename}
         onCommit={onCommitRename}
@@ -654,36 +641,36 @@ function ReportRow({
   return (
     <li
       className={`flex items-center gap-2 transition-colors duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
-        highlighted ? "bg-indigo-50/50" : "hover:bg-zinc-50"
+        highlighted ? "bg-primary-subtle/50" : "hover:bg-secondary-hover"
       }`}
     >
       <a
         href={`/r/${encodeURIComponent(report.id)}`}
-        className="group flex min-w-0 flex-1 items-center gap-3 px-4 py-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500"
+        className="group flex min-w-0 flex-1 items-center gap-3 px-4 py-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
-        <span className="relative flex size-9 shrink-0 items-center justify-center rounded-lg bg-zinc-100 text-zinc-500 transition-colors duration-200 group-hover:bg-indigo-50 group-hover:text-indigo-600 motion-reduce:transition-none">
+        <span className="relative flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground transition-colors duration-200 group-hover:bg-primary-subtle group-hover:text-primary motion-reduce:transition-none">
           <Icon name="bar" size={16} />
           {brokenNote && (
             <span
               data-testid="library-broken-dot"
               title={brokenNote}
-              className="absolute -right-1 -top-1 size-2.5 rounded-full bg-amber-500 ring-2 ring-white"
+              className="absolute -right-1 -top-1 size-2.5 rounded-full bg-amber-500 ring-2 ring-background"
             />
           )}
         </span>
         <span className="flex min-w-0 flex-1 flex-col gap-0.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
           <span className="flex min-w-0 flex-col">
-            <span className="truncate text-sm font-medium text-zinc-900 transition-colors duration-200 group-hover:text-indigo-600 motion-reduce:transition-none">
+            <span className="truncate text-sm font-medium text-foreground transition-colors duration-200 group-hover:text-primary motion-reduce:transition-none">
               {report.name}
               {brokenNote && <span className="sr-only">. {brokenNote}</span>}
             </span>
-            {owner && <span className="truncate text-xs text-zinc-500">Shared by {owner}</span>}
-            {report.takenDown && <span className="text-xs text-red-700">Taken down: its links and shares show it as removed</span>}
+            {owner && <span className="truncate text-xs text-muted-foreground">Shared by {owner}</span>}
+            {report.takenDown && <span className="text-xs text-destructive-strong">Taken down: its links and shares show it as removed</span>}
           </span>
           <time
             dateTime={report.updatedAt}
             title={formatExactTime(report.updatedAt)}
-            className="shrink-0 text-xs tabular-nums text-zinc-500"
+            className="shrink-0 text-xs tabular-nums text-muted-foreground"
           >
             {formatLastEdited(report.updatedAt, now)}
           </time>
@@ -691,7 +678,7 @@ function ReportRow({
       </a>
       <div className="shrink-0 pr-3">
         {actions.length > 0 ? (
-          <ReportRowMenu reportName={report.name} busy={busy} actions={actions} />
+          <RowMenu name={report.name} busy={busy} actions={actions} />
         ) : (
           <span className="block size-8" aria-hidden="true" />
         )}
@@ -700,18 +687,20 @@ function ReportRow({
   );
 }
 
-function InlineRenameRow({
-  report,
+export function InlineRenameRow({
+  name,
+  label,
   busy,
   onCancel,
   onCommit,
 }: {
-  report: ReportSummary;
+  name: string;
+  label: string;
   busy: boolean;
   onCancel: () => void;
   onCommit: (name: string) => void;
 }) {
-  const [draft, setDraft] = useState(report.name);
+  const [draft, setDraft] = useState(name);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -726,7 +715,7 @@ function InlineRenameRow({
     e.preventDefault();
     const trimmed = draft.trim();
     if (!trimmed) return;
-    if (trimmed === report.name) {
+    if (trimmed === name) {
       onCancel();
       return;
     }
@@ -734,9 +723,9 @@ function InlineRenameRow({
   };
 
   return (
-    <li className="bg-indigo-50/40">
+    <li className="bg-primary-subtle/40">
       <form onSubmit={submit} className="flex flex-wrap items-center gap-2 px-4 py-2 sm:flex-nowrap sm:gap-3">
-        <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600">
+        <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary-subtle text-primary">
           <Icon name="edit" size={16} />
         </span>
         <input
@@ -750,9 +739,9 @@ function InlineRenameRow({
               onCancel();
             }
           }}
-          aria-label="Report name"
+          aria-label={label}
           spellCheck={false}
-          className="h-9 min-w-0 flex-1 rounded-md border border-indigo-400 bg-white px-3 text-sm font-medium text-zinc-900 outline-none ring-2 ring-indigo-100 disabled:bg-zinc-50 disabled:text-zinc-400"
+          className="h-9 min-w-0 flex-1 rounded-md border border-primary-border bg-background px-3 text-sm font-medium text-foreground outline-none ring-2 ring-primary-soft disabled:bg-canvas disabled:text-subtle-foreground"
         />
         <div className="flex w-full shrink-0 items-center justify-end gap-2 sm:w-auto">
           <Button
@@ -786,7 +775,7 @@ function InlineRenameRow({
   );
 }
 
-function ReportRowMenu({ reportName, busy, actions }: { reportName: string; busy: boolean; actions: RowAction[] }) {
+export function RowMenu({ name, busy, disabled = busy, actions }: { name: string; busy: boolean; disabled?: boolean; actions: RowAction[] }) {
   const [anchor, setAnchor] = useState<HTMLSpanElement | null>(null);
   const [open, setOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -823,37 +812,37 @@ function ReportRowMenu({ reportName, busy, actions }: { reportName: string; busy
   };
 
   const itemClass =
-    "flex h-8 w-full items-center gap-2 whitespace-nowrap rounded-md px-2 text-left text-sm text-zinc-700 transition-colors duration-200 hover:bg-zinc-100 hover:text-zinc-900 focus-visible:bg-zinc-100 focus-visible:text-zinc-900 focus-visible:outline-none";
+    "flex h-8 w-full items-center gap-2 whitespace-nowrap rounded-md px-2 text-left text-sm text-secondary-foreground transition-colors duration-200 hover:bg-muted hover:text-foreground focus-visible:bg-muted focus-visible:text-foreground focus-visible:outline-none";
   const dangerItemClass =
-    "flex h-8 w-full items-center gap-2 whitespace-nowrap rounded-md px-2 text-left text-sm text-red-600 transition-colors duration-200 hover:bg-red-50 hover:text-red-700 focus-visible:bg-red-50 focus-visible:text-red-700 focus-visible:outline-none";
+    "flex h-8 w-full items-center gap-2 whitespace-nowrap rounded-md px-2 text-left text-sm text-destructive transition-colors duration-200 hover:bg-destructive-subtle hover:text-destructive-strong focus-visible:bg-destructive-subtle focus-visible:text-destructive-strong focus-visible:outline-none";
 
   return (
     <>
       <span ref={setAnchor} className="inline-flex">
         <IconButton
-          label={`Actions for ${reportName}`}
+          label={`Actions for ${name}`}
           aria-haspopup="menu"
           aria-expanded={open}
-          disabled={busy}
+          disabled={disabled}
           tone="subtle"
           size="lg"
           active={open}
           onClick={() => setOpen((prev) => !prev)}
         >
-          {busy ? <Spinner size={14} className="text-indigo-600" /> : <Icon name="more" size={16} />}
+          {busy ? <Spinner size={14} className="text-primary" /> : <Icon name="more" size={16} />}
         </IconButton>
       </span>
-      <Popover label={`Actions for ${reportName}`} anchor={anchor} open={open} onClose={close} align="end" width={176}>
+      <Popover label={`Actions for ${name}`} anchor={anchor} open={open} onClose={close} align="end" width={200}>
         <div
           ref={menuRef}
           role="menu"
-          aria-label={`Actions for ${reportName}`}
+          aria-label={`Actions for ${name}`}
           onKeyDown={onMenuKeyDown}
           className="flex flex-col p-1"
         >
           {actions.map((action, i) => (
             <Fragment key={action.label}>
-              {action.danger && i > 0 && <div role="separator" className="my-1 border-t border-zinc-100" />}
+              {action.danger && i > 0 && <div role="separator" className="my-1 border-t border-border-subtle" />}
               <button
                 type="button"
                 role="menuitem"
@@ -863,7 +852,7 @@ function ReportRowMenu({ reportName, busy, actions }: { reportName: string; busy
                   action.onSelect();
                 }}
               >
-                <Icon name={action.icon} size={14} className={action.danger ? "shrink-0" : "shrink-0 text-zinc-500"} />
+                <Icon name={action.icon} size={14} className={action.danger ? "shrink-0" : "shrink-0 text-muted-foreground"} />
                 {action.label}
               </button>
             </Fragment>

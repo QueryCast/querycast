@@ -19,9 +19,19 @@ export type AiChange = {
   revAfter: number | null;
 };
 
-export type AiChangeDocuments = { change: AiChange; before: string | null; after: string };
+/** Saved sources a proposal adds, by the source's id in the report. */
+export type ProposedSources = Record<string, string>;
+
+export type AiChangeDocuments = { change: AiChange; before: string | null; after: string; sources: ProposedSources };
 
 const COLUMNS = ["id", "report_id", "owner", "tool", "status", "summary", "created_at", "rev_after"] as const;
+
+const documentsOf = (row: AiChangesTable): AiChangeDocuments => ({
+  change: changeOf(row),
+  before: row.before_json,
+  after: row.after_json,
+  sources: row.sources === null ? {} : (JSON.parse(row.sources) as ProposedSources),
+});
 
 const changeOf = (row: Pick<AiChangesTable, (typeof COLUMNS)[number]>): AiChange => ({
   id: row.id,
@@ -51,7 +61,7 @@ export type NewAiChange = {
   before: string | null;
   after: string;
   at: Date;
-} & ({ status: "applied"; revAfter: number } | { status: "proposed"; builtOn: string | null });
+} & ({ status: "applied"; revAfter: number } | { status: "proposed"; builtOn: string | null; sources: ProposedSources });
 
 /** The proposal a new one was built on was replaced, applied or discarded meanwhile, so saving it would undo that. */
 export class ProposalMoved extends Error {}
@@ -86,6 +96,7 @@ export async function recordChange(trx: Db, change: NewAiChange): Promise<string
       rev_after: change.status === "applied" ? change.revAfter : null,
       before_json: change.before,
       after_json: change.after,
+      sources: change.status === "proposed" ? JSON.stringify(change.sources) : null,
       created_at: change.at.toISOString(),
     })
     .execute();
@@ -116,7 +127,7 @@ export async function proposalOf(db: Db, reportId: string, owner: string): Promi
     .where("owner", "=", owner)
     .where("status", "=", "proposed")
     .executeTakeFirst();
-  return row ? { change: changeOf(row), before: row.before_json, after: row.after_json } : null;
+  return row ? documentsOf(row) : null;
 }
 
 /** An edit any editor may undo, newest first, and the proposals waiting for `owner` alone. */
@@ -136,7 +147,7 @@ export async function changesIn(db: Db, reportId: string, owner: string): Promis
 export async function changeDocuments(db: Db, reportId: string, id: string, owner: string): Promise<AiChangeDocuments | null> {
   const row = await db.selectFrom("ai_changes").selectAll().where("report_id", "=", reportId).where("id", "=", id).executeTakeFirst();
   if (!row || (row.status === "proposed" && row.owner !== owner)) return null;
-  return { change: changeOf(row), before: row.before_json, after: row.after_json };
+  return documentsOf(row);
 }
 
 /** Undone, applied by a person, or turned down: there is nothing left to do with it. */

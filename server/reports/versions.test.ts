@@ -39,7 +39,7 @@ async function setup() {
       at += ms;
     },
   };
-  const reports = createReportStore(database.db, { now: clock.now, blobs: { head: async () => null, touch: async () => {}, copy: async () => false, delete: async () => {} } });
+  const reports = createReportStore(database.db, { now: clock.now, blobs: { head: async () => null, touch: async () => {}, copy: async () => false, stream: async () => null, delete: async () => {} } });
   const versions = createVersionStore(database.db, { now: clock.now });
   const created = await reports.create({ ...createEmptyReport(), name: "v" });
   const edit = async (name: string) => {
@@ -179,7 +179,7 @@ describe("pruning old versions", () => {
     open.push(database);
     let at = new Date("2026-01-01T00:00:00Z").getTime();
     const clock = { now: () => new Date(at), advance: (ms: number) => { at += ms; } };
-    const reports = createReportStore(database.db, { now: clock.now, blobs: { head: async () => null, touch: async () => {}, copy: async () => false, delete: async () => {} } });
+    const reports = createReportStore(database.db, { now: clock.now, blobs: { head: async () => null, touch: async () => {}, copy: async () => false, stream: async () => null, delete: async () => {} } });
     const versions = createVersionStore(database.db, { now: clock.now, maxVersions: 3, maxJsonBytes: 4_000, maxBlobBytes: 150 });
     const created = await reports.create({ ...createEmptyReport(), name: "v0" });
 

@@ -19,9 +19,9 @@ do both.
 
 ## Data
 
-Reports name data; server rows say what it is. `add_source` copies the binding of a source in a report the person can edit
-and gives it an unguessable id, since the binding exists before the saved report names it. Only the person who connected a
-live source or a private Sheet can copy it: its queries spend their credential. Stored data never crosses workspaces.
+Reports name data; server rows say what it is. `add_source` links a [saved source](03_data-sources.md#saved-sources) the
+person can use, by the same rule as the Data page, in the transaction that saves the report. A saved source's description
+goes to the AI with its fields.
 
 Queries go through the same planner, cache and limits as charts, plus one request limit per person across all their tools.
 
@@ -49,6 +49,10 @@ A change waits as a proposal when the report has a share link in force or the pe
 (`server/ai/approval.ts`). The save asks again inside the workspace lock, which making a share link also takes, so a link
 made meanwhile can't publish an unapproved change. A proposal is a row in `ai_changes`, seen only by the person whose tool
 made it. Applying one is an ordinary edit in their editor, merged into the report as it is by then.
+
+Saved data that a proposal adds isn't linked to the report until it is applied: everyone who can open the report could
+query it from then on. The proposal records which saved sources it wants, and its preview and the tool's own checks read
+them through the saved source, which only people who may use it can open.
 
 A tool's later edits join its waiting proposal. They are refused once the person has changed the same thing, because
 carrying the proposal forward would drop that part of it unseen. A proposal is replaced only if it is still the one the

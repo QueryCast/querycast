@@ -38,7 +38,7 @@ export type ReportEdit =
   | { op: "remove_filter"; filterId: string }
   | { op: "set_named_period"; period: Json }
   | { op: "remove_named_period"; periodId: string }
-  | { op: "add_source"; from: { reportId: string; sourceId: string }; id?: string; name?: string }
+  | { op: "add_source"; savedSourceId: string; id?: string; name?: string }
   | { op: "rename_source"; sourceId: string; name: string }
   | { op: "remove_source"; sourceId: string }
   | { op: "update_field"; sourceId: string; fieldId: string; patch: Json }
@@ -66,7 +66,7 @@ const refuse = (problem: string): never => {
 };
 
 export type EditContext = {
-  /** The source an `add_source` names, already copied for this report. */
+  /** The source an `add_source` names, as this report should hold it. */
   sourceFor?: (edit: Extract<ReportEdit, { op: "add_source" }>, index: number) => DataSource | undefined;
 };
 
@@ -210,9 +210,9 @@ function applyEdit(report: Report, edit: ReportEdit, index: number, work: Work):
       if (!report.namedPeriods?.some((p) => p.id === edit.periodId)) refuse(`there is no named period "${edit.periodId}"`);
       return removeNamedPeriod(report, edit.periodId);
     case "add_source": {
-      const copy = work.context.sourceFor?.(edit, index) ?? refuse("that data source isn't available");
-      if (report.dataSources.some((ds) => ds.id === copy.id)) refuse(`the report already has a data source "${copy.id}"`);
-      report.dataSources.push(edit.name === undefined ? copy : { ...copy, name: edit.name });
+      const added = work.context.sourceFor?.(edit, index) ?? refuse("that data source isn't available");
+      if (report.dataSources.some((ds) => ds.id === added.id)) refuse(`the report already has "${added.name}", as data source "${added.id}"`);
+      report.dataSources.push(edit.name === undefined ? added : { ...added, name: edit.name });
       return;
     }
     case "rename_source":

@@ -4,6 +4,8 @@ import { useLiveBindings } from "../app/liveBindings";
 import { getActiveShareToken, reportSession } from "../app/library";
 import { useDocumentStore } from "../document/store";
 import { isLiveSource } from "../document/types";
+import { useUiStore } from "../ui/store";
+import { readThrough } from "./sourceRequest";
 import { SHARE_TOKEN_HEADER, type FetchLike } from "../persistence/httpRepositories";
 import {
   encodeLiveBatch,
@@ -248,9 +250,9 @@ export function setLiveQueryReportIdResolver(resolver: (() => string) | null): v
 
 const activeTransport = (): LiveQueryTransport => customTransport ?? defaultHttpTransport;
 
-function resolveReportId(): string {
+function resolveReportId(dataSourceId: string): string {
   if (customReportIdResolver) return customReportIdResolver();
-  return reportSession.activeId() ?? useDocumentStore.getState().report.id;
+  return readThrough(useUiStore.getState().preview, dataSourceId, reportSession.activeId() ?? useDocumentStore.getState().report.id);
 }
 
 function createAbortError(): Error {
@@ -768,7 +770,7 @@ export function runLiveQuery<R extends LiveQueryRequest>(
 ): Promise<LiveReadyResponse<R>> {
   if (opts.signal?.aborted) return Promise.reject(createAbortError());
 
-  const reportId = opts.reportId ?? resolveReportId();
+  const reportId = opts.reportId ?? resolveReportId(request.dataSourceId);
   const key = liveQueryCacheKey(reportId, request);
   const state = useLiveQueryStore.getState();
   const globalEpoch = state.globalEpoch;
@@ -922,7 +924,9 @@ export function useLiveQuery<R extends LiveQueryRequest>(
   request: R | null,
 ): { outcome: LiveQueryOutcome<LiveReadyResponse<R>> | undefined; loading: boolean; retry: () => void } {
   const docReportId = useDocumentStore((s) => s.report.id);
-  const reportId = useQueryReportId(docReportId);
+  const preview = useUiStore((s) => s.preview);
+  const openReportId = useQueryReportId(docReportId);
+  const reportId = request ? readThrough(preview, request.dataSourceId, openReportId) : openReportId;
   const key = request ? liveQueryCacheKey(reportId, request) : null;
   const dataSourceId = request?.dataSourceId ?? null;
   const entry = useLiveQueryStore((s) => (key === null ? undefined : s.entries.get(key)));

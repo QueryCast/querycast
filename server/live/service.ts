@@ -59,6 +59,7 @@ import { credentialStillEdits, type EditAccessDeps } from "../bindings/editAcces
 import { DEFAULT_IN_FLIGHT_WAIT_MS, type BigQueryRateLimiter } from "../bigquery/rateLimit";
 import type { Db } from "../db/schema";
 import type { Logger } from "../log";
+import { keeperOf } from "../sources/links";
 import { hashLiveSql, type CachedLiveEntry } from "./cache";
 import { coalesceLiveSql, type CoalescedPlan, type CoalesceOptions } from "./coalesce";
 
@@ -118,6 +119,7 @@ export type LiveServiceResponse = {
 
 /** The binding row's columns every live source has. */
 export type LiveBinding = {
+  /** The document that keeps the source, which for a saved one is not the report asking. */
   reportId: string;
   dataSourceId: string;
   /** Whose stored credential the source runs on; `null` for one that needs none. */
@@ -1605,27 +1607,27 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
     if (reason) await backend.recordError(binding.reportId, binding.dataSourceId, reason, nowFn()).catch(() => undefined);
   }
 
+  async function notConnected(reportId: string, dataSourceId: string, isEditor: boolean): Promise<string> {
+    if (!isEditor) return "This data source is currently unavailable.";
+    return (await keeperOf(db, reportId, dataSourceId)) === null
+      ? "This data was deleted, or its owner stopped sharing it. Ask them to share it again, or connect it with your own connection."
+      : "This data source isn't connected on the server. Reconnect it to run queries.";
+  }
+
+  const noAccess = async ({ reportId, dataSourceId, isEditor }: PendingJob): Promise<LiveServiceResponse> => ({
+    status: 404,
+    body: { status: "error", error: await notConnected(reportId, dataSourceId, isEditor), code: "no_access" },
+  });
+
   /** Re-reads the live binding before submitting any fresh statement on poll so account replacement, cap updates, or unbinds take effect. */
   async function refreshPollTarget(jobId: string, job: PendingJob): Promise<{ ok: true; target: LiveTarget } | { ok: false; response: LiveServiceResponse }> {
     const fresh = await job.backend.find(job.reportId, job.dataSourceId, job.savedReport, job.draft);
     if (!fresh) {
       if (jobs.get(jobId) === job) jobs.delete(jobId);
       await cancelSlotsBestEffort(job.slots.values());
-      return {
-        ok: false,
-        response: {
-          status: 404,
-          body: {
-            status: "error",
-            error: job.isEditor
-              ? "This data source isn't connected on the server. Reconnect it to run queries."
-              : "This data source is currently unavailable.",
-            code: "no_access",
-          },
-        },
-      };
+      return { ok: false, response: await noAccess(job) };
     }
-    if (fresh.table !== job.target.table || fresh.binding.revision !== job.target.binding.revision) {
+    if (fresh.binding.reportId !== job.target.binding.reportId || fresh.table !== job.target.table || fresh.binding.revision !== job.target.binding.revision) {
       if (jobs.get(jobId) === job) jobs.delete(jobId);
       await cancelSlotsBestEffort(job.slots.values());
       return { ok: false, response: JOB_NOT_FOUND };
@@ -1739,15 +1741,19 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
     } catch (err) {
       if (live()) jobs.delete(jobId);
       await cancelSlotsBestEffort(job.slots.values());
-      await maybeRecordBindingError(job.backend, job, err);
+      await maybeRecordBindingError(job.backend, job.target.binding, err);
       return errorResponse(err, job.backend, job.isEditor, log, "poll");
     }
 
     if ([...job.slots.values()].some((slot) => slot.status === "pending")) {
       return { status: 200, body: { status: "pending", pollAfterMs: DEFAULT_POLL_AFTER_MS } };
     }
+    // It may have taken minutes, and the data been deleted or stopped being shared since.
+    const still = await job.backend.find(job.reportId, job.dataSourceId, job.savedReport, job.draft);
+    if (!live()) return JOB_NOT_FOUND;
     jobs.delete(jobId);
-    return readySingle(job);
+    if (!still) return noAccess(job);
+    return still.binding.reportId === job.target.binding.reportId ? readySingle(job) : JOB_NOT_FOUND;
   }
 
   async function executeBatch(
@@ -1909,9 +1915,7 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
             status: 404,
             body: {
               status: "error",
-              error: caller.isEditor
-                ? "This data source isn't connected on the server. Reconnect it to run queries."
-                : "This data source is currently unavailable.",
+              error: await notConnected(reportId, request.dataSourceId, caller.isEditor),
               code: "no_access",
             },
           });
@@ -1998,7 +2002,7 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
 
         if (plan.kind === "widget" && Object.keys(plan.queries).length === 0) {
           if (anchorReachedSource && clearableError(binding)) {
-            await backend.clearError(reportId, binding.dataSourceId, nowFn()).catch(() => undefined);
+            await backend.clearError(binding.reportId, binding.dataSourceId, nowFn()).catch(() => undefined);
           }
           onItem(item.id, {
             status: 200,
@@ -2128,7 +2132,7 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
               item.anchorReachedSource || [...slots.values()].some((slot) => slot.status === "pending" || !slot.cached);
             if (reachedSource && clearableError(binding) && !clearedSources.has(binding.dataSourceId)) {
               clearedSources.add(binding.dataSourceId);
-              await backend.clearError(reportId, binding.dataSourceId, nowFn()).catch(() => undefined);
+              await backend.clearError(binding.reportId, binding.dataSourceId, nowFn()).catch(() => undefined);
             }
 
             if (![...slots.values()].some((slot) => slot.status === "pending")) {

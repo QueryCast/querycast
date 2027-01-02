@@ -2,6 +2,7 @@ import { PostgresAdapter } from "kysely";
 import { deleteChangesOf } from "./ai/changes";
 import { deleteBindingsForCredential, dropDetachedBindingsIn } from "./bindings/store";
 import { deleteLiveSourcesOf } from "./live/connections";
+import { releaseSaved } from "./sources/saved";
 import type { Db, MembershipRole } from "./db/schema";
 import { holdWorkspace } from "./db/workspaceLock";
 
@@ -54,6 +55,7 @@ export async function removeMember(db: Db, workspaceId: string, userId: string):
     await trx.deleteFrom("memberships").where("workspace_id", "=", workspaceId).where("user_id", "=", userId).execute();
     await deleteBindingsForCredential(trx, userId, { workspaceId });
     await deleteLiveSourcesOf(trx, userId, { workspaceId });
+    await releaseSaved(trx, userId, new Date().toISOString(), { workspaceId });
     await deleteChangesOf(trx, userId, workspaceId);
   });
 }
@@ -68,7 +70,8 @@ export async function deleteAccount(db: Db, userId: string): Promise<void> {
     const workspaceIds = owned.map((row) => row.workspace_id);
     const ownedSet = new Set(workspaceIds);
     const bound = await trx.selectFrom("sheet_bindings").select("workspace_id").distinct().where("credential_user_id", "=", userId).execute();
-    const allWorkspaceIds = [...new Set([...workspaceIds, ...bound.map((row) => row.workspace_id)])].sort();
+    const saved = await trx.selectFrom("reports").select("workspace_id").distinct().where("owner", "=", userId).where("kind", "=", "data").execute();
+    const allWorkspaceIds = [...new Set([...workspaceIds, ...[...bound, ...saved].map((row) => row.workspace_id)])].sort();
     // Locked first in id order, as report and unlink writes lock workspaces before touching child rows.
     for (const id of allWorkspaceIds) {
       if (ownedSet.has(id)) {
@@ -88,6 +91,7 @@ export async function deleteAccount(db: Db, userId: string): Promise<void> {
     }
     await deleteBindingsForCredential(trx, userId);
     await deleteLiveSourcesOf(trx, userId);
+    await releaseSaved(trx, userId, new Date().toISOString());
     // No foreign key, since the shared `server` credential has no user.
     await trx.deleteFrom("google_credentials").where("user_id", "=", userId).execute();
     await trx.deleteFrom("google_pending_credentials").where("user_id", "=", userId).execute();

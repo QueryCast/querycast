@@ -74,7 +74,9 @@ test("a report exports with its Parquet snapshots and images and imports cleanly
   const stored = (await (await request.get(`/api/reports/${encodeURIComponent(id)}`)).json()) as StoredReport;
   expect(stored.report.dataSources.map((d) => [d.name, d.snapshot?.rowCount])).toEqual([["sales", 3], ["targets", 2]]);
   const files = (await (await request.get(`/api/reports/${encodeURIComponent(id)}/files`)).json()) as string[];
-  expect(files).toHaveLength(3);
+  expect(files).toEqual([expect.stringMatching(/^img_/)]);
+  const { used } = (await (await request.get(`/api/reports/${encodeURIComponent(id)}/data-sources`)).json()) as { used: Record<string, string> };
+  expect(Object.keys(used).sort()).toEqual(stored.report.dataSources.map((d) => d.id).sort());
   await remote.close();
   writeFileSync(bundlePath, "");
 });

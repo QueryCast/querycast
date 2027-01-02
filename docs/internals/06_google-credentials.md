@@ -29,8 +29,10 @@ leak, change the passwords of the database users people connected.
 A binding row (`sheet_bindings`, `live_bindings`) links a data source to a credential or connection and the exact thing to
 read: a file id and grid range, a project, dataset and table, or a schema and table. Anyone who can edit or import a report could change its JSON, so
 the server never trusts ids from it. Only the credential's user changes what a binding points at; any editor changes its
-data freshness. Bindings never travel: import, export, duplicate and Save a copy leave them behind. A duplicate or copy
-gets each bound sheet's latest snapshot in its JSON instead, so it still opens. A public sheet is bound again when an
+data freshness. A binding hangs off the [saved source](03_data-sources.md#saved-sources) that keeps the data, or off the
+report itself when its source isn't saved. Bindings never travel: import, export and Save a copy leave them behind, and the
+copy gets each bound sheet's latest snapshot in its JSON instead, so it still opens. A duplicate uses the same saved
+sources, and has no data for those the person duplicating may not use. A public sheet is bound again when an
 editor opens the copy, since that takes nobody's credential.
 
 ## Refresh on view

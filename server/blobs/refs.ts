@@ -5,6 +5,7 @@
  */
 
 import type { Db } from "../db/schema";
+import { keepersOf, readThrough } from "../sources/links";
 import { SHA256_PATTERN } from "./blobStore";
 
 export type RefOwner = { kind: "report" | "version" | "ai_change"; id: string };
@@ -69,23 +70,47 @@ export async function holdBlobs(db: Db, workspaceId: string, reportId: string, h
     .execute();
 }
 
-/** Of `hashes`, the ones this report was given (`holdBlobs`). */
-export async function heldBlobs(db: Db, workspaceId: string, reportId: string, hashes: readonly string[]): Promise<string[]> {
+/** Of `hashes`, the ones one of these reports was given (`holdBlobs`). */
+export async function heldBlobs(db: Db, workspaceId: string, reportIds: string | readonly string[], hashes: readonly string[]): Promise<string[]> {
   if (hashes.length === 0) return [];
   const rows = await db
     .selectFrom("report_blobs")
     .select("sha256")
     .where("workspace_id", "=", workspaceId)
-    .where("report_id", "=", reportId)
+    .where("report_id", "in", typeof reportIds === "string" ? [reportIds] : reportIds)
     .where("sha256", "in", hashes)
     .execute();
-  return rows.map((row) => row.sha256);
+  return [...new Set(rows.map((row) => row.sha256))];
 }
 
-export async function writeRefs(db: Db, workspaceId: string, reportId: string, owner: RefOwner, json: string): Promise<void> {
+/**
+ * Of `hashes`, the ones a member may read by naming them: nobody's data, an image, or data that some report or a saved
+ * source they can use was given. Knowing a hash isn't enough, since it outlives being shown the data. `null`: the
+ * implicit user, whose everything is.
+ */
+export async function readableBlobs(db: Db, workspaceId: string, person: string | null, hashes: readonly string[]): Promise<string[]> {
+  if (person === null || hashes.length === 0) return [...hashes];
+  const guarded = await db.selectFrom("blobs").select("sha256").where("workspace_id", "=", workspaceId).where("sha256", "in", hashes).where("kind", "!=", "image").execute();
+  if (guarded.length === 0) return [...hashes];
+  const held = await db
+    .selectFrom("report_blobs")
+    .innerJoin("reports", "reports.id", "report_blobs.report_id")
+    .select("report_blobs.sha256")
+    .where("report_blobs.workspace_id", "=", workspaceId)
+    .where("report_blobs.sha256", "in", hashes)
+    .where((eb) => eb.or([eb("reports.kind", "=", "report"), eb("reports.owner", "is", null), eb("reports.shared", "=", 1), eb("reports.owner", "=", person)]))
+    .execute();
+  const readable = new Set(held.map((row) => row.sha256));
+  return hashes.filter((sha256) => readable.has(sha256) || !guarded.some((row) => row.sha256 === sha256));
+}
+
+/** `known`: the report's `keepersOf`; the migration that first wrote refs runs before there is anything to ask. */
+export async function writeRefs(db: Db, workspaceId: string, reportId: string, owner: RefOwner, json: string, known?: ReadonlyMap<string, string | null>): Promise<void> {
   const { snapshots, fileIds: allFileIds, imageFileIds: images } = referencesOf(json);
   // A bound sheet with a snapshot has one live owner (`sheet_bindings.snapshot_hash`), so its advisory hash in saved
   // report JSON isn't also kept in `blob_refs`. Versions keep their own historical refs.
+  // A saved source's data is the saved source's to name, except in a version, which keeps what it showed.
+  const keepers = known ?? (await keepersOf(db, reportId));
   let boundIds = new Set<string>();
   if (owner.kind === "report") {
     const bound = await db
@@ -95,12 +120,13 @@ export async function writeRefs(db: Db, workspaceId: string, reportId: string, o
       .where("report_id", "=", reportId)
       .where("snapshot_hash", "is not", null)
       .execute();
-    boundIds = new Set(bound.map((row) => row.data_source_id));
+    boundIds = new Set([...bound.map((row) => row.data_source_id), ...keepers.keys()]);
   }
   const hashes = [...new Set(snapshots.filter(({ sourceId }) => !boundIds.has(sourceId)).map(({ hash }) => hash))];
   const imageSet = new Set(images);
   const fileIds = boundIds.size === 0 ? allFileIds : allFileIds.filter((id) => imageSet.has(id) || !boundIds.has(id));
-  const shas = new Set(await heldBlobs(db, workspaceId, reportId, hashes));
+  const givenTo = [reportId, ...[...keepers.values()].filter((id): id is string => id !== null)];
+  const shas = new Set(await heldBlobs(db, workspaceId, givenTo, hashes));
   if (fileIds.length > 0) {
     const files = await db
       .selectFrom("report_files")
@@ -172,13 +198,14 @@ export async function reportReferencesBlob(db: Db, workspaceId: string, reportId
     .executeTakeFirst();
   if (!report) return false;
   const { hashes, fileIds } = referencesOf(report.json);
-  if (hashes.includes(sha256) && (await heldBlobs(db, workspaceId, reportId, [sha256])).length > 0) return true;
+  const kept = await readThrough(db, reportId);
+  if (hashes.includes(sha256) && (await heldBlobs(db, workspaceId, kept, [sha256])).length > 0) return true;
   // A bound source's data snapshot, which the report JSON may not name yet.
   const bound = await db
     .selectFrom("sheet_bindings")
     .select("id")
     .where("workspace_id", "=", workspaceId)
-    .where("report_id", "=", reportId)
+    .where("report_id", "in", kept)
     .where("snapshot_hash", "=", sha256)
     .executeTakeFirst();
   if (bound) return true;
@@ -187,14 +214,14 @@ export async function reportReferencesBlob(db: Db, workspaceId: string, reportId
     .selectFrom("report_files")
     .select("sha256")
     .where("workspace_id", "=", workspaceId)
-    .where("report_id", "=", reportId)
+    .where("report_id", "in", kept)
     .where("sha256", "=", sha256)
     .where("file_id", "in", fileIds)
     .executeTakeFirst();
   return Boolean(file);
 }
 
-/** For the report's editors only (version previews): a snapshot an earlier version names and the current one may not. */
+/** For the report's editors only (version previews): a snapshot an earlier version names and the current one may not, while the report can still read its source. */
 export async function versionReferencesBlob(db: Db, workspaceId: string, reportId: string, sha256: string): Promise<boolean> {
   const versions = db.selectFrom("report_versions").select("id").where("workspace_id", "=", workspaceId).where("report_id", "=", reportId);
   const ref = await db
@@ -205,5 +232,5 @@ export async function versionReferencesBlob(db: Db, workspaceId: string, reportI
     .where("sha256", "=", sha256)
     .where("owner_id", "in", versions)
     .executeTakeFirst();
-  return Boolean(ref);
+  return Boolean(ref) && (await heldBlobs(db, workspaceId, await readThrough(db, reportId), [sha256])).length > 0;
 }

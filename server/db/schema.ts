@@ -17,6 +17,7 @@ export interface ReportsTable {
   id: string;
   workspace_id: string;
   name: string;
+  /** Of a saved source: who alone may use it until `shared`. `null`: everyone in the workspace. Nothing reads a report's. */
   owner: string | null;
   rev: number;
   /** `null` for the implicit user and rows from before migration 007. */
@@ -26,6 +27,29 @@ export interface ReportsTable {
   json: string;
   /** Set by the operator: links and grants stop opening it, and only its workspace's members still can. */
   taken_down_at?: string | null;
+  /** `data`: a saved source, which is a document with one data source and nothing on its page. Absent: `report`. */
+  kind?: ReportKind;
+  /** 1: its owner lets the whole workspace use this saved source. */
+  shared?: number;
+}
+
+export type ReportKind = "report" | "data";
+
+/**
+ * Where a report's data source keeps its data and connection: in the saved source `saved_id`, under the same data source
+ * id. Without a row the report keeps them itself. See docs/internals/03_data-sources.md.
+ */
+export interface SavedSourceLinksTable {
+  report_id: string;
+  data_source_id: string;
+  /** `null` once that saved source is deleted. */
+  saved_id: string | null;
+  /** Who brought it into the report: the owner's own reports keep an unshared source. `null` for the implicit user. */
+  linked_by: string | null;
+  created_at: string;
+  updated_at: string;
+  /** When a save last took the source out of the report. */
+  removed_at: string | null;
 }
 
 export interface ReportFilesTable {
@@ -186,6 +210,8 @@ export interface SheetBindingsTable {
   report_id: string;
   data_source_id: string;
   credential_user_id: string;
+  /** Who added the sheet. `null` for the implicit user and older rows. */
+  bound_by: string | null;
   file_id: string;
   /** The tab's sheet id (never its title) and zero-based, end-exclusive grid indices; `null` = to the edge of the tab. */
   sheet_id: number;
@@ -312,6 +338,8 @@ export interface AiChangesTable {
   /** `null`: the tool made the report. */
   before_json: string | null;
   after_json: string;
+  /** JSON, source id to saved source id: saved data a proposal adds, which the report gets only once it is applied. */
+  sources: string | null;
   created_at: string;
 }
 
@@ -339,6 +367,7 @@ export interface Schema {
   live_connections: LiveConnectionsTable;
   live_bindings: LiveBindingsTable;
   live_query_cache: LiveQueryCacheTable;
+  saved_source_links: SavedSourceLinksTable;
   oauth_consents: OauthConsentsTable;
   oauth_clients: OauthClientsTable;
   oauth_refresh_tokens: OauthTokensTable;

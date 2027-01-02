@@ -9,25 +9,28 @@ import { createEmptyReport } from "../../src/document/factory";
 import { mergeReports } from "../../src/document/merge";
 import { applyReportEdits, ReportEditError, type ReportEdit } from "../../src/document/reportEdits";
 import { isDataWidget } from "../../src/document/selectors";
+import { withFreeParameters } from "../../src/document/changes";
 import { parseReport, serializeReport } from "../../src/document/serialize";
 import { isLiveSource, type DataSource, type DataWidget, type QuerySpec, type Report } from "../../src/document/types";
 import { metricFor } from "../../src/widgets/defaults";
 import { allows, type Access, type Principal } from "../access";
 import type { AppDeps } from "../app";
-import type { Db } from "../db/schema";
+import type { Db, ReportKind } from "../db/schema";
 import { holdWorkspace } from "../db/workspaceLock";
 import { fieldFactsOf, profileOf } from "../duckdb/profile";
 import { snapshotHashOf, snapshotOf } from "../duckdb/service";
 import { sharedWith } from "../links/grants";
 import type { LiveService } from "../live/service";
 import { WorkspaceGone } from "../reports/store";
+import { withSavedData } from "../sources/links";
+import { SavedSourceRefusal, savedSourcesOf } from "../sources/saved";
 import type { ReportWrites } from "../reports/writes";
 import { approvalReason } from "./approval";
 import { changeOfRequest, proposalOf, ProposalMoved, recordChange, type AiChangeDocuments } from "./changes";
 import { checkWidgets, type CheckTarget, type WidgetCheck } from "./check";
 import { reportView, sourceView } from "./describe";
 import { AiRefusal } from "./refusal";
-import { attachSources, copySource, isAddSource, realIdsOf, reusable, withRealSourceIds, type OpenedReport, type RealIds, type SourceCopy } from "./sources";
+import { isAddSource, realIdsOf, withRealSourceIds, type AddedSource, type OpenedReport, type RealIds } from "./sources";
 
 export type AiCaller = {
   principal: Principal;
@@ -42,9 +45,10 @@ export type AiCaller = {
 
 type Opened = OpenedReport & { access: Access; rev: number };
 
+/** `added`: saved data that only the pending change has, so the report can't read it yet. */
+type Draft = { report: Report; pending: AiChangeDocuments | null; added: AddedSource[]; clashes: string[] };
+
 const LISTED = 100;
-/** Reports whose data is offered for reuse: reading each one's document is the cost. */
-const SOURCES_FROM = 60;
 const SAVE_ATTEMPTS = 3;
 const SAMPLE_ROWS = 5;
 const CHECK_ROWS = 5;
@@ -54,6 +58,7 @@ const MAX_QUERY_ROWS = 200;
 /** How long a tool that lost the answer may ask again and be told what it already did. */
 const RETRY_MS = 10 * 60_000;
 
+const NO_SUCH_DATA = "There is no such saved data, or this person can't use it. Use explore_data without a source to see what there is.";
 const MISSING = "There is no such report, or this person can't edit it. Use list_reports to see the ones they can.";
 const BLANK_PAGE = "page1";
 
@@ -70,31 +75,47 @@ export function createAiReports(deps: Pick<AppDeps, "db" | "blobs" | "authorise"
   const now = deps.now ?? (() => new Date());
   const urlOf = (caller: AiCaller, id: string) => `${caller.origin}/r/${id}`;
 
-  async function find(caller: AiCaller, reportId: string): Promise<Opened | null> {
-    const row = await db.selectFrom("reports").select(["workspace_id", "json", "rev", "taken_down_at"]).where("id", "=", String(reportId)).executeTakeFirst();
+  async function find(caller: AiCaller, reportId: string, kind: ReportKind = "report"): Promise<Opened | null> {
+    const row = await db.selectFrom("reports").select(["workspace_id", "json", "rev"]).where("id", "=", String(reportId)).where("kind", "=", kind).executeTakeFirst();
     if (!row) return null;
     const access = await authorise(caller.principal, { kind: "report", workspaceId: row.workspace_id, reportId });
     if (!allows(access, "edit")) return null;
-    const parsed = parseReport(row.json);
+    const json = await withSavedData(db, reportId, row.json);
+    const parsed = parseReport(json);
     if (!parsed.ok) throw new AiRefusal(`This report can't be read: ${parsed.error}`);
-    return { reportId, workspaceId: row.workspace_id, json: row.json, report: { ...parsed.report, id: reportId }, access, rev: Number(row.rev) };
+    return { reportId, workspaceId: row.workspace_id, json, report: { ...parsed.report, id: reportId }, access, rev: Number(row.rev) };
   }
 
   async function open(caller: AiCaller, reportId: string): Promise<Opened> {
     return (await find(caller, reportId)) ?? Promise.reject(new AiRefusal(MISSING));
   }
 
+  async function openSaved(caller: AiCaller, savedId: string): Promise<{ saved: Opened; source: DataSource }> {
+    const saved = await find(caller, savedId, "data");
+    const source = saved?.report.dataSources[0];
+    if (!saved || !source) throw new AiRefusal(NO_SUCH_DATA);
+    return { saved, source };
+  }
+
   /**
    * The report as the tool left it: with its change that waits for approval, if there is one, on top of what is saved.
    * Where the person has since changed the same thing, theirs stands, and `clashes` names it.
    */
-  async function draftOf(caller: AiCaller, opened: Opened): Promise<{ report: Report; pending: AiChangeDocuments | null; clashes: string[] }> {
+  async function draftOf(caller: AiCaller, opened: Opened): Promise<Draft> {
     const pending = await proposalOf(db, opened.reportId, caller.owner);
-    if (!pending?.before) return { report: opened.report, pending: null, clashes: [] };
+    if (!pending?.before) return { report: opened.report, pending: null, added: [], clashes: [] };
     const [before, after] = [parseReport(pending.before), parseReport(pending.after)];
     if (!before.ok || !after.ok) throw new AiRefusal("Your earlier change to this report, which is still waiting, can't be read. Ask the person to open the report and discard it.");
-    const { report, conflicts } = mergeReports(before.report, opened.report, after.report);
-    return { report: { ...report, id: opened.reportId }, pending, clashes: describeConflicts(conflicts, [opened.report, after.report, before.report]) };
+    const { report: merged, conflicts } = mergeReports(before.report, opened.report, after.report);
+    const report = { ...merged, id: opened.reportId };
+    const added: AddedSource[] = [];
+    for (const source of report.dataSources) {
+      const savedId = pending.sources[source.id];
+      if (savedId === undefined || opened.report.dataSources.some((ds) => ds.id === source.id)) continue;
+      const saved = await find(caller, savedId, "data");
+      if (saved) added.push({ source, saved });
+    }
+    return { report, pending, added, clashes: describeConflicts(conflicts, [opened.report, after.report, before.report]) };
   }
 
   const checker = (caller: AiCaller) => ({
@@ -110,10 +131,10 @@ export function createAiReports(deps: Pick<AppDeps, "db" | "blobs" | "authorise"
     },
   });
 
-  async function runnable(caller: AiCaller, home: OpenedReport, report: Report, changed: readonly string[], copies: readonly SourceCopy[]): Promise<WidgetCheck[]> {
+  async function runnable(caller: AiCaller, home: OpenedReport, report: Report, changed: readonly string[], added: readonly AddedSource[]): Promise<WidgetCheck[]> {
     const ids = new Set(changed);
     const targets = report.pages.flatMap((page) => page.widgets.filter((w): w is DataWidget => isDataWidget(w) && ids.has(w.id)).map((widget): CheckTarget => ({ pageId: page.id, widget })));
-    const checks = await checkWidgets(checker(caller), home, report, targets, { copies, rows: CHECK_ROWS });
+    const checks = await checkWidgets(checker(caller), home, report, targets, { added, rows: CHECK_ROWS });
     const failed = checks.filter((check) => check.error !== undefined);
     // Nobody is waiting for the answer any more, so nobody would know that it was saved.
     if (caller.signal?.aborted) throw new AiRefusal("The request was cancelled, so nothing was saved.");
@@ -123,29 +144,38 @@ export function createAiReports(deps: Pick<AppDeps, "db" | "blobs" | "authorise"
     return checks;
   }
 
-  async function copiesFor(caller: AiCaller, edits: readonly ReportEdit[], target: { workspaceId: string; report: Report }): Promise<{ edits: ReportEdit[]; copies: SourceCopy[]; byEdit: Map<number, SourceCopy>; ids: Record<string, string> }> {
-    const byEdit = new Map<number, SourceCopy>();
+  async function withSources(caller: AiCaller, edits: readonly ReportEdit[], target: { workspaceId: string; report: Report }): Promise<{ edits: ReportEdit[]; added: AddedSource[]; byEdit: Map<number, AddedSource>; ids: Record<string, string> }> {
+    const byEdit = new Map<number, AddedSource>();
     const names = new Map<string, RealIds>();
-    const parameterIds = new Set(target.report.dataSources.flatMap((ds) => (ds.parameters ?? []).map((p) => p.id)));
     for (const [index, edit] of edits.entries()) {
       if (!isAddSource(edit)) continue;
-      if (typeof edit.from?.reportId !== "string" || typeof edit.from.sourceId !== "string") throw new AiRefusal(`changes[${index}] (add_source): "from" needs a reportId and a sourceId. explore_data lists them.`);
-      const copy = await copySource(db, await open(caller, edit.from.reportId), edit.from.sourceId, { workspaceId: target.workspaceId, owner: caller.owner, parameterIds });
-      const name = edit.id ?? edit.from.sourceId;
-      if (names.has(name) || target.report.dataSources.some((ds) => ds.id === name)) throw new AiRefusal(`changes[${index}] (add_source): "${name}" already means another data source here. Give this one a different id.`);
-      names.set(name, realIdsOf(copy.origin.report.dataSources.find((ds) => ds.id === copy.origin.sourceId)!, copy.source));
-      for (const parameter of copy.source.parameters ?? []) parameterIds.add(parameter.id);
-      byEdit.set(index, copy);
+      if (typeof edit.savedSourceId !== "string") throw new AiRefusal(`changes[${index}] (add_source): "savedSourceId" is missing. explore_data lists the ids.`);
+      const { saved, source } = await openSaved(caller, edit.savedSourceId);
+      if (saved.workspaceId !== target.workspaceId) throw new AiRefusal(`"${source.name}" can't be used in this report, because the report belongs to someone else's workspace.`);
+      const name = edit.id ?? source.id;
+      if (names.has(name) || target.report.dataSources.some((ds) => ds.id === name)) throw new AiRefusal(`changes[${index}] (add_source): "${name}" already means a data source here. Use the one that is there, or give this one a different id.`);
+      const dataSources = [...target.report.dataSources, ...[...byEdit.values()].map((earlier) => earlier.source)];
+      const added = withFreeParameters(source, { dataSources });
+      names.set(name, realIdsOf(source, added));
+      byEdit.set(index, { source: added, saved });
     }
-    return { edits: withRealSourceIds(edits, names), copies: [...byEdit.values()], byEdit, ids: Object.fromEntries([...names].map(([name, { id }]) => [name, id])) };
+    return { edits: withRealSourceIds(edits, names), added: [...byEdit.values()], byEdit, ids: Object.fromEntries([...names].map(([name, { id }]) => [name, id])) };
   }
 
-  const applied = (report: Report, prepared: Awaited<ReturnType<typeof copiesFor>>) =>
+  const applied = (report: Report, prepared: Awaited<ReturnType<typeof withSources>>) =>
     applyReportEdits(report, prepared.edits, { sourceFor: (_edit, index) => structuredClone(prepared.byEdit.get(index)?.source) });
+
+  const refusing = (error: unknown): never => {
+    throw error instanceof SavedSourceRefusal ? new AiRefusal(error.wording) : error;
+  };
 
   const sourceIds = ({ ids }: { ids: Record<string, string> }) => (Object.keys(ids).length > 0 ? { sourceIds: ids } : {});
 
-  async function propose(caller: AiCaller, opened: Opened, report: Report, builtOn: string | null, requestHash: string, reason: string) {
+  async function propose(caller: AiCaller, opened: Opened, { report, added, pending }: { report: Report; added: readonly AddedSource[]; pending: AiChangeDocuments | null }, requestHash: string, reason: string) {
+    // With those the person can't use right now: applying asks again whether they may.
+    const savedIds = new Map([...Object.entries(pending?.sources ?? {}), ...added.map(({ source, saved }) => [source.id, saved.reportId] as const)]);
+    const proposed = new Set(report.dataSources.map(({ id }) => id));
+    const sources = Object.fromEntries([...savedIds].filter(([id]) => proposed.has(id)));
     await db.transaction().execute(async (trx) => {
       if (!(await holdWorkspace(trx, opened.workspaceId))) throw new WorkspaceGone();
       const still = await trx.selectFrom("reports").select("rev").where("id", "=", opened.reportId).executeTakeFirst();
@@ -162,7 +192,8 @@ export function createAiReports(deps: Pick<AppDeps, "db" | "blobs" | "authorise"
         after: serializeReport(report),
         at: now(),
         status: "proposed",
-        builtOn,
+        sources,
+        builtOn: pending?.change.id ?? null,
       });
     });
     return waiting(caller, opened.reportId, reason);
@@ -209,44 +240,31 @@ export function createAiReports(deps: Pick<AppDeps, "db" | "blobs" | "authorise"
       };
     },
 
-    /** Every source the person could build on, newest report first, each set of data once. */
+    /** The data the person could build on: theirs, and what their workspace shares. */
     async sources(caller: AiCaller, { search }: { search?: string | undefined }) {
-      const { reports } = await this.list(caller, {});
+      const mine = allows(await authorise(caller.principal, { kind: "workspace", workspaceId: caller.workspaceId }), "edit") ? await savedSourcesOf(db, caller.workspaceId, caller.owner) : [];
       const wanted = search?.trim().toLowerCase();
-      const seen = new Set<string>();
-      const found = [];
-      for (const { id } of reports.slice(0, SOURCES_FROM)) {
-        const opened = await find(caller, id);
-        for (const ds of opened?.report.dataSources ?? []) {
-          if (wanted && !`${ds.name} ${opened!.report.name}`.toLowerCase().includes(wanted)) continue;
-          const data = await reusable(db, opened!, ds, caller.owner);
-          const key = "refusal" in data ? `${id}/${ds.id}` : hashOf(data.kind === "live" ? [data.binding.connector, data.binding.connectionId, data.binding.target] : data.hash, ds.fields.map((f) => f.id));
-          if (seen.has(key)) continue;
-          seen.add(key);
-          found.push({
-            reportId: id,
-            reportName: opened!.report.name,
-            sourceId: ds.id,
-            name: ds.name,
-            kind: sourceView(ds).kind,
-            ...(ds.rowCount !== undefined && { rowCount: ds.rowCount }),
-            fields: ds.fields.length,
-            ...("refusal" in data ? { onlyInItsReport: data.refusal } : opened!.workspaceId !== caller.workspaceId && data.kind === "stored" ? { onlyInItsReport: "It is stored in someone else's workspace." } : {}),
-          });
-        }
-      }
-      return found.length > 0 ? { dataSources: found } : { dataSources: [], note: "No data yet. The person connects data in QueryCast: open a report and use Add data. You can't connect data yourself." };
+      const found = mine.filter(({ name, source }) => !wanted || `${name} ${source.description ?? ""}`.toLowerCase().includes(wanted));
+      if (mine.length === 0) return { dataSources: [], note: "No data yet. The person adds data in QueryCast, on the Data page or in a report. You can't connect data yourself." };
+      return {
+        dataSources: found.map(({ id, name, source, reports }) => {
+          const { kind, rowCount, description } = sourceView(source);
+          return { id, name, ...(description && { description }), kind, ...(rowCount !== undefined && { rowCount }), fields: source.fields.length, usedInReports: reports.length };
+        }),
+      };
     },
 
-    async explore(caller: AiCaller, { reportId, sourceId, query }: { reportId: string; sourceId: string; query?: Partial<QuerySpec> | undefined }) {
-      const opened = await open(caller, reportId);
-      const { report } = await draftOf(caller, opened);
-      const ds = report.dataSources.find((source) => source.id === sourceId);
+    /** One of a report's sources, or saved data on its own. */
+    async explore(caller: AiCaller, { reportId, sourceId, query }: { reportId?: string | undefined; sourceId: string; query?: Partial<QuerySpec> | undefined }) {
+      const opened = reportId === undefined ? (await openSaved(caller, sourceId)).saved : await open(caller, reportId);
+      const { report, added } = await draftOf(caller, opened);
+      const ds = reportId === undefined ? report.dataSources[0] : report.dataSources.find((source) => source.id === sourceId);
       if (!ds) throw new AiRefusal(`Report "${report.name}" has no data source "${sourceId}". It has: ${report.dataSources.map((d) => `${d.id} (${d.name})`).join(", ") || "none"}.`);
-      if (query !== undefined) return ask(caller, opened, report, ds, query);
-      const view = sourceView(ds);
+      if (query !== undefined) return ask(caller, { opened, report, added }, ds, query);
+      const view = { ...sourceView(ds), ...(reportId === undefined && { id: sourceId }) };
       if (isLiveSource(ds)) return { ...view, note: "This is a live source, so its values aren't listed here. Use query to look at some." };
-      const hash = await snapshotHashOf(db, reportId, ds.id, opened, { wanted: ds.snapshot?.hash });
+      const from = added.find(({ source }) => source.id === ds.id)?.saved ?? opened;
+      const hash = await snapshotHashOf(db, from.reportId, ds.id, from, {});
       const engine = deps.snapshots;
       if (!engine || !hash) return view;
       const snapshot = snapshotOf(blobs, opened.workspaceId, hash);
@@ -276,15 +294,15 @@ export function createAiReports(deps: Pick<AppDeps, "db" | "blobs" | "authorise"
       const blank = createEmptyReport(name.trim() || undefined);
       blank.pages[0]!.id = BLANK_PAGE;
       const home: OpenedReport = { reportId: blank.id, workspaceId: caller.workspaceId, json: serializeReport(blank), report: blank };
-      const prepared = await copiesFor(caller, changes, home);
+      const prepared = await withSources(caller, changes, home);
       const { report, changedWidgetIds } = applied(blank, prepared);
       const [first] = report.pages;
       if (first!.id === BLANK_PAGE && first!.widgets.length === 0 && report.pages.length > 1) report.pages.shift();
-      const checks = await runnable(caller, home, report, changedWidgetIds, prepared.copies);
+      const checks = await runnable(caller, home, report, changedWidgetIds, prepared.added);
 
-      const created = await (await writes.guardedIn(caller.workspaceId, { newReport: true })).create(report, byOf(caller.principal));
+      const links = prepared.added.map(({ saved }) => saved.reportId);
+      const created = await (await writes.guardedIn(caller.workspaceId, { newReport: true })).create(report, byOf(caller.principal), { links }).catch(refusing);
       try {
-        await attachSources(db, prepared.copies, { workspaceId: caller.workspaceId, reportId: created.id, by: byOf(caller.principal) }, now());
         const twin = await db.transaction().execute(async (trx) => {
           if (!(await holdWorkspace(trx, caller.workspaceId))) throw new WorkspaceGone();
           // The same request, sent again while this one was still checking its charts.
@@ -317,8 +335,7 @@ export function createAiReports(deps: Pick<AppDeps, "db" | "blobs" | "authorise"
       const before = await alreadyDone();
       if (before) return before;
 
-      const prepared = await copiesFor(caller, changes, { workspaceId: opened.workspaceId, report: (await draftOf(caller, opened)).report });
-      let attached = false;
+      const prepared = await withSources(caller, changes, { workspaceId: opened.workspaceId, report: (await draftOf(caller, opened)).report });
       for (let attempt = 0; attempt < SAVE_ATTEMPTS; attempt++) {
         if (attempt > 0) {
           opened = await open(caller, reportId);
@@ -326,7 +343,7 @@ export function createAiReports(deps: Pick<AppDeps, "db" | "blobs" | "authorise"
           const meanwhile = await alreadyDone();
           if (meanwhile) return meanwhile;
         }
-        const { report: draft, pending, clashes } = await draftOf(caller, opened);
+        const { report: draft, pending, added: waitingSources, clashes } = await draftOf(caller, opened);
         if (clashes.length > 0) {
           throw new AiRefusal(`Your earlier change is still waiting, and the report has since been changed in the same place: ${clashes.join(", ")}. Nothing was added to it. Ask the person to open the report and apply or discard that change first.`);
         }
@@ -336,14 +353,13 @@ export function createAiReports(deps: Pick<AppDeps, "db" | "blobs" | "authorise"
             ? "Only the report's owner can rename it."
             : await writes.refuseSave(caller.principal, opened.access, reportId, opened.rev, report);
         if (refused) throw new AiRefusal(refused);
-        const checks = await runnable(caller, opened, report, changedWidgetIds, prepared.copies);
-        if (!attached) await attachSources(db, prepared.copies, { workspaceId: opened.workspaceId, reportId, by: byOf(caller.principal) }, now());
-        attached = true;
+        const added = [...waitingSources, ...prepared.added];
+        const checks = await runnable(caller, opened, report, changedWidgetIds, added);
 
         // A change still waiting goes on waiting with this one, even if the report stopped being shared.
         const reason = (await approvalReason(db, reportId, opened.access, now())) ?? (pending ? "an earlier change of yours is still waiting" : null);
         if (reason) {
-          const proposed = await propose(caller, opened, report, pending?.change.id ?? null, requestHash, reason).catch((error: unknown) => {
+          const proposed = await propose(caller, opened, { report, added, pending }, requestHash, reason).catch((error: unknown) => {
             if (error instanceof ProposalMoved) return null;
             throw error;
           });
@@ -358,9 +374,9 @@ export function createAiReports(deps: Pick<AppDeps, "db" | "blobs" | "authorise"
           if (await approvalReason(trx, reportId, access, now())) throw new NeedsApproval();
           await recordChange(trx, { workspaceId, reportId, owner: caller.owner, tool: caller.tool, requestHash, summary, revBefore: rev, before: saved.previousJson, after: saved.json, at: now(), status: "applied", revAfter: saved.rev });
         };
-        const result = await writes.saveEdit(workspaceId, reportId, report, rev, byOf(caller.principal), within).catch((error: unknown) => {
+        const result = await writes.saveEdit(workspaceId, reportId, report, rev, byOf(caller.principal), { within, links: prepared.added.map(({ saved }) => saved.reportId) }).catch((error: unknown) => {
           if (error instanceof NeedsApproval) return null;
-          throw error;
+          return refusing(error);
         });
         if (result?.ok) return { status: "saved" as const, url: urlOf(caller, reportId), summary, ...sourceIds(prepared), checks };
         if (result?.reason === "not-found") throw new AiRefusal(MISSING);
@@ -371,12 +387,12 @@ export function createAiReports(deps: Pick<AppDeps, "db" | "blobs" | "authorise"
 
     async checkPage(caller: AiCaller, { reportId, pageId }: { reportId: string; pageId?: string | undefined }) {
       const opened = await open(caller, reportId);
-      const { report, pending } = await draftOf(caller, opened);
+      const { report, pending, added } = await draftOf(caller, opened);
       const page = pageId === undefined ? report.pages[0]! : report.pages.find((candidate) => candidate.id === pageId);
       if (!page) throw new AiRefusal(`There is no page "${pageId}". Pages: ${report.pages.map((p) => `${p.id} (${p.name})`).join(", ")}.`);
       const everywhere = report.pages.flatMap((p) => p.widgets.filter((w) => isDataWidget(w) && w.reportControl === true && !w.hiddenPageIds?.includes(page.id) && p !== page)) as DataWidget[];
       const targets = [...page.widgets.filter(isDataWidget), ...everywhere].map((widget): CheckTarget => ({ pageId: page.id, widget }));
-      const checks = await checkWidgets(checker(caller), opened, report, targets, { rows: PAGE_CHECK_ROWS });
+      const checks = await checkWidgets(checker(caller), opened, report, targets, { added, rows: PAGE_CHECK_ROWS });
       const layouts = new Map(targets.map(({ widget }) => [widget.id, widget.layout]));
       return {
         page: { id: page.id, name: page.name },
@@ -386,7 +402,7 @@ export function createAiReports(deps: Pick<AppDeps, "db" | "blobs" | "authorise"
     },
   };
 
-  async function ask(caller: AiCaller, opened: Opened, report: Report, ds: DataSource, asked: Partial<QuerySpec>) {
+  async function ask(caller: AiCaller, { opened, report, added }: { opened: Opened; report: Report; added: readonly AddedSource[] }, ds: DataSource, asked: Partial<QuerySpec>) {
     const limit = Math.min(Math.max(1, Math.trunc(Number(asked.limit ?? QUERY_ROWS)) || QUERY_ROWS), MAX_QUERY_ROWS);
     const metrics = (asked.metrics ?? []).map((metric) => {
       if (metric.agg !== undefined) return metric;
@@ -409,7 +425,7 @@ export function createAiReports(deps: Pick<AppDeps, "db" | "blobs" | "authorise"
     };
     const asIf = asQuery();
     const widget = asIf.pages[0]!.widgets.find((w): w is DataWidget => w.id === id && isDataWidget(w))!;
-    const [result] = await checkWidgets(checker(caller), opened, asIf, [{ pageId: page.id, widget }], { rows: limit });
+    const [result] = await checkWidgets(checker(caller), opened, asIf, [{ pageId: page.id, widget }], { added, rows: limit });
     if (result!.error !== undefined) throw new AiRefusal(result!.error);
     const { columns = [], rows = [], notes } = result!;
     return { columns, rows, ...(rows.length === limit && { note: `Only the first ${limit} rows. Add filters or fewer dimensions to see the rest.` }), ...(notes && { notes }) };

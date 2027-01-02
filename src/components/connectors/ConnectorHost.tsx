@@ -4,8 +4,8 @@ import { ConnectorGallery } from "./ConnectorGallery";
 import { closeConnectors, registerFilePicker, useConnectorStore } from "./store";
 
 /** Mounted once in the editor: the file input every "Files" tile shares, the gallery, and the open connector's dialog. */
-export function ConnectorHost() {
-  const files = useFilePicker();
+export function ConnectorHost({ singleFile }: { singleFile?: boolean }) {
+  const files = useFilePicker({ single: singleFile });
   const open = useConnectorStore((s) => s.open);
 
   useEffect(() => {

@@ -93,7 +93,9 @@ describe("images on the server", () => {
 
   it("shares blobs when duplicating a report with images and keeps the copy working if the original is deleted", async () => {
     const server = await start();
-    const original = await server.reports.create(createEmptyReport("Original"));
+    const report = createEmptyReport("Original");
+    report.pages[0]!.widgets.push({ id: "w_1", kind: "image", layout: { x: 0, y: 0, w: 4, h: 3 }, image: { fileId: "img_logo", fit: "fit", alt: "Logo" } });
+    const original = await server.reports.create(report);
     const bytes = makeBytes(512, 11);
     await server.files.put(original.id, "img_logo", new File([bytes], "img_logo.webp", { type: "image/webp" }));
 

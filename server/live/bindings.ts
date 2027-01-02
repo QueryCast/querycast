@@ -3,6 +3,7 @@ import { randomInt } from "node:crypto";
 import { PostgresAdapter, type ExpressionBuilder } from "kysely";
 import { DEFAULT_LIVE_FRESHNESS_SECONDS } from "../../src/data/liveSources";
 import type { Db, LiveBindingsTable, Schema } from "../db/schema";
+import { keeperOf, keepersOf, keptFor } from "../sources/links";
 import { getCachedLiveResult, getCachedLiveResults, putCachedLiveResult } from "./cache";
 import type { LiveBackend } from "./service";
 
@@ -51,7 +52,11 @@ async function readBinding(db: Db, reportId: string, dataSourceId: string, lock:
   return row ? bindingOf(row) : null;
 }
 
-export const getLiveBinding = (db: Db, reportId: string, dataSourceId: string) => readBinding(db, reportId, dataSourceId, false);
+/** Its `reportId` is the document that keeps it, which for a saved source is not the report asked about. */
+export async function getLiveBinding(db: Db, reportId: string, dataSourceId: string): Promise<LiveBindingRow | null> {
+  const keeper = await keeperOf(db, reportId, dataSourceId);
+  return keeper === null ? null : readBinding(db, keeper, dataSourceId, false);
+}
 
 /** The binding only if it is `connector`'s, whose target is then a `Target`. */
 export async function getBindingOf<Target>(db: Db, connector: string, reportId: string, dataSourceId: string): Promise<LiveBindingRow<Target> | null> {
@@ -60,8 +65,10 @@ export async function getBindingOf<Target>(db: Db, connector: string, reportId: 
 }
 
 export async function listLiveBindings(db: Db, reportId: string): Promise<LiveBindingRow[]> {
-  const rows = await db.selectFrom("live_bindings").selectAll().where("report_id", "=", reportId).orderBy("created_at").execute();
-  return rows.map(bindingOf);
+  const keepers = await keepersOf(db, reportId);
+  const kept = [reportId, ...[...keepers.values()].filter((id): id is string => id !== null)];
+  const rows = await db.selectFrom("live_bindings").selectAll().where("report_id", "in", kept).orderBy("created_at").execute();
+  return keptFor(reportId, keepers, rows).map(bindingOf);
 }
 
 const dropCached = (db: Db, reportId: string, dataSourceId: string) =>
@@ -79,7 +86,8 @@ export type LiveBindingInput = {
   freshnessSeconds?: number;
 };
 
-export async function upsertLiveBinding(db: Db, input: LiveBindingInput, now: Date): Promise<LiveBindingRow> {
+/** Run in a transaction. */
+export async function upsertLiveBinding(trx: Db, input: LiveBindingInput, now: Date): Promise<LiveBindingRow> {
   const at = now.toISOString();
   const { reportId, dataSourceId } = input;
   const bound = {
@@ -91,21 +99,19 @@ export async function upsertLiveBinding(db: Db, input: LiveBindingInput, now: Da
     last_error_at: null,
     updated_at: at,
   };
-  await db.transaction().execute(async (trx) => {
-    const current = input.keep && (await readBinding(trx, reportId, dataSourceId, lockRow(trx)));
-    const stored = current && current.connector === input.connector ? (current.target as Record<string, unknown>) : {};
-    const kept = Object.fromEntries((input.keep ?? []).filter((key) => key in stored).map((key) => [key, stored[key]]));
-    const target = JSON.stringify({ ...input.target, ...kept });
-    const updated = await trx
-      .updateTable("live_bindings")
-      .set((eb) => ({ ...bound, target, ...(input.freshnessSeconds !== undefined && { freshness_seconds: input.freshnessSeconds }), revision: nextRevision(eb) }))
-      .where("report_id", "=", reportId)
-      .where("data_source_id", "=", dataSourceId)
-      .executeTakeFirst();
-    if (Number(updated.numUpdatedRows) > 0) {
-      await dropCached(trx, reportId, dataSourceId);
-      return;
-    }
+  const current = input.keep && (await readBinding(trx, reportId, dataSourceId, lockRow(trx)));
+  const stored = current && current.connector === input.connector ? (current.target as Record<string, unknown>) : {};
+  const kept = Object.fromEntries((input.keep ?? []).filter((key) => key in stored).map((key) => [key, stored[key]]));
+  const target = JSON.stringify({ ...input.target, ...kept });
+  const updated = await trx
+    .updateTable("live_bindings")
+    .set((eb) => ({ ...bound, target, ...(input.freshnessSeconds !== undefined && { freshness_seconds: input.freshnessSeconds }), revision: nextRevision(eb) }))
+    .where("report_id", "=", reportId)
+    .where("data_source_id", "=", dataSourceId)
+    .executeTakeFirst();
+  if (Number(updated.numUpdatedRows) > 0) {
+    await dropCached(trx, reportId, dataSourceId);
+  } else {
     await trx
       .insertInto("live_bindings")
       .values({
@@ -120,8 +126,8 @@ export async function upsertLiveBinding(db: Db, input: LiveBindingInput, now: Da
         created_at: at,
       })
       .execute();
-  });
-  return (await getLiveBinding(db, reportId, dataSourceId))!;
+  }
+  return (await readBinding(trx, reportId, dataSourceId, false))!;
 }
 
 export type LiveBindingChange = {
@@ -134,26 +140,25 @@ export type LiveBindingChange = {
   synced?: boolean;
 };
 
-export async function changeLiveBinding(db: Db, reportId: string, dataSourceId: string, change: LiveBindingChange, now: Date): Promise<LiveBindingRow | null> {
+/** Run in a transaction. */
+export async function changeLiveBinding(trx: Db, reportId: string, dataSourceId: string, change: LiveBindingChange, now: Date): Promise<LiveBindingRow | null> {
   const at = now.toISOString();
-  return db.transaction().execute(async (trx) => {
-    const current = await readBinding(trx, reportId, dataSourceId, lockRow(trx));
-    if (!current) return null;
-    await trx
-      .updateTable("live_bindings")
-      .set((eb) => ({
-        ...(change.freshnessSeconds !== undefined && { freshness_seconds: change.freshnessSeconds }),
-        ...(change.target && { target: JSON.stringify({ ...(current.target as Record<string, unknown>), ...change.target }) }),
-        ...(change.startsRevision && { revision: nextRevision(eb) }),
-        ...(change.synced && { last_synced_at: at, last_error_reason: null, last_error_at: null }),
-        updated_at: at,
-      }))
-      .where("report_id", "=", reportId)
-      .where("data_source_id", "=", dataSourceId)
-      .execute();
-    if (change.startsRevision) await dropCached(trx, reportId, dataSourceId);
-    return readBinding(trx, reportId, dataSourceId, false);
-  });
+  const current = await readBinding(trx, reportId, dataSourceId, lockRow(trx));
+  if (!current) return null;
+  await trx
+    .updateTable("live_bindings")
+    .set((eb) => ({
+      ...(change.freshnessSeconds !== undefined && { freshness_seconds: change.freshnessSeconds }),
+      ...(change.target && { target: JSON.stringify({ ...(current.target as Record<string, unknown>), ...change.target }) }),
+      ...(change.startsRevision && { revision: nextRevision(eb) }),
+      ...(change.synced && { last_synced_at: at, last_error_reason: null, last_error_at: null }),
+      updated_at: at,
+    }))
+    .where("report_id", "=", reportId)
+    .where("data_source_id", "=", dataSourceId)
+    .execute();
+  if (change.startsRevision) await dropCached(trx, reportId, dataSourceId);
+  return readBinding(trx, reportId, dataSourceId, false);
 }
 
 export async function recordLiveBindingError(db: Db, reportId: string, dataSourceId: string, reason: string, now: Date): Promise<void> {
@@ -174,11 +179,6 @@ async function clearLiveBindingError(db: Db, reportId: string, dataSourceId: str
     .where("data_source_id", "=", dataSourceId)
     .where("last_error_reason", "in", ["no_access", "not_found", "not_editor"])
     .execute();
-}
-
-/** Its cached results go with it, through their foreign key. */
-export async function deleteLiveBinding(db: Db, reportId: string, dataSourceId: string): Promise<void> {
-  await db.deleteFrom("live_bindings").where("report_id", "=", reportId).where("data_source_id", "=", dataSourceId).execute();
 }
 
 /** The part of a backend that is the same for every connector: its cache and its binding's errors. */

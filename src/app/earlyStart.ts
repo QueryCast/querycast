@@ -1,5 +1,5 @@
 import { runLiveQuery } from "../data/liveQuery";
-import { withSource } from "../data/sourceRequest";
+import { readThrough, withSource } from "../data/sourceRequest";
 import { isDataWidget } from "../document/selectors";
 import { isLiveSource, type Report } from "../document/types";
 import { sqlSourceFor } from "../hooks/useSqlSource";
@@ -20,6 +20,7 @@ export type InitialReportLoad = {
 };
 
 const REPORT_ROUTE_RE = /^\/r\/([^/]+)\/?$/;
+const SAVED_SOURCE_ROUTE_RE = /^\/data\/([^/]+)\/?$/;
 // `/s/<token>` is a view link's own page; `/e/<token>` is the same link's embed page, the one other sites may frame.
 const SHARE_ROUTE_RE = /^\/[se]\/([^/]+)\/?$/;
 const VERSION_ROUTE_RE = /^\/r\/([^/]+)\/versions\/([^/]+)\/?$/;
@@ -54,8 +55,11 @@ export function parseProposalRoute(pathname: string): { reportId: string; change
   }
 }
 
-export function parseReportRouteId(pathname: string): string | null {
-  const match = REPORT_ROUTE_RE.exec(pathname);
+export const parseReportRouteId = (pathname: string): string | null => idIn(REPORT_ROUTE_RE, pathname);
+export const parseSavedSourceRouteId = (pathname: string): string | null => idIn(SAVED_SOURCE_ROUTE_RE, pathname);
+
+function idIn(route: RegExp, pathname: string): string | null {
+  const match = route.exec(pathname);
   if (!match) return null;
   try {
     return decodeURIComponent(match[1]!);
@@ -127,7 +131,7 @@ export function prefetchInitialQueries(
           ...(sendsDrafts && widget.query.filters.length > 0 && { filters: widget.query.filters }),
           ...(savedFilters.length > 0 && { savedFilters: savedFilters.map((p) => p.filter) }),
         }),
-        { reportId },
+        { reportId: readThrough(opts.preview, ds.id, reportId) },
       ).catch(() => undefined);
     }
     if ((plan.kind === "ready" || plan.kind === "anchor") && plan.queries) {
@@ -142,7 +146,7 @@ export function prefetchInitialQueries(
           ...(namedPeriods && namedPeriods.length > 0 && { namedPeriods }),
           today,
         }),
-        { reportId },
+        { reportId: readThrough(opts.preview, ds.id, reportId) },
       ).catch(() => undefined);
     }
   }

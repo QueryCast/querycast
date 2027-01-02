@@ -257,7 +257,7 @@ describe("a sheet in a workspace with a storage limit", () => {
     expect(await save(before)).toBe(200);
     expect(await used()).toBe(first);
 
-    // Shrinking and unlinking keeps the smaller current snapshot on the report instead of resurrecting the larger old one.
+    // Shrinking, and unlinking in one report, keeps the smaller current snapshot instead of resurrecting the larger old one.
     rows = "region\nEMEA\n";
     expect(await refresh()).toMatchObject([200, {}]);
     const smaller = await used();
@@ -270,7 +270,8 @@ describe("a sheet in a workspace with a storage limit", () => {
     expect((await bind()).body).toMatchObject({ refresh: { ok: true } });
     expect(await used()).toBe(smaller);
     const { report: doc, rev } = (await report()) as { report: Report; rev: number };
-    doc.dataSources.push({ ...doc.dataSources[0]!, id: "ds2", name: "Second" });
+    const current = (await report()).bindings.ds.snapshot;
+    doc.dataSources.push({ ...doc.dataSources[0]!, id: "ds2", name: "Second", snapshot: { ...doc.dataSources[0]!.snapshot!, hash: current.hash } });
     expect((await server.request(`${path}?baseRev=${rev}`, send("PUT", { cookie }, doc))).status).toBe(200);
     expect((await bind({ fileId: FILE }, { cookie }, "ds2")).body).toMatchObject({ refresh: { ok: true } });
     expect(await used()).toBe(smaller);

@@ -13,7 +13,7 @@ import type { QueryResult } from "../../src/query/result";
 import { isLiveSource, type DataSource, type DataWidget, type FilterState, type Report } from "../../src/document/types";
 import { autoTitle, metricDisplayName } from "../../src/widgets/title";
 import type { LiveCaller, LiveService, LiveServiceResponse } from "../live/service";
-import type { OpenedReport, SourceCopy } from "./sources";
+import type { AddedSource, OpenedReport } from "./sources";
 
 const WAIT_MS = 45_000;
 const POLL_MS = 400;
@@ -42,19 +42,18 @@ export type Checker = {
   signal?: AbortSignal | undefined;
 };
 
-/** `copies`: sources the report is about to gain, still read through the report they come from. */
-export async function checkWidgets(checker: Checker, home: OpenedReport, report: Report, targets: readonly CheckTarget[], options: { copies?: readonly SourceCopy[]; rows: number }): Promise<WidgetCheck[]> {
+/** `added`: sources the report is about to gain, still read through their saved source. */
+export async function checkWidgets(checker: Checker, home: OpenedReport, report: Report, targets: readonly CheckTarget[], options: { added?: readonly AddedSource[]; rows: number }): Promise<WidgetCheck[]> {
   const { live, caller, now } = checker;
   const today = todayIso(now, resolveCalendar(report).timeZone);
   const filters = filtersFromDefaults(report, today);
-  const copies = new Map((options.copies ?? []).map((copy) => [copy.source.id, copy]));
+  const added = new Map((options.added ?? []).map(({ source, saved }) => [source.id, saved]));
   const groups = new Map<string, { origin: OpenedReport; items: { id: string; request: LiveQueryRequest }[] }>();
   for (const { pageId, widget } of targets) {
     const ds = report.dataSources.find((source) => source.id === widget.dataSourceId);
-    const origin = copies.get(widget.dataSourceId)?.origin;
-    const request = ds && requestFor(report, pageId, widget, ds, { filters, today, readAs: origin?.sourceId ?? ds.id });
+    const request = ds && requestFor(report, pageId, widget, ds, { filters, today });
     if (!request) continue;
-    const through = origin ?? home;
+    const through = added.get(widget.dataSourceId) ?? home;
     const group = groups.get(through.reportId) ?? { origin: through, items: [] };
     group.items.push({ id: widget.id, request });
     groups.set(through.reportId, group);
@@ -89,16 +88,13 @@ async function settled(live: LiveService, reportId: string, first: LiveServiceRe
 }
 
 /** Text, input, checkbox and parameter widgets ask for nothing. */
-function requestFor(report: Report, pageId: string, whole: DataWidget, ds: DataSource, { filters, today, readAs }: { filters: FilterState; today: string; readAs: string }): LiveQueryRequest | null {
+function requestFor(report: Report, pageId: string, widget: DataWidget, ds: DataSource, { filters, today }: { filters: FilterState; today: string }): LiveQueryRequest | null {
   const calendar = resolveCalendar(report);
-  const savedFilters = appliedFilters(report, pageId, whole).map((filter) => ({ ...filter, dataSourceId: readAs }));
+  const savedFilters = appliedFilters(report, pageId, widget);
   const parameters = projectParametersForQuery(ds.parameters);
-  const widget = { ...whole, dataSourceId: readAs };
-  const active: FilterState = Object.fromEntries(
-    Object.entries(filters).filter(([, filter]) => filter.dataSourceId === ds.id).map(([key, filter]) => [key, { ...filter, dataSourceId: readAs }]),
-  );
+  const active: FilterState = Object.fromEntries(Object.entries(filters).filter(([, filter]) => filter.dataSourceId === ds.id));
   const base = {
-    dataSourceId: readAs,
+    dataSourceId: ds.id,
     sourceRevision: liveQuerySchemaSignature(ds),
     fields: projectFieldsForQuery(ds.fields),
     ...(parameters && { sourceParameters: parameters }),
