@@ -22,6 +22,8 @@ export class SavedSourceRefusal extends Error {
   }
 }
 
+class NothingStored extends Error {}
+
 const nameTaken = (name: string) => `Your workspace already has a data source called "${name}".`;
 
 const sourceIn = (json: string): DataSource | undefined => {
@@ -31,6 +33,8 @@ const sourceIn = (json: string): DataSource | undefined => {
 
 /** Who a save is by, as connections name their owners. `null` is the implicit user, or a save from before they were kept. */
 const personOf = (by: string | null): string => by ?? SERVER_CREDENTIAL_OWNER;
+
+const isMember = async (db: Db, workspaceId: string, person: string): Promise<boolean> => person === SERVER_CREDENTIAL_OWNER || Boolean(await membershipRole(db, person, workspaceId));
 
 const allSaved = (db: Db, workspaceId: string) => db.selectFrom("reports").where("workspace_id", "=", workspaceId).where("kind", "=", "data");
 
@@ -86,9 +90,9 @@ export async function saveSources(trx: Db, to: { workspaceId: string; reportId: 
     .where("blobs.kind", "=", "snapshot")
     .execute();
   const members = new Map<string, boolean>();
-  const isMember = async (userId: string) => {
-    if (!members.has(userId)) members.set(userId, userId === SERVER_CREDENTIAL_OWNER || Boolean(await membershipRole(trx, userId, workspaceId)));
-    return members.get(userId)!;
+  const belongs = async (person: string) => {
+    if (!members.has(person)) members.set(person, await isMember(trx, workspaceId, person));
+    return members.get(person)!;
   };
   let moved = false;
   let history: Map<string, string[]> | undefined;
@@ -100,7 +104,7 @@ export async function saveSources(trx: Db, to: { workspaceId: string; reportId: 
     if (!table && !sheet && (!file || ds.sheet?.private)) continue;
     const owner = table?.credential_owner ?? (sheet && !isPublicSheet(bindingOf(sheet)) ? sheet.credential_user_id : null);
     const addedBy = owner ?? (sheet ? sheet.bound_by : file?.created_by);
-    if (addedBy && !(await isMember(addedBy))) continue;
+    if (addedBy && !(await belongs(addedBy))) continue;
 
     const same = file && !sheet ? await copyOf(trx, workspaceId, ds.id, file.sha256) : undefined;
     const savedId = same ?? uuidv7();
@@ -239,14 +243,15 @@ export type SourceChange = {
   fits: (source: DataSource) => boolean;
 };
 
-/** Which document a change to a source's data belongs to. */
-export async function keeperToChange(db: Db, { reportId, dataSourceId, person, manage, fits }: Omit<SourceChange, "workspaceId">): Promise<string> {
+/** Which document a change to a source's data belongs to. Membership is read here, as it may have ended since `manage` was. */
+export async function keeperToChange(db: Db, { workspaceId, reportId, dataSourceId, person, manage, fits }: SourceChange): Promise<string> {
+  const member = await isMember(db, workspaceId, person);
   const keeper = (await keeperOf(db, reportId, dataSourceId)) ?? reportId;
-  if (keeper !== reportId && !manage && (await usedElsewhere(db, keeper, reportId))) {
+  if (keeper !== reportId && !(manage && member) && (await usedElsewhere(db, keeper, reportId))) {
     throw new SavedSourceRefusal("Other reports use this data too, so only the workspace's own members can change it.");
   }
   const row = await db.selectFrom("reports").select(["json", "owner", "shared"]).where("id", "=", keeper).where("kind", "=", "data").executeTakeFirst();
-  if (row && keeper === reportId && ![null, person].includes(audienceOf(row))) throw new SavedSourceRefusal(NOT_THEIRS);
+  if (row && keeper === reportId && (!member || ![null, person].includes(audienceOf(row)))) throw new SavedSourceRefusal(NOT_THEIRS);
   const source = row && sourceIn(row.json);
   if (source && (source.id !== dataSourceId || !fits(source))) throw new SavedSourceRefusal(NOT_SWAPPED);
   return keeper;
@@ -268,7 +273,14 @@ export function changeSource<T>(db: Db, change: SourceChange, write: (trx: Db, k
   return db.transaction().execute(async (trx) => ((await holdWorkspace(trx, change.workspaceId)) ? write(trx, await keeperOfChange(trx, change)) : null));
 }
 
-export const connectSource = <T>(db: Db, change: SourceChange, store: (trx: Db, keeper: string) => Promise<T>): Promise<T | null> => changeSource(db, change, store, settleKeeper);
+/** When `store` finds it has nothing to connect, the report keeps the link it had. */
+export async function connectSource<T>(db: Db, change: SourceChange, store: (trx: Db, keeper: string) => Promise<T | null>): Promise<T | null> {
+  const stored = async (trx: Db, keeper: string) => (await store(trx, keeper)) ?? Promise.reject(new NothingStored());
+  return changeSource(db, change, stored, settleKeeper).catch((error: unknown) => {
+    if (error instanceof NothingStored) return null;
+    throw error;
+  });
+}
 
 /** A source connected on another person's account is that person's from then on, in every report that uses it. */
 export async function setOwner(trx: Db, savedId: string, owner: string): Promise<void> {
@@ -467,7 +479,17 @@ export async function releaseSaved(trx: Db, owner: string, at: string, opts: { w
 /** A saved source whose first data never arrived, such as an "Add data" someone cancelled. */
 export async function dropEmptySaved(db: Db, before: Date): Promise<void> {
   const empty = (query: { json: string }) => referencesOf(query.json).fileIds.length === 0;
-  const old = (from: Db) => from.selectFrom("reports").select(["id", "workspace_id", "json"]).where("kind", "=", "data").where("updated_at", "<", before.toISOString());
+  const cutoff = before.toISOString();
+  // Data is stored before the save that names it, so what arrived lately may still be named.
+  const old = (from: Db) =>
+    from
+      .selectFrom("reports")
+      .select(["id", "workspace_id", "json"])
+      .where("kind", "=", "data")
+      .where("updated_at", "<", cutoff)
+      .where("id", "not in", from.selectFrom("report_files").select("report_id").where("created_at", ">=", cutoff))
+      .where("id", "not in", from.selectFrom("sheet_bindings").select("report_id").where("updated_at", ">=", cutoff))
+      .where("id", "not in", from.selectFrom("live_bindings").select("report_id").where("updated_at", ">=", cutoff));
   for (const { id, workspace_id } of (await old(db).execute()).filter(empty)) {
     await db.transaction().execute(async (trx) => {
       await holdWorkspace(trx, workspace_id);

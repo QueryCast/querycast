@@ -21,6 +21,7 @@ import { GlobalDropTarget } from "./GlobalDropTarget";
 import { StopSharingDialog } from "./DataPage";
 import { LoadingCard } from "./LoadingCard";
 import { ReplaceGoogleAccountPrompt } from "./ReplaceGoogleAccountPrompt";
+import { useNewDataToast } from "./reportToasts";
 import { SaveIndicator } from "./TopBar";
 import { Button, buttonVariants } from "./ui/Button";
 import { Icon } from "./ui/Icon";
@@ -42,6 +43,7 @@ export function SavedDataPage({ id, initial }: { id: string; initial: InitialRep
   const boot = useEffectEvent(() => bootApp(initial));
   useLayoutEffect(() => boot(), []);
   useHistoryShortcuts(canUndo);
+  useNewDataToast();
 
   const refusal = loading || adding ? "Wait for the data to load first" : ds && (isLiveSource(ds) || ds.sheet) ? "A file can’t replace this data" : null;
   const takeFile = async ([file]: File[]) => {
@@ -151,14 +153,14 @@ function SavedName({ id, ds }: { id: string; ds: DataSource }) {
   );
 }
 
-/** Who can use it and which reports do. Asked again after each save, as the first one is what puts it on the list. */
+/** Who can use it and which reports do. Asked again after each save, as the first one is what puts it on the list, and after sharing. */
 function Standing({ id }: { id: string }) {
   const [saved, setSaved] = useState<SavedSourceView | null>(null);
   const saveStatus = useUiStore((s) => s.saveStatus);
   const share = useAsyncAction();
   const [confirming, setConfirming] = useState(false);
   useEffect(() => {
-    if (saveStatus !== "saved") return;
+    if (saveStatus !== "saved" || share.running) return;
     let current = true;
     void listSavedSources().then(
       (all) => current && setSaved((shown) => all.find((source) => source.id === id) ?? shown),
@@ -167,7 +169,7 @@ function Standing({ id }: { id: string }) {
     return () => {
       current = false;
     };
-  }, [id, saveStatus]);
+  }, [id, saveStatus, share.running]);
   if (!saved) return null;
 
   const setShared = (shared: boolean) =>

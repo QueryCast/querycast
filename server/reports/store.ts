@@ -404,15 +404,15 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
       return guarded(async (trx): Promise<PutFileResult> => {
         const owner = await trx.selectFrom("reports").select("json").where("workspace_id", "=", workspaceId).where("id", "=", toReport).executeTakeFirst();
         if (!owner) return "no-report";
+        // Checked again under the workspace lock, which gc and `unstageBlobs` delete under, so the bytes can't go
+        // between this check and the registration. A `blobs` row alone doesn't prove them: gc may have died mid-delete.
+        if (!(await options.blobs.head({ workspaceId, sha256: file.sha256 }))) return "no-blob";
         const reportId = opts.source ? await settleKeeper(trx, { workspaceId, reportId: toReport, dataSourceId: fileId, ...opts.source }) : toReport;
         if (!proved && !(await mayName(trx))) return "unproved";
         if (from) {
           const keeper = await keeperOf(trx, toReport, fileId);
           if (keeper !== null && keeper !== toReport && (await heldBlobs(trx, workspaceId, keeper, [file.sha256])).length > 0) return "ok";
         }
-        // Checked again under the workspace lock, which gc and `unstageBlobs` delete under, so the bytes can't go
-        // between this check and the registration. A `blobs` row alone doesn't prove them: gc may have died mid-delete.
-        if (!(await options.blobs.head({ workspaceId, sha256: file.sha256 }))) return "no-blob";
         const timestamp = now().toISOString();
         await trx
           .insertInto("blobs")
@@ -440,7 +440,7 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
             oc.columns(["report_id", "file_id"]).doUpdateSet({ name: values.name, type: values.type, size: values.size, sha256: values.sha256, created_at: values.created_at, created_by: by }),
           )
           .execute();
-        if (reportId !== toReport) await changeSaved(trx, reportId, timestamp, (ds) => ({ ...ds, ...opts.source!.data }));
+        if (opts.source) await changeSaved(trx, reportId, timestamp, (ds) => ({ ...ds, ...opts.source!.data }));
         // An import's files come after the report that names them, and nothing may save it again.
         const named = from && !from.guest && blobKindOf(file.type) === "snapshot" ? parseReport(owner.json) : null;
         if (named?.ok) await saveSources(trx, { workspaceId, reportId, by, at: timestamp }, named.report);

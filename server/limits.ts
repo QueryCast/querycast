@@ -11,7 +11,7 @@ import type { Db, Schema } from "./db/schema";
 import { holdWorkspace } from "./db/workspaceLock";
 import type { ServerExtensions } from "./extensions";
 import { uuidv7 } from "./ids";
-import { readThrough } from "./sources/links";
+import { keepersOf } from "./sources/links";
 import type { Settings } from "./settings";
 
 const MB = 1024 * 1024;
@@ -374,7 +374,10 @@ export function createLimits(db: Db, settings: Pick<Settings, "maxSnapshotMb">, 
 
     /** Bytes a copy of `reportId` would add to `to`: what the report uses now that `to` doesn't already count. */
     async bytesToCopy(from: string, reportId: string, to: string): Promise<number> {
-      const kept = await readThrough(db, reportId);
+      const report = await db.selectFrom("reports").select("json").where("id", "=", reportId).executeTakeFirst();
+      const named = new Set(report && referencesOf(report.json).fileIds);
+      // One removed from the report stays linked for undo, and isn't copied.
+      const kept = [reportId, ...[...(await keepersOf(db, reportId))].flatMap(([sourceId, savedId]) => (savedId !== null && named.has(sourceId) ? [savedId] : []))];
       const row = await db
         .selectFrom("blobs as src")
         .select((eb) => eb.fn.sum<number | string | null>("src.size").as("bytes"))

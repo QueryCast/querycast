@@ -369,6 +369,16 @@ describe("what a tool may touch", () => {
     expect(made).toMatchObject({ status: "created", sourceIds: { bq2: "bq" } });
     expect(await listLiveBindings(server.database.db, made.id)).toMatchObject([{ dataSourceId: "bq", credentialOwner: adaId }]);
 
+    // A proposal that uses it keeps saying which data it is, whoever may use that data meanwhile.
+    const proposed = (await send("POST", "/api/reports", reportNamed("Shared"), grace)).body.id as string;
+    await send("POST", `/api/reports/${proposed}/links`, { label: "Team", role: "edit" }, grace);
+    expect((await hers.call("edit_report", { reportId: proposed, changes })).status).toBe("waiting for approval");
+    expect((await send("PATCH", `/api/data-sources/${savedSourceId}`, { shared: false }, ada)).status).toBe(204);
+    expect((await hers.call("edit_report", { reportId: proposed, changes: [{ op: "update_page", pageId: "p", patch: { name: "Sales" } }] })).status).toBe("waiting for approval");
+    const [waiting] = (await send("GET", `/api/reports/${proposed}/sync`, undefined, grace)).body.changes;
+    expect((await send("GET", `/api/reports/${proposed}/ai-changes/${waiting.id}`, undefined, grace)).body.sources).toEqual({ bq: savedSourceId });
+    expect((await send("PATCH", `/api/data-sources/${savedSourceId}`, { shared: true }, ada)).status).toBe(204);
+
     // Taken back: her report keeps its charts but not the data.
     expect((await send("PATCH", `/api/data-sources/${savedSourceId}`, { shared: false }, ada)).status).toBe(204);
     expect(await listLiveBindings(server.database.db, made.id)).toEqual([]);

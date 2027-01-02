@@ -809,7 +809,7 @@ export async function bringSavedSources(reportId: string, savedIds: readonly str
 
 /** Saved data, as it was set up. The report can then change its names, types and formulas for itself. */
 export function addSavedSource(savedId: string): Promise<void> {
-  return addSavedGuard.run(savedId, async () => {
+  return addSavedGuard.run(`${reportSession}:${savedId}`, async () => {
     const stillOpen = sameReport();
     const reportId = await savedReportId("Could not save the report before adding data.");
     const [source] = await bringSavedSources(reportId, [savedId]);

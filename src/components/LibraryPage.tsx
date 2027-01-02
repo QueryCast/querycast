@@ -587,11 +587,11 @@ export function LibraryPage({ reports, shared = [], showSignOut, onCreate, onCre
           onConfirm={handleDelete}
           onCancel={() => setDeleting(null)}
         >
-          <span className="font-medium text-foreground">{deleting.name}</span> will be deleted. This can’t be undone. Its data stays on the{" "}
+          <span className="font-medium text-foreground">{deleting.name}</span> will be deleted, along with any data that isn’t on the{" "}
           <a href="/data" className="font-medium text-primary-strong hover:underline">
             Data
           </a>{" "}
-          page.
+          page. This can’t be undone.
         </ConfirmDialog>
       )}
     </LibraryShell>

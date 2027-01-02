@@ -171,8 +171,11 @@ export function createAiReports(deps: Pick<AppDeps, "db" | "blobs" | "authorise"
 
   const sourceIds = ({ ids }: { ids: Record<string, string> }) => (Object.keys(ids).length > 0 ? { sourceIds: ids } : {});
 
-  async function propose(caller: AiCaller, opened: Opened, { report, added }: { report: Report; added: readonly AddedSource[] }, builtOn: string | null, requestHash: string, reason: string) {
-    const sources = Object.fromEntries(added.filter(({ source }) => report.dataSources.some((ds) => ds.id === source.id)).map(({ source, saved }) => [source.id, saved.reportId]));
+  async function propose(caller: AiCaller, opened: Opened, { report, added, pending }: { report: Report; added: readonly AddedSource[]; pending: AiChangeDocuments | null }, requestHash: string, reason: string) {
+    // With those the person can't use right now: applying asks again whether they may.
+    const savedIds = new Map([...Object.entries(pending?.sources ?? {}), ...added.map(({ source, saved }) => [source.id, saved.reportId] as const)]);
+    const proposed = new Set(report.dataSources.map(({ id }) => id));
+    const sources = Object.fromEntries([...savedIds].filter(([id]) => proposed.has(id)));
     await db.transaction().execute(async (trx) => {
       if (!(await holdWorkspace(trx, opened.workspaceId))) throw new WorkspaceGone();
       const still = await trx.selectFrom("reports").select("rev").where("id", "=", opened.reportId).executeTakeFirst();
@@ -190,7 +193,7 @@ export function createAiReports(deps: Pick<AppDeps, "db" | "blobs" | "authorise"
         at: now(),
         status: "proposed",
         sources,
-        builtOn,
+        builtOn: pending?.change.id ?? null,
       });
     });
     return waiting(caller, opened.reportId, reason);
@@ -356,7 +359,7 @@ export function createAiReports(deps: Pick<AppDeps, "db" | "blobs" | "authorise"
         // A change still waiting goes on waiting with this one, even if the report stopped being shared.
         const reason = (await approvalReason(db, reportId, opened.access, now())) ?? (pending ? "an earlier change of yours is still waiting" : null);
         if (reason) {
-          const proposed = await propose(caller, opened, { report, added }, pending?.change.id ?? null, requestHash, reason).catch((error: unknown) => {
+          const proposed = await propose(caller, opened, { report, added, pending }, requestHash, reason).catch((error: unknown) => {
             if (error instanceof ProposalMoved) return null;
             throw error;
           });

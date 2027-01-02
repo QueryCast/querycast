@@ -6,7 +6,8 @@ import type { SavedSourceView } from "../../src/persistence/savedSources";
 import { DEFAULT_WORKSPACE_ID } from "../db/schema";
 import { silentLogger } from "../log";
 import { ORIGIN, startTestServer, type TestServer } from "../test/harness";
-import { renameSaved, saveExistingSources } from "./saved";
+import { createLimits } from "../limits";
+import { connectSource, dropEmptySaved, renameSaved, saveExistingSources } from "./saved";
 
 const open: TestServer[] = [];
 afterEach(async () => {
@@ -71,6 +72,10 @@ describe("saved sources", () => {
     expect(await regions(first, ada)).toEqual(expect.arrayContaining(["East", "West"]));
     expect((await send("GET", `/api/reports/${first}`, undefined, ada)).body.report.dataSources[0].rowCount).toBe(3);
 
+    // On its own page too, whether or not the editor goes on to save it.
+    expect((await upload(orders!.id, JANUARY, ada, "&replaces=1")).last.done).toBe(true);
+    expect((await send("GET", `/api/reports/${first}`, undefined, ada)).body.report.dataSources[0].rowCount).toBe(2);
+
     expect((await send("DELETE", `/api/data-sources/${orders!.id}`, undefined, ada)).status).toBe(204);
     for (const id of [first, second.id]) {
       const { report } = (await send("GET", `/api/reports/${id}`, undefined, ada)).body as { report: Report };
@@ -92,6 +97,62 @@ describe("saved sources", () => {
     expect(await regions(id, ada)).toBeUndefined();
     expect((await upload(id, FEBRUARY, ada)).last.done).toBe(true);
     expect(await regions(id, ada)).toEqual(expect.arrayContaining(["East", "West"]));
+  });
+
+  it("isn't replaced by someone removed from the workspace while their file was arriving", async () => {
+    const { server, send, create, reportWithFile, regions, saved } = await serve();
+    const ada = await server.signIn("ada@example.com");
+    const grace = await server.signIn("grace@example.com");
+    const db = server.database.db;
+    const first = await reportWithFile("First", ada);
+    const [orders] = await saved(ada);
+    const second = await create("Second", grace);
+    await send("POST", `/api/reports/${second.id}/data-sources`, { ids: [orders!.id] }, grace);
+    const { id: graceId } = await db.selectFrom("users").select("id").where("email", "=", "grace@example.com").executeTakeFirstOrThrow();
+    const membership = await db.selectFrom("memberships").selectAll().where("user_id", "=", graceId).executeTakeFirstOrThrow();
+    for (const to of [second.id, orders!.id]) {
+      const body = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          await db.deleteFrom("memberships").where("user_id", "=", graceId).execute();
+          controller.enqueue(new TextEncoder().encode(FEBRUARY));
+          controller.close();
+        },
+      }, { highWaterMark: 0 });
+      const response = await server.request(`/api/reports/${to}/sources/orders/upload?name=orders.csv&replaces=1`, { method: "POST", body, headers: { origin: ORIGIN, "x-requested-with": "QueryCast", ...grace } });
+      expect(response.status).toBe(200);
+      expect(JSON.parse((await response.text()).trim().split("\n").at(-1)!).error).toBeTruthy();
+      await db.insertInto("memberships").values(membership).execute();
+    }
+    expect(await regions(first, ada)).toEqual(expect.arrayContaining(["North", "South"]));
+  });
+
+  it("stays linked to a report when connecting it again comes to nothing", async () => {
+    const { server, reportWithFile, saved, makePrivate } = await serve();
+    const ada = await server.signIn("ada@example.com");
+    const reportId = await reportWithFile("First", ada);
+    const [orders] = await saved(ada);
+    const db = server.database.db;
+    await makePrivate(orders!.id, "ada@example.com");
+    await db.updateTable("saved_source_links").set({ linked_by: "someone-else" }).execute();
+    const change = { workspaceId: DEFAULT_WORKSPACE_ID, reportId, dataSourceId: "orders", person: "someone-else", manage: true, fits: () => true };
+    expect(await connectSource(db, change, async () => null)).toBeNull();
+    expect(await db.selectFrom("saved_source_links").select("saved_id").execute()).toEqual([{ saved_id: orders!.id }]);
+  });
+
+  it("is cleared away when it stays empty, but not while its first data waits to be saved", async () => {
+    const { server, send, upload } = await serve();
+    const ada = await server.signIn("ada@example.com");
+    const db = server.database.db;
+    const { id } = (await send("POST", "/api/data-sources", undefined, ada)).body;
+    const there = () => db.selectFrom("reports").select("id").where("id", "=", id).execute();
+    server.advanceSeconds(8 * 86_400);
+    const weekAgo = () => new Date(server.now().getTime() - 7 * 86_400_000);
+    expect((await upload(id, JANUARY, ada)).last.done).toBe(true);
+    await dropEmptySaved(db, weekAgo());
+    expect(await there()).toHaveLength(1);
+    server.advanceSeconds(8 * 86_400);
+    await dropEmptySaved(db, weekAgo());
+    expect(await there()).toEqual([]);
   });
 
   it("leaves what a guest adds to a report in that report, also once their link is gone", async () => {
@@ -132,6 +193,11 @@ describe("saved sources", () => {
 
     expect((await send("DELETE", `/api/data-sources/${orders!.id}`, undefined, ada)).status).toBe(204);
     expect((await fetchBytes(ada)).status).toBe(404);
+    // gc forgets a file before its bytes are certain to be gone.
+    const row = await db.selectFrom("blobs").selectAll().where("sha256", "=", sha256).executeTakeFirstOrThrow();
+    await db.deleteFrom("blobs").where("sha256", "=", sha256).execute();
+    expect((await fetchBytes(grace)).status).toBe(404);
+    await db.insertInto("blobs").values(row).execute();
     const bytes = await new Response(await server.blobs.stream({ workspaceId: DEFAULT_WORKSPACE_ID, sha256 })).bytes();
     expect((await register(createHash("sha256").update(theirs.id).update(bytes).digest("hex"))).status).toBe(204);
   });
@@ -148,6 +214,7 @@ describe("saved sources", () => {
     const { report, rev } = (await send("GET", `/api/reports/${id}`, undefined, ada)).body;
     expect((await send("PUT", `/api/reports/${id}?baseRev=${rev}`, { ...report, dataSources: [] }, ada)).status).toBe(200);
     expect(await regions(await duplicate(), ada)).toBeUndefined();
+    expect(await createLimits(server.database.db, { maxSnapshotMb: 500 }).bytesToCopy(DEFAULT_WORKSPACE_ID, id, "elsewhere")).toBe(0);
 
     await send("DELETE", `/api/data-sources/${orders!.id}`, undefined, ada);
     expect((await upload(copy, FEBRUARY, ada)).last.done).toBe(true);

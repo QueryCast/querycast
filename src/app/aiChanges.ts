@@ -66,11 +66,19 @@ export function dismissAiChanges(): void {
 const guard = createInFlightGuard();
 const sourcesIn = (report: Report) => report.dataSources.map(({ id }) => id);
 
-/** Before the report names the data, as adding it by hand does. */
-async function linkProposed(reportId: string, { after, sources }: AiChangeReports): Promise<void> {
+/** Before the report names the data, as adding it by hand does. Returns `to` with what that data holds now, which may have changed since the proposal. */
+async function linkProposed(reportId: string, { after, sources }: AiChangeReports, to: Report): Promise<Report> {
   const has = (id: string) => useDocumentStore.getState().report.dataSources.some((ds) => ds.id === id);
   const savedIds = after.dataSources.flatMap(({ id }) => (sources[id] !== undefined && !has(id) ? [sources[id]] : []));
-  if (savedIds.length > 0) await bringSavedSources(reportId, savedIds);
+  if (savedIds.length === 0) return to;
+  const linked = new Map((await bringSavedSources(reportId, savedIds)).map((source) => [source.id, source]));
+  const dataSources = to.dataSources.map((ds) => {
+    const now = linked.get(ds.id);
+    if (!now) return ds;
+    const { rowCount, snapshot, fileName, workbookSheet, sheet } = now;
+    return { ...ds, rowCount, snapshot, fileName, workbookSheet, sheet };
+  });
+  return { ...to, dataSources };
 }
 
 /** Merges a change into the open report, or back out of it, as one undo step. Where the person changed the same thing, theirs stays. */
@@ -80,12 +88,12 @@ async function mergeIntoReport(change: AiChange, done: string, sides: (found: Ai
     drop(change.id);
     throw new Error(GONE);
   }
-  const { from, to } = sides(found);
+  const { from, to: wanted } = sides(found);
   const stillOpen = () => {
     if (reportSession.activeId() !== change.reportId) throw new Error("Another report was opened first.");
   };
   stillOpen();
-  await linkProposed(change.reportId, found);
+  const to = await linkProposed(change.reportId, found, wanted);
   stillOpen();
   const mine = useDocumentStore.getState().report;
   const { report, conflicts } = mergeReports(from, mine, { ...to, id: mine.id });

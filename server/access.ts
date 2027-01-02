@@ -4,7 +4,7 @@
  */
 
 import { isRemoved } from "./abuse";
-import { readableBlobs, reportReferencesBlob, reportShowsImage, versionReferencesBlob } from "./blobs/refs";
+import { readableBlobs, registered, reportReferencesBlob, reportShowsImage, versionReferencesBlob } from "./blobs/refs";
 import { grantReferencesBlob, hasGrant } from "./links/grants";
 import type { Db, ShareLinkRole } from "./db/schema";
 import { DEFAULT_WORKSPACE_ID } from "./db/schema";
@@ -71,7 +71,8 @@ async function savedSourceAccess(db: Db, principal: Principal, reportId: string)
 
 async function memberReadsBlob(db: Db, principal: Principal, { workspaceId, sha256, reportId }: Extract<Resource, { kind: "blob" }>): Promise<boolean> {
   const person = principal.kind === "user" ? principal.userId : null;
-  if ((await readableBlobs(db, workspaceId, person, [sha256])).length > 0) return true;
+  // Only registered bytes: gc forgets whose they were before it has deleted them for certain.
+  if ((await readableBlobs(db, workspaceId, person, await registered(db, workspaceId, [sha256]))).length > 0) return true;
   return reportId !== undefined && ((await reportReferencesBlob(db, workspaceId, reportId, sha256)) || (await versionReferencesBlob(db, workspaceId, reportId, sha256)));
 }
 

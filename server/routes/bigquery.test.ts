@@ -1009,6 +1009,21 @@ describe("BigQuery live queries: viewer scope, sharing, job races, cache upkeep"
     expect(await answer.json()).toMatchObject({ status: "error", code: "no_access" });
   });
 
+  it("marks the saved source broken when a query that took a while finds its table gone", async () => {
+    const ctx = await setupServer({ accounts: true });
+    await bind(ctx);
+    const { db } = ctx.server.database;
+    const row = await db.selectFrom("reports").selectAll().where("id", "=", ctx.reportId).executeTakeFirstOrThrow();
+    await db.insertInto("reports").values({ ...row, id: "saved", kind: "data" }).execute();
+    await db.insertInto("saved_source_links").values({ report_id: ctx.reportId, data_source_id: "ds_bq", saved_id: "saved", linked_by: row.owner, created_at: "2026-01-01", updated_at: "2026-01-01" }).execute();
+    await db.updateTable("live_bindings").set({ report_id: "saved" }).execute();
+    ctx.bq.makeNextQueryPending();
+    const { jobId } = (await (await query(ctx, { kind: "range", dimension: { fieldId: "order_date" } })).json()) as { jobId: string };
+    ctx.bq.failJob("fake-bq-job-1", new BigQueryError("not_found", "gone", 404));
+    expect((await poll(ctx, jobId)).status).not.toBe(200);
+    expect(await db.selectFrom("live_bindings").select(["report_id", "last_error_reason"]).execute()).toEqual([{ report_id: "saved", last_error_reason: "not_found" }]);
+  });
+
   it("doesn't let someone with an edit link start the data over for the other reports that use it", async () => {
     const ctx = await setupServer({ accounts: true });
     await bind(ctx);

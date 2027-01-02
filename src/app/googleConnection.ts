@@ -147,7 +147,7 @@ function readBrokenSources(value: unknown): BrokenSource[] {
   const out: BrokenSource[] = [];
   for (const raw of value as Record<string, unknown>[]) {
     if (!raw || typeof raw !== "object") continue;
-    const { reportId, reportName, dataSourceId, sourceName, reason, kind } = raw;
+    const { reportId, reportName, dataSourceId, sourceName, reason, kind, saved } = raw;
     if (typeof reportId !== "string" || typeof dataSourceId !== "string" || !isBrokenReason(reason)) continue;
     out.push({
       reportId,
@@ -156,6 +156,7 @@ function readBrokenSources(value: unknown): BrokenSource[] {
       sourceName: typeof sourceName === "string" && sourceName ? sourceName : kind === "bigquery" ? "BigQuery table" : "Google Sheet",
       reason,
       ...(kind === "bigquery" && { kind }),
+      ...(saved === true && { saved }),
     });
   }
   return out;

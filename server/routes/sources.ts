@@ -106,7 +106,7 @@ export function sourceRoutes(deps: AppDeps): Hono<AppBindings> {
     const { workspaceId } = scope;
     const principal = c.get("principal");
     const by = principal?.kind === "user" ? principal.userId : null;
-    const change = { person: by ?? SERVER_CREDENTIAL_OWNER, manage: allows(scope.access, "manage"), fits: (ds: DataSource) => !isLiveSource(ds) };
+    const change = { workspaceId, person: by ?? SERVER_CREDENTIAL_OWNER, manage: allows(scope.access, "manage"), fits: (ds: DataSource) => !isLiveSource(ds) };
     try {
       await keeperToChange(db, { reportId: reportId!, dataSourceId: dataSourceId!, ...change });
     } catch (error) {

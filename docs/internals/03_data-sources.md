@@ -30,7 +30,8 @@ and hands the statements to the source's backend (`server/duckdb/`, `server/bigq
 
 A source's data and connection are kept once per workspace, in a **saved source**, and reports link to it
 (`server/sources/`). Adding a source inside a report saves it with the report's next save, so there is one kind of
-source, not a private and a shared one.
+source, not a private and a shared one. Two exceptions stay the report's own: what someone outside the workspace added, and
+a private sheet uploaded but not connected yet.
 
 - **It is a document.** A saved source is a row in `reports` with `kind = 'data'`, holding one data source and an empty
   page. Uploads, bindings, refreshes, versions, blob references, gc and the editor work on it as on any report. Anything that
@@ -41,7 +42,7 @@ source, not a private and a shared one.
 - **The data is shared, the settings aren't.** A report's JSON keeps its own name, fields, formulas and parameters, and
   reading it puts the saved source's current row count, snapshot, file name and sheet over what it was saved with
   (`withSavedData()`). Until a second report uses a source, what someone sets up in the report goes to the saved source too
-  (`keepAlike()`), so the next report starts from it.
+  (`keepAlike()`), unless it was changed there first, so the next report starts from it.
 - **A link to nothing means no data.** After a saved source is deleted the link stays, pointing nowhere. Without it
   the report would count as having data of its own, and what its JSON still names would be trusted again. New data for it
   removes the link, in the transaction that stores the data.
@@ -49,8 +50,10 @@ source, not a private and a shared one.
 - Removing a source from a report leaves its link to gc's grace, or for as long as a version has the source, so undo and
   restoring a version bring the data back.
 - **A duplicate of a report, or an import of its export,** gets links to the sources it still has, never their bytes, or
-  deleting a source would leave its data in every copy. Save a copy goes to another workspace, so it does take the bytes. An import whose source is gone or has other data by now saves its own.
-  What a duplicate's maker may not use arrives with no data, as if it were deleted.
+  deleting a source would leave its data in every copy. Save a copy goes to another workspace, so it does take the bytes.
+  An import whose source is gone or has other data by now saves its own, and a live source, which has no snapshot to
+  recognise it by, has to be connected again. What a duplicate's maker may not use arrives with no data, as if it were
+  deleted.
 
 Rejected: tables of their own, which would have given bindings, uploads, versions and references a second owner to handle
 everywhere, and copying each change into every report that uses a source, which leaves reports disagreeing when one copy fails.

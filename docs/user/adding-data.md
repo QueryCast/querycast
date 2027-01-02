@@ -27,6 +27,7 @@ Either way, only results reach a browser, so people you share with get only
 
 Data you add to a report is saved on the **Data** page, next to **Reports** in the library. You can also add a file, sheet
 or database there first, with **Add data**. To use it in another report, pick it under **Saved data** when you add data.
+Data added by someone outside your workspace, through an edit link, stays in that report only.
 
 - **Update it once.** Replace a file, refresh a sheet, or change the data freshness or connection, and every report that uses
   it shows the new data. A report that is already open shows a replaced file the next time you open it.
@@ -36,7 +37,8 @@ or database there first, with **Add data**. To use it in another report, pick it
   [AI tools](ai-tools.md): say what one row is and what the numbers mean, such as "One row per order, refunds are negative,
   amounts in AUD".
 - **Deleting it** on the Data page lists the reports that will lose their data. They keep their charts, and ask for the data
-  again. Removing a source from a report, or deleting a report, leaves the data on the Data page.
+  again. Removing a source from a report, or deleting a report, leaves what is on the Data page. Data that is only
+  in the report is deleted with it.
 
 ### Who can use it
 

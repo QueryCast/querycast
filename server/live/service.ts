@@ -1741,7 +1741,7 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
     } catch (err) {
       if (live()) jobs.delete(jobId);
       await cancelSlotsBestEffort(job.slots.values());
-      await maybeRecordBindingError(job.backend, job, err);
+      await maybeRecordBindingError(job.backend, job.target.binding, err);
       return errorResponse(err, job.backend, job.isEditor, log, "poll");
     }
 
