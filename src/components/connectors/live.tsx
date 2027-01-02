@@ -9,6 +9,7 @@ import { bigQueryTablePath } from "../../query/liveProtocol";
 import { BigQuerySettings } from "../datasource/BigQuerySettings";
 import { ClickHouseConnectDialog } from "../ClickHouseConnectDialog";
 import { MysqlConnectDialog } from "../MysqlConnectDialog";
+import { DatabricksConnectDialog } from "../DatabricksConnectDialog";
 import { PostgresConnectDialog } from "../PostgresConnectDialog";
 import type { IconName } from "../ui/Icon";
 
@@ -49,17 +50,15 @@ export function bigQueryFailureText({ reason }: LiveBindingFailure, viewer: Fail
   return viewer.ownConnection ? `${text}. Reconnect it to run queries.` : `${text} · Ask ${viewer.owner ?? "the connection's owner"} to reconnect it`;
 }
 
-/** For a source on a saved connection with a database user's login. */
-const DATABASE_FAILURES: Partial<Record<LiveBindingFailure["reason"], string>> = {
-  no_access: "The connected database user can't read this table any more",
-  not_found: "This table or view can't be found any more",
-};
-
-function databaseFailureText({ reason }: LiveBindingFailure, viewer: FailureViewer): string {
+/** For a source on a saved connection. `user` is whose login it holds. */
+function databaseFailureText({ reason }: LiveBindingFailure, viewer: FailureViewer, user = "database user"): string {
   if (reason === "not_editor") {
     return "The person who connected this table can't edit this report any more. Connect it again with your own connection to run queries.";
   }
-  const text = DATABASE_FAILURES[reason] ?? "This table can't be queried";
+  const text =
+    reason === "no_access" ? `The connected ${user} can't read this table any more`
+    : reason === "not_found" ? "This table or view can't be found any more"
+    : "This table can't be queried";
   return viewer.ownConnection ? `${text}. Check the connection, then choose Refresh now.` : `${text} · Ask ${viewer.owner ?? "the connection's owner"} to fix it`;
 }
 
@@ -132,6 +131,23 @@ const LIVE_SOURCES: Record<LiveSourceKind, LiveSourceUi> = {
       label: "Connect again",
       fixesOwn: false,
       Dialog: ({ ds, onClose }) => <MysqlConnectDialog onClose={onClose} {...(ds.liveTable && { rebind: { dataSourceId: ds.id, table: ds.liveTable } })} />,
+    },
+  },
+  databricks: {
+    kind: "databricks",
+    name: "Databricks",
+    badge: "DBX",
+    icon: "layers",
+    path: (ds) => (ds.liveTable ? liveRelationPath({ ...ds.liveTable, name: ds.liveTable.table }) : ds.name),
+    tag: connectionTag,
+    credential: "service principal",
+    failureText: (failure, viewer) => databaseFailureText(failure, viewer, "service principal"),
+    unboundText: "This table isn't connected on the server. Connect it again with one of your connections.",
+    reconnect: {
+      kind: "dialog",
+      label: "Connect again",
+      fixesOwn: false,
+      Dialog: ({ ds, onClose }) => <DatabricksConnectDialog onClose={onClose} {...(ds.liveTable && { rebind: { dataSourceId: ds.id, table: ds.liveTable } })} />,
     },
   },
 };

@@ -27,6 +27,9 @@ type Step<Details> =
 export const CONNECTION_INPUT =
   "h-8 w-full rounded-md border border-zinc-200 px-2.5 text-xs text-zinc-900 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 disabled:bg-zinc-50 disabled:text-zinc-400";
 
+/** A metastore can hold thousands of tables; past this many, searching finds the rest. */
+const SHOWN_TABLES = 500;
+
 const deps = googleConnectionDeps;
 
 /** What one database's dialog has of its own. */
@@ -330,7 +333,8 @@ function TablePicker({
   const [picked, setPicked] = useState<string | null>(initial && tables.some((t) => liveRelationPath(t) === initial) ? initial : null);
   const add = useAsyncAction({ successMs: 0 });
   const needle = search.trim().toLowerCase();
-  const shown = needle ? tables.filter((t) => liveRelationPath(t).toLowerCase().includes(needle)) : tables;
+  const matching = needle ? tables.filter((t) => liveRelationPath(t).toLowerCase().includes(needle)) : tables;
+  const shown = matching.slice(0, SHOWN_TABLES);
   const relation = tables.find((t) => liveRelationPath(t) === picked) ?? null;
 
   const submit = (event: FormEvent) => {
@@ -342,7 +346,7 @@ function TablePicker({
   return (
     <form onSubmit={submit} className="flex flex-col">
       <div className="flex flex-col gap-3 px-5 py-4 text-[13px] text-zinc-600">
-        <p className="truncate text-xs text-zinc-500">
+        <p className="break-words text-xs text-zinc-500">
           Tables and views <span className="font-mono text-zinc-700">{connection.label}</span> can read
         </p>
         {tables.length === 0 ? (
@@ -380,6 +384,11 @@ function TablePicker({
                   </label>
                 );
               })}
+              {matching.length > shown.length && (
+                <p className="px-3 py-2 text-xs text-zinc-500">
+                  Showing {shown.length} of {matching.length.toLocaleString("en-US")} tables. Search to find the others.
+                </p>
+              )}
             </div>
           </>
         )}

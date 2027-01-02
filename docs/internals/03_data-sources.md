@@ -12,11 +12,11 @@ or server and why, so no add-data button decides that for itself.
 | Where queries run | DuckDB in the server, on the source's data snapshot | Where the data lives, through the server |
 | What reaches the browser | Query results | Query results |
 | Caching | The browser's results; the typed table on the server | The browser's results; a result cache in the server database, per binding |
-| Today | Files (CSV, TSV, Excel, Parquet, JSON), Google Sheets | BigQuery, PostgreSQL, ClickHouse, MySQL |
+| Today | Files (CSV, TSV, Excel, Parquet, JSON), Google Sheets | BigQuery, PostgreSQL, ClickHouse, MySQL, Databricks |
 
 Both kinds go down one path. The browser sends query specs, never SQL (`src/query/liveProtocol.ts`,
 `src/data/liveQuery.ts`); `server/live/service.ts` works out what the caller may ask, compiles it with the shared planner
-and hands the statements to the source's backend (`server/duckdb/`, `server/bigquery/`, `server/postgres/`, `server/clickhouse/`, `server/mysql/`).
+and hands the statements to the source's backend (`server/duckdb/`, `server/bigquery/`, `server/postgres/`, `server/clickhouse/`, `server/mysql/`, `server/databricks/`).
 
 - **Editors send drafts.** A signed-in editor's chart, fields, filters and parameters are compiled as sent, saved or not.
   Which table or data snapshot they run on still comes from the server's own rows: a request can pick among the
@@ -205,6 +205,26 @@ Connections, network checks and byte limits are the ones above. What differs:
   DuckDB.
 - **Missing SQL.** With no `GROUPING SETS`, totals are a `UNION ALL` that scans the table once per set. With no
   percentile, box plots number their rows, and the `median` and `percentile` formulas are refused.
+
+### Databricks
+
+A Databricks source points at a stored connection too: a workspace host, a SQL warehouse and a service principal's OAuth
+client. There is no driver: `server/databricks/client.ts` calls the Statement Execution API.
+
+- **Two tokens.** A statement starts with a `sql:restricted-query` token, whose session Databricks keeps read-only. That
+  scope covers only starting statements, so a second token with `sql` polls, reads later chunks and cancels. Both are
+  fetched before anything runs, so a statement we couldn't stop never starts.
+- **No session, so no time zone.** An administrator can change the default zone, and casting between `TIMESTAMP` and
+  `TIMESTAMP_NTZ`, comparing them, `date_trunc`, `EXTRACT` and `timestampdiff` all read it. The dialect never does any of these:
+  an instant becomes civil UTC time through `unix_micros`, and formulas hold `TIMESTAMP_NTZ`.
+- **`${name}` is a variable, even inside a string.** String literals escape the `$` and the `{`, and names holding `${` or a
+  backslash are refused.
+- **Inline results only.** Larger ones come as links to cloud storage whose hosts can't be checked against a list, so a
+  result past the API's 25 MiB is an error that says so.
+- **Only Databricks's hosts**, matched strictly, over HTTPS with redirects refused. That stands in for the address check.
+- **The dialect is unproven.** It follows Databricks's documentation and matches DuckDB on open-source Spark, which is a
+  different engine from Databricks SQL. `server/databricks/dialectParity.test.ts` runs it on a real workspace; see
+  [07_testing.md](07_testing.md#external-services).
 
 Rejected for live sources: copying a table into a local snapshot (only works for tables already summed down), a local
 summary table (distinct counts, medians and percentiles don't roll up), a local cache of control values (can't answer

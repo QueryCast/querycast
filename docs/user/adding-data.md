@@ -1,7 +1,7 @@
 # Adding data
 
 A report reads from one or more data sources: a file (CSV, TSV, Excel, Parquet or JSON), a Google Sheet, or a BigQuery,
-PostgreSQL, ClickHouse or MySQL table. An empty report shows a few sources to start from, and **All connectors** lists every one, with
+PostgreSQL, ClickHouse, MySQL or Databricks table. An empty report shows a few sources to start from, and **All connectors** lists every one, with
 search. Later, **Add data** in the **Data** menu opens the same list. A source that isn't set up where you run QueryCast
 stays in the list and says why.
 
@@ -13,7 +13,7 @@ Data sources come in two kinds, and the kind decides how fast the report is and 
 
 - **Local sources** (files and Google Sheets) are stored on the server as a **data snapshot**. Every chart, filter and
   drill-down is answered from that copy, which takes a fraction of a second even on a million rows.
-- **Live sources** (BigQuery, PostgreSQL, ClickHouse and MySQL tables) stay where they are. Each chart asks the server, which runs the
+- **Live sources** (BigQuery, PostgreSQL, ClickHouse, MySQL and Databricks tables) stay where they are. Each chart asks the server, which runs the
   query in the database and caches the result. A table of any size works, but an interaction that isn't
   cached takes a second or more.
 
@@ -130,6 +130,33 @@ and the query limits work the same way too, except that you can't add a CA certi
 - Columns QueryCast can't chart, such as `JSON` and `BLOB`, are left out.
 - `median` and `percentile` [aren't available](building-reports.md#calculated-fields). Box plots are.
 
+## Databricks
+
+On a server with a [credentials key](self-hosting.md#databricks-sources) set, choose **Databricks**. Enter the
+workspace's host, the ID of a SQL warehouse, and the client ID and OAuth secret of a service principal, then pick a table
+or view from Unity Catalog. The connection is saved on the server for your next table; its secret is never sent back to a
+browser.
+
+Queries run on your SQL warehouse as that service principal, so every viewer sees what it can read, and you pay for
+the warehouse while it runs. Before you share a report:
+
+- **Give the service principal only what reports need**: **Can use** on the warehouse, `USE CATALOG` and `USE SCHEMA`, and
+  `SELECT` on the tables you want to report on. The list shows only what it can see, so this also keeps the list short.
+- **Use a small serverless warehouse that stops by itself**, for example 2X-Small with auto stop after 5 or 10 minutes. A
+  warehouse that takes minutes to start makes the first charts fail with "The SQL warehouse didn't start this query"
+  until it is up.
+- **Set Databricks's own statement timeout** (`STATEMENT_TIMEOUT`) to 120 seconds, for this warehouse with the SQL
+  warehouses API or for the whole workspace in its admin settings. QueryCast cancels a query after 60 seconds, but that
+  request can get lost, and Databricks's default is two days.
+
+Data freshness decides how often the warehouse wakes up: cached results don't use it. In the data source editor, the
+**Databricks live** section sets it, as for BigQuery, and **Refresh now** re-reads the table's columns and clears cached
+results. The same query limits apply.
+
+Columns QueryCast can't chart, such as arrays, maps, structs and variants, are left out. So are tables in the old
+`hive_metastore`, and metric views. A result larger than 25 MB of data can't be shown: filter it, or show fewer fields.
+A `TIMESTAMP` is shown in UTC; a `TIMESTAMP_NTZ` as it is stored.
+
 ## Fields
 
 The data source editor opens after you add a file, and from **Edit fields** on any data source in the **Data** menu. For
@@ -156,7 +183,7 @@ How fresh a report's data is depends on the source:
 | File | Never: it is the file you added. |
 | Public Google Sheet | Each time the report opens: it shows the last copy at once, then loads the sheet again. **Refresh sheet** in the **Data** menu loads it on demand. |
 | Private Google Sheet | On a server with a Google connection, as often as its **Data freshness** setting says. Otherwise, only when an editor chooses **Refresh sheet** in the **Data** menu. |
-| BigQuery, PostgreSQL, ClickHouse, MySQL | Queries are live; cached results are reused for the source's **Data freshness**. |
+| BigQuery, PostgreSQL, ClickHouse, MySQL, Databricks | Queries are live; cached results are reused for the source's **Data freshness**. |
 
 ### Private sheets on a server
 

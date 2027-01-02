@@ -68,6 +68,17 @@ Interfaces with more than one implementation share one test suite that every imp
 
 Tests never call Google, BigQuery or an OIDC provider. Use the fakes in `server/test/` and `e2e/`.
 
+`fakeDatabricks.ts` proves the client, not the SQL. Before releasing a change to the Databricks dialect or client, run it on
+a real workspace, whose principal may also create a table in one schema:
+
+```bash
+TEST_DATABRICKS_HOST=… TEST_DATABRICKS_WAREHOUSE_ID=… TEST_DATABRICKS_CLIENT_ID=… TEST_DATABRICKS_CLIENT_SECRET=… \
+  TEST_DATABRICKS_SCHEMA=<catalog>.<schema> bun test --timeout 120000 ./server/databricks/dialectParity.test.ts
+```
+
+Run it once more with `TIMEZONE America/New_York` in the workspace's SQL configuration parameters, since an administrator
+can change the default.
+
 ## End to end
 
 `playwright.config.ts` has three projects: `app` (the Vite dev server in front of a

@@ -2,6 +2,7 @@ import { tableFor } from "../data/tables";
 import { useDocumentStore } from "../document/store";
 import { isLiveSource, type DataSource, type ParameterState, type Report } from "../document/types";
 import { clickhouseDialect, clickhouseTablePath } from "../query/clickhouseDialect";
+import { databricksDialect, databricksTablePath } from "../query/databricksDialect";
 import { bigqueryDialect, postgresDialect, postgresTablePath, type SqlDialect } from "../query/dialect";
 import { mysqlDialect, mysqlTablePath } from "../query/mysqlDialect";
 import { bigQueryTablePath } from "../query/liveProtocol";
@@ -17,6 +18,7 @@ function liveTarget(ds: DataSource): { table: string; dialect: SqlDialect } | nu
   if (ds.postgres) return { table: postgresTablePath(ds.postgres.schema, ds.postgres.table), dialect: postgresDialect };
   if (ds.kind === "clickhouse" && ds.liveTable) return { table: clickhouseTablePath(ds.liveTable.schema, ds.liveTable.table), dialect: clickhouseDialect };
   if (ds.kind === "mysql" && ds.liveTable) return { table: mysqlTablePath(ds.liveTable.schema, ds.liveTable.table), dialect: mysqlDialect };
+  if (ds.kind === "databricks" && ds.liveTable) return { table: databricksTablePath(ds.liveTable), dialect: databricksDialect };
   return null;
 }
 

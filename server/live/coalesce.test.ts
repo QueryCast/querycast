@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import type { DataWidget, Field } from "../../src/document/types";
+import { databricksDialect } from "../../src/query/databricksDialect";
 import { bigqueryDialect, postgresDialect } from "../../src/query/dialect";
 import { mysqlDialect } from "../../src/query/mysqlDialect";
 import { buildChartQueryBundle } from "../../src/query/widgetQueryBundle";
@@ -245,6 +246,20 @@ describe("coalesceLiveSql", () => {
     expect(plans[0]!.sql).toContain("SUM(`revenue`) AS __c0, SUM(`units`) AS __c1");
     const out = plans[0]!.split({ columns: ["d0", "__c0", "__c1"], rows: [["EMEA", 1, 2]] });
     expect(out.get(statements[1]!)).toEqual({ columns: ["d0", "m0"], rows: [["EMEA", 2]] });
+  });
+
+  it("keeps quotes, backslashes and comment markers inside Databricks strings when merging", () => {
+    const source = { table: "`main`.`sales`.`events`", fields, dialect: databricksDialect };
+    const values = ["it's", "tail\\", "x' AND y = 'z", "-- no", "/* ( */", "${v}"];
+    const [sum, avg] = (["sum", "avg"] as const).map((agg) => {
+      const card = makeWidget(agg, "scorecard", { dimensions: [], metrics: [{ fieldId: "revenue", agg }], filters: [{ kind: "in", dimension: { fieldId: "region" }, values }], sort: [] });
+      return buildChartQueryBundle(card, source, emptyInteraction, { today: "2026-12-16" }).queries!.main;
+    });
+    const plans = coalesceLiveSql([sum!, avg!], { backslashEscapes: true });
+    expect(plans).toHaveLength(1);
+    expect(plans[0]!.originals).toHaveLength(2);
+    expect(plans[0]!.sql).toContain(sum!.slice(sum!.indexOf(" WHERE ")));
+    for (const text of [`'it\\'s'`, `'tail\\\\'`, `'x\\' AND y = \\'z'`, `'-- no'`, `'/* ( */'`, `'\\$\\{v}'`]) expect(plans[0]!.sql).toContain(text);
   });
 
   it("refuses to rewrite compound aggregate expressions or unexpected comparison totals columns", () => {
