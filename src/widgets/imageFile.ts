@@ -6,7 +6,7 @@ import { newId } from "../document/ids";
 import { dataUrlToFile, DEFAULT_IMAGE_FIT, encodeUnderCap, type EncodeFormat } from "../document/images";
 import { findWidget, isDecoration } from "../document/selectors";
 import { useDocumentStore } from "../document/store";
-import { UNTIL_DISMISSED } from "../ui/toasts";
+import { UNHURRIED } from "../ui/toasts";
 import { insertImage } from "./actions";
 
 // Upload rasterises SVG, so a saved report never embeds SVG (parsing rejects it, see `document/images.ts`).
@@ -90,6 +90,6 @@ export async function addImageFile(file: Blob, replaceId?: string): Promise<void
       insertImage({ fileId, fit: DEFAULT_IMAGE_FIT, alt: "" }, { width, height });
     }
   } catch (e) {
-    toast.error("Could not add image", { id: IMAGE_ERROR, description: e instanceof Error ? e.message : "That image could not be added.", ...UNTIL_DISMISSED });
+    toast.error("Could not add image", { id: IMAGE_ERROR, description: e instanceof Error ? e.message : "That image could not be added.", ...UNHURRIED });
   }
 }

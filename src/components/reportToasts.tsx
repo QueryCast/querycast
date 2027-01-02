@@ -9,7 +9,7 @@ import { useDocumentStore } from "../document/store";
 import { useNow } from "../hooks/useUntracked";
 import type { AiChange } from "../persistence/repositories";
 import { useUiStore } from "../ui/store";
-import { toastOutcome, UNTIL_DISMISSED, type ToastLook } from "../ui/toasts";
+import { toastOutcome, UNHURRIED, UNTIL_SETTLED, type ToastLook } from "../ui/toasts";
 import { Button } from "./ui/Button";
 
 function Ago({ at }: { at: string }) {
@@ -36,7 +36,7 @@ function showAiChange(id: string, change: AiChange): void {
   if (change.status === "proposed") {
     toast(`${change.tool} wants to change this report`, {
       id,
-      ...UNTIL_DISMISSED,
+      ...UNTIL_SETTLED,
       description: `${change.summary}. Nothing changes until you apply it.`,
       action: { label: "Preview", href: proposalPreviewPath(change.reportId, change.id), dismiss: false },
       cancel: { label: "Discard", onCancel: () => settle(discardAiChange(change).then(() => "Change discarded."), "Could not discard it") },
@@ -47,7 +47,7 @@ function showAiChange(id: string, change: AiChange): void {
   }
   toast(`${change.tool} changed this report`, {
     id,
-    ...UNTIL_DISMISSED,
+    ...UNHURRIED,
     description: (
       <>
         {change.summary} · <Ago at={change.createdAt} />
@@ -56,12 +56,12 @@ function showAiChange(id: string, change: AiChange): void {
     action: { label: "Undo change", onAction: () => settle(undoAiChange(change), "Could not undo it") },
     data: look("Undoing…"),
     onDismiss: ({ reason }) => {
-      if (reason === "close-press" || reason === "swipe" || reason === "escape-key") dismissAiChanges();
+      if (reason !== "imperative" && reason !== "action") dismissAiChanges();
     },
   });
 }
 
-/** What an AI tool did to the open report, until it is undone or dismissed. One waiting for approval comes before one already made. */
+/** What an AI tool did to the open report, said once. One waiting for approval comes before one already made. */
 export function useAiChangeToast(): void {
   const editing = useUiStore((s) => s.mode === "edit" && !s.shareViewOnly);
   const changes = useAiChanges((s) => s.changes);
@@ -90,7 +90,7 @@ export function useNewDataToast(): void {
   useEffect(() => {
     if (!pending) return;
     const look: ToastLook = { icon: "refresh" };
-    toast("New data available", { id: NEW_DATA, ...UNTIL_DISMISSED, action: { label: "Update", onAction: showNewData }, data: look });
+    toast("New data available", { id: NEW_DATA, ...UNTIL_SETTLED, action: { label: "Update", onAction: showNewData }, data: look });
     return () => toast.dismiss(NEW_DATA);
   }, [pending]);
 }
@@ -137,7 +137,7 @@ export function useRefreshFailureToast(): void {
     if (count === 0) return;
     toast.warning(count === 1 ? "1 data source can't refresh" : `${count} data sources can't refresh`, {
       id: REFRESH_FAILURE,
-      ...UNTIL_DISMISSED,
+      ...UNTIL_SETTLED,
       description: <CantRefreshSources />,
       onDismiss: ({ reason }) => {
         if (reason !== "imperative") useBoundSources.getState().dismissBanner();
@@ -155,7 +155,7 @@ export function useSaveErrorToast(): void {
     if (!error) return;
     toast.error("Could not save draft", {
       id: SAVE_ERROR,
-      ...UNTIL_DISMISSED,
+      ...UNTIL_SETTLED,
       description: error,
       onDismiss: ({ reason }) => {
         if (reason !== "imperative") useUiStore.getState().setAutosaveError(null);
