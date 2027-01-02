@@ -49,7 +49,7 @@ export function DataSourceEditor() {
 }
 
 export const SOURCE_NAME_INPUT =
-  "h-6 w-full max-w-sm rounded border border-transparent bg-transparent px-1 text-sm font-semibold text-zinc-900 outline-none hover:border-zinc-200 focus:border-indigo-400 focus:bg-white focus:ring-2 focus:ring-indigo-100";
+  "h-6 w-full max-w-sm rounded border border-transparent bg-transparent px-1 text-sm font-semibold text-foreground outline-none hover:border-border focus:border-primary-border focus:bg-background focus:ring-2 focus:ring-primary-soft";
 
 /** A source's fields, connection and preview: in a report's editor, and on a saved source's own page (which has nothing to close). */
 export function DataSourceSettings({ ds, section, name, onClose }: { ds: DataSource; section: "fields" | "parameters"; name: ReactNode; onClose?: () => void }) {
@@ -134,7 +134,7 @@ export function DataSourceSettings({ ds, section, name, onClose }: { ds: DataSou
         </div>
       </div>
 
-      <div className="border-b border-zinc-200 px-3 py-2 sm:px-4">
+      <div className="border-b border-border px-3 py-2 sm:px-4">
         <textarea
           value={ds.description ?? ""}
           onChange={(e) => updateDataSource(ds.id, { description: e.target.value || undefined })}
@@ -142,7 +142,7 @@ export function DataSourceSettings({ ds, section, name, onClose }: { ds: DataSou
           rows={1}
           aria-label="Description"
           placeholder="Describe this data for your team and AI tools, such as what one row is, or which currency amounts are in"
-          className="field-sizing-content max-h-24 min-h-6 w-full resize-none rounded border border-transparent bg-transparent px-1 py-0.5 text-xs leading-5 text-zinc-700 outline-none placeholder:text-zinc-400 hover:border-zinc-200 focus:border-indigo-400 focus:bg-white focus:ring-2 focus:ring-indigo-100"
+          className="field-sizing-content max-h-24 min-h-6 w-full resize-none rounded border border-transparent bg-transparent px-1 py-0.5 text-xs leading-5 text-secondary-foreground outline-none placeholder:text-subtle-foreground hover:border-border focus:border-primary-border focus:bg-background focus:ring-2 focus:ring-primary-soft"
         />
       </div>
 
@@ -320,7 +320,7 @@ function ReplaceFileButton({ ds, busy }: { ds: DataSource; busy: boolean }) {
         title="Use the rows of another file. Columns are matched by name, and your field settings are kept."
         onClick={() => input.current?.click()}
       >
-        {busy ? <Spinner size={12} className="shrink-0 text-indigo-600" /> : <Icon name="upload" size={14} className="shrink-0" />}
+        {busy ? <Spinner size={12} className="shrink-0 text-primary" /> : <Icon name="upload" size={14} className="shrink-0" />}
         {busy ? "Replacing…" : "Replace file"}
       </Button>
       <input
@@ -347,10 +347,10 @@ function SavedSourceNote({ ds }: { ds: DataSource }) {
   if (!saved) return null;
   const others = saved.reports.filter((report) => report.id !== reportId).length;
   return (
-    <div className="flex flex-wrap items-center gap-x-1.5 border-b border-zinc-200 px-4 py-2 text-xs text-zinc-500 sm:px-5" data-testid="saved-source-note">
+    <div className="flex flex-wrap items-center gap-x-1.5 border-b border-border px-4 py-2 text-xs text-muted-foreground sm:px-5" data-testid="saved-source-note">
       <span>
         Saved as{" "}
-        <a href={savedSourcePath(saved.id)} className="font-medium text-indigo-700 hover:underline">
+        <a href={savedSourcePath(saved.id)} className="font-medium text-primary-strong hover:underline">
           {saved.name}
         </a>
         {others > 0 ? ` and used in ${others} other ${others === 1 ? "report" : "reports"}. New data and connection changes show in all of them; names, fields and formulas change only here.` : "."}

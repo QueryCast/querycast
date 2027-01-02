@@ -49,7 +49,7 @@ function BrokenSourcesList({ sources }: { sources: BrokenSource[] }) {
                 <span className="block truncate text-[13px] font-medium text-zinc-900 group-hover:text-indigo-600">
                   {!source.saved && (
                     <>
-                      {source.reportName} <span className="font-normal text-zinc-400">·</span>{" "}
+                      {source.reportName} <span className="font-normal text-subtle-foreground">·</span>{" "}
                     </>
                   )}
                   {source.sourceName}

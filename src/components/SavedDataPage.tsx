@@ -50,19 +50,19 @@ export function SavedDataPage({ id, initial }: { id: string; initial: InitialRep
   };
 
   return (
-    <div className="flex h-full flex-col bg-zinc-50">
-      <header className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-zinc-200 bg-white px-2 sm:px-3">
+    <div className="flex h-full flex-col bg-canvas">
+      <header className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-border bg-background px-2 sm:px-3">
         <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
-          <a href="/" aria-label="QueryCast report library" className="inline-flex h-7 shrink-0 items-center rounded-md px-1.5 transition-colors duration-200 hover:bg-zinc-100 motion-reduce:transition-none">
+          <a href="/" aria-label="QueryCast report library" className="inline-flex h-7 shrink-0 items-center rounded-md px-1.5 transition-colors duration-200 hover:bg-muted motion-reduce:transition-none">
             <picture>
               <source media="(min-width: 64rem)" srcSet="/wordmark.svg" />
               <img src="/icon.svg" alt="" className="h-6 w-auto" />
             </picture>
           </a>
-          <span className="shrink-0 text-zinc-300" aria-hidden="true">
+          <span className="shrink-0 text-disabled-foreground" aria-hidden="true">
             /
           </span>
-          <a href="/data" className="inline-flex h-7 items-center rounded-md px-1.5 text-[13px] font-medium text-zinc-700 transition-colors duration-200 hover:bg-zinc-100 motion-reduce:transition-none">
+          <a href="/data" className="inline-flex h-7 items-center rounded-md px-1.5 text-[13px] font-medium text-secondary-foreground transition-colors duration-200 hover:bg-muted motion-reduce:transition-none">
             Data
           </a>
           {ds && <SaveIndicator />}
@@ -78,7 +78,7 @@ export function SavedDataPage({ id, initial }: { id: string; initial: InitialRep
             <BackToData />
             {autosaveError && <Notice tone="error">Your last change isn’t saved: {autosaveError}</Notice>}
             <Standing id={id} />
-            <section aria-label={`Data source: ${ds.name}`} className="flex flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-xs">
+            <section aria-label={`Data source: ${ds.name}`} className="flex flex-col overflow-hidden rounded-xl border border-border bg-background shadow-xs">
               <DataSourceSettings ds={ds} section="fields" name={<SavedName key={ds.name} id={id} ds={ds} />} />
             </section>
           </div>
@@ -139,10 +139,10 @@ function SavedName({ id, ds }: { id: string; ds: DataSource }) {
           }}
           className={SOURCE_NAME_INPUT}
         />
-        {rename.running && <Spinner size={12} className="shrink-0 text-indigo-600" />}
+        {rename.running && <Spinner size={12} className="shrink-0 text-primary" />}
       </span>
       {rename.outcome?.kind === "error" && (
-        <span role="alert" className="block px-1 text-xs text-red-700">
+        <span role="alert" className="block px-1 text-xs text-destructive-strong">
           {rename.outcome.message}
         </span>
       )}
@@ -175,9 +175,9 @@ function Standing({ id }: { id: string }) {
       setSaved({ ...saved, access: shared ? "shared" : "private" });
     });
   return (
-    <section aria-label="Where it is used" className="flex flex-col gap-2 rounded-xl border border-zinc-200 bg-white px-4 py-3 text-[13px] text-zinc-600 shadow-xs">
+    <section aria-label="Where it is used" className="flex flex-col gap-2 rounded-xl border border-border bg-background px-4 py-3 text-[13px] text-ghost-foreground shadow-xs">
       <div className="flex items-start gap-1.5">
-        <Icon name="bar" size={14} className="mt-[3px] shrink-0 text-zinc-400" />
+        <Icon name="bar" size={14} className="mt-[3px] shrink-0 text-subtle-foreground" />
         {saved.reports.length === 0 ? (
           <span>Not used in a report yet. It is under “Saved data” when you add data to one.</span>
         ) : (
@@ -187,20 +187,20 @@ function Standing({ id }: { id: string }) {
               {saved.reports.map((report, i) => (
                 <Fragment key={report.id}>
                   {i > 0 && ", "}
-                  <a href={`/r/${encodeURIComponent(report.id)}`} className="font-medium text-indigo-700 hover:underline">
+                  <a href={`/r/${encodeURIComponent(report.id)}`} className="font-medium text-primary-strong hover:underline">
                     {report.name}
                   </a>
                 </Fragment>
               ))}
             </p>
-            <p className="text-zinc-500">New data shows in every report. Changes to names, fields and formulas apply to new reports only.</p>
+            <p className="text-muted-foreground">New data shows in every report. Changes to names, fields and formulas apply to new reports only.</p>
           </div>
         )}
       </div>
       {saved.access !== "everyone" && (
         <div className="flex flex-col items-start gap-2 min-[480px]:flex-row min-[480px]:items-center">
           <span className="flex min-w-0 flex-1 items-start gap-1.5">
-            <Icon name={saved.access === "private" ? "lock" : "link"} size={14} className="mt-[3px] shrink-0 text-zinc-400" />
+            <Icon name={saved.access === "private" ? "lock" : "link"} size={14} className="mt-[3px] shrink-0 text-subtle-foreground" />
             {!saved.mine
               ? `Shared by ${saved.owner ?? "someone in your workspace"}, and read with their access.`
               : saved.access === "private"
@@ -209,7 +209,7 @@ function Standing({ id }: { id: string }) {
           </span>
           {saved.mine && (
             <Button className="shrink-0 whitespace-nowrap" disabled={share.running} aria-busy={share.running || undefined} onClick={() => (saved.access === "shared" && saved.reports.length > 0 ? setConfirming(true) : setShared(saved.access === "private"))}>
-              {share.running && <Spinner size={12} className="shrink-0 text-indigo-600" />}
+              {share.running && <Spinner size={12} className="shrink-0 text-primary" />}
               {saved.access === "private" ? (share.running ? "Sharing…" : "Share with workspace") : share.running ? "Stopping…" : "Stop sharing"}
             </Button>
           )}

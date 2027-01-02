@@ -47,7 +47,7 @@ export function GlobalDropTarget({ onFiles = addFiles, label = "Drop a file to a
     <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-indigo-600/10 backdrop-blur-[1px]">
       <div className="m-6 flex h-[calc(100%-3rem)] w-[calc(100%-3rem)] flex-col items-center justify-center rounded-2xl border-2 border-dashed border-indigo-500 bg-white/70">
         <Icon name="upload" size={28} className="text-indigo-600" />
-        <div className="mt-2 text-sm font-medium text-indigo-700">{label}</div>
+        <div className="mt-2 text-sm font-medium text-primary-strong">{label}</div>
       </div>
     </div>
   );

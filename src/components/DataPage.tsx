@@ -2,8 +2,9 @@ import { useState } from "react";
 import { createSavedSource, deleteSavedSource, listSavedSources, renameSavedSource, savedSourcePath, shareSavedSource } from "../app/savedSources";
 import { useAsyncAction } from "../hooks/useAsyncAction";
 import type { SavedSourceView } from "../persistence/savedSources";
+import { toastOutcome } from "../ui/toasts";
 import { connectorOf, savedSourceIcon } from "./connectors/registry";
-import { FeedbackBanner, InlineRenameRow, LibraryHeading, LibraryShell, RowMenu, type Feedback, type RowAction } from "./LibraryPage";
+import { InlineRenameRow, LibraryHeading, LibraryShell, RowMenu, type RowAction } from "./LibraryPage";
 import { Button } from "./ui/Button";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { Icon } from "./ui/Icon";
@@ -16,32 +17,31 @@ export function DataPage({ initial, showSignOut }: { initial: SavedSourceView[];
   const [sources, setSources] = useState(initial);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<{ kind: "delete" | "unshare"; source: SavedSourceView } | null>(null);
-  const [feedback, setFeedback] = useState<Feedback | null>(null);
   const create = useAsyncAction();
   const row = useAsyncAction<string>();
 
   const add = () => {
-    setFeedback(null);
+    toastOutcome(null);
     void create.run(async () => {
       try {
         window.location.assign(savedSourcePath(await createSavedSource()));
       } catch (error) {
-        setFeedback({ kind: "error", message: error instanceof Error ? error.message : "Could not add data. Try again." });
+        toastOutcome({ kind: "error", message: error instanceof Error ? error.message : "Could not add data. Try again." });
       }
     });
   };
 
   const change = (source: SavedSourceView, run: () => Promise<void>, done: string) => {
-    setFeedback(null);
+    toastOutcome(null);
     void row.run(
       async () => {
         try {
           await run();
           setSources(await listSavedSources());
           setRenamingId(null);
-          setFeedback({ kind: "success", message: done });
+          toastOutcome({ kind: "success", message: done });
         } catch (error) {
-          setFeedback({ kind: "error", message: error instanceof Error ? error.message : "That didn’t work. Try again." });
+          toastOutcome({ kind: "error", message: error instanceof Error ? error.message : "That didn’t work. Try again." });
         }
         setConfirming(null);
       },
@@ -75,22 +75,20 @@ export function DataPage({ initial, showSignOut }: { initial: SavedSourceView[];
           Use it in any report. Update it once and every report shows the new data.
         </LibraryHeading>
 
-        {feedback && <FeedbackBanner feedback={feedback} onDismiss={() => setFeedback(null)} />}
-
         {sources.length === 0 ? (
-          <section className="rounded-2xl border border-zinc-200 bg-white px-6 py-12 text-center shadow-xs sm:py-16">
-            <div className="mx-auto mb-4 flex size-12 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
+          <section className="rounded-2xl border border-border bg-background px-6 py-12 text-center shadow-xs sm:py-16">
+            <div className="mx-auto mb-4 flex size-12 items-center justify-center rounded-xl bg-primary-subtle text-primary">
               <Icon name="database" size={24} />
             </div>
-            <h2 className="text-base font-semibold text-zinc-900 text-balance">Add your first data</h2>
-            <p className="mx-auto mt-1 max-w-sm text-sm text-zinc-500 text-pretty">
+            <h2 className="text-base font-semibold text-foreground text-balance">Add your first data</h2>
+            <p className="mx-auto mt-1 max-w-sm text-sm text-muted-foreground text-pretty">
               Add a file, a Google Sheet or a database table here, or in a report. Either way it is saved here, ready for your next report.
             </p>
             <div className="mt-6 flex justify-center">{addButton}</div>
           </section>
         ) : (
-          <div className="overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-xs">
-            <ul className="divide-y divide-zinc-100" aria-label="Saved data">
+          <div className="overflow-hidden rounded-xl border border-border bg-background shadow-xs">
+            <ul className="divide-y divide-border-subtle" aria-label="Saved data">
               {sources.map((source) =>
                 renamingId === source.id ? (
                   <InlineRenameRow
@@ -120,7 +118,7 @@ export function DataPage({ initial, showSignOut }: { initial: SavedSourceView[];
           onCancel={() => setConfirming(null)}
         >
           <p>
-            <span className="font-medium text-zinc-900">{confirming.source.name}</span> will be deleted. This can’t be undone.
+            <span className="font-medium text-foreground">{confirming.source.name}</span> will be deleted. This can’t be undone.
           </p>
           <LosingData reports={confirming.source.reports} />
         </ConfirmDialog>
@@ -135,7 +133,7 @@ export function DataPage({ initial, showSignOut }: { initial: SavedSourceView[];
 export function StopSharingDialog({ name, busy, onConfirm, onCancel }: { name: string; busy: boolean; onConfirm: () => void; onCancel: () => void }) {
   return (
     <ConfirmDialog title="Stop sharing" confirmLabel="Stop sharing" busyLabel="Stopping…" busy={busy} onConfirm={onConfirm} onCancel={onCancel}>
-      Only you will be able to use <span className="font-medium text-zinc-900">{name}</span>. Reports other people added it to will lose their data until you share it again.
+      Only you will be able to use <span className="font-medium text-foreground">{name}</span>. Reports other people added it to will lose their data until you share it again.
     </ConfirmDialog>
   );
 }
@@ -147,7 +145,7 @@ function LosingData({ reports }: { reports: SavedSourceView["reports"] }) {
   return (
     <>
       <p className="mt-2">{reports.length === 1 ? "This report uses it and will lose its data:" : `These ${reports.length} reports use it and will lose their data:`}</p>
-      <ul className="mt-1 list-disc pl-5 font-medium text-zinc-900">
+      <ul className="mt-1 list-disc pl-5 font-medium text-foreground">
         {reports.slice(0, LISTED).map((report) => (
           <li key={report.id} className="break-words">
             {report.name}
@@ -166,26 +164,26 @@ function SavedSourceRow({ source, busy, actions }: { source: SavedSourceView; bu
   const access = source.owner ? `Shared by ${source.owner}` : ACCESS_LABELS[source.access];
   const details = [connector.live ? connector.name : source.fileName, source.rowCount !== undefined && `${source.rowCount.toLocaleString()} rows`, reportsUsing(source.reports.length)];
   return (
-    <li className="flex items-center gap-2 transition-colors duration-200 hover:bg-zinc-50 motion-reduce:transition-none">
+    <li className="flex items-center gap-2 transition-colors duration-200 hover:bg-secondary-hover motion-reduce:transition-none">
       <a
         href={savedSourcePath(source.id)}
-        className="group flex min-w-0 flex-1 items-center gap-3 px-4 py-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500"
+        className="group flex min-w-0 flex-1 items-center gap-3 px-4 py-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
-        <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-zinc-100 text-zinc-500 transition-colors duration-200 group-hover:bg-indigo-50 group-hover:text-indigo-600 motion-reduce:transition-none">
+        <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground transition-colors duration-200 group-hover:bg-primary-subtle group-hover:text-primary motion-reduce:transition-none">
           <Icon name={savedSourceIcon(connector)} size={16} />
         </span>
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex min-w-0 items-center gap-2">
-            <span className="truncate text-sm font-medium text-zinc-900 transition-colors duration-200 group-hover:text-indigo-600 motion-reduce:transition-none">{source.name}</span>
+            <span className="truncate text-sm font-medium text-foreground transition-colors duration-200 group-hover:text-primary motion-reduce:transition-none">{source.name}</span>
             {access && (
-              <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-zinc-200 px-1.5 text-[11px] leading-[18px] text-zinc-500">
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border px-1.5 text-[11px] leading-[18px] text-muted-foreground">
                 {source.access === "private" && <Icon name="lock" size={10} className="shrink-0" />}
                 {access}
               </span>
             )}
           </span>
-          {source.description && <span className="truncate text-xs text-zinc-600">{source.description}</span>}
-          <span className="truncate text-xs text-zinc-500">{details.filter(Boolean).join(" · ")}</span>
+          {source.description && <span className="truncate text-xs text-ghost-foreground">{source.description}</span>}
+          <span className="truncate text-xs text-muted-foreground">{details.filter(Boolean).join(" · ")}</span>
         </span>
       </a>
       <div className="shrink-0 pr-3">
