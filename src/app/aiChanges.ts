@@ -69,6 +69,7 @@ async function mergeIntoReport(change: AiChange, done: string, sides: (found: Ai
   }
   const { from, to } = sides(found);
   await linkProposed(change.reportId, found);
+  if (reportSession.activeId() !== change.reportId) throw new Error("Another report was opened first.");
   const mine = useDocumentStore.getState().report;
   const { report, conflicts } = mergeReports(from, mine, { ...to, id: mine.id });
   useDocumentStore.getState().replaceReport({ ...report, id: mine.id });

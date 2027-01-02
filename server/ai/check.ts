@@ -80,8 +80,8 @@ async function settled(live: LiveService, reportId: string, first: LiveServiceRe
       await live.cancelJob(reportId, jobId, caller);
       return answer;
     }
-    await sleep(POLL_MS);
-    answer = await live.pollJob(reportId, jobId, caller);
+    await sleep(POLL_MS, undefined, { signal }).catch(() => undefined);
+    answer = signal.aborted ? answer : await live.pollJob(reportId, jobId, caller);
   }
   return answer;
 }

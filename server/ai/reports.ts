@@ -136,6 +136,8 @@ export function createAiReports(deps: Pick<AppDeps, "db" | "blobs" | "authorise"
     const targets = report.pages.flatMap((page) => page.widgets.filter((w): w is DataWidget => isDataWidget(w) && ids.has(w.id)).map((widget): CheckTarget => ({ pageId: page.id, widget })));
     const checks = await checkWidgets(checker(caller), home, report, targets, { added, rows: CHECK_ROWS });
     const failed = checks.filter((check) => check.error !== undefined);
+    // Nobody is waiting for the answer any more, so nobody would know that it was saved.
+    if (caller.signal?.aborted) throw new AiRefusal("The request was cancelled, so nothing was saved.");
     if (failed.length > 0) {
       throw new AiRefusal(`Nothing was saved, because ${failed.length === 1 ? "a widget doesn't" : "some widgets don't"} work:\n${failed.map((check) => `- "${check.title}" (${check.widgetId}): ${check.error}`).join("\n")}`);
     }
@@ -311,13 +313,22 @@ export function createAiReports(deps: Pick<AppDeps, "db" | "blobs" | "authorise"
       if (changes.length === 0) throw new AiRefusal("changes is empty, so there is nothing to do.");
       const requestHash = hashOf("edit", reportId, changes);
       let opened = await open(caller, reportId);
-      const done = await repeated(caller, requestHash);
-      if (done?.status === "applied") return { status: "saved" as const, url: urlOf(caller, reportId), note: "You already made this change." };
-      if (done) return waiting(caller, reportId, (await approvalReason(db, reportId, opened.access, now())) ?? "you already proposed this change");
+      const alreadyDone = async () => {
+        const done = await repeated(caller, requestHash);
+        if (done?.status === "applied") return { status: "saved" as const, url: urlOf(caller, reportId), note: "You already made this change." };
+        return done && waiting(caller, reportId, (await approvalReason(db, reportId, opened.access, now())) ?? "you already proposed this change");
+      };
+      const before = await alreadyDone();
+      if (before) return before;
 
       const prepared = await withSources(caller, changes, { workspaceId: opened.workspaceId, report: (await draftOf(caller, opened)).report });
       for (let attempt = 0; attempt < SAVE_ATTEMPTS; attempt++) {
-        if (attempt > 0) opened = await open(caller, reportId);
+        if (attempt > 0) {
+          opened = await open(caller, reportId);
+          // What got in first may have been this same request, sent twice.
+          const meanwhile = await alreadyDone();
+          if (meanwhile) return meanwhile;
+        }
         const { report: draft, pending, added: waitingSources, clashes } = await draftOf(caller, opened);
         if (clashes.length > 0) {
           throw new AiRefusal(`Your earlier change is still waiting, and the report has since been changed in the same place: ${clashes.join(", ")}. Nothing was added to it. Ask the person to open the report and apply or discard that change first.`);

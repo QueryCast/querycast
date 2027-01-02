@@ -290,6 +290,9 @@ describe("what a tool may touch", () => {
 
     // Two at once: neither takes the other's place.
     await Promise.all(["d", "e"].map((widget) => call("edit_report", { reportId: id, changes: [bar(widget)] })));
+    // The same one sent twice at once counts once.
+    await Promise.all([1, 2].map(() => call("edit_report", { reportId: id, changes: [{ op: "add_page", page: { name: "Once" } }] })));
+    expect((await call("read_report", { reportId: id })).pages.map((p: { name: string }) => p.name)).toEqual(["Page 1", "Once"]);
     expect((await call("read_report", { reportId: id })).pages[0].widgets.map((w: { id: string }) => w.id).sort()).toEqual(["d", "e"]);
 
     // Once the person has changed the same thing, adding to it would drop what it proposed.
