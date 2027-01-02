@@ -42,7 +42,7 @@ test("rename, duplicate and delete in the library change what the server stores"
   await page.goto("/");
 
   const title = `Library actions ${Date.now()}`;
-  const row = (name: string) => page.getByRole("listitem").filter({ hasText: name });
+  const row = (name: string) => page.getByRole("main").getByRole("listitem").filter({ hasText: name });
   const createdRow = page.getByRole("listitem").filter({ has: page.locator(`a[href="/r/${encodeURIComponent(id)}"]`) });
   await createdRow.getByRole("button", { name: /Actions for/ }).click();
   await page.getByRole("menuitem", { name: "Rename" }).click();
