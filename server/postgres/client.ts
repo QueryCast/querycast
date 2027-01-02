@@ -5,6 +5,7 @@
  * hostile and ignore all of it, so this side also closes a connection that takes too long or sends too much.
  */
 import { connect, isIP } from "node:net";
+import { connect as connectTls } from "node:tls";
 import pg from "pg";
 import type { Field, FieldType } from "../../src/document/types";
 import type { LiveRelation, SkippedColumn } from "../../src/data/liveSources";
@@ -15,6 +16,8 @@ import { BlockedHost, resolveAllowedAddress, type PrivateNetworks, type Resolve 
 import { createReceiver } from "../live/receiveBudget";
 import { closeOnMalformed } from "./protocol";
 
+/** How long a statement told to stop may take over it, on a server that isn't known to honour a cancel. */
+const STOP_GRACE_MS = 5_000;
 export const STATEMENT_TIMEOUT_MS = 60_000;
 export const MAX_ROWS = LIVE_RESULT_ROWS;
 export const PREVIEW_ROWS = 20;
@@ -35,9 +38,7 @@ const TIMED_OUT = `The query took longer than ${STATEMENT_TIMEOUT_MS / 1000} sec
 const TOO_LARGE = "This result is too large to show. Narrow your filters, or show fewer rows, or fewer or shorter fields.";
 
 /** SQLSTATE classes and codes we tell apart; everything else is a generic failure. */
-function mapError(error: unknown): ConnectionError {
-  if (error instanceof ConnectionError) return error;
-  if (error instanceof BlockedHost) return blockedHostError(error);
+function mapPostgresError(error: unknown): ConnectionError {
   const e = error as { code?: unknown; message?: unknown };
   const code = typeof e?.code === "string" ? e.code : "";
   const detail = typeof e?.message === "string" ? e.message : String(error);
@@ -80,7 +81,7 @@ export function decodePgValue(text: unknown, typeId: number): unknown {
   if (text === null || text === undefined) return null;
   if (typeof text !== "string") return text;
   if (NUMERIC_TYPES.has(typeId)) return finiteOrNull(Number(text));
-  if (typeId === 16) return text === "t";
+  if (typeId === 16) return text === "t" || text === "true";
   // timestamp, timestamptz (the session is in UTC, so its offset is +00).
   if (typeId === 1114 || typeId === 1184) return isoDateTime(text);
   return text;
@@ -88,9 +89,9 @@ export function decodePgValue(text: unknown, typeId: number): unknown {
 
 const RAW_TEXT: pg.CustomTypesConfig = { getTypeParser: () => (value: string) => value };
 
-/** Fetched with one row over `MAX_ROWS`, which only says the result was cut. */
-function decodeRows(res: pg.QueryArrayResult): QueryResult {
-  const types = res.fields.map((f) => f.dataTypeID);
+/** Fetched with one row over `MAX_ROWS`, which only says the result was cut. `timestampType`: one the server has besides PostgreSQL's own. */
+export function decodeRows(res: pg.QueryArrayResult, timestampType?: number): QueryResult {
+  const types = res.fields.map((f) => (f.dataTypeID === timestampType ? 1114 : f.dataTypeID));
   const truncated = res.rows.length > MAX_ROWS;
   const rows = res.rows.slice(0, MAX_ROWS).map((row) => row.map((v, i) => decodePgValue(v, types[i]!)));
   return { columns: res.fields.map((f) => f.name), rows, ...(truncated && { truncated }) };
@@ -107,9 +108,33 @@ const READ_ONLY_TRANSACTION =
 type LimitedClient = pg.PoolClient & ConnectingClient;
 type ClientConfig = pg.ClientConfig & { host: string; port: number };
 
+/** What differs between databases that speak PostgreSQL's protocol. */
+export type PgServer<Connection> = {
+  host(connection: Connection): string;
+  /** Without the host: connections go to its checked address. */
+  config(connection: Connection): Omit<ClientConfig, "host">;
+  /** Opens the read-only transaction each statement runs in. */
+  begin(client: pg.PoolClient): Promise<void>;
+  /** Runs one planner-built statement for at most `MAX_ROWS + 1` rows. */
+  read(client: pg.PoolClient, sql: string): Promise<QueryResult>;
+  mapError(error: unknown): ConnectionError;
+  /**
+   * True when the server has no statement timeout: this side cancels at the limit, over TLS as the server takes nothing
+   * else, and closes a connection whose statement doesn't stop.
+   */
+  stopsHere?: boolean;
+  /** The server's number for a timestamp type PostgreSQL lacks. */
+  timestampType?: number;
+};
+
 /** One statement through the extended protocol, which refuses `a; b`. */
 const single = (text: string, extra: Partial<pg.QueryArrayConfig> = {}) =>
   ({ text, queryMode: "extended", ...extra }) as pg.QueryConfig & { rowMode?: "array" };
+
+export async function readRows(client: pg.PoolClient, text: string, { values, timestampType }: { values?: unknown[]; timestampType?: number } = {}): Promise<QueryResult> {
+  const res = await client.query(single(text, { rowMode: "array", types: RAW_TEXT, ...(values && { values }) }));
+  return decodeRows(res as unknown as pg.QueryArrayResult, timestampType);
+}
 
 export type RunningQuery = {
   result: Promise<QueryResult>;
@@ -117,16 +142,18 @@ export type RunningQuery = {
   cancel(): void;
 };
 
-export type PostgresPools = {
+export type PgPools<Connection> = {
   readonly privateNetworks: PrivateNetworks;
   /** Runs `sql` read-only; the rows are capped at `MAX_ROWS`. */
-  run(key: string, connection: PostgresConnectionInput, sql: string): RunningQuery;
+  run(key: string, connection: Connection, sql: string): RunningQuery;
   /** A short read-only session for setup: listing tables, reading a table's columns. */
-  withSession<T>(key: string, connection: PostgresConnectionInput, use: (session: PostgresSession) => Promise<T>): Promise<T>;
+  withSession<T>(key: string, connection: Connection, use: (session: PostgresSession) => Promise<T>): Promise<T>;
   /** Closes the pool for `key` once its running statements finish. */
   discard(key: string): Promise<void>;
   close(): Promise<void>;
 };
+
+export type PostgresPools = PgPools<PostgresConnectionInput>;
 
 export type PostgresSession = {
   query(text: string, values?: unknown[]): Promise<QueryResult>;
@@ -158,7 +185,7 @@ class ConnectingClient extends pg.Client {
     connection.once("end", () => this.receiver.end());
   }
 
-  private close(reason: ConnectionError): void {
+  close(reason: ConnectionError): void {
     this.closedFor ??= reason;
     this.receiver.end();
     this.connection.stream.destroy();
@@ -184,7 +211,7 @@ class ConnectingClient extends pg.Client {
 }
 
 /** The protocol's CancelRequest, keyed by the backend's id and secret, on a connection of its own. Best effort. */
-function sendCancelRequest(config: ClientConfig, client: pg.PoolClient): void {
+function sendCancelRequest(config: ClientConfig, client: pg.PoolClient, encrypted: boolean): void {
   const { processID, secretKey } = client as unknown as { processID: number | null; secretKey: number | null };
   if (processID === null || secretKey === null) return;
   const packet = Buffer.alloc(16);
@@ -195,13 +222,61 @@ function sendCancelRequest(config: ClientConfig, client: pg.PoolClient): void {
   const socket = connect({ host: config.host, port: config.port });
   socket.on("error", () => undefined);
   socket.setTimeout(CONNECT_TIMEOUT_MS, () => socket.destroy());
-  socket.end(packet);
+  if (!encrypted) {
+    socket.end(packet);
+    return;
+  }
+  const sslRequest = Buffer.alloc(8);
+  sslRequest.writeInt32BE(8, 0);
+  sslRequest.writeInt32BE(80877103, 4);
+  socket.write(sslRequest);
+  socket.once("data", (answer: Buffer) => {
+    if (answer.toString() !== "S") return void socket.destroy();
+    const secure = connectTls({ socket, ...(config.ssl as object) }, () => secure.end(packet));
+    secure.on("error", () => socket.destroy());
+  });
 }
 
-export type PoolOptions = { privateNetworks: PrivateNetworks; resolve?: Resolve };
+/** `stopMs`: for tests of a server that has no statement timeout. */
+export type PoolOptions = { privateNetworks: PrivateNetworks; resolve?: Resolve; stopMs?: { statement: number; grace: number } };
+
+async function beginPostgres(client: pg.PoolClient): Promise<void> {
+  await client.query(READ_ONLY_TRANSACTION);
+  const version = await client.query<{ v: string }>("SELECT current_setting('server_version_num') AS v");
+  if (Number(version.rows[0]?.v) < MIN_SERVER_VERSION) {
+    throw new ConnectionError("version", "QueryCast needs PostgreSQL 16 or later.");
+  }
+}
+
+const POSTGRES: PgServer<PostgresConnectionInput> = {
+  host: (connection) => connection.host,
+  config: ({ host, port, database, user, password, sslmode, caCert }) => ({
+    port,
+    database,
+    user,
+    password,
+    // The address is pinned, so the certificate is checked against the name the owner typed.
+    ssl: sslmode === "disable" ? false : { rejectUnauthorized: sslmode === "verify-full", ...(caCert && { ca: caCert }), ...(isIP(host) === 0 && { servername: host }) },
+  }),
+  begin: beginPostgres,
+  async read(client, sql) {
+    await client.query(single(`DECLARE querycast_rows NO SCROLL CURSOR FOR ${sql}`));
+    return readRows(client, `FETCH FORWARD ${MAX_ROWS + 1} FROM querycast_rows`);
+  },
+  mapError: mapPostgresError,
+};
+
+export const createPostgresPools = (options: PoolOptions): PostgresPools => createPgPools(options, POSTGRES);
 
 /** One pool per stored connection (its key changes whenever the connection's details do), least recently used closed first. */
-export function createPostgresPools(options: PoolOptions): PostgresPools {
+export function createPgPools<Connection>(options: PoolOptions, server: PgServer<Connection>): PgPools<Connection> {
+  const stopsHere = server.stopsHere === true;
+  const stopMs = options.stopMs ?? { statement: STATEMENT_TIMEOUT_MS, grace: STOP_GRACE_MS };
+  function mapError(error: unknown): ConnectionError {
+    if (error instanceof ConnectionError) return error;
+    return error instanceof BlockedHost ? blockedHostError(error) : server.mapError(error);
+  }
+
   /** `connecting`: statements between finding this pool and getting one of its clients (or failing to). */
   type Entry = { pool: pg.Pool; config: ClientConfig; madeAtMs: number; connecting: number; whenIdle: (() => void) | null };
   const pools = new Map<string, Entry>();
@@ -224,7 +299,7 @@ export function createPostgresPools(options: PoolOptions): PostgresPools {
     });
   }
 
-  function poolFor(key: string, connection: PostgresConnectionInput): Promise<Entry> {
+  function poolFor(key: string, connection: Connection): Promise<Entry> {
     const existing = pools.get(key);
     if (existing && Date.now() - existing.madeAtMs < POOL_TTL_MS) {
       pools.delete(key);
@@ -241,25 +316,9 @@ export function createPostgresPools(options: PoolOptions): PostgresPools {
     return pending;
   }
 
-  async function openPool(key: string, connection: PostgresConnectionInput): Promise<Entry> {
-    const address = await resolveAllowedAddress(connection.host, options.privateNetworks, options.resolve);
-    const config: ClientConfig = {
-      host: address,
-      port: connection.port,
-      database: connection.database,
-      user: connection.user,
-      password: connection.password,
-      // The address is pinned, so the certificate is checked against the name the owner typed.
-      ssl:
-        connection.sslmode === "disable"
-          ? false
-          : {
-              rejectUnauthorized: connection.sslmode === "verify-full",
-              ...(connection.caCert && { ca: connection.caCert }),
-              ...(isIP(connection.host) === 0 && { servername: connection.host }),
-            },
-      application_name: "querycast",
-    };
+  async function openPool(key: string, connection: Connection): Promise<Entry> {
+    const address = await resolveAllowedAddress(server.host(connection), options.privateNetworks, options.resolve);
+    const config: ClientConfig = { ...server.config(connection), host: address, application_name: "querycast" };
     const pool = new pg.Pool({ ...config, Client: ConnectingClient, connectionTimeoutMillis: QUEUE_WAIT_MS, max: POOL_MAX, idleTimeoutMillis: POOL_IDLE_MS });
     // An idle client whose server went away must not take the process with it.
     pool.on("error", () => undefined);
@@ -270,7 +329,7 @@ export function createPostgresPools(options: PoolOptions): PostgresPools {
   }
 
   /** A pool that couldn't connect is dropped, so the next attempt resolves the host again. */
-  async function checkout(key: string, connection: PostgresConnectionInput) {
+  async function checkout(key: string, connection: Connection) {
     const entry = await poolFor(key, connection);
     entry.connecting += 1;
     try {
@@ -284,17 +343,8 @@ export function createPostgresPools(options: PoolOptions): PostgresPools {
     }
   }
 
-  async function begin(client: pg.PoolClient): Promise<void> {
-    await client.query(READ_ONLY_TRANSACTION);
-    const version = await client.query<{ v: string }>("SELECT current_setting('server_version_num') AS v");
-    if (Number(version.rows[0]?.v) < MIN_SERVER_VERSION) {
-      throw new ConnectionError("version", "QueryCast needs PostgreSQL 16 or later.");
-    }
-  }
-
   /** Rolls back and returns the client; one that failed mid-conversation is closed instead. */
-  async function finish(client: LimitedClient): Promise<void> {
-    let broken = false;
+  async function finish(client: LimitedClient, broken = false): Promise<void> {
     // A server that answers is quick to roll back, and the statement has already had its time.
     await client.limited(() => client.query("ROLLBACK"), CONNECT_TIMEOUT_MS).catch(() => {
       broken = true;
@@ -306,8 +356,17 @@ export function createPostgresPools(options: PoolOptions): PostgresPools {
     privateNetworks: options.privateNetworks,
 
     run(key, connection, sql) {
-      let cancelled = false;
-      let active: { client: pg.PoolClient; config: ClientConfig } | null = null;
+      let stopped = null as ConnectionError | null;
+      let limit: NodeJS.Timeout | undefined;
+      let grace: NodeJS.Timeout | undefined;
+      let active: { client: LimitedClient; config: ClientConfig } | null = null;
+      const stop = (reason: ConnectionError) => {
+        stopped ??= reason;
+        if (!active) return;
+        const { client, config } = active;
+        sendCancelRequest(config, client, stopsHere);
+        if (stopsHere) grace ??= setTimeout(() => client.close(reason), stopMs.grace);
+      };
       const result = (async () => {
         if (!/^\s*(SELECT|WITH)\b/i.test(sql)) throw new ConnectionError("invalid_query", "Only queries QueryCast builds can run.");
         const checkedOut = await checkout(key, connection).catch((e: unknown) => {
@@ -316,26 +375,26 @@ export function createPostgresPools(options: PoolOptions): PostgresPools {
         const { client } = checkedOut;
         try {
           return await client.limited(async () => {
-            await begin(client);
-            if (cancelled) throw new ConnectionError("cancelled", "The query was cancelled.");
+            await server.begin(client);
+            if (stopped) throw stopped;
             active = checkedOut;
-            await client.query(single(`DECLARE querycast_rows NO SCROLL CURSOR FOR ${sql}`));
-            const res = await client.query(single(`FETCH FORWARD ${MAX_ROWS + 1} FROM querycast_rows`, { rowMode: "array", types: RAW_TEXT }));
-            return decodeRows(res as unknown as pg.QueryArrayResult);
+            if (stopsHere) limit = setTimeout(() => stop(new ConnectionError("timeout", TIMED_OUT)), stopMs.statement);
+            return server.read(client, sql);
           });
         } catch (e) {
-          throw mapError(e);
+          const error = mapError(e);
+          throw stopsHere && stopped ? new ConnectionError(stopped.kind, stopped.message, error.detail) : error;
         } finally {
           active = null;
-          await finish(client);
+          clearTimeout(limit);
+          clearTimeout(grace);
+          // A cancel that arrives late would stop the connection's next statement.
+          await finish(client, stopsHere && stopped !== null);
         }
       })();
       return {
         result,
-        cancel() {
-          cancelled = true;
-          if (active) sendCancelRequest(active.config, active.client);
-        },
+        cancel: () => stop(new ConnectionError("cancelled", "The query was cancelled.")),
       };
     },
 
@@ -345,13 +404,8 @@ export function createPostgresPools(options: PoolOptions): PostgresPools {
       });
       try {
         return await client.limited(async () => {
-          await begin(client);
-          return use({
-            async query(text, values) {
-              const res = await client.query(single(text, { rowMode: "array", types: RAW_TEXT, ...(values && { values }) }));
-              return decodeRows(res as unknown as pg.QueryArrayResult);
-            },
-          });
+          await server.begin(client);
+          return use({ query: (text, values) => readRows(client, text, { values, timestampType: server.timestampType }) });
         });
       } catch (e) {
         throw mapError(e);

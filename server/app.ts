@@ -23,6 +23,7 @@ import { liveBindingRoutes } from "./routes/liveBindings";
 import { liveConnectors } from "./live/connectors";
 import type { ClickHouseDeps } from "./clickhouse/connector";
 import type { MysqlDeps } from "./mysql/connector";
+import type { MotherduckDeps } from "./motherduck/connector";
 import type { PostgresDeps } from "./postgres/connector";
 import { createRefresher, type Refresher } from "./bindings/refresh";
 import { createCredentials } from "./google/credentials";
@@ -98,6 +99,7 @@ export type AppDeps = {
   clickhouse?: ClickHouseDeps;
   /** Absent, as above. */
   mysql?: MysqlDeps;
+  motherduck?: MotherduckDeps;
   /** Answers queries on local sources. Absent only in tests that don't need it. */
   snapshots?: SnapshotEngine;
   /** One per app, so its limits on files read at once are the instance's. */

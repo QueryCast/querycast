@@ -141,9 +141,9 @@ Functions give the same answer whichever kind of data source a report uses:
 - A negative `substring` start counts from the end: `substring("EMEA", -2)` is `EA`.
 - `regexExtract` gives an empty value when it extracts nothing: the pattern doesn't match, matches empty text, or its
   group takes no part in the match.
-- On PostgreSQL tables, arithmetic on `numeric` and whole-number columns uses the same floating-point numbers as other
-  sources, so a long decimal, or a whole number past 2^53 (about 9 × 10^15), can lose its last digits. The column
-  itself, and its `text`, stay exact. `round` with digits given as
+- On PostgreSQL and MotherDuck tables, arithmetic on decimal and whole-number columns uses the same floating-point
+  numbers as other sources, so a long decimal, or a whole number past 2^53 (about 9 × 10^15), can lose its last digits.
+  The column itself, and its `text`, stay exact. `round` with digits given as
   a number or a parameter does the same on PostgreSQL and BigQuery tables, so a stored 1.005 rounds to 1, as above.
 
 Some things still differ. On a local source, `power`, `sqrt`, `ln` and `log10` of a value they can't take, such as

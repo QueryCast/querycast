@@ -36,7 +36,8 @@ that data. Text inside your data can also try to give an AI instructions, so che
 ## Costs
 
 QueryCast doesn't charge for AI tools; your AI provider may. Queries on **BigQuery** are billed by Google to the project
-of the person who connected the source, like any chart's. Each source's cap on bytes billed and the server's query limits
+of the person who connected the source, like any chart's, and queries on **MotherDuck** run on the compute of the
+account that connected it. Each source's cap on bytes billed and the server's query limits
 apply to AI tools too, and all your tools together share one limit on how fast they can ask.
 
 ## See, undo and approve changes

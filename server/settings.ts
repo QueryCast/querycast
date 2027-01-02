@@ -308,7 +308,7 @@ export const SETTINGS: readonly SettingDef[] = [
     key: "credentialsKey",
     flag: "credentials-key",
     env: "QUERYCAST_CREDENTIALS_KEY",
-    defaultText: "unset (server refresh of private sheets, and PostgreSQL, ClickHouse and MySQL sources, off)",
+    defaultText: "unset (server refresh of private sheets, and PostgreSQL, ClickHouse, MySQL and MotherDuck sources, off)",
     description:
       "The key that encrypts stored Google tokens and database connections: 32 bytes as base64 or hex (openssl rand -base64 32), or the path of a file holding it, outside the data dir. Never in the database or backups; changing it means everyone reconnects Google and re-adds their database connections.",
   },

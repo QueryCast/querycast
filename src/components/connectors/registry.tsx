@@ -4,6 +4,7 @@ import type { DataSource, LiveSourceKind } from "../../document/types";
 import { BigQueryConnectDialog } from "../BigQueryConnectDialog";
 import { ClickHouseConnectDialog } from "../ClickHouseConnectDialog";
 import { MysqlConnectDialog } from "../MysqlConnectDialog";
+import { MotherduckConnectDialog } from "../MotherduckConnectDialog";
 import { PostgresConnectDialog } from "../PostgresConnectDialog";
 import type { IconName } from "../ui/Icon";
 import { SampleDataDialog } from "./SampleDataDialog";
@@ -110,6 +111,17 @@ export const CONNECTORS: readonly Connector[] = [
     keywords: "clickhouse click house warehouse olap sql database",
     unavailable: (env) => (env.offers("clickhouse") ? null : NOT_SET_UP),
     start: { kind: "dialog", Dialog: ClickHouseConnectDialog },
+  },
+  {
+    id: "motherduck",
+    name: "MotherDuck",
+    description: "Tables, views and shares",
+    category: "databases",
+    icon: "server",
+    live: true,
+    keywords: "motherduck duckdb md warehouse sql database",
+    unavailable: (env) => (env.offers("motherduck") ? null : NOT_SET_UP),
+    start: { kind: "dialog", Dialog: MotherduckConnectDialog },
   },
   {
     id: "sample",

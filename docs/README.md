@@ -3,7 +3,7 @@
 ## Using QueryCast
 
 - [Getting started](user/getting-started.md): the report library, edit and view mode
-- [Adding data](user/adding-data.md): files, Google Sheets, BigQuery, PostgreSQL, ClickHouse, MySQL, and keeping data up to date
+- [Adding data](user/adding-data.md): files, Google Sheets, BigQuery, PostgreSQL, ClickHouse, MySQL, MotherDuck, and keeping data up to date
 - [Building a report](user/building-reports.md): pages, charts, formulas, comparisons, controls and filters
 - [Sharing](user/sharing.md): share links, workspaces, links with filters, and copies
 - [AI tools](user/ai-tools.md): let Claude, ChatGPT and others build and edit your reports
