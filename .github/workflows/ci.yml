@@ -50,8 +50,22 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 20
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2025-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_PID: Developer
+          MSSQL_SA_PASSWORD: Throwaway-Secret-1
+        ports:
+          - 1433:1433
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -C -S 127.0.0.1 -U sa -P Throwaway-Secret-1 -Q 'SELECT 1'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     env:
       TEST_MYSQL_URL: mysql://root:throwaway-secret@127.0.0.1:3306/querycast_test
+      TEST_SQLSERVER_URL: mssql://sa:Throwaway-Secret-1@127.0.0.1:1433/tempdb
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7

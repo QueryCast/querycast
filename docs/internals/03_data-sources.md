@@ -12,11 +12,11 @@ or server and why, so no add-data button decides that for itself.
 | Where queries run | DuckDB in the server, on the source's data snapshot | Where the data lives, through the server |
 | What reaches the browser | Query results | Query results |
 | Caching | The browser's results; the typed table on the server | The browser's results; a result cache in the server database, per binding |
-| Today | Files (CSV, TSV, Excel, Parquet, JSON), Google Sheets | BigQuery, PostgreSQL, ClickHouse, MySQL |
+| Today | Files (CSV, TSV, Excel, Parquet, JSON), Google Sheets | BigQuery, PostgreSQL, ClickHouse, MySQL, SQL Server |
 
 Both kinds go down one path. The browser sends query specs, never SQL (`src/query/liveProtocol.ts`,
 `src/data/liveQuery.ts`); `server/live/service.ts` works out what the caller may ask, compiles it with the shared planner
-and hands the statements to the source's backend (`server/duckdb/`, `server/bigquery/`, `server/postgres/`, `server/clickhouse/`, `server/mysql/`).
+and hands the statements to the source's backend (`server/duckdb/`, `server/bigquery/`, `server/postgres/`, `server/clickhouse/`, `server/mysql/`, `server/sqlserver/`).
 
 - **Editors send drafts.** A signed-in editor's chart, fields, filters and parameters are compiled as sent, saved or not.
   Which table or data snapshot they run on still comes from the server's own rows: a request can pick among the
@@ -52,13 +52,14 @@ only the pieces that differ (quoting, date functions, casts). There is no second
   argument written twice doubles a chain of them at every step until it passes `MAX_SQL_LENGTH`. Where a fix would need
   an argument twice, the engine keeps its own behaviour and the user docs say so, as for `power()` on PostgreSQL,
   `round` digits that come from a field, and a negative `substring` start from a field on PostgreSQL. `greatest` and `least` on BigQuery and MySQL are the
-  exception: they write arguments again so that a blank one doesn't make the result blank. A number known
+  exception: they write arguments again so that a blank one doesn't make the result blank. So is a condition used as a
+  value on SQL Server, such as one side of `=`: only asking twice tells false from blank. A number known
   while compiling (a written number, a parameter, or arithmetic on them) is folded, so `round` digits and a
   `substring` start given that way get the fixed behaviour. `formula.test.ts` checks that a chain of each function
   the rule touches grows in step with its length on every dialect.
   Each `server/*/dialectParity.test.ts` runs every formula and chart shape on DuckDB and a real server of its engine;
   BigQuery is checked by its SQL. Every `ORDER BY` ends with the dimensions it doesn't already sort on, so a limit keeps the
-  same rows on every engine unless rows tie on text: PostgreSQL and MySQL sort text by its collation, DuckDB and BigQuery by
+  same rows on every engine unless rows tie on text: PostgreSQL, MySQL and SQL Server sort text by its collation, DuckDB and BigQuery by
   code point. Results carry no NaN, Infinity or -0: results travel as JSON, which can't hold them, so every engine's
   decoder turns them into null and 0, and the server reads what the browser gets.
 
@@ -205,6 +206,30 @@ Connections, network checks and byte limits are the ones above. What differs:
   DuckDB.
 - **Missing SQL.** With no `GROUPING SETS`, totals are a `UNION ALL` that scans the table once per set. With no
   percentile, box plots number their rows, and the `median` and `percentile` formulas are refused.
+
+### SQL Server and Azure SQL
+
+Connections, network checks and limits are the ones above, and the pool is MySQL's (`server/live/sessionPools.ts`). What
+differs:
+
+- **The weakest read-only guard of the connectors.** SQL Server has no read-only transaction, and two statements need
+  nothing between them, so `SELECT 1 DELETE t` is both. `server/sqlserver/statement.ts` therefore refuses anything but one
+  `SELECT` before it is sent, and every transaction is rolled back. The docs ask for a login that can only read. A new
+  planner construct that needs one of the refused words fails the parity test.
+- **A server can send a login on to another address** (Azure SQL does so routinely). The client checks that host as it
+  does one someone typed, and the certificate has to name it.
+- **`tedious` is pinned to one version and loaded with the first connection.** It runs TLS over a pair of streams that it
+  leaves open, and Bun 1.5 never frees such a socket, about 45 kB each, unless it is destroyed. The client destroys the
+  pair through fields that aren't public, so recheck that when upgrading. With its Azure libraries it takes about 47 MB,
+  which a server that never connects to SQL Server shouldn't pay.
+- **Conditions aren't values.** A comparison can't be selected and a `bit` isn't a condition, so the planner asks the
+  dialect to turn one into the other (`booleans` in `src/query/dialect.ts`).
+- **CTEs are merged into the query that reads them.** Expressions of a one-row CTE run again for every row that joins it,
+  which made a histogram of a million rows time out; `computedOnce` stops that. A value compared with itself makes the
+  server plan for one row, so `finite` avoids it.
+- **Text follows the column's collation**, as on MySQL, and `=` also ignores trailing spaces.
+- **Missing SQL.** Percentiles are only window functions: box plots number their rows instead, and the `median` and
+  `percentile` formulas are refused. Regular expressions came with SQL Server 2025; 2022 refuses them.
 
 Rejected for live sources: copying a table into a local snapshot (only works for tables already summed down), a local
 summary table (distinct counts, medians and percentiles don't roll up), a local cache of control values (can't answer

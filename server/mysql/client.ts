@@ -10,29 +10,17 @@ import type { DatabaseLogin } from "../../src/data/databaseLogin";
 import type { LiveRelation, SkippedColumn } from "../../src/data/liveSources";
 import type { Field, FieldType } from "../../src/document/types";
 import { mysqlDialect } from "../../src/query/mysqlDialect";
-import { finiteOrNull, isoDateTime, LIVE_RESULT_ROWS, type QueryResult } from "../../src/query/result";
+import { finiteOrNull, isoDateTime, LIVE_RESULT_ROWS } from "../../src/query/result";
 import { blockedHostError, ConnectionError } from "../live/connectionError";
-import { BlockedHost, resolveAllowedAddress, type PrivateNetworks, type Resolve } from "../live/network";
+import { BlockedHost, type PrivateNetworks, type Resolve } from "../live/network";
 import { createReceiver } from "../live/receiveBudget";
+import { CONNECT_TIMEOUT_MS, createSessionPools, RECEIVING_BUSY, STATEMENT_TIMEOUT_MS, TIMED_OUT, TOO_LARGE, type Session, type SessionEngine, type SessionPools } from "../live/sessionPools";
 
-export const STATEMENT_TIMEOUT_MS = 60_000;
 export const MAX_ROWS = LIVE_RESULT_ROWS;
 export const PREVIEW_ROWS = 20;
-const CONNECT_TIMEOUT_MS = 10_000;
 /** A server that enforces the time limit answers before this. */
 const ANSWER_TIMEOUT_MS = STATEMENT_TIMEOUT_MS + CONNECT_TIMEOUT_MS;
-/** Per saved connection: the most statements one MySQL server sees from this instance at once. The rest queue. */
-const POOL_MAX = 5;
-const QUEUE_WAIT_MS = STATEMENT_TIMEOUT_MS + CONNECT_TIMEOUT_MS;
-const POOL_IDLE_MS = 30_000;
-/** A pool connects to the address its host resolved to when it was made; a newer one resolves again (failovers move it). */
-const POOL_TTL_MS = 5 * 60_000;
-const MAX_POOLS = 50;
 const MAX_PACKET_BYTES = 32 * 1024 * 1024;
-
-const TIMED_OUT = `The query took longer than ${STATEMENT_TIMEOUT_MS / 1000} seconds. Narrow your filters or show fewer rows.`;
-const TOO_LARGE = "This result is too large to show. Narrow your filters, or show fewer rows, or fewer or shorter fields.";
-const BUSY = "The database is busy with other queries from this report. Try again in a moment.";
 
 const NOT_FOUND = new Set([1051, 1146]);
 const AUTH_FAILED = new Set([1045, 1698, 1820, 1862]);
@@ -126,17 +114,9 @@ type Internals = {
   _warnPacketsOutOfOrder(): void;
 };
 
-type Session = {
-  readonly threadId: number | null;
-  query(sql: string): Promise<QueryResult>;
-  /** Runs `use` on this connection, and closes it if the server doesn't answer in time. */
-  limited<T>(use: () => Promise<T>, timeoutMs?: number): Promise<T>;
-  readonly closed: boolean;
-  onClosed(listener: () => void): void;
-  close(): void;
-};
+type MysqlSession = Session & { readonly threadId: number | null };
 
-function openSession(address: string, login: DatabaseLogin): Session {
+function openSession(address: string, login: DatabaseLogin): MysqlSession {
   let closedFor: ConnectionError | null = null;
   let closed = false;
   let columns = 0;
@@ -168,7 +148,7 @@ function openSession(address: string, login: DatabaseLogin): Session {
   const internals = connection as unknown as Internals;
 
   const receiver = createReceiver((reason) =>
-    close(reason === "too_large" ? new ConnectionError("too_large", TOO_LARGE) : new ConnectionError("busy", "The server is busy with other large results. Try again in a moment.")),
+    close(reason === "too_large" ? new ConnectionError("too_large", TOO_LARGE) : new ConnectionError("busy", RECEIVING_BUSY)),
   );
   function ended() {
     if (closed) return;
@@ -266,7 +246,7 @@ function openSession(address: string, login: DatabaseLogin): Session {
   };
 }
 
-async function openReady(address: string, login: DatabaseLogin): Promise<Session> {
+async function openReady(address: string, login: DatabaseLogin): Promise<MysqlSession> {
   const session = openSession(address, login);
   try {
     await session.limited(async () => {
@@ -281,236 +261,28 @@ async function openReady(address: string, login: DatabaseLogin): Promise<Session
   }
 }
 
-type Pool = {
-  readonly address: string;
-  acquire(): Promise<Session>;
-  /** `broken`: closed instead of kept. */
-  release(session: Session, broken: boolean): void;
-  readonly unused: boolean;
-  /** Statements already waiting still run. Resolves once every connection is closed. */
-  retire(): Promise<void>;
-};
-
-function createPool(address: string, login: DatabaseLogin): Pool {
-  type Waiter = { resolve(session: Session): void; reject(error: unknown): void; timer: ReturnType<typeof setTimeout> };
-  const idle = new Map<Session, ReturnType<typeof setTimeout>>();
-  const waiting: Waiter[] = [];
-  let open = 0;
-  let whenEmpty: (() => void) | null = null;
-
-  function drop(session: Session) {
-    clearTimeout(idle.get(session));
-    idle.delete(session);
-    session.onClosed(() => {});
-    session.close();
-    freed();
-  }
-
-  /** A place is free: for whoever has waited longest. */
-  function freed() {
-    open -= 1;
-    const next = waiting.shift();
-    if (next) {
-      clearTimeout(next.timer);
-      openOne().then(next.resolve, next.reject);
-    } else if (open === 0) whenEmpty?.();
-  }
-
-  async function openOne(): Promise<Session> {
-    open += 1;
-    try {
-      return await openReady(address, login);
-    } catch (error) {
-      freed();
-      throw error;
-    }
-  }
-
-  return {
-    address,
-    get unused() {
-      return open === 0;
-    },
-    async acquire() {
-      for (const [session, timer] of idle) {
-        clearTimeout(timer);
-        idle.delete(session);
-        session.onClosed(() => {});
-        return session;
-      }
-      if (open < POOL_MAX) return openOne();
-      return new Promise((resolve, reject) => {
-        const waiter: Waiter = {
-          resolve,
-          reject,
-          timer: setTimeout(() => {
-            waiting.splice(waiting.indexOf(waiter), 1);
-            reject(new ConnectionError("busy", BUSY));
-          }, QUEUE_WAIT_MS),
-        };
-        waiting.push(waiter);
-      });
-    },
-    release(session, broken) {
-      if (broken || session.closed) return drop(session);
-      const next = waiting.shift();
-      if (next) {
-        clearTimeout(next.timer);
-        next.resolve(session);
-        return;
-      }
-      if (whenEmpty) return drop(session);
-      idle.set(session, setTimeout(() => drop(session), POOL_IDLE_MS));
-      session.onClosed(() => drop(session));
-    },
-    retire() {
-      return new Promise((resolve) => {
-        whenEmpty = resolve;
-        if (open === 0) resolve();
-        for (const session of [...idle.keys()]) drop(session);
-      });
-    },
-  };
-}
-
-export type RunningQuery = {
-  result: Promise<QueryResult>;
-  /** Asks the server to stop the statement; its connection is freed only once it has stopped. */
-  cancel(): void;
-};
-
-export type MysqlSession = { query(sql: string): Promise<QueryResult> };
-
-export type MysqlPools = {
-  readonly privateNetworks: PrivateNetworks;
-  /** Runs `sql` read-only; the rows are capped at `MAX_ROWS`. */
-  run(key: string, login: DatabaseLogin, sql: string): RunningQuery;
-  /** A short read-only session for setup: listing tables, reading a table's columns. */
-  withSession<T>(key: string, login: DatabaseLogin, use: (session: MysqlSession) => Promise<T>): Promise<T>;
-  /** Closes the pool for `key` once its running statements finish. */
-  discard(key: string): Promise<void>;
-  close(): Promise<void>;
-};
-
-/** One pool per stored connection (its key changes whenever the login does), least recently used closed first. */
-export function createMysqlPools(options: { privateNetworks: PrivateNetworks; resolve?: Resolve }): MysqlPools {
-  const pools = new Map<string, { pool: Pool; madeAtMs: number }>();
-  const opening = new Map<string, Promise<Pool>>();
-
-  function retire(key: string): Promise<void> {
-    const entry = pools.get(key);
-    pools.delete(key);
-    return entry ? entry.pool.retire() : Promise.resolve();
-  }
-
-  function poolFor(key: string, login: DatabaseLogin): Promise<Pool> {
-    const existing = pools.get(key);
-    if (existing && Date.now() - existing.madeAtMs < POOL_TTL_MS) {
-      pools.delete(key);
-      pools.set(key, existing);
-      return Promise.resolve(existing.pool);
-    }
-    // Statements that arrive while the host resolves share the one pool it makes, so POOL_MAX holds.
-    let pending = opening.get(key);
-    if (!pending) {
-      if (existing) void retire(key);
-      pending = openPool(key, login).finally(() => opening.delete(key));
-      opening.set(key, pending);
-    }
-    return pending;
-  }
-
-  async function openPool(key: string, login: DatabaseLogin): Promise<Pool> {
-    const pool = createPool(await resolveAllowedAddress(login.host, options.privateNetworks, options.resolve), login);
-    pools.set(key, { pool, madeAtMs: Date.now() });
-    while (pools.size > MAX_POOLS) void retire(pools.keys().next().value!);
-    return pool;
-  }
-
-  /** Runs `use` in a read-only transaction. `onReady` gets the connection once its statement can be stopped. */
-  async function transact<T>(key: string, login: DatabaseLogin, use: (session: Session, pool: Pool) => Promise<T>, mustClose = () => false): Promise<T> {
-    let pool: Pool | null = null;
-    let session: Session | null = null;
-    let finished = false;
-    try {
-      pool = await poolFor(key, login);
-      session = await pool.acquire();
-      const held = session;
-      const from = pool;
-      const result = await held.limited(async () => {
-        await held.query("START TRANSACTION READ ONLY");
-        return use(held, from);
-      });
-      finished = true;
-      return result;
-    } catch (error) {
-      // A pool that couldn't connect is dropped, so the next attempt resolves the host again.
-      if (pool && !session && pool.unused && pools.get(key)?.pool === pool) void retire(key);
-      throw mapError(error);
-    } finally {
-      if (pool && session) {
-        const held = session;
-        const kept = finished && !mustClose() && (await held.limited(() => held.query("ROLLBACK"), CONNECT_TIMEOUT_MS).then(() => true, () => false));
-        pool.release(held, !kept || mustClose());
-      }
-    }
-  }
-
-  /** On a connection of its own. Best effort. */
-  async function kill(address: string, login: DatabaseLogin, threadId: number): Promise<void> {
+const engine: SessionEngine<MysqlSession> = {
+  open: openReady,
+  begin: "START TRANSACTION READ ONLY",
+  rollback: "ROLLBACK",
+  /** On a connection of its own. */
+  stop({ threadId }, address, login) {
+    if (threadId === null) return;
     const session = openSession(address, login);
-    await session.limited(() => session.query(`KILL QUERY ${threadId}`), CONNECT_TIMEOUT_MS).catch(() => undefined);
-    session.close();
-  }
+    void session.limited(() => session.query(`KILL QUERY ${threadId}`), CONNECT_TIMEOUT_MS).catch(() => undefined).finally(() => session.close());
+  },
+  checkStatement(sql) {
+    if (!/^\s*(SELECT|WITH)\b/i.test(sql)) throw new ConnectionError("invalid_query", "Only queries QueryCast builds can run.");
+  },
+  mapError,
+};
 
-  return {
-    privateNetworks: options.privateNetworks,
+export type MysqlPools = SessionPools;
 
-    run(key, login, sql) {
-      let cancelled = false;
-      let stop: (() => void) | null = null;
-      const result = (async () => {
-        if (!/^\s*(SELECT|WITH)\b/i.test(sql)) throw new ConnectionError("invalid_query", "Only queries QueryCast builds can run.");
-        return transact(
-          key,
-          login,
-          async (session, pool) => {
-            if (cancelled) throw new ConnectionError("cancelled", "The query was cancelled.");
-            const { threadId } = session;
-            if (typeof threadId === "number") stop = () => void kill(pool.address, login, threadId);
-            try {
-              return await session.query(sql);
-            } finally {
-              stop = null;
-            }
-          },
-          // A KILL may arrive late, and must not stop whatever this connection would run next.
-          () => cancelled,
-        );
-      })();
-      return {
-        result,
-        cancel() {
-          if (cancelled) return;
-          cancelled = true;
-          stop?.();
-        },
-      };
-    },
-
-    withSession: (key, login, use) => transact(key, login, (session) => use(session)),
-
-    discard: retire,
-
-    async close() {
-      await Promise.allSettled(opening.values());
-      await Promise.all([...pools.keys()].map(retire));
-    },
-  };
-}
+export const createMysqlPools = (options: { privateNetworks: PrivateNetworks; resolve?: Resolve }): MysqlPools => createSessionPools(engine, options);
 
 /** Tables and views the user may see, outside the system schemas, those of the connection's own database first. */
-export async function listRelations(session: MysqlSession): Promise<LiveRelation[]> {
+export async function listRelations(session: Pick<Session, "query">): Promise<LiveRelation[]> {
   const { rows } = await session.query(
     "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES " +
       "WHERE TABLE_SCHEMA NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys') AND TABLE_TYPE IN ('BASE TABLE', 'VIEW') " +
@@ -549,7 +321,7 @@ const fieldTypeOf = (dataType: string, columnType: string): FieldType | undefine
 
 export type MysqlTableColumns = { fields: Field[]; skipped: SkippedColumn[]; rowEstimate: number | null };
 
-export async function describeRelation(session: MysqlSession, schema: string, table: string): Promise<MysqlTableColumns> {
+export async function describeRelation(session: Pick<Session, "query">, schema: string, table: string): Promise<MysqlTableColumns> {
   const where = `WHERE TABLE_SCHEMA = ${mysqlDialect.literal(schema)} AND TABLE_NAME = ${mysqlDialect.literal(table)}`;
   const relation = (await session.query(`SELECT TABLE_ROWS FROM information_schema.TABLES ${where}`)).rows[0];
   if (!relation) throw new ConnectionError("not_found", "The table or view could not be found.");

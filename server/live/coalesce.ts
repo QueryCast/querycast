@@ -9,6 +9,8 @@ export type CoalesceOptions = {
   backslashEscapes?: boolean;
   /** True where a backslash inside backticks is an ordinary character (MySQL); GoogleSQL escapes with it. */
   plainBackticks?: boolean;
+  /** True where `[…]` quotes a name (SQL Server), with `]]` for a `]` in it. */
+  bracketIdentifiers?: boolean;
 };
 
 export type CoalescedPlan = {
@@ -40,7 +42,7 @@ const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /** Advances from an opening quote at `start` to the index of its closing quote (respecting dialect escape rules). */
 function skipQuoted(sql: string, start: number, quoting: CoalesceOptions): number {
-  const quote = sql[start]!;
+  const quote = sql[start] === "[" ? "]" : sql[start]!;
   const allowBackslash = quote === "`" ? !quoting.plainBackticks : quote === "'" && quoting.backslashEscapes === true;
   let i = start + 1;
   while (i < sql.length) {
@@ -61,12 +63,15 @@ function skipQuoted(sql: string, start: number, quoting: CoalesceOptions): numbe
   return sql.length - 1;
 }
 
+const opensQuote = (ch: string, quoting: CoalesceOptions): boolean =>
+  ch === "'" || ch === '"' || ch === "`" || (ch === "[" && quoting.bracketIdentifiers === true);
+
 /** Scans SQL at paren depth 0, skipping quoted literals/identifiers, invoking `visit` on unquoted characters. */
 function scanTopLevel(sql: string, quoting: CoalesceOptions, visit: (index: number, ch: string) => boolean | void): void {
   let depth = 0;
   for (let i = 0; i < sql.length; i++) {
     const ch = sql[i]!;
-    if (ch === "'" || ch === '"' || ch === "`") {
+    if (opensQuote(ch, quoting)) {
       i = skipQuoted(sql, i, quoting);
       continue;
     }
@@ -87,7 +92,7 @@ function findMatchingParen(sql: string, openIdx: number, quoting: CoalesceOption
   let depth = 0;
   for (let i = openIdx; i < sql.length; i++) {
     const ch = sql[i]!;
-    if (ch === "'" || ch === '"' || ch === "`") {
+    if (opensQuote(ch, quoting)) {
       i = skipQuoted(sql, i, quoting);
       continue;
     }
@@ -129,7 +134,7 @@ function hasSubquery(sql: string, quoting: CoalesceOptions): boolean {
   let depth = 0;
   for (let i = 0; i < sql.length; i++) {
     const ch = sql[i]!;
-    if (ch === "'" || ch === '"' || ch === "`") {
+    if (opensQuote(ch, quoting)) {
       i = skipQuoted(sql, i, quoting);
       continue;
     }
@@ -309,7 +314,8 @@ export function parseSimpleAggregate(sql: string, opts: CoalesceOptions = {}): S
     const dimAliasOf = new Map(groupBy.map((expr) => [expr, items.find((it) => it.expr === expr)!.alias]));
     const dimAliases = new Set(dimAliasOf.values());
     for (const term of splitTopLevelCommas(orderBy, opts)) {
-      // How MySQL's `orderTerm` puts NULLs last.
+      // How SQL Server's and MySQL's `orderTerm` put NULLs last.
+      if (term.startsWith("IIF(") && term.endsWith(" IS NULL, 1, 0)") && dimAliasOf.has(term.slice("IIF(".length, -" IS NULL, 1, 0)".length))) continue;
       if (term.endsWith(" IS NULL") && dimAliasOf.has(term.slice(0, -" IS NULL".length))) continue;
       const m = /^([A-Za-z_][A-Za-z0-9_]*)(?:\s+(?:ASC|DESC))?(?:\s+NULLS\s+(?:FIRST|LAST))?$/i.exec(term);
       if (!m || !dimAliases.has(m[1]!)) return null;
@@ -528,14 +534,19 @@ export function rewriteComparisonTable(sql: string, opts: CoalesceOptions = {}):
     }
   }
 
-  let rewrittenOuter = outerSelectRaw.replace(/__cur\.([dm]\d+)\b/g, "$1").replace(/__prev\.(m\d+)\b/g, "$1_prev");
-  if (hasRowCount) rewrittenOuter = rewrittenOuter.replaceAll("__cur.__rows", "COUNT(*) OVER ()");
-  if (rewrittenOuter.includes("__cur.") || rewrittenOuter.includes("__prev.")) return null;
+  /** Text that names the joined columns, naming the merged query's instead. */
+  const unjoined = (text: string) => {
+    const named = text.replace(/__cur\.([dm]\d+)\b/g, "$1").replace(/__prev\.(m\d+)\b/g, "$1_prev");
+    return hasRowCount ? named.replaceAll("__cur.__rows", "COUNT(*) OVER ()") : named;
+  };
+  const rewrittenOuter = unjoined(outerSelectRaw);
+  const rewrittenTail = unjoined(tail);
+  if (/__(?:cur|prev)\./.test(rewrittenOuter + rewrittenTail)) return null;
 
   const orClause = `(${curPred}) OR (${prevPred})`;
   const whereSql = common.length > 0 ? `${common.join(" AND ")} AND (${orClause})` : orClause;
   const aggCte = `SELECT ${aggSelects.join(", ")} FROM ${cur.from} WHERE ${whereSql} GROUP BY ${cur.groupBy.join(", ")} HAVING COUNT(CASE WHEN (${curPred}) THEN 1 END) > 0`;
-  return [`WITH __agg AS (${aggCte})`, `SELECT ${rewrittenOuter} FROM __agg`, ...(tail ? [tail] : [])].join(" ");
+  return [`WITH __agg AS (${aggCte})`, `SELECT ${rewrittenOuter} FROM __agg`, ...(rewrittenTail ? [rewrittenTail] : [])].join(" ");
 }
 
 /** Returns a minimal list of `CoalescedPlan` executions that reconstruct every original SQL's exact `QueryResult`. */

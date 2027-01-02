@@ -308,7 +308,7 @@ export const SETTINGS: readonly SettingDef[] = [
     key: "credentialsKey",
     flag: "credentials-key",
     env: "QUERYCAST_CREDENTIALS_KEY",
-    defaultText: "unset (server refresh of private sheets, and PostgreSQL, ClickHouse and MySQL sources, off)",
+    defaultText: "unset (server refresh of private sheets, and PostgreSQL, ClickHouse, MySQL and SQL Server sources, off)",
     description:
       "The key that encrypts stored Google tokens and database connections: 32 bytes as base64 or hex (openssl rand -base64 32), or the path of a file holding it, outside the data dir. Never in the database or backups; changing it means everyone reconnects Google and re-adds their database connections.",
   },
@@ -320,7 +320,7 @@ export const SETTINGS: readonly SettingDef[] = [
     fallbackEnv: "QUERYCAST_POSTGRES_PRIVATE_NETWORKS",
     defaultText: "deny with --workspaces personal, otherwise allow",
     description:
-      "Whether data sources such as PostgreSQL and MySQL may connect to private and loopback addresses (10.0.0.0/8, 192.168.0.0/16, 127.0.0.1 and so on). deny keeps people who sign up on a hosted server out of its own network. Link-local and cloud metadata addresses are always refused.",
+      "Whether data sources such as PostgreSQL, MySQL and SQL Server may connect to private and loopback addresses (10.0.0.0/8, 192.168.0.0/16, 127.0.0.1 and so on). deny keeps people who sign up on a hosted server out of its own network. Link-local and cloud metadata addresses are always refused.",
     validate: (value) =>
       (PRIVATE_NETWORK_POLICIES as readonly string[]).includes(value) ? null : `must be one of ${PRIVATE_NETWORK_POLICIES.join(", ")}`,
   },

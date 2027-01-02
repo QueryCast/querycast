@@ -23,7 +23,7 @@ export type IntervalUnit = "DAY" | "MONTH";
 export type SortOrder = "ASC NULLS LAST" | "DESC NULLS LAST" | "ASC NULLS FIRST" | "NULLS LAST" | "NULLS FIRST";
 
 export type SqlDialect = {
-  readonly id: "duckdb" | "bigquery" | "postgres" | "clickhouse" | "mysql";
+  readonly id: "duckdb" | "bigquery" | "postgres" | "clickhouse" | "mysql" | "sqlserver";
   /** For messages: "BigQuery sources can't…". */
   readonly label: string;
   readonly types: { readonly double: string; readonly bigint: string; readonly integer: string; readonly text: string; readonly timestamp: string; readonly boolean: string };
@@ -40,6 +40,21 @@ export type SqlDialect = {
   readonly numericBooleans?: boolean;
   /** True when texts that differ, such as in case, may share a group, whose value is then any one of them: a chart takes each label from one place. */
   readonly groupsTextByCollation?: boolean;
+  /** For an engine where a condition isn't a value, so it can't be selected, grouped or compared. */
+  readonly booleans?: {
+    /** What `asBoolean` gives, as a condition. */
+    condition(value: string): string;
+    /** Holds where `condition` is false or NULL. */
+    notTrue(condition: string): string;
+    /** The condition no row meets. */
+    readonly never: string;
+  };
+  /** True when GROUP BY takes neither a column's position nor its alias. */
+  readonly groupsByExpression?: boolean;
+  /** True when the ORDER BY of a UNION takes only its columns, not an expression over them. */
+  readonly ordersUnionsByColumn?: boolean;
+  /** A SELECT that ends in ORDER BY, as a CTE, where one can't. */
+  orderedCte?(select: string): string;
   readonly resultRowLimit?: number;
   quoteIdent(name: string): string;
   tableRef(table: string): string;
@@ -47,6 +62,15 @@ export type SqlDialect = {
   castText(expr: string): string;
   /** A boolean column as true or false, on an engine that stores one as a number. */
   booleanColumn?(column: string): string;
+  /** `value`, which reads no column, tied to one, on an engine that groups by nothing else. */
+  perRow?(value: string, column: string): string;
+  /** Ends a statement that returns `count` rows after the first `offset`. Absent = LIMIT and OFFSET. */
+  limit?(count: number, offset: number, ordered: boolean): string;
+  /** Rounded up, and to the nearest whole number. */
+  ceil?(value: string): string;
+  round?(value: string): string;
+  /** That a number isn't NULL, NaN or infinite. */
+  finite?(value: string): string;
   /** `select` as a table in a FROM clause. */
   subquery(select: string): string;
   /** One ORDER BY term. `source` is what the output column `term` is computed from, where the term sorts by an alias. */
@@ -69,6 +93,8 @@ export type SqlDialect = {
   materializedCte(name: string, body: string): string;
   /** Ends a one-row CTE that every row of a scan reads, where the engine would otherwise work it out again for each row. */
   oneRowSuffix?: string;
+  /** Selects a one-row CTE's columns so that each is worked out once, where the engine would otherwise repeat their expressions in every row that reads them. */
+  computedOnce?(cte: string, columns: readonly string[]): string;
   /** Only the rows of `select`, a SELECT with no WHERE, GROUP BY or HAVING of its own, where `condition` holds. */
   qualify(select: string, condition: string): string;
   /**
@@ -88,6 +114,8 @@ export type SqlDialect = {
   readonly aggregates: {
     /** The values as one text, joined by `separator`. */
     joinText(value: string, separator: string): string;
+    /** The value every row of the group shares. Absent = ANY_VALUE. */
+    anyValue?(value: string): string;
     countIf(condition: string): string;
     sumIf(value: string, condition: string): string;
     avgIf(value: string, condition: string): string;
@@ -113,7 +141,7 @@ export type SqlDialect = {
 
 export const orderedBy = (dialect: SqlDialect, select: string, orderBy: string) => dialect.ordered?.(select, orderBy) ?? `${select} ORDER BY ${orderBy}`;
 
-/** How every dialect but MySQL's writes these. */
+/** How every dialect but MySQL's and SQL Server's writes these. */
 export const standard = {
   subquery: (select) => `(${select})`,
   orderTerm: (term, order) => `${term} ${order}`,

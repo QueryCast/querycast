@@ -59,6 +59,9 @@ Interfaces with more than one implementation share one test suite that every imp
   `clickhouse server` in a scratch directory is enough.
 - MySQL source tests run when `TEST_MYSQL_URL` is set (`mysql://user:password@host:port/database`), in databases of their own
   that the user must be allowed to create. CI runs them with the SQLite server tests.
+- SQL Server source tests run when `TEST_SQLSERVER_URL` is set (`mssql://user:password@host:port/database`), in schemas of
+  their own. CI runs them there too, on SQL Server 2025. On 2022 the parity test expects the regular expression cases to be
+  refused.
 - With no local Postgres, use a PGlite wire server. Install `@electric-sql/pglite` and `@electric-sql/pglite-socket` in a
   scratch directory outside the repo, run `bunx pglite-server -p <port> -m 20` there, then
   `TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:<port>/postgres bun test ./server/<path>`.

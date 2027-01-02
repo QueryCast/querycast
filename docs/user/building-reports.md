@@ -130,7 +130,7 @@ Functions:
 Date units include `"year"`, `"quarter"`, `"month"`, `"week"`, `"day"`, `"hour"`, `"minute"` and `"second"`.
 `dateDiff` counts the unit boundaries between two dates, so Sunday to Monday is one week.
 `regexMatch` and `regexExtract` patterns use RE2 syntax, PostgreSQL's own on PostgreSQL tables, or ICU's on
-MySQL tables.
+MySQL tables. On SQL Server tables they need SQL Server 2025 or Azure SQL.
 
 Functions give the same answer whichever kind of data source a report uses:
 
@@ -183,6 +183,23 @@ On MySQL tables:
 - `left` and `right` give empty text for a negative length that comes from a field. `substring` does for a start of 0
   that comes from a field, and for a negative length unless the start is a negative number written in the formula.
 - The group of `regexExtract` has to be a number written in the formula, from 0 to 99.
+
+On SQL Server tables:
+
+- `median` and `percentile` aren't available: SQL Server has no function for them that works on a group.
+- Comparing text follows the column's collation, which usually ignores case, and `=` ignores spaces at the end. So
+  `[Region] = "emea"`, `contains`, `startsWith` and `endsWith` can match `EMEA`, and `countDistinct` counts them once.
+  `regexMatch` and `regexExtract` always mind the case.
+- A formula can't combine or compare text columns that have different collations.
+- A number too large to hold, or a date before year 1 or after 9999, stops the chart with an error. So does a `power`
+  that has no answer when its exponent comes from a field.
+- `%` works in decimals, to 18 places, as on PostgreSQL, and numbers from 10^20 up stop the chart with an error.
+- A length for `left`, `right` or `substring` that comes from a field gives an empty value where it is negative, unless
+  the `substring` start is a negative number written in the formula. A negative `substring` start from a field is a
+  position before the first character.
+- `date` also reads text such as `20240102` and `Jan 2 2024`, which a local source leaves empty.
+- `text` can write a number with 17 digits, such as `0.33333333333333331`, where a local source gives `0.3333333333333333`, and
+  numbers from 10^15 up may have an exponent or not.
 
 `date` reads text the way each source's database does. Only plain dates and times, such as `2024-01-31` or
 `2024-01-31 09:30:00`, read the same everywhere.

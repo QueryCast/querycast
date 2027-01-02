@@ -117,7 +117,7 @@ Run `querycast --help` for current options. Flags take precedence over environme
 | `--google-client-id` | `QUERYCAST_GOOGLE_CLIENT_ID` | unset (private sheets hidden) |
 | `--google-api-key` | `QUERYCAST_GOOGLE_API_KEY` | unset |
 | `--google-client-secret` | `QUERYCAST_GOOGLE_CLIENT_SECRET` | unset (server refresh of private sheets off; see below) |
-| `--credentials-key` | `QUERYCAST_CREDENTIALS_KEY` | unset (server refresh of private sheets, and PostgreSQL, ClickHouse and MySQL sources, off; 32 bytes as base64 or hex, or the path of a file outside the data dir holding them) |
+| `--credentials-key` | `QUERYCAST_CREDENTIALS_KEY` | unset (server refresh of private sheets, and PostgreSQL, ClickHouse, MySQL and SQL Server sources, off; 32 bytes as base64 or hex, or the path of a file outside the data dir holding them) |
 | `--private-networks` | `QUERYCAST_PRIVATE_NETWORKS` | `deny` with `--workspaces personal`, otherwise `allow` (whether data sources such as PostgreSQL may connect to loopback and private network addresses; see [PostgreSQL sources](#postgresql-sources). The variable's earlier name, `QUERYCAST_POSTGRES_PRIVATE_NETWORKS`, still works) |
 | `--oidc-issuer` | `QUERYCAST_OIDC_ISSUER` | unset (sign in with any OpenID Connect provider; exactly as the provider's tokens name it) |
 | `--oidc-client-id` | `QUERYCAST_OIDC_CLIENT_ID` | unset (required with `--oidc-issuer`) |
@@ -286,6 +286,15 @@ MySQL works the same way, with the same credentials key, SSL modes, network rule
 - **Use a read-only user**, for example `CREATE USER 'reports'@'%' IDENTIFIED BY '…'` and `GRANT SELECT ON sales.* TO 'reports'@'%'`. It can pick tables from every database it may read, not only the one it connects to.
 - **A stopped query is stopped in MySQL too.** QueryCast opens a second connection as the same user for `KILL QUERY`, which needs no extra privilege. QueryCast runs up to 5 queries at a time on a saved connection, so allow the user a few more connections than that.
 
+### SQL Server sources
+
+SQL Server and Azure SQL work the same way, with the same credentials key, SSL modes, network rules and limits. They need SQL Server 2022 or later, or Azure SQL; older versions are refused. Sign-in is with a SQL user and password, not Microsoft Entra or Windows.
+
+- **Use a user that can only read.** This matters more here than for the other databases: SQL Server has no read-only transactions, so nothing on its side stops a write if the user may make one. QueryCast sends a single `SELECT` it built itself, checks it before sending, and rolls back every transaction. In the database to report on, run `CREATE USER reports WITH PASSWORD = '…'` on Azure SQL, or `CREATE LOGIN` and `CREATE USER` on SQL Server, then `ALTER ROLE db_datareader ADD MEMBER reports`. To share only some tables, use `GRANT SELECT` on those instead.
+- **Azure SQL's firewall** refuses addresses it doesn't know. Add the QueryCast server's address to the server's firewall rules.
+- **Azure SQL may send a connection on to another address.** QueryCast follows it only to addresses the network rules allow, so allow outgoing connections to ports 11000 to 11999 as well as 1433, or set the server's connection policy to Proxy.
+- **SSL**: SQL Server signs its own certificate unless you install one, which needs `require`. Azure SQL works with `verify-full`.
+
 ### Storing files in a bucket (MinIO, S3, R2)
 
 By default, data snapshots and images live in the `blobs/` folder in the data directory. To keep them in an S3-compatible bucket instead (MinIO, AWS S3, Cloudflare R2), set `QUERYCAST_BLOB_STORE=s3` and the bucket settings:
@@ -446,7 +455,7 @@ obvious:
 - **Everyone is signed out after moving the server.** Unless you set
   `QUERYCAST_AUTH_SECRET`, the key that signs sessions is generated in the data directory. Set it to the same value
   when you move to a new data directory.
-- **A PostgreSQL, ClickHouse or MySQL source cannot connect.** The server must reach the database, not your browser. On a server with
+- **A PostgreSQL, ClickHouse, MySQL or SQL Server source cannot connect.** The server must reach the database, not your browser. On a server with
   personal workspaces, private network addresses are refused unless `QUERYCAST_PRIVATE_NETWORKS=allow`. See
   [PostgreSQL sources](#postgresql-sources).
 - **Adding a file fails behind a proxy.** The proxy must accept request bodies as large as the files people add, and pass

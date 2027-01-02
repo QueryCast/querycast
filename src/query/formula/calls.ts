@@ -25,6 +25,14 @@ export function requireType(actual: ExpressionType, expected: ExpressionType, po
   }
 }
 
+/** `expression` where SQL needs a value: a boolean is a condition, which some engines can't compare or return. */
+export const valueOf = ({ sql, type }: CompiledExpression, { booleans, asBoolean }: SqlDialect): string =>
+  type === "boolean" && booleans && asBoolean ? asBoolean(sql) : sql;
+
+/** `expression`, a boolean or NULL, where SQL needs a condition. */
+export const conditionOf = ({ sql, type }: CompiledExpression, { booleans }: SqlDialect): string =>
+  type === "null" && booleans ? booleans.condition(sql) : sql;
+
 type Parameter = FieldType | "any" | "integer";
 
 function sqlType(type: FieldType, dialect: SqlDialect): string {

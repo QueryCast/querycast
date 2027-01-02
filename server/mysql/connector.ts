@@ -8,7 +8,8 @@ import type { AppDeps } from "../app";
 import type { Cipher } from "../google/credentials";
 import type { BoundTo, LiveConnector } from "../live/connector";
 import { NO_CONNECTION, savedConnections } from "../live/savedConnections";
-import { describeRelation, listRelations, PREVIEW_ROWS, type MysqlPools, type MysqlSession } from "./client";
+import type { Session } from "../live/sessionPools";
+import { describeRelation, listRelations, PREVIEW_ROWS, type MysqlPools } from "./client";
 import { mysqlBackend } from "./service";
 
 export type MysqlDeps = { cipher: Cipher; pools: MysqlPools };
@@ -39,7 +40,7 @@ export function mysqlConnector(deps: AppDeps): LiveConnector<MysqlTableRef> | nu
     discard: pools.discard,
     privateNetworks: pools.privateNetworks,
   });
-  const onBound = async <T>(bound: BoundTo<MysqlTableRef>, use: (session: MysqlSession) => Promise<T>) =>
+  const onBound = async <T>(bound: BoundTo<MysqlTableRef>, use: (session: Pick<Session, "query">) => Promise<T>) =>
     connections.setup(await connections.bound(bound), ({ poolKey, details }) => pools.withSession(poolKey, details, use));
 
   return {

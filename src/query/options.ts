@@ -2,7 +2,7 @@ import type { DataWidget, DimensionRef, FilterState } from "../document/types";
 import { filtersFromOtherWidgets } from "./effectiveSpec";
 import { orderedBy } from "./dialect";
 import type { SavedFilterPredicate } from "./savedFilters";
-import { buildDistinctValuesQuery, containsExpr, dialectOf, dimensionExpr, filterExpr, type FilterPredicate, type SqlSource } from "./sql";
+import { buildDistinctValuesQuery, containsExpr, dialectOf, dimensionExpr, filterExpr, limitClause, type FilterPredicate, type SqlSource } from "./sql";
 
 /** Fields with more distinct values fall back to searching as the user types. */
 export const OPTION_LIMIT = 500;
@@ -27,7 +27,7 @@ export function buildOptionsSearchQuery(
     `WHERE ${predicates.join(" AND ")}`,
     `GROUP BY ${expr}`,
   ].join(" ");
-  return `${orderedBy(dialectOf(source), select, `count DESC, ${dialectOf(source).orderTerm("value", "ASC NULLS LAST", expr)}`)} LIMIT ${limit}`;
+  return `${orderedBy(dialectOf(source), select, `count DESC, ${dialectOf(source).orderTerm("value", "ASC NULLS LAST", expr)}`)} ${limitClause(dialectOf(source), limit)}`;
 }
 
 export function buildControlOptionsQuery(
