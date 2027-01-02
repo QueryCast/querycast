@@ -79,15 +79,43 @@ const refusal = (status: Refusal["status"], error: string, extra: { limitMb?: nu
 
 const UPLOAD_PREFIX = "upload:";
 const STAGE_PREFIX = "stage:";
+const DELETING_PREFIX = "deleting:";
 const UPLOAD_PATTERN = `${UPLOAD_PREFIX}%`;
+export const DELETING_PATTERN = `${DELETING_PREFIX}%`;
+/** Well past the blob store's per-delete timeout so a crashed process's lock clears automatically. */
+export const DELETING_TTL_MS = 60_000;
 
 export const uploadPendingId = (workspaceId: string, sha256: string) => `${UPLOAD_PREFIX}${workspaceId}:${sha256}`;
+export const deletingPendingId = (workspaceId: string, sha256: string) => `${DELETING_PREFIX}${workspaceId}:${sha256}`;
+
+/** Thrown when a concurrent gc or cleanup delete is actively removing these bytes from the blob store. */
+export class BlobDeleting extends Error {
+  constructor() {
+    super("This file is being cleaned up. Try again in a moment.");
+  }
+}
+
+export async function isBlobDeleting(
+  db: Db,
+  workspaceId: string,
+  sha256: string,
+  now: () => Date = () => new Date(),
+): Promise<boolean> {
+  const staleIso = new Date(now().getTime() - DELETING_TTL_MS).toISOString();
+  const row = await db
+    .selectFrom("pending_uploads")
+    .select("id")
+    .where("id", "=", deletingPendingId(workspaceId, sha256))
+    .where("created_at", ">", staleIso)
+    .executeTakeFirst();
+  return Boolean(row);
+}
 
 /**
- * Records bytes the server is about to put into the blob store, so `unstageBlobs` won't delete a blob another
- * concurrent write is staging and gc cleans it up if the process crashes. Unlike client `upload:` reservations,
+ * Records bytes the server is about to put into or register from the blob store, so `unstageBlobs` and gc won't delete
+ * a blob a concurrent write is using and gc cleans it up if the process crashes. Unlike client `upload:` reservations,
  * unadmitted `stage:` rows are not counted in `storageUsed`, so concurrent stages can never inflate a guard baseline.
- * `null`: the workspace is gone.
+ * `null`: the workspace is gone. Throws `BlobDeleting` if a delete of the same bytes is currently in flight.
  */
 export async function stageBlobs(
   db: Db,
@@ -96,12 +124,30 @@ export async function stageBlobs(
   now: () => Date = () => new Date(),
 ): Promise<StagedBlob[] | null> {
   if (entries.length === 0) return [];
-  const at = now().toISOString();
+  const nowDate = now();
+  const at = nowDate.toISOString();
+  const staleDeletingIso = new Date(nowDate.getTime() - DELETING_TTL_MS).toISOString();
   const unique = new Map<string, number>();
   for (const entry of entries) unique.set(entry.sha256, Math.max(unique.get(entry.sha256) ?? 0, entry.size));
+  const shas = [...unique.keys()];
   const staged = [...unique.entries()].map(([sha256, size]) => ({ id: `${STAGE_PREFIX}${uuidv7()}`, sha256, size }));
   return db.transaction().execute(async (trx) => {
     if (!(await holdWorkspace(trx, workspaceId))) return null;
+    await trx
+      .deleteFrom("pending_uploads")
+      .where("workspace_id", "=", workspaceId)
+      .where("sha256", "in", shas)
+      .where("id", "like", DELETING_PATTERN)
+      .where("created_at", "<=", staleDeletingIso)
+      .execute();
+    const activeDelete = await trx
+      .selectFrom("pending_uploads")
+      .select("id")
+      .where("workspace_id", "=", workspaceId)
+      .where("sha256", "in", shas)
+      .where("id", "like", DELETING_PATTERN)
+      .executeTakeFirst();
+    if (activeDelete) throw new BlobDeleting();
     await trx
       .insertInto("pending_uploads")
       .values(staged.map(({ id, sha256, size }) => ({ id, workspace_id: workspaceId, sha256, size, created_at: at })))
@@ -110,25 +156,58 @@ export async function stageBlobs(
   });
 }
 
-/** Removes staged rows and deletes their bytes from the blob store only when nothing else holds or stages them. */
-export async function unstageBlobs(db: Db, blobs: Pick<BlobStore, "delete">, workspaceId: string, staged: readonly StagedBlob[]): Promise<void> {
+/**
+ * Removes staged rows and deletes their bytes from the blob store only when nothing else holds or stages them. Blob
+ * store I/O runs after the transaction commits, fenced by a short-lived `deleting:` row so concurrent writers wait or
+ * retry rather than racing with an in-flight delete.
+ */
+export async function unstageBlobs(
+  db: Db,
+  blobs: Pick<BlobStore, "delete">,
+  workspaceId: string,
+  staged: readonly StagedBlob[],
+  now: () => Date = () => new Date(),
+): Promise<void> {
   if (staged.length === 0) return;
-  await db.transaction().execute(async (trx) => {
-    if (!(await holdWorkspace(trx, workspaceId))) return;
-    for (const { id, sha256 } of staged) {
+  const nowDate = now();
+  const at = nowDate.toISOString();
+  const staleDeletingIso = new Date(nowDate.getTime() - DELETING_TTL_MS).toISOString();
+  const ids = staged.map((s) => s.id);
+  const uniqueShas = [...new Set(staged.map((s) => s.sha256))];
+  const toDelete = await db.transaction().execute(async (trx) => {
+    if (!(await holdWorkspace(trx, workspaceId))) return [];
+    await trx.deleteFrom("pending_uploads").where("id", "in", ids).execute();
+    await trx
+      .deleteFrom("pending_uploads")
+      .where("workspace_id", "=", workspaceId)
+      .where("sha256", "in", uniqueShas)
+      .where("id", "like", DELETING_PATTERN)
+      .where("created_at", "<=", staleDeletingIso)
+      .execute();
+    const doomed: { sha256: string; lockId: string }[] = [];
+    for (const sha256 of uniqueShas) {
       const held =
         (await trx.selectFrom("blobs").select("sha256").where("workspace_id", "=", workspaceId).where("sha256", "=", sha256).executeTakeFirst()) ??
-        (await trx
-          .selectFrom("pending_uploads")
-          .select("id")
-          .where("workspace_id", "=", workspaceId)
-          .where("sha256", "=", sha256)
-          .where("id", "!=", id)
-          .executeTakeFirst());
-      if (!held) await blobs.delete({ workspaceId, sha256 });
-      await trx.deleteFrom("pending_uploads").where("id", "=", id).execute();
+        (await trx.selectFrom("pending_uploads").select("id").where("workspace_id", "=", workspaceId).where("sha256", "=", sha256).executeTakeFirst());
+      if (!held) {
+        const lockId = deletingPendingId(workspaceId, sha256);
+        await trx.insertInto("pending_uploads").values({ id: lockId, workspace_id: workspaceId, sha256, size: 0, created_at: at }).execute();
+        doomed.push({ sha256, lockId });
+      }
     }
+    return doomed;
   });
+  let firstError: unknown;
+  for (const { sha256, lockId } of toDelete) {
+    try {
+      await blobs.delete({ workspaceId, sha256 });
+    } catch (error) {
+      firstError ??= error;
+    } finally {
+      await db.deleteFrom("pending_uploads").where("id", "=", lockId).where("created_at", "=", at).execute().catch(() => undefined);
+    }
+  }
+  if (firstError !== undefined) throw firstError;
 }
 
 export type Limits = ReturnType<typeof createLimits>;
@@ -252,11 +331,28 @@ export function createLimits(db: Db, settings: Pick<Settings, "maxSnapshotMb">, 
     async reserveUpload(workspaceId: string, sha256: string, size: number): Promise<Refusal | null> {
       const { storageBytes, upgradeUrl } = await limits(workspaceId);
       if (storageBytes === null) return null;
-      const at = now().toISOString();
+      const nowDate = now();
+      const at = nowDate.toISOString();
+      const staleDeletingIso = new Date(nowDate.getTime() - DELETING_TTL_MS).toISOString();
       const id = uploadPendingId(workspaceId, sha256);
       try {
         await db.transaction().execute(async (trx) => {
           if (!(await holdWorkspace(trx, workspaceId))) return;
+          await trx
+            .deleteFrom("pending_uploads")
+            .where("workspace_id", "=", workspaceId)
+            .where("sha256", "=", sha256)
+            .where("id", "like", DELETING_PATTERN)
+            .where("created_at", "<=", staleDeletingIso)
+            .execute();
+          const activeDelete = await trx
+            .selectFrom("pending_uploads")
+            .select("id")
+            .where("workspace_id", "=", workspaceId)
+            .where("sha256", "=", sha256)
+            .where("id", "like", DELETING_PATTERN)
+            .executeTakeFirst();
+          if (activeDelete) throw new BlobDeleting();
           // Already live in this workspace: needs no reservation, and must not linger after that report is deleted.
           const live = await trx
             .selectFrom("blobs")

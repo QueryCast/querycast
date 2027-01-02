@@ -13,7 +13,7 @@ import { clientKey } from "../auth";
 import { SHA256_PATTERN } from "../blobs/blobStore";
 import { brokenSourceCounts } from "../bindings/store";
 import { sharedWith } from "../links/grants";
-import { LimitExceeded } from "../limits";
+import { BlobDeleting, LimitExceeded } from "../limits";
 import { createQueryRequestLimiter, type QueryRequestLimiter } from "../live/requestLimit";
 import { createReportReadCache, type ReportReadCache } from "../reports/readCache";
 import { WorkspaceGone } from "../reports/store";
@@ -71,6 +71,7 @@ export function reportRoutes(
   // `ok` and `reason` let a save show it like any failed save; `limit` lets everything else show `error` as it is.
   app.onError((err, c) => {
     if (err instanceof LimitExceeded) return c.json({ ok: false, reason: "error", ...err.refusal.body }, err.refusal.status);
+    if (err instanceof BlobDeleting) return c.json({ ok: false, reason: "error", error: "This file is being cleaned up. Try again in a moment." }, 409);
     if (err instanceof WorkspaceGone) return c.json(NOT_FOUND, 404);
     if (err instanceof SavedSourceRefusal) return c.json({ ok: false, reason: "error", error: err.wording }, 409);
     throw err;

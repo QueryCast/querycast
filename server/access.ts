@@ -3,7 +3,6 @@
  * route asks it and nothing else decides. See docs/internals/05_auth-and-sharing.md.
  */
 
-import { isRemoved } from "./abuse";
 import { readableBlobs, registered, reportReferencesBlob, reportShowsImage, versionReferencesBlob } from "./blobs/refs";
 import { grantReferencesBlob, hasGrant } from "./links/grants";
 import type { Db, ShareLinkRole } from "./db/schema";
@@ -100,10 +99,8 @@ export function createAuthorise(db: Db, now: () => Date = () => new Date()): Aut
       case "workspace":
         return NO_ACCESS;
       case "report":
-        if (await isRemoved(db, resource.workspaceId, resource.reportId)) return NO_ACCESS;
         return (await hasGrant(db, principal.userId, resource.reportId, now())) ? GRANTED : NO_ACCESS;
       case "blob":
-        if (resource.reportId !== undefined && (await isRemoved(db, resource.workspaceId, resource.reportId))) return NO_ACCESS;
         return (await grantReferencesBlob(db, principal.userId, resource.workspaceId, resource.sha256, now(), resource.reportId)) ? VIEW_ONLY : NO_ACCESS;
     }
   };

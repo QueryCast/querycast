@@ -99,10 +99,12 @@ briefly use two and a half times the setting.
 ## Garbage collection
 
 `querycast job gc` (`server/jobs/gc.ts`) thins versions older than 30 days to the newest of each day, deletes blobs
-nothing references once they are more than 7 days old, drops orphaned bindings, saved sources nothing was ever added to, and expired or collected pending
-uploads, and prunes expired live query cache rows. It is safe to run while the server is up: each blob goes under its
-workspace's lock, which registrations also take, either reserving the bytes in `pending_uploads` or checking for them
-again under it, so a registration never attaches a blob gc is deleting. Startup only checks that
+nothing references once they are more than 7 days old, drops orphaned bindings, saved sources nothing was ever added to,
+and expired or collected pending uploads, and prunes expired live query cache rows. It is safe to run while the server
+is up: each blob is claimed under its workspace's lock with a short-lived `deleting:` row in `pending_uploads` and
+deleted from the blob store after the transaction commits, while registrations reserve bytes in `pending_uploads` before
+checking the store, so blob-store I/O never holds a database transaction open and a registration never attaches bytes gc
+is deleting. Startup only checks that
 the bucket answers, so one that is unreachable stops startup with its own error. Once listening, and every hour after,
 each server tries to claim the day's run in the database and one wins. A run that fails is not tried again until the
 next day. The CLI ignores the schedule.

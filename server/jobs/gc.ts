@@ -8,6 +8,7 @@ import { openDatabase, selectDatabase } from "../db";
 import { holdWorkspace } from "../db/workspaceLock";
 import { dropEmptySaved } from "../sources/saved";
 import type { Db } from "../db/schema";
+import { DELETING_PATTERN, DELETING_TTL_MS, deletingPendingId } from "../limits";
 import { pruneVersions } from "../reports/versions";
 import type { Settings } from "../settings";
 
@@ -16,8 +17,9 @@ export const GC_GRACE_MS = 7 * 86400_000;
 export const PENDING_UPLOAD_EXPIRY_MS = 24 * 3600_000;
 
 /**
- * References never come from report JSON. Each blob goes under its workspace's lock, which registrations take too:
- * they reserve the bytes or check for them again under it, so none attaches a blob while it is being deleted.
+ * References never come from report JSON. Each blob is claimed under its workspace's lock with a short-lived
+ * `deleting:` row, then removed from the blob store after the transaction commits so slow S3 I/O never stalls the
+ * database while concurrent registrations still cannot attach bytes being deleted.
  */
 export async function collectGarbage(db: Db, blobs: BlobStore, now = Date.now(), signal?: AbortSignal): Promise<number> {
   const cutoff = now - GC_GRACE_MS;
@@ -43,27 +45,64 @@ export async function collectGarbage(db: Db, blobs: BlobStore, now = Date.now(),
     if (await isReferenced(db, key.workspaceId, key.sha256)) continue;
     const current = await blobs.head(key);
     if (!current || !(Date.parse(current.modifiedAt) < cutoff)) continue;
-    let failed: { error: unknown } | undefined;
-    const gone = await db.transaction().execute(async (trx) => {
-      await holdWorkspace(trx, key.workspaceId);
-      const reserved = await trx.selectFrom("pending_uploads").select("id").where("workspace_id", "=", key.workspaceId)
-        .where("sha256", "=", key.sha256).where("created_at", ">=", expiredIso).executeTakeFirst();
-      if (reserved || (await isReferenced(trx, key.workspaceId, key.sha256))) return false;
+    const lockId = deletingPendingId(key.workspaceId, key.sha256);
+    const lockNow = Date.now();
+    const deletingAt = new Date(lockNow).toISOString();
+    const staleDeletingIso = new Date(lockNow - DELETING_TTL_MS).toISOString();
+    const claim = await db.transaction().execute(async (trx) => {
+      const workspaceExists = await holdWorkspace(trx, key.workspaceId);
+      if (!workspaceExists) return { claimed: true, locked: false };
+      await trx
+        .deleteFrom("pending_uploads")
+        .where("workspace_id", "=", key.workspaceId)
+        .where("sha256", "=", key.sha256)
+        .where("id", "like", DELETING_PATTERN)
+        .where("created_at", "<=", staleDeletingIso)
+        .execute();
+      const held = await trx
+        .selectFrom("pending_uploads")
+        .select("id")
+        .where("workspace_id", "=", key.workspaceId)
+        .where("sha256", "=", key.sha256)
+        .where((eb) => eb.or([eb("id", "like", DELETING_PATTERN), eb("created_at", ">=", expiredIso)]))
+        .executeTakeFirst();
+      if (held || (await isReferenced(trx, key.workspaceId, key.sha256))) return { claimed: false, locked: false };
+      await trx
+        .deleteFrom("pending_uploads")
+        .where("workspace_id", "=", key.workspaceId)
+        .where("sha256", "=", key.sha256)
+        .where("created_at", "<", expiredIso)
+        .execute();
       await trx.deleteFrom("blobs").where("workspace_id", "=", key.workspaceId).where("sha256", "=", key.sha256).execute();
-      // A delete that failed may still have removed the bytes, so the row goes either way.
-      await blobs.delete(key).catch((error: unknown) => { failed = { error }; });
-      return true;
+      await trx
+        .insertInto("pending_uploads")
+        .values({ id: lockId, workspace_id: key.workspaceId, sha256: key.sha256, size: 0, created_at: deletingAt })
+        .execute();
+      return { claimed: true, locked: true };
     });
-    if (failed) throw failed.error;
-    if (!gone) continue;
+    if (!claim.claimed) continue;
+    // A delete that failed may still have removed the bytes, so the row stays gone either way.
+    try {
+      await blobs.delete(key);
+    } finally {
+      if (claim.locked) {
+        await db.deleteFrom("pending_uploads").where("id", "=", lockId).where("created_at", "=", deletingAt).execute().catch(() => undefined);
+      }
+    }
     kept.delete(name);
     deleted++;
   }
+  await db
+    .deleteFrom("pending_uploads")
+    .where("id", "like", DELETING_PATTERN)
+    .where("created_at", "<=", new Date(Date.now() - DELETING_TTL_MS).toISOString())
+    .execute();
   // An upload counts while its bytes are stored unreferenced, or while its signed link / staging write may still land.
   const cutoffIso = new Date(cutoff).toISOString();
   for (const row of await db
     .selectFrom("pending_uploads")
     .select(["id", "workspace_id", "sha256", "created_at"])
+    .where("id", "not like", DELETING_PATTERN)
     .where("created_at", "<", expiredIso)
     .execute()) {
     if (signal?.aborted) return deleted;

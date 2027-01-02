@@ -13,7 +13,7 @@ import { ImportError, type Received } from "../duckdb/importer";
 import { SnapshotQueryError, type Snapshot, type SnapshotEngine } from "../duckdb/engine";
 import { cardinalitiesOf, detectFields, profileOf, sampleColumn, type RawQuery } from "../duckdb/profile";
 import { draftProblem, snapshotHashOf, snapshotOf } from "../duckdb/service";
-import { LimitExceeded, createLimits, stageBlobs, unstageBlobs } from "../limits";
+import { BlobDeleting, LimitExceeded, createLimits, stageBlobs, unstageBlobs } from "../limits";
 import { checkedFields } from "../live/service";
 import { WorkspaceGone, createReportStore } from "../reports/store";
 import { SERVER_CREDENTIAL_OWNER } from "../google/credentials";
@@ -146,11 +146,11 @@ export function sourceRoutes(deps: AppDeps): Hono<AppBindings> {
           source: { ...change, data: { snapshot, rowCount, ...(c.req.query("replaces") === "1" && { fileName: source.name, workbookSheet: source.sheet }) } },
         });
         if (stored !== "ok") {
-          await unstageBlobs(db, blobs, workspaceId, staged).catch(() => undefined);
+          await unstageBlobs(db, blobs, workspaceId, staged, now).catch(() => undefined);
           return { error: NOT_FOUND.error };
         }
       } catch (error) {
-        await unstageBlobs(db, blobs, workspaceId, staged).catch(() => undefined);
+        await unstageBlobs(db, blobs, workspaceId, staged, now).catch(() => undefined);
         throw error;
       }
       return { done: true, fields, columns, snapshot };
@@ -168,6 +168,7 @@ export function sourceRoutes(deps: AppDeps): Hono<AppBindings> {
         } catch (error) {
           if (error instanceof ImportError || error instanceof SavedSourceRefusal) send({ error: error.wording });
           else if (error instanceof LimitExceeded) send({ error: error.refusal.body.error });
+          else if (error instanceof BlobDeleting) send({ error: "This file is being cleaned up. Try again in a moment." });
           else if (error instanceof WorkspaceGone) send(NOT_FOUND);
           else if (error instanceof SnapshotQueryError) send({ error: PROBLEMS[error.kind].error });
           else {

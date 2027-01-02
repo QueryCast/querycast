@@ -9,7 +9,7 @@ import { allows } from "../access";
 import type { AppBindings, AppDeps } from "../app";
 import { clientKey } from "../auth";
 import { SHA256_PATTERN } from "../blobs/blobStore";
-import { createLimits } from "../limits";
+import { BlobDeleting, createLimits, isBlobDeleting } from "../limits";
 import { FORBIDDEN, createGuard } from "./guard";
 
 const UPLOAD_RATE_WINDOW_MS = 60_000;
@@ -60,9 +60,18 @@ export function blobRoutes(deps: AppDeps): Hono<AppBindings> {
     }
     const tooBig = await limits.refuseUploadSize(scope.workspaceId, size);
     if (tooBig) return c.json(tooBig.body, tooBig.status);
+    if (await isBlobDeleting(db, scope.workspaceId, body.sha256, now)) {
+      return c.json({ error: "This file is being cleaned up. Try again in a moment." }, 409);
+    }
     const key = { workspaceId: scope.workspaceId, sha256: body.sha256 };
     const stored = await blobs.head(key);
-    const noRoom = await limits.reserveUpload(scope.workspaceId, body.sha256, stored?.size ?? size);
+    let noRoom;
+    try {
+      noRoom = await limits.reserveUpload(scope.workspaceId, body.sha256, stored?.size ?? size);
+    } catch (error) {
+      if (error instanceof BlobDeleting) return c.json({ error: "This file is being cleaned up. Try again in a moment." }, 409);
+      throw error;
+    }
     if (noRoom) return c.json(noRoom.body, noRoom.status);
     if (stored) {
       // The caller is about to rely on these bytes: an old blob must not be collected before it registers them.

@@ -19,7 +19,7 @@ import {
 } from "./blobStore";
 import { EMPTY_SHA256, presignUrl, signHeaders, type SigningCredentials } from "./sigv4";
 
-// Registration checks and gc deletes run under a database transaction, which on SQLite every request waits behind.
+// Bounds how long a `deleting:` lock or head check can wait on S3 before giving up.
 const LOCKED_CALL_TIMEOUT_MS = 10_000;
 
 export type S3BlobStoreOptions = {

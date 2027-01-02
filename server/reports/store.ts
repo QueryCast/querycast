@@ -12,7 +12,7 @@ import { changeSaved, copyLinks, keepAlike, linkAll, linkSame, saveSources, sett
 import { DEFAULT_WORKSPACE_ID, type BlobKind, type Db, type ReportsTable } from "../db/schema";
 import { holdWorkspace } from "../db/workspaceLock";
 import { uuidv7 } from "../ids";
-import { stageBlobs, unstageBlobs, uploadPendingId, type WriteGuard } from "../limits";
+import { BlobDeleting, stageBlobs, unstageBlobs, uploadPendingId, type WriteGuard } from "../limits";
 
 /** The workspace was deleted, with its account, while a write to it was waiting. */
 export class WorkspaceGone extends Error {}
@@ -363,10 +363,10 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
           return summaryOf(values);
         });
         const missing = staged.filter((s) => !held.has(s.sha256));
-        if (missing.length > 0) await unstageBlobs(db, options.blobs, workspaceId, missing).catch(() => undefined);
+        if (missing.length > 0) await unstageBlobs(db, options.blobs, workspaceId, missing, now).catch(() => undefined);
         return summary;
       } catch (error) {
-        await unstageBlobs(db, options.blobs, workspaceId, staged).catch(() => undefined);
+        await unstageBlobs(db, options.blobs, workspaceId, staged, now).catch(() => undefined);
         throw error;
       }
     },
@@ -374,6 +374,7 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
     /** The blobs stay until gc finds nothing refers to them. */
     async delete(id: string): Promise<void> {
       await db.transaction().execute(async (trx) => {
+        if (!(await holdWorkspace(trx, workspaceId))) return;
         await deleteReportRefs(trx, workspaceId, id);
         await inWorkspace(trx.deleteFrom("reports")).where("id", "=", id).where("kind", "=", "report").execute();
       });
@@ -387,65 +388,87 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
       by: string | null = null,
       opts: { from?: Registrant; stagedIds?: readonly string[]; source?: SourceUpload } = {},
     ): Promise<PutFileResult> {
-      const stored = await options.blobs.head({ workspaceId, sha256: file.sha256 });
-      if (!stored) return "no-blob";
-      // Registering is a use: an old blob someone is re-registering must not be collected out from under them.
-      await options.blobs.touch({ workspaceId, sha256: file.sha256 });
-      const { from } = opts;
-      const mayName = async (within: Db) => {
-        if (!from) return true;
-        const known = await within.selectFrom("blobs").select("kind").where("workspace_id", "=", workspaceId).where("sha256", "=", file.sha256).executeTakeFirst();
-        if (!known || known.kind === "image") return true;
-        const readable = from.guest ? await heldBlobs(within, workspaceId, await readThrough(within, toReport), [file.sha256]) : await readableBlobs(within, workspaceId, from.person, [file.sha256]);
-        return readable.length > 0;
-      };
-      // Checking a proof reads all the bytes, so only when one is needed, and before the workspace is held.
-      const proved = from?.proof !== undefined && SHA256_PATTERN.test(from.proof) && !(await mayName(db)) && from.proof === (await proofOf(toReport, file.sha256, from.signal));
-      return guarded(async (trx): Promise<PutFileResult> => {
-        const owner = await trx.selectFrom("reports").select("json").where("workspace_id", "=", workspaceId).where("id", "=", toReport).executeTakeFirst();
-        if (!owner) return "no-report";
-        // Checked again under the workspace lock, which gc and `unstageBlobs` delete under, so the bytes can't go
-        // between this check and the registration. A `blobs` row alone doesn't prove them: gc may have died mid-delete.
-        if (!(await options.blobs.head({ workspaceId, sha256: file.sha256 }))) return "no-blob";
-        const reportId = opts.source ? await settleKeeper(trx, { workspaceId, reportId: toReport, dataSourceId: fileId, ...opts.source }) : toReport;
-        if (!proved && !(await mayName(trx))) return "unproved";
-        if (from) {
-          const keeper = await keeperOf(trx, toReport, fileId);
-          if (keeper !== null && keeper !== toReport && (await heldBlobs(trx, workspaceId, keeper, [file.sha256])).length > 0) return "ok";
+      const key = { workspaceId, sha256: file.sha256 };
+      let ownStageId: string | null = null;
+      if (!opts.stagedIds?.length) {
+        // Reserve before touching the blob store so gc and `unstageBlobs` can't delete the bytes while we check them.
+        let staged;
+        try {
+          staged = await stageBlobs(db, workspaceId, [{ sha256: file.sha256, size: 0 }], now);
+        } catch (error) {
+          if (error instanceof BlobDeleting) return "no-blob";
+          throw error;
         }
-        const timestamp = now().toISOString();
-        await trx
-          .insertInto("blobs")
-          .values({ workspace_id: workspaceId, sha256: file.sha256, size: Number(stored.size), kind: blobKindOf(file.type), created_at: timestamp })
-          .onConflict((oc) => oc.columns(["workspace_id", "sha256"]).doNothing())
-          .execute();
-        await holdBlobs(trx, workspaceId, reportId, [file.sha256]);
-        const retireIds = opts.stagedIds?.length ? [...opts.stagedIds] : [uploadPendingId(workspaceId, file.sha256)];
-        await trx.deleteFrom("pending_uploads").where("id", "in", retireIds).execute();
-        const values = {
-          workspace_id: workspaceId,
-          report_id: reportId,
-          file_id: fileId,
-          name: file.name,
-          type: file.type,
-          size: stored.size,
-          sha256: file.sha256,
-          created_at: timestamp,
-          created_by: by,
+        if (!staged) throw new WorkspaceGone();
+        ownStageId = staged[0]!.id;
+      }
+      try {
+        const stored = await options.blobs.head(key);
+        if (!stored) return "no-blob";
+        // Registering is a use: an old blob someone is re-registering must not be collected out from under them.
+        await options.blobs.touch(key);
+        const { from } = opts;
+        const mayName = async (within: Db) => {
+          if (!from) return true;
+          const known = await within.selectFrom("blobs").select("kind").where("workspace_id", "=", workspaceId).where("sha256", "=", file.sha256).executeTakeFirst();
+          if (!known || known.kind === "image") return true;
+          const readable = from.guest ? await heldBlobs(within, workspaceId, await readThrough(within, toReport), [file.sha256]) : await readableBlobs(within, workspaceId, from.person, [file.sha256]);
+          return readable.length > 0;
         };
-        await trx
-          .insertInto("report_files")
-          .values(values)
-          .onConflict((oc) =>
-            oc.columns(["report_id", "file_id"]).doUpdateSet({ name: values.name, type: values.type, size: values.size, sha256: values.sha256, created_at: values.created_at, created_by: by }),
-          )
-          .execute();
-        if (opts.source) await changeSaved(trx, reportId, timestamp, (ds) => ({ ...ds, ...opts.source!.data }));
-        // An import's files come after the report that names them, and nothing may save it again.
-        const named = from && !from.guest && blobKindOf(file.type) === "snapshot" ? parseReport(owner.json) : null;
-        if (named?.ok) await saveSources(trx, { workspaceId, reportId, by, at: timestamp }, named.report);
-        return "ok";
-      });
+        // Checking a proof reads all the bytes, so only when one is needed, and before the workspace is held.
+        const proved = from?.proof !== undefined && SHA256_PATTERN.test(from.proof) && !(await mayName(db)) && from.proof === (await proofOf(toReport, file.sha256, from.signal));
+        let retiredInTx = false;
+        const result = await guarded(async (trx): Promise<PutFileResult> => {
+          retiredInTx = false;
+          const owner = await trx.selectFrom("reports").select("json").where("workspace_id", "=", workspaceId).where("id", "=", toReport).executeTakeFirst();
+          if (!owner) return "no-report";
+          const reportId = opts.source ? await settleKeeper(trx, { workspaceId, reportId: toReport, dataSourceId: fileId, ...opts.source }) : toReport;
+          if (!proved && !(await mayName(trx))) return "unproved";
+          if (from) {
+            const keeper = await keeperOf(trx, toReport, fileId);
+            if (keeper !== null && keeper !== toReport && (await heldBlobs(trx, workspaceId, keeper, [file.sha256])).length > 0) return "ok";
+          }
+          const timestamp = now().toISOString();
+          await trx
+            .insertInto("blobs")
+            .values({ workspace_id: workspaceId, sha256: file.sha256, size: Number(stored.size), kind: blobKindOf(file.type), created_at: timestamp })
+            .onConflict((oc) => oc.columns(["workspace_id", "sha256"]).doNothing())
+            .execute();
+          await holdBlobs(trx, workspaceId, reportId, [file.sha256]);
+          const retireIds = ownStageId ? [ownStageId, uploadPendingId(workspaceId, file.sha256)] : [...opts.stagedIds!];
+          await trx.deleteFrom("pending_uploads").where("id", "in", retireIds).execute();
+          retiredInTx = true;
+          const values = {
+            workspace_id: workspaceId,
+            report_id: reportId,
+            file_id: fileId,
+            name: file.name,
+            type: file.type,
+            size: stored.size,
+            sha256: file.sha256,
+            created_at: timestamp,
+            created_by: by,
+          };
+          await trx
+            .insertInto("report_files")
+            .values(values)
+            .onConflict((oc) =>
+              oc.columns(["report_id", "file_id"]).doUpdateSet({ name: values.name, type: values.type, size: values.size, sha256: values.sha256, created_at: values.created_at, created_by: by }),
+            )
+            .execute();
+          if (opts.source) await changeSaved(trx, reportId, timestamp, (ds) => ({ ...ds, ...opts.source!.data }));
+          // An import's files come after the report that names them, and nothing may save it again.
+          const named = from && !from.guest && blobKindOf(file.type) === "snapshot" ? parseReport(owner.json) : null;
+          if (named?.ok) await saveSources(trx, { workspaceId, reportId, by, at: timestamp }, named.report);
+          return "ok";
+        });
+        if (result === "ok" && retiredInTx) ownStageId = null;
+        return result;
+      } finally {
+        if (ownStageId) {
+          await db.deleteFrom("pending_uploads").where("id", "=", ownStageId).execute().catch(() => undefined);
+        }
+      }
     },
 
     async getFile(reportId: string, fileId: string): Promise<StoredFile | null> {
