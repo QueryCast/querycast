@@ -262,6 +262,9 @@ export function parityCases(): ParityCase[] {
     { name: "pivot with row and column totals", widget: { type: "pivot", query: { dimensions: [{ fieldId: "active" }, { fieldId: "day", granularity: "year" }], metrics: [{ fieldId: "units", agg: "sum" }, { fieldId: "units", agg: "avg" }], pivotColumns: 1, columnLimit: 2 } } },
     { name: "pivot with subtotals and a field on both axes", widget: { type: "pivot", query: { dimensions: [{ fieldId: "active" }, { fieldId: "qty" }, { fieldId: "qty" }], metrics: [{ fieldId: "units", agg: "avg" }], pivotColumns: 1 } } },
     { name: "heatmap", widget: { type: "heatmap", query: { dimensions: [{ fieldId: "active" }, { fieldId: "qty" }], metrics: [{ fieldId: "units", agg: "avg" }] } } },
+    { name: "box plot by group, with outliers", widget: { type: "boxplot", style: { boxplotOutliers: true }, query: { dimensions: [{ fieldId: "active" }, { fieldId: "units" }] } } },
+    { name: "histogram", widget: { type: "histogram", query: { dimensions: [{ fieldId: "ratio" }] } } },
+    { name: "histogram split by a field", widget: { type: "histogram", query: { dimensions: [{ fieldId: "units" }, { fieldId: "active" }] } } },
     { name: "table totals with a median", widget: { type: "table", style: { showTotals: true }, query: { dimensions: [{ fieldId: "active" }], metrics: [{ fieldId: "units", agg: "avg" }, { fieldId: "f_median" }] } } },
     { name: "dropdown options", widget: { type: "dropdown", query: { dimensions: [{ fieldId: "qty" }] } } },
     { name: "date range control bounds", widget: { type: "daterange", query: { dimensions: [{ fieldId: "at" }] } } },
@@ -290,11 +293,11 @@ export function parityCases(): ParityCase[] {
 }
 
 /** Only the shape differs: a DATE is `YYYY-MM-DD`, DuckDB's midnight TIMESTAMP `YYYY-MM-DDT00:00:00`; NUMERIC is exact. */
-function normalise(value: unknown): unknown {
-  if (typeof value === "string") return value.replace(/^(\d{4}-\d{2}-\d{2})T00:00:00$/, "$1");
+function normalise(value: unknown, differs: (value: unknown) => unknown = (v) => v): unknown {
+  if (typeof value === "string") return differs(value.replace(/^(\d{4}-\d{2}-\d{2})T00:00:00$/, "$1"));
   if (typeof value === "number") return Number.isFinite(value) && !Number.isInteger(value) ? Number(value.toPrecision(12)) : value;
-  if (Array.isArray(value)) return value.map(normalise);
-  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, normalise(v)]));
+  if (Array.isArray(value)) return value.map((v) => normalise(v, differs));
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, normalise(v, differs)]));
   return value;
 }
 
@@ -321,6 +324,10 @@ export type ParityEngine = {
   /** Where `PARITY_ROWS` are, as the dialect's `tableRef` reads it. */
   table: string;
   query: (sql: string) => Promise<QueryResult>;
+  /** What the engine can't do: each case's exact name, and the error it must give. */
+  refuses?: Readonly<Record<string, RegExp>>;
+  /** Documented differences: by a case's exact name, what the engine gives for each of a local source's values. */
+  differs?: Readonly<Record<string, (value: unknown) => unknown>>;
 };
 
 export function runOnEngine({ kind, dialect, columnTypes, table, query }: ParityEngine, c: ParityCase, fields?: Field[]) {
@@ -340,12 +347,17 @@ export function describeParity(engine: ParityEngine): void {
     afterAll(() => local?.dispose());
 
     it.each(parityCases().map((c) => [c.name, c] as const))("%s", async (_name, c) => {
+      const refused = engine.refuses && Object.hasOwn(engine.refuses, c.name) ? engine.refuses[c.name]! : null;
+      if (refused) {
+        await expect(async () => runOnEngine(engine, c)).toThrow(refused);
+        return;
+      }
       // The live route sends its results as JSON.
       const [duckdb, live] = await Promise.all([local.run(runFor(c, localSource)), runOnEngine(engine, c).then((r) => JSON.parse(JSON.stringify(r)))]);
       // A pivot's cells are text, which each engine writes its own way ("10" or "10.0"), so compare the table they make.
       const shown = (results: typeof duckdb) =>
         c.widget.type === "pivot" && "main" in results ? pivotTable(results.main, widgetFor(c).query) : results;
-      expect(normalise(shown(live))).toEqual(normalise(shown(duckdb)));
+      expect(normalise(shown(live))).toEqual(normalise(shown(duckdb), engine.differs?.[c.name]));
     });
   });
 }

@@ -4,7 +4,7 @@
 import type { CalendarSettings, Field, Granularity, ScalarValue } from "../document/types";
 import { DialectError } from "./dialectError";
 import { bigqueryFormula } from "./formula/bigquery";
-import type { FormulaDialect } from "./formula/calls";
+import { truncate, type FormulaDialect } from "./formula/calls";
 import { postgresFormula } from "./formula/postgres";
 import { LIVE_RESULT_ROWS } from "./result";
 import { quoteIdent as duckdbQuoteIdent, sqlLiteral as duckdbLiteral } from "./sqlValues";
@@ -20,8 +20,10 @@ export type DateComparison = ">=" | ">" | "<" | "<=";
 
 export type IntervalUnit = "DAY" | "MONTH";
 
+export type SortOrder = "ASC NULLS LAST" | "DESC NULLS LAST" | "ASC NULLS FIRST" | "NULLS LAST" | "NULLS FIRST";
+
 export type SqlDialect = {
-  readonly id: "duckdb" | "bigquery" | "postgres" | "clickhouse";
+  readonly id: "duckdb" | "bigquery" | "postgres" | "clickhouse" | "mysql";
   /** For messages: "BigQuery sources can't…". */
   readonly label: string;
   readonly types: { readonly double: string; readonly bigint: string; readonly integer: string; readonly text: string; readonly timestamp: string; readonly boolean: string };
@@ -32,11 +34,25 @@ export type SqlDialect = {
   readonly canonicalInLists: boolean;
   /** True when the engine inlines CTEs instead of materialising them (BigQuery). */
   readonly inlinesCtes: boolean;
+  /** Group a pivot at its finest grain first, where every extra grouping set would otherwise scan the table again. */
+  readonly preAggregatesPivots: boolean;
+  /** True when a comparison comes back as the number 1 or 0. */
+  readonly numericBooleans?: boolean;
+  /** True when texts that differ, such as in case, may share a group, whose value is then any one of them: a chart takes each label from one place. */
+  readonly groupsTextByCollation?: boolean;
   readonly resultRowLimit?: number;
   quoteIdent(name: string): string;
   tableRef(table: string): string;
   literal(value: ScalarValue | string | number): string;
   castText(expr: string): string;
+  /** A boolean column as true or false, on an engine that stores one as a number. */
+  booleanColumn?(column: string): string;
+  /** `select` as a table in a FROM clause. */
+  subquery(select: string): string;
+  /** One ORDER BY term. `source` is what the output column `term` is computed from, where the term sorts by an alias. */
+  orderTerm(term: string, order: SortOrder, source?: string): string;
+  /** Equality that also holds between two NULLs. */
+  notDistinct(left: string, right: string): string;
   /** Case-insensitive LIKE of the value as text. `pattern` uses backslash to escape `%`, `_` and `\` (see escapeLike). */
   likeInsensitive(expr: string, pattern: string): string;
   /** Regular expression match anywhere in the value as text: RE2 in DuckDB and BigQuery, POSIX in Postgres. */
@@ -51,10 +67,15 @@ export type SqlDialect = {
   asTimestamp(column: string, kind: DateKind): string;
   /** A CTE that the engine should compute once (`name AS MATERIALIZED (…)` in DuckDB). */
   materializedCte(name: string, body: string): string;
+  /** Ends a one-row CTE that every row of a scan reads, where the engine would otherwise work it out again for each row. */
+  oneRowSuffix?: string;
   /** Only the rows of `select`, a SELECT with no WHERE, GROUP BY or HAVING of its own, where `condition` holds. */
   qualify(select: string, condition: string): string;
-  /** `GROUPING(a, b, …)` as one bit mask: bit (n - 1 - i) is 1 when the grouping set leaves out expression i. */
-  grouping(exprs: readonly string[]): string;
+  /**
+   * `select` grouped by each of `sets`. It takes how to write a grouped expression, and a bit mask naming the row's set:
+   * bit (n - 1 - i) is 1 when the set leaves out `exprs[i]`, whose column is then NULL.
+   */
+  groupingSets(exprs: readonly string[], sets: readonly (readonly string[])[], select: (column: (expr: string) => string, gid: string) => string): string;
   /** `PARTITION BY` list for a window (NULLs group together). BigQuery cannot partition by FLOAT64. */
   windowPartition(exprs: readonly string[]): string;
   /** NULL-safe equality across `cols` of aliases `left` and `right` in a JOIN ON clause, hash-joinable on the engine. */
@@ -65,12 +86,13 @@ export type SqlDialect = {
    */
   quartilesCte(name: string, args: { table: string; where: string; categoryExpr: string; valueExpr: string }): string;
   readonly aggregates: {
+    /** The values as one text, joined by `separator`. */
+    joinText(value: string, separator: string): string;
     countIf(condition: string): string;
     sumIf(value: string, condition: string): string;
     avgIf(value: string, condition: string): string;
     median(value: string): string;
     percentile(value: string, fraction: number): string;
-    joinText(value: string, separator: string): string;
   };
   readonly formula: FormulaDialect;
   /** The date type of a column its database calls `nativeType`. Undefined when unknown. */
@@ -91,6 +113,18 @@ export type SqlDialect = {
 
 export const orderedBy = (dialect: SqlDialect, select: string, orderBy: string) => dialect.ordered?.(select, orderBy) ?? `${select} ORDER BY ${orderBy}`;
 
+/** How every dialect but MySQL's writes these. */
+export const standard = {
+  subquery: (select) => `(${select})`,
+  orderTerm: (term, order) => `${term} ${order}`,
+  notDistinct: (left, right) => `${left} IS NOT DISTINCT FROM ${right}`,
+} satisfies Partial<SqlDialect>;
+
+export const groupingSets = (grouping: (exprs: readonly string[]) => string): SqlDialect["groupingSets"] => (exprs, sets, select) =>
+  `${select((expr) => expr, grouping(exprs))} GROUP BY GROUPING SETS (${sets.map((set) => `(${set.join(", ")})`).join(", ")})`;
+
+const joinText = (value: string, separator: string) => `STRING_AGG(${value}, '${separator}')`;
+
 const ISO_DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const ISO_DATE_TIME_RE = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?))?$/;
 
@@ -109,11 +143,13 @@ export function fiscalStartMonth(calendar: Partial<CalendarSettings> | undefined
 }
 
 export const duckdbDialect: SqlDialect = {
+  ...standard,
   id: "duckdb",
   label: "DuckDB",
   types: { double: "DOUBLE", bigint: "BIGINT", integer: "INTEGER", text: "VARCHAR", timestamp: "TIMESTAMP", boolean: "BOOLEAN" },
   canonicalInLists: false,
   inlinesCtes: false,
+  preAggregatesPivots: false,
   quoteIdent: duckdbQuoteIdent,
   tableRef: duckdbQuoteIdent,
   literal: duckdbLiteral,
@@ -152,9 +188,9 @@ export const duckdbDialect: SqlDialect = {
   asTimestamp: (column) => column,
   materializedCte: (name, body) => `${name} AS MATERIALIZED (${body})`,
   qualify: (select, condition) => `${select} QUALIFY ${condition}`,
-  grouping: (exprs) => `GROUPING(${exprs.join(", ")})`,
+  groupingSets: groupingSets((exprs) => `GROUPING(${exprs.join(", ")})`),
   windowPartition: (exprs) => exprs.join(", "),
-  nullSafeEq: (left, right, cols) => cols.map((x) => `${left}.${x} IS NOT DISTINCT FROM ${right}.${x}`).join(" AND "),
+  nullSafeEq: (left, right, cols) => cols.map((x) => standard.notDistinct(`${left}.${x}`, `${right}.${x}`)).join(" AND "),
   quartilesCte(name, { table, where, categoryExpr, valueExpr }) {
     return this.materializedCte(
       name,
@@ -164,18 +200,19 @@ export const duckdbDialect: SqlDialect = {
     );
   },
   aggregates: {
+    joinText,
     countIf: (condition) => `COUNT(*) FILTER (WHERE ${condition})`,
     sumIf: (value, condition) => `SUM(${value}) FILTER (WHERE ${condition})`,
     avgIf: (value, condition) => `AVG(${value}) FILTER (WHERE ${condition})`,
     median: (value) => `MEDIAN(${value})`,
     percentile: (value, fraction) => `quantile_cont(${value}, ${fraction})`,
-    joinText: (value, separator) => `STRING_AGG(${value}, '${separator}')`,
   },
   formula: {
     functions: new Map(),
     numberColumn: (column) => column,
     negatable: (value) => value,
     leftOperand: (value) => value,
+    truncate,
     remainder: (left, right) => `(${left} % NULLIF(${right}, 0))`,
   },
   dateKind: () => undefined,
@@ -248,12 +285,14 @@ const BIGQUERY_DATE_KINDS = { DATE: "DATE", DATETIME: "DATETIME", TIMESTAMP: "TI
 const BIGQUERY_WEEK = { monday: "WEEK(MONDAY)", sunday: "WEEK(SUNDAY)", saturday: "WEEK(SATURDAY)" } as const;
 
 export const bigqueryDialect: SqlDialect = {
+  ...standard,
   id: "bigquery",
   label: "BigQuery",
   types: { double: "FLOAT64", bigint: "INT64", integer: "INT64", text: "STRING", timestamp: "TIMESTAMP", boolean: "BOOL" },
   canonicalInLists: true,
   resultRowLimit: LIVE_RESULT_ROWS,
   inlinesCtes: true,
+  preAggregatesPivots: true,
   quoteIdent: bigqueryQuoteIdent,
   tableRef: bigqueryTableRef,
   literal: bigqueryLiteral,
@@ -313,10 +352,10 @@ export const bigqueryDialect: SqlDialect = {
   // QUALIFY needs a WHERE, GROUP BY or HAVING in the same SELECT.
   qualify: (select, condition) => `${select} WHERE TRUE QUALIFY ${condition}`,
   // GROUPING takes one argument in GoogleSQL: build the bit mask from one call per expression.
-  grouping: (exprs) =>
+  groupingSets: groupingSets((exprs) =>
     exprs.length === 1
       ? `GROUPING(${exprs[0]})`
-      : `(${exprs.map((e, i) => (i === exprs.length - 1 ? `GROUPING(${e})` : `GROUPING(${e}) * ${2 ** (exprs.length - 1 - i)}`)).join(" + ")})`,
+      : `(${exprs.map((e, i) => (i === exprs.length - 1 ? `GROUPING(${e})` : `GROUPING(${e}) * ${2 ** (exprs.length - 1 - i)}`)).join(" + ")})`),
   // BigQuery cannot PARTITION BY FLOAT64: serialize the tuple so any dimension type groups NULL-safely.
   windowPartition: (exprs) => `TO_JSON_STRING(STRUCT(${exprs.join(", ")}))`,
   // BigQuery executes `IS NOT DISTINCT FROM` in JOIN ON as a non-equi cross join; `TO_JSON_STRING` gives a hash
@@ -351,6 +390,7 @@ export const bigqueryDialect: SqlDialect = {
     );
   },
   aggregates: {
+    joinText,
     countIf: (condition) => `COUNTIF(${condition})`,
     sumIf: (value, condition) => `SUM(IF(${condition}, ${value}, NULL))`,
     avgIf: (value, condition) => `AVG(IF(${condition}, ${value}, NULL))`,
@@ -360,7 +400,6 @@ export const bigqueryDialect: SqlDialect = {
     percentile: () => {
       throw new DialectError("Percentile isn't available on BigQuery sources yet: BigQuery computes percentiles only as window functions.");
     },
-    joinText: (value, separator) => `STRING_AGG(${value}, '${separator}')`,
   },
   formula: bigqueryFormula,
   dateKind: (nativeType) => own(BIGQUERY_DATE_KINDS, nativeType.toUpperCase()),
@@ -413,12 +452,14 @@ const POSTGRES_DATE_KINDS = {
  * server turns on in every query's transaction.
  */
 export const postgresDialect: SqlDialect = {
+  ...standard,
   id: "postgres",
   label: "PostgreSQL",
   types: { double: "DOUBLE PRECISION", bigint: "BIGINT", integer: "INTEGER", text: "TEXT", timestamp: "TIMESTAMP", boolean: "BOOLEAN" },
   canonicalInLists: true,
   resultRowLimit: LIVE_RESULT_ROWS,
   inlinesCtes: false,
+  preAggregatesPivots: false,
   quoteIdent: duckdbQuoteIdent,
   tableRef: postgresTableRef,
   literal: duckdbLiteral,
@@ -476,9 +517,9 @@ export const postgresDialect: SqlDialect = {
   materializedCte: (name, body) => `${name} AS MATERIALIZED (${body})`,
   // Postgres has no QUALIFY: the window columns are computed in a subquery and filtered outside it.
   qualify: (select, condition) => `SELECT * FROM (${select}) AS __q WHERE ${condition}`,
-  grouping: (exprs) => `GROUPING(${exprs.join(", ")})`,
+  groupingSets: groupingSets((exprs) => `GROUPING(${exprs.join(", ")})`),
   windowPartition: (exprs) => exprs.join(", "),
-  nullSafeEq: (left, right, cols) => cols.map((x) => `${left}.${x} IS NOT DISTINCT FROM ${right}.${x}`).join(" AND "),
+  nullSafeEq: (left, right, cols) => cols.map((x) => standard.notDistinct(`${left}.${x}`, `${right}.${x}`)).join(" AND "),
   quartilesCte(name, { table, where, categoryExpr, valueExpr }) {
     return this.materializedCte(
       name,
@@ -490,12 +531,12 @@ export const postgresDialect: SqlDialect = {
     );
   },
   aggregates: {
+    joinText,
     countIf: (condition) => `COUNT(*) FILTER (WHERE ${condition})`,
     sumIf: (value, condition) => `SUM(${value}) FILTER (WHERE ${condition})`,
     avgIf: (value, condition) => `AVG(${value}) FILTER (WHERE ${condition})`,
     median: (value) => `percentile_cont(0.5) WITHIN GROUP (ORDER BY ${value})`,
     percentile: (value, fraction) => `percentile_cont(${fraction}) WITHIN GROUP (ORDER BY ${value})`,
-    joinText: (value, separator) => `STRING_AGG(${value}, '${separator}')`,
   },
   formula: postgresFormula,
   dateKind: (nativeType) => own(POSTGRES_DATE_KINDS, nativeType),

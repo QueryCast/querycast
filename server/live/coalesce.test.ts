@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import type { DataWidget, Field } from "../../src/document/types";
 import { bigqueryDialect, postgresDialect } from "../../src/query/dialect";
+import { mysqlDialect } from "../../src/query/mysqlDialect";
 import { buildChartQueryBundle } from "../../src/query/widgetQueryBundle";
 import { coalesceLiveSql, parseSimpleAggregate, rewriteComparisonTable } from "./coalesce";
 
@@ -212,6 +213,38 @@ describe("coalesceLiveSql", () => {
     expect(rewritten!).toContain(`ESCAPE '\\'`);
     expect(rewritten!).toContain("R AND D");
     expect(rewritten!).not.toContain("LEFT JOIN");
+  });
+
+  it("names every column of a rewritten comparison table, past the tenth metric", () => {
+    const metrics = Array.from({ length: 11 }, () => ({ fieldId: "revenue", agg: "sum" as const }));
+    const tbl = makeWidget("t", "table", { dimensions: [{ fieldId: "campaign" }], metrics, filters: [], sort: [] }, { dateRangeDimension: "event_ts", dateRange, comparison: "previousPeriod" });
+    const sql = buildChartQueryBundle(tbl, bqSource, emptyInteraction, { today: "2026-12-16" }).queries!.main;
+    expect(rewriteComparisonTable(sql, { backslashEscapes: true })).toContain("m10 AS m10, m10_prev AS m10_prev");
+  });
+
+  it("merges MySQL widgets without reading keywords, quotes or comments inside their text and names", () => {
+    const awkward = "it's \\' /* FROM */ -- ) ORDER BY `x` \\";
+    const name = "region\\";
+    const mysqlSource = { table: "`app`.`events`", fields: fields.map((f) => (f.id === "region" ? { ...f, id: name } : f)), dialect: mysqlDialect };
+    const statements = ["revenue", "units"].map((fieldId) =>
+      buildChartQueryBundle(
+        makeWidget(fieldId, "bar", {
+          dimensions: [{ fieldId: name }],
+          metrics: [{ fieldId, agg: "sum" }],
+          filters: [{ kind: "in", dimension: { fieldId: "campaign" }, values: [awkward] }],
+          sort: [{ column: "d0", dir: "asc" }],
+        }),
+        mysqlSource,
+        emptyInteraction,
+      ).queries!.main.replace(/ LIMIT \d+$/, ""),
+    );
+    const plans = coalesceLiveSql(statements, { backslashEscapes: true, plainBackticks: true });
+    expect(plans).toHaveLength(1);
+    const where = `WHERE \`campaign\` IN (${mysqlDialect.literal(awkward)}) GROUP BY`;
+    for (const sql of [...statements, plans[0]!.sql]) expect(sql).toContain(where);
+    expect(plans[0]!.sql).toContain("SUM(`revenue`) AS __c0, SUM(`units`) AS __c1");
+    const out = plans[0]!.split({ columns: ["d0", "__c0", "__c1"], rows: [["EMEA", 1, 2]] });
+    expect(out.get(statements[1]!)).toEqual({ columns: ["d0", "m0"], rows: [["EMEA", 2]] });
   });
 
   it("refuses to rewrite compound aggregate expressions or unexpected comparison totals columns", () => {

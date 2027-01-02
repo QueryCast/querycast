@@ -68,7 +68,7 @@ export function scalar(
       if (expected === "integer") {
         requireType(value.type, "number", expression.position);
         whole[i] = value.constant === undefined ? undefined : Math.trunc(value.constant);
-        return `CAST(TRUNC(CAST(${value.sql} AS ${dialect.types.double})) AS ${dialect.types.bigint})`;
+        return `CAST(${dialect.formula.truncate(`CAST(${value.sql} AS ${dialect.types.double})`)} AS ${dialect.types.bigint})`;
       }
       requireType(value.type, expected, expression.position);
       return value.type === "null" ? `CAST(${value.sql} AS ${sqlType(expected, dialect)})` : value.sql;
@@ -155,10 +155,50 @@ export type FormulaDialect = {
   leftOperand(value: string): string;
   /** The right one, where the engine can't combine every pair of number types. Absent = as it is. */
   rightOperand?(value: string): string;
+  /** A number without its fraction. */
+  truncate(value: string): string;
   /** NULL when `right` is 0. */
   remainder(left: string, right: string): string;
   /** One of several values that give one result, such as `if`'s, where the engine can't settle on their type itself. */
   commonType?(value: string, type: ExpressionType): string;
+};
+
+export const truncate = (value: string) => `TRUNC(${value})`;
+
+/**
+ * For an engine whose GREATEST / LEAST return NULL when any argument is NULL; DuckDB's skip NULLs. Each argument falls
+ * back to the first non-NULL of the others, which never beats the extreme of the non-NULL values, so the result matches
+ * DuckDB's. Each argument appears once per argument, so a non-deterministic one like RAND() would be drawn several times.
+ */
+export function extremum(name: "GREATEST" | "LEAST"): CompileCall {
+  return (node, compile, dialect) => {
+    checkArity(node, 1, Infinity);
+    let type: ExpressionType = "null";
+    const args = node.args.map((expression) => {
+      const value = compile(expression);
+      requireType(value.type, type, expression.position);
+      if (type === "null") type = value.type;
+      return value.sql;
+    });
+    if (args.length === 1) return { sql: `(${args[0]})`, type };
+    // Checked before building it: the written-out SQL grows with the square of the arguments.
+    if (args.reduce((length, arg) => length + arg.length + 2, 0) * args.length > MAX_SQL_LENGTH) {
+      throw new FormulaError(`This formula is too long once it is written out for ${dialect.label}`, node.position);
+    }
+    const fallbacks = args.map((arg, i) => `COALESCE(${[arg, ...args.filter((_, j) => j !== i)].join(", ")})`);
+    return { sql: `${name}(${fallbacks.join(", ")})`, type };
+  };
+}
+
+/** For an engine whose CONCAT returns NULL when any argument is NULL; DuckDB's skips NULLs. */
+export const concatSkippingNulls: CompileCall = (node, compile) => {
+  checkArity(node, 1, Infinity);
+  const args = node.args.map((expression) => {
+    const value = compile(expression);
+    requireType(value.type, "text", expression.position);
+    return `COALESCE(${value.sql}, '')`;
+  });
+  return { sql: `CONCAT(${args.join(", ")})`, type: "text" };
 };
 
 export function functionsByName(functions: Record<string, CompileCall | string>): FormulaDialect["functions"] {

@@ -64,6 +64,7 @@ See [Self-hosting](docs/user/self-hosting.md#from-source) for its settings.
 | BigQuery | Live | A [Google connection](docs/user/adding-data.md#bigquery) |
 | PostgreSQL 16+ | Live | A [credentials key](docs/user/self-hosting.md#postgresql-sources) |
 | ClickHouse 26.3+ | Live | A [credentials key](docs/user/self-hosting.md#clickhouse-sources) |
+| MySQL 8.0.19+ | Live | A [credentials key](docs/user/self-hosting.md#mysql-sources) |
 
 The server stores a copy of local sources and answers every chart and filter from it with DuckDB. Live sources stay
 where they are: the server queries them and caches the results. Either way a view link shows people the report without

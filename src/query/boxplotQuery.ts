@@ -44,10 +44,10 @@ export function buildBoxplotQuery(
 
   const d0Sort = spec.sort.find((s) => s.column === "d0" && (s.dir === "asc" || s.dir === "desc"));
   const orderBy = d0Sort
-    ? `__d0 ${d0Sort.dir.toUpperCase()} NULLS LAST`
+    ? dialect.orderTerm("__d0", d0Sort.dir === "asc" ? "ASC NULLS LAST" : "DESC NULLS LAST")
     : catField.type === "date"
-      ? "__d0 ASC NULLS LAST"
-      : "__med DESC NULLS LAST, __d0 ASC NULLS LAST";
+      ? dialect.orderTerm("__d0", "ASC NULLS LAST")
+      : `${dialect.orderTerm("__med", "DESC NULLS LAST")}, ${dialect.orderTerm("__d0", "ASC NULLS LAST")}`;
 
   const rankedSelect = `SELECT __d0, __q1, __med, __q3, __min, __max, __n, ROW_NUMBER() OVER (ORDER BY ${orderBy}) AS __pos FROM bp_q`;
   const topBody = spec.limit !== undefined ? dialect.qualify(rankedSelect, `__pos <= ${validateLimit(spec.limit)}`) : rankedSelect;
@@ -76,13 +76,13 @@ export function buildBoxplotQuery(
       `ANY_VALUE(bp_top.__q1) AS __q1, ANY_VALUE(bp_top.__med) AS __med, ANY_VALUE(bp_top.__q3) AS __q3, ` +
       `GREATEST(COALESCE(MAX(CASE WHEN ${valExpr} <= ${upperFence} THEN ${valExpr} END), ANY_VALUE(bp_top.__max)), ANY_VALUE(bp_top.__q3)) AS __high, ` +
       `ANY_VALUE(bp_top.__min) AS __min, ANY_VALUE(bp_top.__max) AS __max, ANY_VALUE(bp_top.__n) AS __n, bp_top.__pos AS __pos ` +
-      `FROM ${table} JOIN bp_top ON ${catExpr} IS NOT DISTINCT FROM bp_top.__d0${nonNullWhere} ` +
+      `FROM ${table} JOIN bp_top ON ${dialect.notDistinct(catExpr, "bp_top.__d0")}${nonNullWhere} ` +
       `GROUP BY bp_top.__pos` +
     `)`,
     `bp_out AS (${dialect.qualify(
       `SELECT __d0, __v, __pos, ROW_NUMBER() OVER (PARTITION BY __pos ORDER BY ABS(__v - __med) DESC, __v ASC) AS __ork ` +
         `FROM (SELECT DISTINCT bp_top.__d0 AS __d0, ${valExpr} AS __v, bp_top.__med AS __med, bp_top.__pos AS __pos ` +
-        `FROM ${table} JOIN bp_top ON ${catExpr} IS NOT DISTINCT FROM bp_top.__d0${nonNullWhere} ` +
+        `FROM ${table} JOIN bp_top ON ${dialect.notDistinct(catExpr, "bp_top.__d0")}${nonNullWhere} ` +
         `AND (${valExpr} < ${lowerFence} OR ${valExpr} > ${upperFence})) AS __bp_o`,
       `__ork <= ${MAX_BOXPLOT_OUTLIERS_PER_CATEGORY}`,
     )})`,
@@ -97,5 +97,5 @@ export function buildBoxplotQuery(
     `CAST(NULL AS ${dbl}) AS median, CAST(NULL AS ${dbl}) AS q3, CAST(NULL AS ${dbl}) AS high, ` +
     `CAST(NULL AS ${dbl}) AS min, CAST(NULL AS ${dbl}) AS max, CAST(NULL AS ${bi}) AS n, __v AS outlier, __pos AS ${BOXPLOT_POS_COLUMN} ` +
     `FROM bp_out`;
-  return `WITH ${ctes.join(", ")} ${orderedBy(dialect, boxesAndOutliers, `${BOXPLOT_POS_COLUMN} ASC, ${BOXPLOT_KIND_COLUMN} ASC, outlier ASC NULLS LAST`)}`;
+  return `WITH ${ctes.join(", ")} ${orderedBy(dialect, boxesAndOutliers, `${BOXPLOT_POS_COLUMN} ASC, ${BOXPLOT_KIND_COLUMN} ASC, ${dialect.orderTerm("outlier", "ASC NULLS LAST")}`)}`;
 }

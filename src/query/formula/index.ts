@@ -146,6 +146,7 @@ export function compileFormula(
           field.type === "text" ? dialect.castText(column)
           : field.type === "date" ? dialect.asTimestamp(column, fieldDateKind(field, dialect))
           : field.type === "number" ? dialect.formula.numberColumn(column, field.nativeType)
+          : field.type === "boolean" && dialect.booleanColumn ? dialect.booleanColumn(column)
           : column;
         return {
           sql,

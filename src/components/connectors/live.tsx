@@ -2,11 +2,13 @@ import type { ComponentType } from "react";
 import type { FailureViewer, LiveBindingFailure, LiveBindingState } from "../../app/liveBindings";
 import { reconnectBigQuerySource } from "../../data/actions";
 import { readBigQueryDetails } from "../../data/bigquery";
+import { liveRelationPath } from "../../data/liveSources";
 import { isCredentialReason } from "../../data/refreshRules";
 import { isLiveSource, type DataSource, type LiveSourceKind } from "../../document/types";
 import { bigQueryTablePath } from "../../query/liveProtocol";
 import { BigQuerySettings } from "../datasource/BigQuerySettings";
 import { ClickHouseConnectDialog } from "../ClickHouseConnectDialog";
+import { MysqlConnectDialog } from "../MysqlConnectDialog";
 import { PostgresConnectDialog } from "../PostgresConnectDialog";
 import type { IconName } from "../ui/Icon";
 
@@ -113,6 +115,23 @@ const LIVE_SOURCES: Record<LiveSourceKind, LiveSourceUi> = {
       label: "Connect again",
       fixesOwn: false,
       Dialog: ({ ds, onClose }) => <ClickHouseConnectDialog onClose={onClose} {...(ds.liveTable && { rebind: { dataSourceId: ds.id, table: ds.liveTable } })} />,
+    },
+  },
+  mysql: {
+    kind: "mysql",
+    name: "MySQL",
+    badge: "MY",
+    icon: "server",
+    path: (ds) => (ds.liveTable ? liveRelationPath({ schema: ds.liveTable.schema, name: ds.liveTable.table }) : ds.name),
+    tag: connectionTag,
+    credential: "database user",
+    failureText: databaseFailureText,
+    unboundText: "This table isn't connected on the server. Connect it again with one of your connections.",
+    reconnect: {
+      kind: "dialog",
+      label: "Connect again",
+      fixesOwn: false,
+      Dialog: ({ ds, onClose }) => <MysqlConnectDialog onClose={onClose} {...(ds.liveTable && { rebind: { dataSourceId: ds.id, table: ds.liveTable } })} />,
     },
   },
 };

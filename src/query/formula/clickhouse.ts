@@ -1,6 +1,6 @@
 import { clickhouseBaseType } from "../clickhouseTypes";
 import { DialectError } from "../dialectError";
-import { builtin, checkArity, dateUnit, extract, functionsByName, numberFrom, requireType, roundHalfAway, scalar, textOf, type FormulaDialect } from "./calls";
+import { builtin, checkArity, dateUnit, extract, functionsByName, numberFrom, requireType, roundHalfAway, scalar, textOf, truncate, type FormulaDialect } from "./calls";
 
 /** `body` over values it may use more than once: ClickHouse computes each a single time, and the SQL holds it once. */
 function bind(values: Record<string, string>, body: string): string {
@@ -138,6 +138,7 @@ export const clickhouseFormula: FormulaDialect = {
   // Adding widens an integer, so its type's minimum has a negation.
   negatable: (value) => `(0 + ${value})`,
   leftOperand: double,
+  truncate,
   // No arithmetic mixes a Float64 with an Int128.
   rightOperand: double,
   remainder: (left, right) => `(${double(left)} % NULLIF(${double(right)}, 0))`,

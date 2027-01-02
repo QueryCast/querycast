@@ -3,7 +3,7 @@
  * from joins and empty aggregates, casts that keep them, and column names that win over aliases.
  */
 import { DialectError } from "./dialectError";
-import { fiscalStartMonth, nextIsoDay, own, parseIsoDateTime, WEEK_SHIFT_DAYS, type DateKind, type SqlDialect } from "./dialect";
+import { fiscalStartMonth, groupingSets, nextIsoDay, own, parseIsoDateTime, standard, WEEK_SHIFT_DAYS, type DateKind, type SqlDialect } from "./dialect";
 import { clickhouseFormula, clickhouseNumberColumn } from "./formula/clickhouse";
 import { clickhouseBaseType, clickhouseString } from "./clickhouseTypes";
 import { LIVE_RESULT_ROWS } from "./result";
@@ -36,12 +36,14 @@ const LAST_DAY = "2299-12-31";
 const quantile = (value: string, fraction: number) => `quantileExactInclusive(${fraction})(CAST(${value} AS Float64))`;
 
 export const clickhouseDialect: SqlDialect = {
+  ...standard,
   id: "clickhouse",
   label: "ClickHouse",
   types: { double: "Float64", bigint: "Int64", integer: "Int32", text: "String", timestamp: "DateTime64(6, 'UTC')", boolean: "Bool" },
   canonicalInLists: true,
   resultRowLimit: LIVE_RESULT_ROWS,
   inlinesCtes: true,
+  preAggregatesPivots: true,
   quoteIdent: clickhouseQuoteIdent,
   tableRef(table) {
     if (!TABLE_PATH_RE.test(table)) throw new DialectError(`${table} is not a quoted ClickHouse table path`);
@@ -100,9 +102,9 @@ export const clickhouseDialect: SqlDialect = {
   asTimestamp: (column) => `CAST(${column} AS DateTime64(6, 'UTC'))`,
   materializedCte: (name, body) => `${name} AS (${body})`,
   qualify: (select, condition) => `${select} QUALIFY ${condition}`,
-  grouping: (exprs) => `GROUPING(${exprs.join(", ")})`,
+  groupingSets: groupingSets((exprs) => `GROUPING(${exprs.join(", ")})`),
   windowPartition: (exprs) => exprs.join(", "),
-  nullSafeEq: (left, right, cols) => cols.map((x) => `${left}.${x} IS NOT DISTINCT FROM ${right}.${x}`).join(" AND "),
+  nullSafeEq: (left, right, cols) => cols.map((x) => standard.notDistinct(`${left}.${x}`, `${right}.${x}`)).join(" AND "),
   quartilesCte(name, { table, where, categoryExpr, valueExpr }) {
     return this.materializedCte(
       name,
