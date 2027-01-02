@@ -23,7 +23,7 @@ import { VersionHistoryDialog } from "./VersionHistoryDialog";
 import { UndoRedoButtons } from "./UndoRedoButtons";
 import { PanelToggle } from "./PanelToggle";
 import { ReportColumn } from "./ReportColumn";
-import { useAiChangeToast, useRefreshFailureToast, useSaveErrorToast } from "./reportToasts";
+import { useAiChangeToast, useNewDataToast, useRefreshFailureToast, useSaveErrorToast } from "./reportToasts";
 import type { AiChange, ReportVersion } from "../persistence/repositories";
 import { Button, IconButton, buttonVariants } from "./ui/Button";
 import { Icon } from "./ui/Icon";
@@ -38,6 +38,7 @@ export function TopBar() {
   const mode = useUiStore((s) => s.mode);
   const shareViewOnly = useUiStore((s) => s.shareViewOnly);
   useAiChangeToast();
+  useNewDataToast();
   useRefreshFailureToast();
   useSaveErrorToast();
   // Share links are the owner's: someone editing a report shared with them gets no Share button.
