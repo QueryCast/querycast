@@ -636,7 +636,7 @@ function tableJoinCondition(
     return dialect.notDistinct(`__cur.${alias}`, shifted);
   }
   const shifted = dialect.addInterval(`__prev.${alias}`, validateLimit(-offset.months), "MONTH", kind);
-  const own = dialect.sameDayJoin?.(`__cur.${alias}`, `__prev.${alias}`, shifted);
+  const own = dialect.sameDayJoin?.(`__cur.${alias}`, `__prev.${alias}`, shifted, kind);
   if (own !== undefined) return own;
   return `((__cur.${alias} IS NULL AND __prev.${alias} IS NULL) OR (__cur.${alias} = ${shifted} AND EXTRACT(DAY FROM __cur.${alias}) = EXTRACT(DAY FROM __prev.${alias})))`;
 }

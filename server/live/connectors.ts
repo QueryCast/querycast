@@ -3,10 +3,11 @@ import type { AppDeps } from "../app";
 import { bigqueryConnector } from "../bigquery/connector";
 import { clickhouseConnector } from "../clickhouse/connector";
 import { mysqlConnector } from "../mysql/connector";
+import { databricksConnector } from "../databricks/connector";
 import { postgresConnector } from "../postgres/connector";
 import type { LiveConnector } from "./connector";
 
 /** Those this server is set up for. */
 export function liveConnectors(deps: AppDeps): LiveConnector[] {
-  return [bigqueryConnector(deps), postgresConnector(deps), clickhouseConnector(deps), mysqlConnector(deps)].filter((connector) => connector !== null);
+  return [bigqueryConnector(deps), postgresConnector(deps), clickhouseConnector(deps), mysqlConnector(deps), databricksConnector(deps)].filter((connector) => connector !== null);
 }

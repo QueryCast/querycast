@@ -129,8 +129,8 @@ Functions:
 
 Date units include `"year"`, `"quarter"`, `"month"`, `"week"`, `"day"`, `"hour"`, `"minute"` and `"second"`.
 `dateDiff` counts the unit boundaries between two dates, so Sunday to Monday is one week.
-`regexMatch` and `regexExtract` patterns use RE2 syntax, PostgreSQL's own on PostgreSQL tables, or ICU's on
-MySQL tables.
+`regexMatch` and `regexExtract` patterns use RE2 syntax, PostgreSQL's own on PostgreSQL tables, ICU's on
+MySQL tables, or Java's on Databricks tables.
 
 Functions give the same answer whichever kind of data source a report uses:
 

@@ -305,6 +305,13 @@ function widgetFor(c: ParityCase): DataWidget {
   return { id: "w", type: "table", dataSourceId: "ds", layout: { x: 0, y: 0, w: 6, h: 4 }, style: {}, ...c.widget, query: { dimensions: [], metrics: [], filters: [], sort: [], ...c.widget.query } };
 }
 
+const sortComparison = <T extends object>(results: T): T => {
+  const { comparison } = results as { comparison?: QueryResult };
+  if (!comparison) return results;
+  const rows = comparison.rows.map((row) => JSON.stringify(normalise(row))).sort();
+  return { ...results, comparison: { ...comparison, rows: rows.map((row) => JSON.parse(row) as QueryResult["rows"][number]) } };
+};
+
 function runFor(c: ParityCase, ds: DataSource) {
   const report: Report = {
     ...createEmptyReport("Parity"),
@@ -328,6 +335,8 @@ export type ParityEngine = {
   refuses?: Readonly<Record<string, RegExp>>;
   /** Documented differences: by a case's exact name, what the engine gives for each of a local source's values. */
   differs?: Readonly<Record<string, (value: unknown) => unknown>>;
+  /** Exact names of cases whose comparison rows may come in any order, as the query's only ORDER BY is inside a join. Charts match them by category. */
+  unordered?: readonly string[];
 };
 
 export function runOnEngine({ kind, dialect, columnTypes, table, query }: ParityEngine, c: ParityCase, fields?: Field[]) {
@@ -356,7 +365,9 @@ export function describeParity(engine: ParityEngine): void {
       const [duckdb, live] = await Promise.all([local.run(runFor(c, localSource)), runOnEngine(engine, c).then((r) => JSON.parse(JSON.stringify(r)))]);
       // A pivot's cells are text, which each engine writes its own way ("10" or "10.0"), so compare the table they make.
       const shown = (results: typeof duckdb) =>
-        c.widget.type === "pivot" && "main" in results ? pivotTable(results.main, widgetFor(c).query) : results;
+        c.widget.type === "pivot" && "main" in results ? pivotTable(results.main, widgetFor(c).query)
+        : engine.unordered?.includes(c.name) ? sortComparison(results)
+        : results;
       expect(normalise(shown(live))).toEqual(normalise(shown(duckdb), engine.differs?.[c.name]));
     });
   });

@@ -13,6 +13,7 @@ import type { SheetFetch } from "../google/publicSheet";
 import { createApp, refresherFor, type AppEnv } from "../app";
 import type { ClickHouseDeps } from "../clickhouse/connector";
 import type { MysqlDeps } from "../mysql/connector";
+import type { DatabricksDeps } from "../databricks/connector";
 import type { PostgresDeps } from "../postgres/connector";
 import { createAccessTokenCache } from "../google/tokenCache";
 import type { ServerExtensions } from "../extensions";
@@ -103,6 +104,7 @@ export type TestServerOptions = {
   /** Absent: ClickHouse sources are off. The caller closes the servers. */
   clickhouse?: ClickHouseDeps;
   mysql?: MysqlDeps;
+  databricks?: DatabricksDeps;
   /** Answers for Google's public sheet pages. */
   sheetFetch?: SheetFetch;
   logLines?: string[];
@@ -251,6 +253,7 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
       ...(options.postgres && { postgres: options.postgres }),
       ...(options.clickhouse && { clickhouse: options.clickhouse }),
       ...(options.mysql && { mysql: options.mysql }),
+      ...(options.databricks && { databricks: options.databricks }),
       snapshots,
       importer,
       refresher,

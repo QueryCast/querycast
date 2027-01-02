@@ -117,7 +117,7 @@ Run `querycast --help` for current options. Flags take precedence over environme
 | `--google-client-id` | `QUERYCAST_GOOGLE_CLIENT_ID` | unset (private sheets hidden) |
 | `--google-api-key` | `QUERYCAST_GOOGLE_API_KEY` | unset |
 | `--google-client-secret` | `QUERYCAST_GOOGLE_CLIENT_SECRET` | unset (server refresh of private sheets off; see below) |
-| `--credentials-key` | `QUERYCAST_CREDENTIALS_KEY` | unset (server refresh of private sheets, and PostgreSQL, ClickHouse and MySQL sources, off; 32 bytes as base64 or hex, or the path of a file outside the data dir holding them) |
+| `--credentials-key` | `QUERYCAST_CREDENTIALS_KEY` | unset (server refresh of private sheets, and PostgreSQL, ClickHouse, MySQL and Databricks sources, off; 32 bytes as base64 or hex, or the path of a file outside the data dir holding them) |
 | `--private-networks` | `QUERYCAST_PRIVATE_NETWORKS` | `deny` with `--workspaces personal`, otherwise `allow` (whether data sources such as PostgreSQL may connect to loopback and private network addresses; see [PostgreSQL sources](#postgresql-sources). The variable's earlier name, `QUERYCAST_POSTGRES_PRIVATE_NETWORKS`, still works) |
 | `--oidc-issuer` | `QUERYCAST_OIDC_ISSUER` | unset (sign in with any OpenID Connect provider; exactly as the provider's tokens name it) |
 | `--oidc-client-id` | `QUERYCAST_OIDC_CLIENT_ID` | unset (required with `--oidc-issuer`) |
@@ -285,6 +285,16 @@ MySQL works the same way, with the same credentials key, SSL modes, network rule
 
 - **Use a read-only user**, for example `CREATE USER 'reports'@'%' IDENTIFIED BY '…'` and `GRANT SELECT ON sales.* TO 'reports'@'%'`. It can pick tables from every database it may read, not only the one it connects to.
 - **A stopped query is stopped in MySQL too.** QueryCast opens a second connection as the same user for `KILL QUERY`, which needs no extra privilege. QueryCast runs up to 5 queries at a time on a saved connection, so allow the user a few more connections than that.
+
+### Databricks sources
+
+With a credentials key set, editors can also add a Databricks table or view as a live source: **Databricks** under **Add data**, then a workspace host, a SQL warehouse ID and a service principal's OAuth client ID and secret. Queries go through the same cache and rate limits (`QUERYCAST_BIGQUERY_*`), run read-only with a 60-second limit and at most 10,000 rows back, and never include SQL you type.
+
+- **The connection stays on the server**, sealed with the credentials key and owned by the editor who added it, as for PostgreSQL.
+- **The secret needs the `sql` scope with full access**, or no scopes at all. QueryCast starts every query with a token limited to read-only SQL, but Databricks needs the full scope to follow a query and to cancel it.
+- **Network**: allow HTTPS from the QueryCast server to the workspace. QueryCast connects only to Databricks's own hosts (`*.cloud.databricks.com`, `*.azuredatabricks.net`, `*.gcp.databricks.com`). If the workspace has an IP access list, add the server's address.
+
+[Adding data](adding-data.md#databricks) has the warehouse and permission settings to recommend to editors.
 
 ### Storing files in a bucket (MinIO, S3, R2)
 

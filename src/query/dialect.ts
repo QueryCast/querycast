@@ -23,7 +23,7 @@ export type IntervalUnit = "DAY" | "MONTH";
 export type SortOrder = "ASC NULLS LAST" | "DESC NULLS LAST" | "ASC NULLS FIRST" | "NULLS LAST" | "NULLS FIRST";
 
 export type SqlDialect = {
-  readonly id: "duckdb" | "bigquery" | "postgres" | "clickhouse" | "mysql";
+  readonly id: "duckdb" | "bigquery" | "postgres" | "clickhouse" | "mysql" | "databricks";
   /** For messages: "BigQuery sources can't…". */
   readonly label: string;
   readonly types: { readonly double: string; readonly bigint: string; readonly integer: string; readonly text: string; readonly timestamp: string; readonly boolean: string };
@@ -95,6 +95,8 @@ export type SqlDialect = {
     percentile(value: string, fraction: number): string;
   };
   readonly formula: FormulaDialect;
+  /** The date type of a calculated field, when it isn't TIMESTAMP. */
+  readonly formulaDateKind?: DateKind;
   /** The date type of a column its database calls `nativeType`. Undefined when unknown. */
   dateKind(nativeType: string): DateKind | undefined;
   /** A column as a dimension or in a filter, where its own type wouldn't compare or show as other engines' does. Absent = as it is. */
@@ -106,7 +108,7 @@ export type SqlDialect = {
   /** An expression as a key of GROUPING SETS, and in their `GROUPING()`. */
   groupingKey?(expr: string): string;
   /** Joins days a whole number of months apart: the same day of the month, or both NULL. Absent = that condition with an OR. */
-  sameDayJoin?(current: string, previous: string, shiftedPrevious: string): string;
+  sameDayJoin?(current: string, previous: string, shiftedPrevious: string, kind: DateKind): string;
   /** `select` sorted by its output columns, for an engine whose own ORDER BY wouldn't do that. Absent = `select ORDER BY …`. */
   ordered?(select: string, orderBy: string): string;
 };
@@ -542,8 +544,9 @@ export const postgresDialect: SqlDialect = {
   dateKind: (nativeType) => own(POSTGRES_DATE_KINDS, nativeType),
 };
 
-/** Calculated date fields are TIMESTAMPs (the formula compiler's date type), as are columns of no known type. */
+/** Calculated date fields are the formula compiler's date type; columns of no known type are TIMESTAMPs. */
 export function fieldDateKind(field: Pick<Field, "nativeType" | "formula">, dialect: SqlDialect): DateKind {
-  if (field.formula !== undefined || !field.nativeType) return "TIMESTAMP";
+  if (field.formula !== undefined) return dialect.formulaDateKind ?? "TIMESTAMP";
+  if (!field.nativeType) return "TIMESTAMP";
   return dialect.dateKind(field.nativeType) ?? "TIMESTAMP";
 }

@@ -4,6 +4,7 @@ import type { LiveSourceKind } from "../../document/types";
 import { BigQueryConnectDialog } from "../BigQueryConnectDialog";
 import { ClickHouseConnectDialog } from "../ClickHouseConnectDialog";
 import { MysqlConnectDialog } from "../MysqlConnectDialog";
+import { DatabricksConnectDialog } from "../DatabricksConnectDialog";
 import { PostgresConnectDialog } from "../PostgresConnectDialog";
 import type { IconName } from "../ui/Icon";
 import { SampleDataDialog } from "./SampleDataDialog";
@@ -110,6 +111,17 @@ export const CONNECTORS: readonly Connector[] = [
     keywords: "clickhouse click house warehouse olap sql database",
     unavailable: (env) => (env.offers("clickhouse") ? null : NOT_SET_UP),
     start: { kind: "dialog", Dialog: ClickHouseConnectDialog },
+  },
+  {
+    id: "databricks",
+    name: "Databricks",
+    description: "Unity Catalog tables and views",
+    category: "databases",
+    icon: "layers",
+    live: true,
+    keywords: "databricks sql warehouse lakehouse delta unity catalog spark database",
+    unavailable: (env) => (env.offers("databricks") ? null : NOT_SET_UP),
+    start: { kind: "dialog", Dialog: DatabricksConnectDialog },
   },
   {
     id: "sample",
