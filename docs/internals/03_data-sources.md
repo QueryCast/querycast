@@ -83,8 +83,9 @@ only the pieces that differ (quoting, date functions, casts). There is no second
   fixed if the fix writes each argument into the SQL once: calculated fields are written out where they are used, so an
   argument written twice doubles a chain of them at every step until it passes `MAX_SQL_LENGTH`. Where a fix would need
   an argument twice, the engine keeps its own behaviour and the user docs say so, as for `power()` on PostgreSQL,
-  `round` digits that come from a field, and a negative `substring` start from a field on PostgreSQL. `greatest` and `least` on BigQuery and MySQL are the
-  exception: they write arguments again so that a blank one doesn't make the result blank. A number known
+  `round` digits that come from a field, and a negative `substring` start from an aggregate on PostgreSQL. `greatest`
+  and `least` on BigQuery and MySQL are the exception: they write arguments again so that a blank one doesn't make the
+  result blank. A number known
   while compiling (a written number, a parameter, or arithmetic on them) is folded, so `round` digits and a
   `substring` start given that way get the fixed behaviour. `formula.test.ts` checks that a chain of each function
   the rule touches grows in step with its length on every dialect.
