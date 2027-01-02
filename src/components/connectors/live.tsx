@@ -8,6 +8,7 @@ import { isLiveSource, type DataSource, type LiveSourceKind } from "../../docume
 import { bigQueryTablePath } from "../../query/liveProtocol";
 import { BigQuerySettings } from "../datasource/BigQuerySettings";
 import { ClickHouseConnectDialog } from "../ClickHouseConnectDialog";
+import { MotherduckConnectDialog } from "../MotherduckConnectDialog";
 import { MysqlConnectDialog } from "../MysqlConnectDialog";
 import { PostgresConnectDialog } from "../PostgresConnectDialog";
 import type { IconName } from "../ui/Icon";
@@ -49,19 +50,19 @@ export function bigQueryFailureText({ reason }: LiveBindingFailure, viewer: Fail
   return viewer.ownConnection ? `${text}. Reconnect it to run queries.` : `${text} · Ask ${viewer.owner ?? "the connection's owner"} to reconnect it`;
 }
 
-/** For a source on a saved connection with a database user's login. */
-const DATABASE_FAILURES: Partial<Record<LiveBindingFailure["reason"], string>> = {
-  no_access: "The connected database user can't read this table any more",
-  not_found: "This table or view can't be found any more",
-};
-
-function databaseFailureText({ reason }: LiveBindingFailure, viewer: FailureViewer): string {
+/** For a source on a saved connection. `login` is what the connection reads with. */
+const connectionFailureText = (login: string): LiveSourceUi["failureText"] => ({ reason }, viewer) => {
   if (reason === "not_editor") {
     return "The person who connected this table can't edit this report any more. Connect it again with your own connection to run queries.";
   }
-  const text = DATABASE_FAILURES[reason] ?? "This table can't be queried";
+  const text =
+    reason === "no_access" ? `The connected ${login} can't read this table any more`
+    : reason === "not_found" ? "This table or view can't be found any more"
+    : "This table can't be queried";
   return viewer.ownConnection ? `${text}. Check the connection, then choose Refresh now.` : `${text} · Ask ${viewer.owner ?? "the connection's owner"} to fix it`;
-}
+};
+
+const databaseFailureText = connectionFailureText("database user");
 
 const connectionTag: LiveSourceUi["tag"] = (_ds, binding) =>
   typeof binding?.details.connection === "string" ? { text: binding.details.connection, title: "Connection" } : null;
@@ -132,6 +133,23 @@ const LIVE_SOURCES: Record<LiveSourceKind, LiveSourceUi> = {
       label: "Connect again",
       fixesOwn: false,
       Dialog: ({ ds, onClose }) => <MysqlConnectDialog onClose={onClose} {...(ds.liveTable && { rebind: { dataSourceId: ds.id, table: ds.liveTable } })} />,
+    },
+  },
+  motherduck: {
+    kind: "motherduck",
+    name: "MotherDuck",
+    badge: "MD",
+    icon: "server",
+    path: (ds) => (ds.liveTable ? liveRelationPath({ ...ds.liveTable, name: ds.liveTable.table }) : ds.name),
+    tag: connectionTag,
+    credential: "MotherDuck access token",
+    failureText: connectionFailureText("access token"),
+    unboundText: "This table isn't connected on the server. Connect it again with one of your connections.",
+    reconnect: {
+      kind: "dialog",
+      label: "Connect again",
+      fixesOwn: false,
+      Dialog: ({ ds, onClose }) => <MotherduckConnectDialog onClose={onClose} {...(ds.liveTable && { rebind: { dataSourceId: ds.id, table: ds.liveTable } })} />,
     },
   },
 };

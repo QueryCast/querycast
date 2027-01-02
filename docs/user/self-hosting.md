@@ -117,7 +117,7 @@ Run `querycast --help` for current options. Flags take precedence over environme
 | `--google-client-id` | `QUERYCAST_GOOGLE_CLIENT_ID` | unset (private sheets hidden) |
 | `--google-api-key` | `QUERYCAST_GOOGLE_API_KEY` | unset |
 | `--google-client-secret` | `QUERYCAST_GOOGLE_CLIENT_SECRET` | unset (server refresh of private sheets off; see below) |
-| `--credentials-key` | `QUERYCAST_CREDENTIALS_KEY` | unset (server refresh of private sheets, and PostgreSQL, ClickHouse and MySQL sources, off; 32 bytes as base64 or hex, or the path of a file outside the data dir holding them) |
+| `--credentials-key` | `QUERYCAST_CREDENTIALS_KEY` | unset (server refresh of private sheets, and PostgreSQL, ClickHouse, MySQL and MotherDuck sources, off; 32 bytes as base64 or hex, or the path of a file outside the data dir holding them) |
 | `--private-networks` | `QUERYCAST_PRIVATE_NETWORKS` | `deny` with `--workspaces personal`, otherwise `allow` (whether data sources such as PostgreSQL may connect to loopback and private network addresses; see [PostgreSQL sources](#postgresql-sources). The variable's earlier name, `QUERYCAST_POSTGRES_PRIVATE_NETWORKS`, still works) |
 | `--oidc-issuer` | `QUERYCAST_OIDC_ISSUER` | unset (sign in with any OpenID Connect provider; exactly as the provider's tokens name it) |
 | `--oidc-client-id` | `QUERYCAST_OIDC_CLIENT_ID` | unset (required with `--oidc-issuer`) |
@@ -293,6 +293,13 @@ MySQL works the same way, with the same credentials key, SSL modes, network rule
 
 - **Use a read-only user**, for example `CREATE USER 'reports'@'%' IDENTIFIED BY '…'` and `GRANT SELECT ON sales.* TO 'reports'@'%'`. It can pick tables from every database it may read, not only the one it connects to.
 - **A stopped query is stopped in MySQL too.** QueryCast opens a second connection as the same user for `KILL QUERY`, which needs no extra privilege. QueryCast runs up to 5 queries at a time on a saved connection, so allow the user a few more connections than that.
+
+### MotherDuck sources
+
+With a credentials key set, editors can add a MotherDuck table or view as a live source with their organization's Postgres host and an access token. [Adding data](adding-data.md#motherduck) covers the token to use, and what queries cost.
+
+- **The server connects to `pg.<region>.motherduck.com` on port 5432**, always encrypted and with the certificate checked. Allow that in its firewall. It sends a token to no other host, and installs no DuckDB extension.
+- **The connection stays on the server**, as for [PostgreSQL](#postgresql-sources): the token is encrypted with the credentials key, and belongs to the editor who added it. Each query runs read-only, for at most 60 seconds, with at most 10,000 rows back.
 
 ### Storing files in a bucket (MinIO, S3, R2)
 

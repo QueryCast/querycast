@@ -23,7 +23,7 @@ export type IntervalUnit = "DAY" | "MONTH";
 export type SortOrder = "ASC NULLS LAST" | "DESC NULLS LAST" | "ASC NULLS FIRST" | "NULLS LAST" | "NULLS FIRST";
 
 export type SqlDialect = {
-  readonly id: "duckdb" | "bigquery" | "postgres" | "clickhouse" | "mysql";
+  readonly id: "duckdb" | "bigquery" | "postgres" | "clickhouse" | "mysql" | "motherduck";
   /** For messages: "BigQuery sources can't…". */
   readonly label: string;
   readonly types: { readonly double: string; readonly bigint: string; readonly integer: string; readonly text: string; readonly timestamp: string; readonly boolean: string };

@@ -23,6 +23,8 @@ import type { ClickHouseDeps } from "./clickhouse/connector";
 import { createClickHouseServers } from "./clickhouse/client";
 import { createMysqlPools } from "./mysql/client";
 import type { MysqlDeps } from "./mysql/connector";
+import type { MotherduckDeps } from "./motherduck/connector";
+import { createMotherduckPools } from "./motherduck/client";
 import type { PostgresDeps } from "./postgres/connector";
 import { createPostgresPools } from "./postgres/client";
 import { serverRefreshConfigured, type Settings } from "./settings";
@@ -34,11 +36,12 @@ export type RunningServer = {
   stop(): Promise<void>;
 };
 
-/** `googleConnect`, `postgres`, `mysql`, `sheetFetch` and `shutdownGraceMs` are for tests. `extensions` is how the hosted service adds its own layer; self-hosting sets neither. */
+/** `googleConnect`, `postgres`, `mysql`, `motherduck`, `sheetFetch` and `shutdownGraceMs` are for tests. `extensions` is how the hosted service adds its own layer; self-hosting sets neither. */
 export type StartOverrides = {
   googleConnect?: GoogleConnectDeps;
   postgres?: PostgresDeps;
   mysql?: MysqlDeps;
+  motherduck?: MotherduckDeps;
   sheetFetch?: SheetFetch;
   extensions?: ExtensionsFactory;
   shutdownGraceMs?: number;
@@ -93,6 +96,14 @@ export function mysqlFrom(settings: Settings, log: Logger): MysqlDeps | undefine
   return { cipher: createAesGcmCipher(key), pools: createMysqlPools({ privateNetworks: settings.privateNetworks }) };
 }
 
+/** As `postgresFrom`. */
+export function motherduckFrom(settings: Settings, log: Logger): MotherduckDeps | undefined {
+  const key = loadCredentialsKey(settings);
+  if (!key) return undefined;
+  log.info("MotherDuck sources: on");
+  return { cipher: createAesGcmCipher(key), pools: createMotherduckPools({ privateNetworks: settings.privateNetworks }) };
+}
+
 /**
  * Bun's default of 10 s counts a handler still working. A BigQuery cache miss can wait 8 s for a slot and then 10 s in
  * `jobs.query`, so 10 s would reset it mid-request while its job keeps running.
@@ -105,6 +116,7 @@ export async function startServer(settings: Settings, log: Logger, assets: Asset
   const postgres = overrides.postgres ?? postgresFrom(settings, log);
   const clickhouse = clickhouseFrom(settings, log);
   const mysql = overrides.mysql ?? mysqlFrom(settings, log);
+  const motherduck = overrides.motherduck ?? motherduckFrom(settings, log);
   const { store: blobs, description: blobStoreDescription } = createBlobStore(settings);
   const target = selectDatabase(settings);
   const database = await openDatabase(target);
@@ -136,7 +148,7 @@ export async function startServer(settings: Settings, log: Logger, assets: Asset
   const importer = createImporter(snapshots);
   const refresher = refresherFor({ db: database.db, settings, blobs, log, googleConnect, importer, sheetFetch: overrides.sheetFetch, ...(extensions && { extensions }) });
   const liveCacheWrites = new Set<Promise<unknown>>();
-  const app = createApp({ db: database.db, settings, log, assets, auth, blobs, googleConnect, postgres, clickhouse, mysql, snapshots, importer, refresher, liveCacheWrites, sheetFetch: overrides.sheetFetch, ...(extensions && { extensions }) });
+  const app = createApp({ db: database.db, settings, log, assets, auth, blobs, googleConnect, postgres, clickhouse, mysql, motherduck, snapshots, importer, refresher, liveCacheWrites, sheetFetch: overrides.sheetFetch, ...(extensions && { extensions }) });
   const warmed = Promise.withResolvers<void>();
   let server;
   try {
@@ -180,7 +192,7 @@ export async function startServer(settings: Settings, log: Logger, assets: Asset
         const remaining = Math.max(0, deadline - Date.now());
         if (refresher) await withTimeout(refresher.idle(), remaining);
         if (liveCacheWrites.size > 0) await withTimeout(Promise.allSettled([...liveCacheWrites]), Math.max(0, deadline - Date.now()));
-        await Promise.allSettled([postgres?.pools.close(), clickhouse?.servers.close(), mysql?.pools.close(), snapshots.close(), gc, saving]);
+        await Promise.allSettled([postgres?.pools.close(), clickhouse?.servers.close(), mysql?.pools.close(), motherduck?.pools.close(), snapshots.close(), gc, saving]);
         await database.close();
       })();
       return stopping;

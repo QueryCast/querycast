@@ -12,7 +12,7 @@ or server and why, so no add-data button decides that for itself.
 | Where queries run | DuckDB in the server, on the source's data snapshot | Where the data lives, through the server |
 | What reaches the browser | Query results | Query results |
 | Caching | The browser's results; the typed table on the server | The browser's results; a result cache in the server database, per binding |
-| Today | Files (CSV, TSV, Excel, Parquet, JSON), Google Sheets | BigQuery, PostgreSQL, ClickHouse, MySQL |
+| Today | Files (CSV, TSV, Excel, Parquet, JSON), Google Sheets | BigQuery, PostgreSQL, ClickHouse, MySQL, MotherDuck |
 
 Both kinds go down one path. The browser sends query specs, never SQL (`src/query/liveProtocol.ts`,
 `src/data/liveQuery.ts`); `server/live/service.ts` works out what the caller may ask, compiles it with the shared planner
@@ -238,6 +238,22 @@ Connections, network checks and byte limits are the ones above. What differs:
   DuckDB.
 - **Missing SQL.** With no `GROUPING SETS`, totals are a `UNION ALL` that scans the table once per set. With no
   percentile, box plots number their rows, and the `median` and `percentile` formulas are refused.
+
+### MotherDuck
+
+A MotherDuck source uses the PostgreSQL connector's pools (`createPgPools()` in `server/postgres/client.ts`) against
+MotherDuck's PostgreSQL endpoint, and DuckDB's dialect with the few differences its native column types need.
+
+- **Not the MotherDuck extension** in the server's DuckDB. That engine holds everyone's data snapshots, a token there is a
+  setting of the whole instance, results would use its memory, and the extension is a download at run time that must match both the
+  engine's version and MotherDuck's.
+- **The endpoint has no statement timeout and no cursors.** So this side cancels at the limit, closes a connection whose
+  statement doesn't stop, and wraps the query in `SELECT * FROM (…) LIMIT n`, in which DuckDB refuses a write or a
+  second statement. A read-only transaction is the second guard, and a read scaling token the third.
+- **Sessions must be in UTC**, or a `TIMESTAMPTZ` would fall in the wrong day. `SET` is restricted there, so the zone is
+  checked and a session in another one refused.
+- **Tests run on a stand-in** (`server/test/fakeMotherduck.ts`): a local DuckDB behind the wire protocol. How the real
+  endpoint reports types and answers a cancel shows only on an account: `server/motherduck/dialectParity.test.ts` says how to run it on one.
 
 Rejected for live sources: copying a table into a local snapshot (only works for tables already summed down), a local
 summary table (distinct counts, medians and percentiles don't roll up), a local cache of control values (can't answer

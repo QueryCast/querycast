@@ -32,6 +32,8 @@ const deps = googleConnectionDeps;
 /** What one database's dialog has of its own. */
 export type ConnectionUi<Details> = ConnectionSource<Details> & {
   name: string;
+  /** How to let a login read more, where that isn't a GRANT. */
+  grantHint?: string;
   Form: ComponentType<ConnectionFormProps<Details>>;
 };
 
@@ -199,7 +201,8 @@ export function LiveConnectDialog<Details>({
           tables={rebind ? step.tables.filter((t) => t.catalog === rebind.table.catalog && t.schema === rebind.table.schema && t.name === rebind.table.table) : step.tables}
           emptyText={
             rebind
-              ? `This connection can't read ${rebindPath}. Grant its user SELECT on it, or pick another connection.`
+              ? `This connection can't read ${rebindPath}. ${ui.grantHint ?? "Grant its user SELECT on it, or pick another connection."}`
+              : ui.grantHint ? `This connection can't read any tables or views. ${ui.grantHint}`
               : "This user can't read any tables or views. Grant it SELECT on the tables you want to chart, then try again."
           }
           initial={rebindPath ?? null}
