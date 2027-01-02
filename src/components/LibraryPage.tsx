@@ -775,7 +775,7 @@ export function InlineRenameRow({
   );
 }
 
-export function RowMenu({ name, busy, actions }: { name: string; busy: boolean; actions: RowAction[] }) {
+export function RowMenu({ name, busy, disabled = busy, actions }: { name: string; busy: boolean; disabled?: boolean; actions: RowAction[] }) {
   const [anchor, setAnchor] = useState<HTMLSpanElement | null>(null);
   const [open, setOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -823,7 +823,7 @@ export function RowMenu({ name, busy, actions }: { name: string; busy: boolean; 
           label={`Actions for ${name}`}
           aria-haspopup="menu"
           aria-expanded={open}
-          disabled={busy}
+          disabled={disabled}
           tone="subtle"
           size="lg"
           active={open}

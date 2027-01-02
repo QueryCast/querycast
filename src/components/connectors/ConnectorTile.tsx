@@ -1,4 +1,4 @@
-import { useId, type KeyboardEvent } from "react";
+import { useId, useRef, type KeyboardEvent } from "react";
 import { addSavedSource } from "../../data/actions";
 import { useDocumentStore } from "../../document/store";
 import { useAsyncAction } from "../../hooks/useAsyncAction";
@@ -7,7 +7,7 @@ import { Icon } from "../ui/Icon";
 import { Notice } from "../ui/Notice";
 import { Spinner } from "../ui/Spinner";
 import { connectorOf, savedSourceIcon, type Connector, type ConnectorCategory } from "./registry";
-import { closeConnectors, useConnectorStore } from "./store";
+import { useConnectorStore } from "./store";
 
 const BADGE: Record<ConnectorCategory, string> = {
   files: "bg-primary-subtle text-primary",
@@ -63,13 +63,19 @@ export function ConnectorTile({ connector, reason, onStart }: { connector: Conne
 }
 
 /** A workspace's saved data, to add to the open report as it is. */
-export function SavedSourceTiles({ sources }: { sources: readonly SavedSourceView[] }) {
+export function SavedSourceTiles({ sources, onAdded }: { sources: readonly SavedSourceView[]; onAdded?: () => void }) {
   const inReport = useDocumentStore((s) => s.report.dataSources);
   const add = useAsyncAction<string>();
   const id = useId();
+  const gridRef = useRef<HTMLDivElement>(null);
+  const addThis = async (saved: SavedSourceView) => {
+    await addSavedSource(saved.id);
+    // Closed meanwhile, whatever is open now isn't this one's to close.
+    if (gridRef.current) onAdded?.();
+  };
   return (
     <>
-      <div className={TILE_GRID}>
+      <div ref={gridRef} className={TILE_GRID}>
         {sources.map((saved) => {
           const connector = connectorOf(saved.kind);
           const used = inReport.some((ds) => ds.id === saved.dataSourceId);
@@ -85,7 +91,7 @@ export function SavedSourceTiles({ sources }: { sources: readonly SavedSourceVie
               aria-busy={adding || undefined}
               data-connector={`saved:${saved.id}`}
               onClick={() => {
-                if (!used && !add.running) void add.run(() => addSavedSource(saved.id).then(closeConnectors), { key: saved.id });
+                if (!used && !add.running) void add.run(() => addThis(saved), { key: saved.id });
               }}
               className={`${TILE} ${used ? "cursor-default border-border-subtle bg-canvas" : "border-border shadow-xs hover:border-border-strong hover:bg-secondary-hover"}`}
             >

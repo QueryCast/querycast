@@ -61,6 +61,8 @@ async function freeName(trx: Db, list: Parameters<typeof isNameTaken>[1], wanted
 
 const NOT_SWAPPED = "A saved data source can't be swapped for another. Add the other one on the Data page.";
 
+const NOT_THEIRS = "This data source isn't there any more, or isn't shared with you.";
+
 const named = (report: Report, name: string): Report => ({ ...report, name, dataSources: report.dataSources.map((ds) => ({ ...ds, name })) });
 
 /**
@@ -89,6 +91,7 @@ export async function saveSources(trx: Db, to: { workspaceId: string; reportId: 
     return members.get(userId)!;
   };
   let moved = false;
+  let history: Map<string, string[]> | undefined;
   for (const ds of fresh) {
     const table = isLiveSource(ds) ? live.find((row) => row.data_source_id === ds.id) : undefined;
     const sheet = ds.sheet && sheets.find((row) => row.data_source_id === ds.id);
@@ -101,7 +104,13 @@ export async function saveSources(trx: Db, to: { workspaceId: string; reportId: 
 
     const same = file && !sheet ? await copyOf(trx, workspaceId, ds.id, file.sha256) : undefined;
     const savedId = same ?? uuidv7();
-    const given = [...(await heldBlobs(trx, workspaceId, reportId, ds.snapshot ? [ds.snapshot.hash] : [])), ...(sheet?.snapshot_hash ? [sheet.snapshot_hash] : []), ...(file ? [file.sha256] : [])];
+    history ??= await heldByVersions(trx, workspaceId, reportId);
+    const given = [
+      ...(await heldBlobs(trx, workspaceId, reportId, ds.snapshot ? [ds.snapshot.hash] : [])),
+      ...(sheet?.snapshot_hash ? [sheet.snapshot_hash] : []),
+      ...(file ? [file.sha256] : []),
+      ...(history.get(ds.id) ?? []),
+    ];
     if (!same) {
       const name = await freeName(trx, { workspaceId, audience: owner }, ds.name);
       const document: Report = { ...createEmptyReport(name), id: savedId, dataSources: [{ ...ds, name }] };
@@ -110,13 +119,13 @@ export async function saveSources(trx: Db, to: { workspaceId: string; reportId: 
         .insertInto("reports")
         .values({ id: savedId, workspace_id: workspaceId, name, owner, rev: 1, updated_by: by, created_at: at, updated_at: at, json, kind: "data", shared: 0 })
         .execute();
-      await holdBlobs(trx, workspaceId, savedId, given);
       if (file) await trx.insertInto("report_files").values({ ...file, size: Number(file.size), report_id: savedId }).execute();
       if (sheet) await trx.updateTable("sheet_bindings").set({ report_id: savedId }).where("id", "=", sheet.id).execute();
       // Inserted rather than moved: a query may be caching a result under the old row, and that goes with it.
       if (table) await trx.insertInto("live_bindings").values({ ...table, report_id: savedId }).execute();
       await writeRefs(trx, workspaceId, savedId, { kind: "report", id: savedId }, json);
     }
+    await holdBlobs(trx, workspaceId, savedId, given);
     // The report reads it through the saved source only, so once that is deleted nothing it names brings the data back.
     if (given.length > 0) await trx.deleteFrom("report_blobs").where("report_id", "=", reportId).where("sha256", "in", given).execute();
     if (table) await trx.deleteFrom("live_bindings").where("report_id", "=", reportId).where("data_source_id", "=", ds.id).execute();
@@ -128,6 +137,16 @@ export async function saveSources(trx: Db, to: { workspaceId: string; reportId: 
     moved = true;
   }
   if (moved) await writeRefs(trx, workspaceId, reportId, { kind: "report", id: reportId }, serializeReport(report));
+}
+
+/** By source, the data its report's versions show, which reports from before sources were saved hold themselves. */
+async function heldByVersions(trx: Db, workspaceId: string, reportId: string): Promise<Map<string, string[]>> {
+  const versions = await trx.selectFrom("report_versions").select("json").where("workspace_id", "=", workspaceId).where("report_id", "=", reportId).execute();
+  const snapshots = versions.flatMap(({ json }) => referencesOf(json).snapshots);
+  const held = new Set(await heldBlobs(trx, workspaceId, reportId, [...new Set(snapshots.map(({ hash }) => hash))]));
+  const bySource = new Map<string, string[]>();
+  for (const { sourceId, hash } of snapshots) if (held.has(hash)) bySource.set(sourceId, [...(bySource.get(sourceId) ?? []), hash]);
+  return bySource;
 }
 
 /** Reports duplicated before sources were saved have the same source with the same file, which is one saved source. */
@@ -212,6 +231,8 @@ export type SourceChange = {
   workspaceId: string;
   reportId: string;
   dataSourceId: string;
+  /** Who is making it, as connections name their owners. */
+  person: string;
   /** May change data that other reports use too, which someone given one report may not. */
   manage: boolean;
   /** Whether the new data or connection is for this kind of source. */
@@ -219,12 +240,13 @@ export type SourceChange = {
 };
 
 /** Which document a change to a source's data belongs to. */
-export async function keeperToChange(db: Db, { reportId, dataSourceId, manage, fits }: Omit<SourceChange, "workspaceId">): Promise<string> {
+export async function keeperToChange(db: Db, { reportId, dataSourceId, person, manage, fits }: Omit<SourceChange, "workspaceId">): Promise<string> {
   const keeper = (await keeperOf(db, reportId, dataSourceId)) ?? reportId;
   if (keeper !== reportId && !manage && (await usedElsewhere(db, keeper, reportId))) {
     throw new SavedSourceRefusal("Other reports use this data too, so only the workspace's own members can change it.");
   }
-  const row = await db.selectFrom("reports").select("json").where("id", "=", keeper).where("kind", "=", "data").executeTakeFirst();
+  const row = await db.selectFrom("reports").select(["json", "owner", "shared"]).where("id", "=", keeper).where("kind", "=", "data").executeTakeFirst();
+  if (row && keeper === reportId && ![null, person].includes(audienceOf(row))) throw new SavedSourceRefusal(NOT_THEIRS);
   const source = row && sourceIn(row.json);
   if (source && (source.id !== dataSourceId || !fits(source))) throw new SavedSourceRefusal(NOT_SWAPPED);
   return keeper;
@@ -270,7 +292,7 @@ async function usable(db: Db, workspaceId: string, savedId: string, person: stri
 /** Returns the source as the report should hold it. Linked before the report names it, as an upload is. */
 export async function linkSaved(trx: Db, to: { workspaceId: string; reportId: string; by: string | null; at: string }, savedId: string): Promise<DataSource> {
   const found = await usable(trx, to.workspaceId, savedId, personOf(to.by));
-  if (!found) throw new SavedSourceRefusal("This data source isn't there any more, or isn't shared with you.");
+  if (!found) throw new SavedSourceRefusal(NOT_THEIRS);
   const { row, source } = found;
   const taken = await trx
     .selectFrom("saved_source_links as link")
@@ -325,12 +347,12 @@ export async function linkSame(trx: Db, to: { workspaceId: string; reportId: str
   for (const { id, snapshot } of report.dataSources) {
     if (!snapshot || linked.has(id)) continue;
     const holding = await usableBy(trx, to.workspaceId, person)
-      .select(["id", "json"])
+      .select((eb) => ["id", "json", eb.selectFrom("sheet_bindings").select("snapshot_hash").whereRef("sheet_bindings.report_id", "=", "reports.id").as("current")])
       .where("id", "in", trx.selectFrom("report_blobs").select("report_id").where("workspace_id", "=", to.workspaceId).where("sha256", "=", snapshot.hash))
       .execute();
-    const same = holding.find(({ json }) => {
+    const same = holding.find(({ json, current }) => {
       const source = sourceIn(json);
-      return source?.id === id && source.snapshot?.hash === snapshot.hash;
+      return source?.id === id && (current ?? source.snapshot?.hash) === snapshot.hash;
     });
     if (same) await linkSaved(trx, to, same.id);
   }
@@ -374,13 +396,13 @@ export async function savedSourcesOf(db: Db, workspaceId: string, person: string
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
 }
 
-export async function renameSaved(db: Db, workspaceId: string, savedId: string, name: string, at: Date): Promise<void> {
+export async function renameSaved(db: Db, workspaceId: string, savedId: string, person: string, name: string, at: Date): Promise<void> {
   const wanted = name.trim();
   if (!wanted) throw new SavedSourceRefusal("Give the data source a name.");
   await db.transaction().execute(async (trx) => {
     await holdWorkspace(trx, workspaceId);
     const row = await trx.selectFrom("reports").select(["owner", "shared"]).where("id", "=", savedId).where("kind", "=", "data").executeTakeFirst();
-    if (!row) return;
+    if (!row || ![null, person].includes(audienceOf(row))) throw new SavedSourceRefusal(NOT_THEIRS);
     if ((await isNameTaken(trx, { workspaceId, audience: audienceOf(row), except: savedId }))(wanted)) throw new SavedSourceRefusal(nameTaken(wanted));
     await changeSaved(trx, savedId, at.toISOString(), (ds) => ({ ...ds, name: wanted }));
   });

@@ -38,9 +38,8 @@ export function ConnectorGallery() {
     } else if (e.key === "Enter" && searching) {
       // The connector's dialog takes focus during this keydown; its key events must not reach that dialog.
       e.preventDefault();
-      const first = shown.find((c) => reasonOf(c) === null);
-      if (shownSaved.length > 0) gridRef.current?.querySelector<HTMLElement>("[data-connector]")?.click();
-      else if (first) startConnector(first);
+      const grid = gridRef.current;
+      if (!grid?.querySelector('[data-connector^="saved:"][aria-busy]')) grid?.querySelector<HTMLElement>("[data-connector]:not([aria-disabled])")?.click();
     }
   };
 
@@ -105,7 +104,7 @@ export function ConnectorGallery() {
           {shownSaved.length > 0 && (
             <section aria-label="Saved data" className="mb-5 last:mb-0">
               <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Saved data</h3>
-              <SavedSourceTiles sources={shownSaved} />
+              <SavedSourceTiles sources={shownSaved} onAdded={closeConnectors} />
             </section>
           )}
           {shown.length === 0 && shownSaved.length > 0 ? null : shown.length === 0 ? (

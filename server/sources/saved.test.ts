@@ -6,7 +6,7 @@ import type { SavedSourceView } from "../../src/persistence/savedSources";
 import { DEFAULT_WORKSPACE_ID } from "../db/schema";
 import { silentLogger } from "../log";
 import { ORIGIN, startTestServer, type TestServer } from "../test/harness";
-import { saveExistingSources } from "./saved";
+import { renameSaved, saveExistingSources } from "./saved";
 
 const open: TestServer[] = [];
 afterEach(async () => {
@@ -226,22 +226,44 @@ describe("saved sources", () => {
     expect((await send("POST", `/api/reports/${id}/data-sources`, { ids: [orders!.id] }, grace)).status).toBe(200);
     expect((await send("POST", `/api/reports/${theirs}/data-sources`, { ids: [orders!.id] }, grace)).status).toBe(409);
     expect((await share(false)).status).toBe(204);
+    // Grace's rename passed its first check while it was still shared.
+    const graceId = (await server.database.db.selectFrom("users").select("id").where("email", "=", "grace@example.com").executeTakeFirstOrThrow()).id;
+    await expect(renameSaved(server.database.db, DEFAULT_WORKSPACE_ID, orders!.id, graceId, "Mine now", new Date())).rejects.toThrow("isn't shared with you");
     expect(await regions(id, ada)).toEqual(expect.arrayContaining(["North", "South"]));
   });
 
-  it("moves across what reports made before held, once, and copies of a report share one", async () => {
-    const { server, reportWithFile, regions, saved } = await serve();
+  it("moves across what reports made before held, once, with the data their versions show, and copies of a report share one", async () => {
+    const { server, send, upload, reportWithFile, regions, saved } = await serve();
     const ada = await server.signIn("ada@example.com");
     const ids = [await reportWithFile("Original", ada), await reportWithFile("Copy", ada)];
     const db = server.database.db;
-    const files = await db.selectFrom("report_files").selectAll().execute();
+    const before = await db.selectFrom("reports").select("json").where("id", "=", ids[0]!).executeTakeFirstOrThrow();
+    const january = (JSON.parse(before.json) as Report).dataSources[0]!.snapshot!.hash;
+    const february = (await upload(ids[0]!, FEBRUARY, ada)).last.snapshot.hash as string;
+    const file = await db.selectFrom("report_files").selectAll().where("sha256", "=", february).executeTakeFirstOrThrow();
     await db.deleteFrom("saved_source_links").execute();
     await db.deleteFrom("reports").where("kind", "=", "data").execute();
-    await db.deleteFrom("report_files").execute();
-    await db.insertInto("report_files").values(ids.map((report_id) => ({ ...files[0]!, report_id }))).execute();
+    for (const report_id of ids) {
+      const { json } = await db.selectFrom("reports").select("json").where("id", "=", report_id).executeTakeFirstOrThrow();
+      await db.updateTable("reports").set({ json: json.replaceAll(january, february) }).where("id", "=", report_id).execute();
+      await db.insertInto("report_files").values({ ...file, report_id }).execute();
+      await db.insertInto("report_versions").values({ id: `${report_id}-v1`, workspace_id: DEFAULT_WORKSPACE_ID, report_id, rev: 1, kind: "edit", created_at: "2026-01-01T00:00:00.000Z", json }).execute();
+      await db.insertInto("blob_refs").values({ workspace_id: DEFAULT_WORKSPACE_ID, owner_kind: "version", owner_id: `${report_id}-v1`, sha256: january }).execute();
+      await db.insertInto("report_blobs").values([january, february].map((sha256) => ({ workspace_id: DEFAULT_WORKSPACE_ID, report_id, sha256 }))).execute();
+    }
 
     for (let run = 0; run < 2; run++) await saveExistingSources(db, silentLogger, new AbortController().signal);
-    expect(await saved(ada)).toMatchObject([{ name: "Orders", rowCount: 2, reports: expect.arrayContaining(ids.map((id) => expect.objectContaining({ id }))) }]);
-    for (const id of ids) expect(await regions(id, ada)).toEqual(expect.arrayContaining(["North", "South"]));
+    const [orders, ...others] = await saved(ada);
+    expect(others).toEqual([]);
+    expect(orders).toMatchObject({ name: "Orders", rowCount: 2, reports: expect.arrayContaining(ids.map((id) => expect.objectContaining({ id }))) });
+    const versionRegions = async (id: string) => (await send("POST", `/api/reports/${id}/sources/orders/sample`, { column: "region", snapshot: january, versionId: `${id}-v1` }, ada)).body.values;
+    for (const id of ids) {
+      expect(await regions(id, ada)).toEqual(expect.arrayContaining(["East", "West"]));
+      expect(await versionRegions(id)).toEqual(expect.arrayContaining(["North", "South"]));
+    }
+
+    await send("DELETE", `/api/data-sources/${orders!.id}`, undefined, ada);
+    expect((await send("GET", `/api/blobs/${january}?report=${ids[0]}`, undefined, ada)).status).toBe(404);
+    expect((await send("GET", `/api/blobs/${january}`, undefined, ada)).status).toBe(404);
   });
 });

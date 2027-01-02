@@ -185,7 +185,7 @@ export function liveBindingRoutes(deps: AppDeps, connectors: readonly LiveConnec
     if ("refusal" in read) return refused(c, read.refusal);
     if (await heldByAnother(existing, auth.owner, auth.workspaceId)) return forbidden(c, connector);
 
-    const change = { workspaceId: auth.workspaceId, reportId, dataSourceId, manage: auth.manage, fits: (ds: DataSource) => ds.kind === connector.id };
+    const change = { workspaceId: auth.workspaceId, reportId, dataSourceId, person: auth.owner, manage: auth.manage, fits: (ds: DataSource) => ds.kind === connector.id };
     await keeperToChange(db, change);
     const { connectionId, target, keep } = read;
     try {
@@ -227,7 +227,7 @@ export function liveBindingRoutes(deps: AppDeps, connectors: readonly LiveConnec
     if (!body) return c.json(BAD_BODY, 400);
     const { freshnessSeconds } = body;
     if (freshnessSeconds !== undefined && !isLiveFreshnessChoice(freshnessSeconds)) return c.json(BAD_FRESHNESS, 400);
-    const updated = await changeSource(db, { ...bound, fits: isLiveSource }, async (trx, keeper) => {
+    const updated = await changeSource(db, { ...bound, person: owner, fits: isLiveSource }, async (trx, keeper) => {
       const binding = await getLiveBinding(trx, keeper, dataSourceId);
       if (binding?.connector !== connector.id) return null;
       const change = connector.readChange?.(body, binding) ?? null;
@@ -255,7 +255,7 @@ export function liveBindingRoutes(deps: AppDeps, connectors: readonly LiveConnec
     const { binding, connector, owner, dataSourceId } = bound;
     const { reportId } = binding;
     // It starts every report's charts over and may find other columns, so it counts as a change.
-    const change = { ...bound, fits: isLiveSource };
+    const change = { ...bound, person: owner, fits: isLiveSource };
     await keeperToChange(db, change);
     try {
       const { target, ...described } = await connector.describe(binding);

@@ -244,16 +244,20 @@ export function createHttpFileRepository(options: HttpRepositoryOptions = {}): F
   const resolve = (url: string) => (/^https?:\/\//i.test(url) ? url : `${options.baseUrl ?? ""}${url}`);
   const path = (reportId: string, fileId: string) => `/api/reports/${enc(reportId)}/files/${enc(fileId)}`;
 
-  // Naming the report stores blobs in the report's workspace, which differs for shared-with-me edits.
-  async function upload(reportId: string, bytes: Uint8Array, sha256: string, what: string): Promise<void> {
-    let asked: Response;
+  /** An import sends all its files at once, which can be more than the server takes together. */
+  async function patiently(send: () => Promise<Response>): Promise<Response> {
     for (let attempt = 0; ; attempt++) {
-      asked = await request("/api/blobs/uploads", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ sha256, size: bytes.byteLength, reportId }) });
-      if (asked.status !== 429 || attempt >= 3) break;
-      const retryAfter = Number(asked.headers.get("retry-after"));
+      const res = await send();
+      if (res.status !== 429 || attempt >= 3) return res;
+      const retryAfter = Number(res.headers.get("retry-after"));
       const delayMs = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter * 1000, 60_000) : 1000;
       await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
+  }
+
+  // Naming the report stores blobs in the report's workspace, which differs for shared-with-me edits.
+  async function upload(reportId: string, bytes: Uint8Array, sha256: string, what: string): Promise<void> {
+    const asked = await patiently(() => request("/api/blobs/uploads", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ sha256, size: bytes.byteLength, reportId }) }));
     if (!asked.ok) throw await failure(asked, what);
     const answer = (await asked.json()) as UploadAnswer;
     if (answer.exists) return;
@@ -272,7 +276,7 @@ export function createHttpFileRepository(options: HttpRepositoryOptions = {}): F
       // this person can't read, such as a deleted source's in an export of theirs: show that they have them.
       for (let attempt = 0; ; attempt++) {
         await upload(reportId, bytes, sha256, what);
-        const res = await request(path(reportId, fileId), { method: "PUT", headers: JSON_HEADERS, body: JSON.stringify({ ...record, proof }) });
+        const res = await patiently(() => request(path(reportId, fileId), { method: "PUT", headers: JSON_HEADERS, body: JSON.stringify({ ...record, proof }) }));
         if (res.ok) return;
         if (res.status !== 409 || attempt > 0) throw await failure(res, what);
         const { code } = (await res.json().catch(() => ({}))) as { code?: unknown };

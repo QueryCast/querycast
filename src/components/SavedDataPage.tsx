@@ -43,10 +43,10 @@ export function SavedDataPage({ id, initial }: { id: string; initial: InitialRep
   useLayoutEffect(() => boot(), []);
   useHistoryShortcuts(canUndo);
 
+  const refusal = loading || adding ? "Wait for the data to load first" : ds && (isLiveSource(ds) || ds.sheet) ? "A file can’t replace this data" : null;
   const takeFile = async ([file]: File[]) => {
-    if (!file || adding) return;
-    if (!ds) await addFiles([file]);
-    else if (!isLiveSource(ds) && !ds.sheet) await attachFile(ds, file, { replaces: true });
+    if (!file || refusal) return;
+    await (ds ? attachFile(ds, file, { replaces: true }) : addFiles([file]));
   };
 
   return (
@@ -89,7 +89,7 @@ export function SavedDataPage({ id, initial }: { id: string; initial: InitialRep
           </div>
         )}
       </main>
-      <GlobalDropTarget onFiles={takeFile} label={ds ? "Drop a file to replace this data" : "Drop a file to add data"} />
+      <GlobalDropTarget onFiles={takeFile} refusal={refusal} label={ds ? "Drop a file to replace this data" : "Drop a file to add data"} />
       <ConnectorHost singleFile />
       <WorkbookSheetDialog />
       <ConflictDialog copies={false} />
@@ -131,6 +131,7 @@ function SavedName({ id, ds }: { id: string; ds: DataSource }) {
           disabled={rename.running}
           aria-busy={rename.running || undefined}
           aria-label="Data source name"
+          data-draft
           onChange={(e) => setDraft(e.target.value)}
           onBlur={commit}
           onKeyDown={(e) => {

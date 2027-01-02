@@ -55,8 +55,8 @@ export async function withSavedData(db: Db, reportId: string, json: string): Pro
     const link = byId.get(String(ds.id));
     if (!link) return ds;
     const kept = keeperIn(link) === null ? undefined : (JSON.parse(link.json!) as typeof report).dataSources?.[0];
-    const next = { ...ds, rowCount: kept?.rowCount, snapshot: kept?.snapshot, ...(kept && { fileName: kept.fileName }), ...(kept?.sheet !== undefined && { sheet: kept.sheet }) };
-    const data = (source: Record<string, unknown>) => JSON.stringify([source.rowCount, source.snapshot, source.fileName, source.sheet]);
+    const next = { ...ds, rowCount: kept?.rowCount, snapshot: kept?.snapshot, ...(kept && { fileName: kept.fileName, workbookSheet: kept.workbookSheet }), ...(kept?.sheet !== undefined && { sheet: kept.sheet }) };
+    const data = (source: Record<string, unknown>) => JSON.stringify([source.rowCount, source.snapshot, source.fileName, source.workbookSheet, source.sheet]);
     changed ||= data(ds) !== data(next);
     return next;
   });

@@ -11,6 +11,7 @@ export function useHistoryShortcuts(canUndo: () => boolean = () => true) {
       if (!undo && !isShortcut(e, "redo")) return;
       // On a Mac, ⌃Y in a text field pastes back what ⌃K cut.
       if (!undo && APPLE && e.ctrlKey && e.key.toLowerCase() === "y" && editsText(e.target)) return;
+      if (e.target instanceof Element && e.target.closest("[data-draft]")) return;
       // A dialog that keeps a draft gets native text undo; the report behind it must not change unseen.
       if (document.querySelector('[aria-modal="true"]:not([data-live-edits])')) return;
       e.preventDefault();

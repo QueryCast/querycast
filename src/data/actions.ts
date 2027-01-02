@@ -626,9 +626,11 @@ export function attachFile(ds: DataSource, file: File, opts: AttachOptions = {})
   return attachFileGuard.run(ds.id, async () => {
     const session = reportSession;
     if (status().sources[ds.id]?.state === "loading") return;
+    const sheet = opts.replaces ? await sheetToRead(ds, file) : ds.workbookSheet;
+    if (sheet === null || session !== reportSession) return;
     status().setSource(ds.id, { state: "loading", fileName: file.name, phase: "reading", startedAt: Date.now() });
     try {
-      await attachByUpload(ds, file, session, opts);
+      await attachByUpload(ds, file, sheet, session, opts);
     } catch (e) {
       // The server keeps the data from before until a new file is read.
       if (session === reportSession) status().setSource(ds.id, { state: ds.snapshot ? "ready" : "needs-file", error: message(e), phase: undefined });
@@ -636,15 +638,25 @@ export function attachFile(ds: DataSource, file: File, opts: AttachOptions = {})
   });
 }
 
-async function attachByUpload(ds: DataSource, file: File, session: number, { onStored, replaces }: AttachOptions): Promise<void> {
+/** The same sheet as before while the new workbook has it. `null`: asked which one, and cancelled. */
+async function sheetToRead(ds: DataSource, file: File): Promise<string | null | undefined> {
+  if (fileFormatOf(file).id !== "excel") return ds.workbookSheet;
+  const { listWorkbookSheets } = await import("./xlsx");
+  const sheets = await listWorkbookSheets(file).catch(() => []);
+  if (sheets.length === 0 || sheets.some(({ name }) => name === ds.workbookSheet)) return ds.workbookSheet;
+  if (sheets.length === 1) return ds.workbookSheet === undefined ? undefined : sheets[0]!.name;
+  return chooseWorkbookSheet(file.name, sheets);
+}
+
+async function attachByUpload(ds: DataSource, file: File, sheet: string | undefined, session: number, { onStored, replaces }: AttachOptions): Promise<void> {
   const reportId = await savedReportId("Could not save the report before adding data.");
-  const { columns, snapshot } = await uploadFile({ reportId, dataSourceId: ds.id }, file, { sheet: ds.workbookSheet, replaces, onPhase: showPhase(ds.id, session) });
+  const { columns, snapshot } = await uploadFile({ reportId, dataSourceId: ds.id }, file, { sheet, replaces, onPhase: showPhase(ds.id, session) });
   if (session !== reportSession) return;
   const current = doc().report.dataSources.find((source) => source.id === ds.id);
   if (!current) return;
   onStored?.();
   // New rows are data, not an undo step.
-  doc().setDataSourceSnapshot(ds.id, snapshot, replaces ? file.name : undefined);
+  doc().setDataSourceSnapshot(ds.id, snapshot, replaces ? { fileName: file.name, workbookSheet: sheet } : undefined);
   doc().setDataSourceRowCount(ds.id, snapshot.rowCount);
   status().setSource(ds.id, { state: "ready", warning: columnsWarning(columns, savedColumnNames(current)), error: undefined, phase: undefined });
   flushAutosave();

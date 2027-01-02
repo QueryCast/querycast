@@ -317,7 +317,7 @@ export function bindingRoutes(deps: AppDeps, refresher: Refresher | null): Hono<
     if (existing && !isPublicSheet(existing) && existing.credentialUserId !== owner) return c.json({ error: REBIND_FORBIDDEN, code: "rebind_forbidden" }, 403);
     const principal = c.get("principal")!;
     const by = principal.kind === "user" ? principal.userId : null;
-    const change = { workspaceId: scope.workspaceId, reportId: id, dataSourceId, manage: allows(scope.access, "manage"), fits: isSheet };
+    const change = { workspaceId: scope.workspaceId, reportId: id, dataSourceId, person: owner, manage: allows(scope.access, "manage"), fits: isSheet };
     await keeperToChange(db, change);
     const bind = (credentialUserId: string, and?: (trx: Db, keeper: string) => Promise<void>) =>
       connectSource(db, change, async (trx, keeper) => {
@@ -354,7 +354,7 @@ export function bindingRoutes(deps: AppDeps, refresher: Refresher | null): Hono<
     const dataSourceId = c.req.param("dataSourceId");
     const scope = await editing(c, id, dataSourceId);
     if (scope instanceof Response) return scope;
-    const change = { workspaceId: scope.workspaceId, reportId: id, dataSourceId, manage: allows(scope.access, "manage"), fits: isSheet };
+    const change = { workspaceId: scope.workspaceId, reportId: id, dataSourceId, person: credentialOwner(c.get("principal"))!, manage: allows(scope.access, "manage"), fits: isSheet };
     const changed = await changeSource(db, change, async (trx) => {
       const binding = await bindingFor(trx, id, dataSourceId);
       return binding !== null && setFreshness(trx, binding.id, freshness.freshnessSeconds, nowFn());

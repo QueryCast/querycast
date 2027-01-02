@@ -76,7 +76,7 @@ type DocumentState = {
   setSheetTab: (id: string, tab: { gid: string; tabName: string; range?: string }) => void;
   setDataSourceRowCount: (id: string, rowCount: number) => void;
   /** `fileName`: the file the new data came from, when it isn't the one from before. */
-  setDataSourceSnapshot: (id: string, snapshot: DataSnapshot | undefined, fileName?: string) => void;
+  setDataSourceSnapshot: (id: string, snapshot: DataSnapshot | undefined, file?: Pick<DataSource, "fileName" | "workbookSheet">) => void;
   setBigQueryRef: (id: string, patch: { billingProjectId?: string | null; location?: string | null }) => void;
   updateField: (dsId: string, fieldId: string, patch: Partial<Field>, opts?: ApplyOptions) => void;
   replaceFields: (dsId: string, fields: Field[]) => void;
@@ -264,7 +264,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
     if (present === history.present) return;
     set(withHistory({ ...history, past: history.past.map(patch), present, future: history.future.map(patch) }));
   },
-  setDataSourceSnapshot: (id, snapshot, fileName) => {
+  setDataSourceSnapshot: (id, snapshot, file) => {
     const { history } = get();
     const patch = (report: Report): Report =>
       produce(report, (r) => {
@@ -272,7 +272,9 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
         if (!ds) return;
         if (snapshot) ds.snapshot = snapshot;
         else delete ds.snapshot;
-        if (fileName !== undefined) ds.fileName = fileName;
+        if (!file) return;
+        ds.fileName = file.fileName;
+        if (file.workbookSheet !== undefined) ds.workbookSheet = file.workbookSheet;
       });
     const present = patch(history.present);
     if (present === history.present) return;

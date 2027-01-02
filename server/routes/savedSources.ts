@@ -94,7 +94,7 @@ export function savedSourceRoutes(deps: AppDeps): Hono<AppBindings> {
     const body = await c.req.json<{ name?: unknown; shared?: unknown }>().catch(() => null);
     const at = await opened(c);
     if (at instanceof Response) return at;
-    if (typeof body?.name === "string") await renameSaved(db, at.workspaceId, at.id, body.name, now());
+    if (typeof body?.name === "string") await renameSaved(db, at.workspaceId, at.id, at.person, body.name, now());
     if (typeof body?.shared === "boolean" && !(await shareSaved(db, at.workspaceId, at.id, at.person, body.shared))) {
       return c.json({ error: "Only the person who connected this data can share it." }, 403);
     }

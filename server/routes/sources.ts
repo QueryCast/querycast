@@ -16,6 +16,7 @@ import { draftProblem, snapshotHashOf, snapshotOf } from "../duckdb/service";
 import { LimitExceeded, createLimits, stageBlobs, unstageBlobs } from "../limits";
 import { checkedFields } from "../live/service";
 import { WorkspaceGone, createReportStore } from "../reports/store";
+import { SERVER_CREDENTIAL_OWNER } from "../google/credentials";
 import { keeperToChange, SavedSourceRefusal } from "../sources/saved";
 import { createGuard } from "./guard";
 import { CROSS_SITE, crossSite } from "./google";
@@ -103,7 +104,9 @@ export function sourceRoutes(deps: AppDeps): Hono<AppBindings> {
     if (!scope) return c.json(NOT_FOUND, 404);
     if (!allows(scope.access, "edit")) return c.json(VIEW_ONLY, 403);
     const { workspaceId } = scope;
-    const change = { manage: allows(scope.access, "manage"), fits: (ds: DataSource) => !isLiveSource(ds) };
+    const principal = c.get("principal");
+    const by = principal?.kind === "user" ? principal.userId : null;
+    const change = { person: by ?? SERVER_CREDENTIAL_OWNER, manage: allows(scope.access, "manage"), fits: (ds: DataSource) => !isLiveSource(ds) };
     try {
       await keeperToChange(db, { reportId: reportId!, dataSourceId: dataSourceId!, ...change });
     } catch (error) {
@@ -112,8 +115,6 @@ export function sourceRoutes(deps: AppDeps): Hono<AppBindings> {
     }
     const { maxUploadBytes } = await limits.limits(workspaceId);
     const source = { name: c.req.query("name") || "file.csv", type: c.req.query("type") ?? "", sheet: c.req.query("sheet") };
-    const principal = c.get("principal");
-    const by = principal?.kind === "user" ? principal.userId : null;
     const gone = new AbortController();
     let file: Received;
     try {
@@ -142,7 +143,7 @@ export function sourceRoutes(deps: AppDeps): Hono<AppBindings> {
         const store = createReportStore(db, { blobs, workspaceId, now, guard: await limits.guardFor(workspaceId) });
         const stored = await store.putFile(reportId!, dataSourceId!, { name: `${dataSourceId}.parquet`, type: PARQUET_TYPE, sha256: parquet.sha256 }, by, {
           stagedIds: staged.map((s) => s.id),
-          source: { ...change, data: { snapshot, rowCount, ...(c.req.query("replaces") === "1" && { fileName: source.name }) } },
+          source: { ...change, data: { snapshot, rowCount, ...(c.req.query("replaces") === "1" && { fileName: source.name, workbookSheet: source.sheet }) } },
         });
         if (stored !== "ok") {
           await unstageBlobs(db, blobs, workspaceId, staged).catch(() => undefined);

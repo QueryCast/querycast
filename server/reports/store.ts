@@ -29,6 +29,8 @@ export type Registrant = {
   guest: boolean;
   /** The sha256 of the report's id followed by the bytes. */
   proof?: string;
+  /** Stops checking the proof. */
+  signal?: AbortSignal;
 };
 
 export type ReportStore = ReturnType<typeof createReportStore>;
@@ -60,7 +62,7 @@ export type SaveExtras = {
 };
 
 /** An upload for a data source, which goes wherever the source is kept by the time it is stored. */
-export type SourceUpload = Pick<SourceChange, "manage" | "fits"> & { data: Pick<DataSource, "snapshot" | "rowCount"> & Partial<Pick<DataSource, "fileName">> };
+export type SourceUpload = Pick<SourceChange, "person" | "manage" | "fits"> & { data: Pick<DataSource, "snapshot" | "rowCount"> & Partial<Pick<DataSource, "fileName" | "workbookSheet">> };
 
 /** What the report's own data is: a saved source's is the saved source's, and goes when that does. */
 async function ownSnapshots(db: Db, reportId: string, json: string): Promise<string[]> {
@@ -102,11 +104,14 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
     return found && { ...found, json: await withSavedData(db, id, found.json) };
   }
 
-  async function proofOf(reportId: string, sha256: string): Promise<string | null> {
+  async function proofOf(reportId: string, sha256: string, signal?: AbortSignal): Promise<string | null> {
     const bytes = await options.blobs.stream({ workspaceId, sha256 });
     if (!bytes) return null;
     const hash = createHash("sha256").update(reportId);
-    for await (const chunk of bytes as unknown as AsyncIterable<Uint8Array>) hash.update(chunk);
+    for await (const chunk of bytes as unknown as AsyncIterable<Uint8Array>) {
+      if (signal?.aborted) return null;
+      hash.update(chunk);
+    }
     return hash.digest("hex");
   }
 
@@ -395,7 +400,7 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
         return readable.length > 0;
       };
       // Checking a proof reads all the bytes, so only when one is needed, and before the workspace is held.
-      const proved = from?.proof !== undefined && SHA256_PATTERN.test(from.proof) && !(await mayName(db)) && from.proof === (await proofOf(toReport, file.sha256));
+      const proved = from?.proof !== undefined && SHA256_PATTERN.test(from.proof) && !(await mayName(db)) && from.proof === (await proofOf(toReport, file.sha256, from.signal));
       return guarded(async (trx): Promise<PutFileResult> => {
         const owner = await trx.selectFrom("reports").select("json").where("workspace_id", "=", workspaceId).where("id", "=", toReport).executeTakeFirst();
         if (!owner) return "no-report";

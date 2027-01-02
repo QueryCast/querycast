@@ -32,7 +32,7 @@ the server never trusts ids from it. Only the credential's user changes what a b
 data freshness. A binding hangs off the [saved source](03_data-sources.md#saved-sources) that keeps the data, or off the
 report itself when its source isn't saved. Bindings never travel: import, export and Save a copy leave them behind, and the
 copy gets each bound sheet's latest snapshot in its JSON instead, so it still opens. A duplicate uses the same saved
-sources when the person duplicating may use them, and is a copy like any other for the rest. A public sheet is bound again when an
+sources, and has no data for those the person duplicating may not use. A public sheet is bound again when an
 editor opens the copy, since that takes nobody's credential.
 
 ## Refresh on view

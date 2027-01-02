@@ -313,15 +313,22 @@ export function reportRoutes(
     const scope = await guard.report(c, c.req.param("id"));
     if (!scope) return c.json(NOT_FOUND, 404);
     if (!allows(scope.access, "edit")) return c.json(FORBIDDEN, 403);
-    const result = await (await guardedIn(scope.workspaceId)).putFile(c.req.param("id"), c.req.param("fileId"), {
-      name: body.name,
-      type: typeof body.type === "string" ? body.type : "",
-      sha256: body.sha256,
-    }, byOf(c), { from: { person: byOf(c), guest: !allows(scope.access, "manage"), ...(typeof body.proof === "string" && { proof: body.proof }) } });
-    if (result === "no-report") return c.json(NOT_FOUND, 404);
-    if (result === "unproved") return c.json({ error: "The file's bytes were not uploaded", code: "prove" }, 409);
-    if (result === "no-blob") return c.json({ error: "The file's bytes were not uploaded" }, 409);
-    return c.body(null, 204);
+    // Checking a proof reads the whole file.
+    const release = typeof body.proof === "string" ? admit(c) : () => {};
+    if (release instanceof Response) return release;
+    try {
+      const result = await (await guardedIn(scope.workspaceId)).putFile(c.req.param("id"), c.req.param("fileId"), {
+        name: body.name,
+        type: typeof body.type === "string" ? body.type : "",
+        sha256: body.sha256,
+      }, byOf(c), { from: { person: byOf(c), guest: !allows(scope.access, "manage"), signal: c.req.raw.signal, ...(typeof body.proof === "string" && { proof: body.proof }) } });
+      if (result === "no-report") return c.json(NOT_FOUND, 404);
+      if (result === "unproved") return c.json({ error: "The file's bytes were not uploaded", code: "prove" }, 409);
+      if (result === "no-blob") return c.json({ error: "The file's bytes were not uploaded" }, 409);
+      return c.body(null, 204);
+    } finally {
+      release();
+    }
   });
 
   app.get("/api/reports/:id/files/:fileId", async (c) => {

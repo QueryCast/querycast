@@ -31,13 +31,14 @@ export function DataPage({ initial, showSignOut }: { initial: SavedSourceView[];
     });
   };
 
-  const change = (source: SavedSourceView, run: () => Promise<void>, done: string) => {
+  const change = (source: SavedSourceView, run: () => Promise<void>, to: Partial<SavedSourceView> | null, done: string) => {
     toastOutcome(null);
     void row.run(
       async () => {
         try {
           await run();
-          setSources(await listSavedSources());
+          setSources((all) => all.flatMap((other) => (other.id !== source.id ? [other] : to ? [{ ...other, ...to }] : [])));
+          await listSavedSources().then(setSources, () => undefined);
           setRenamingId(null);
           toastOutcome({ kind: "success", message: done });
         } catch (error) {
@@ -48,12 +49,12 @@ export function DataPage({ initial, showSignOut }: { initial: SavedSourceView[];
       { key: source.id },
     );
   };
-  const unshare = (source: SavedSourceView) => change(source, () => shareSavedSource(source.id, false), `Only you can use “${source.name}” now`);
+  const unshare = (source: SavedSourceView) => change(source, () => shareSavedSource(source.id, false), { access: "private" }, `Only you can use “${source.name}” now`);
 
   const actionsFor = (source: SavedSourceView): RowAction[] => [
     { label: "Rename", icon: "edit", onSelect: () => setRenamingId(source.id) },
     ...(source.mine && source.access === "private"
-      ? [{ label: "Share with workspace", icon: "link" as const, onSelect: () => change(source, () => shareSavedSource(source.id, true), `Everyone in the workspace can use “${source.name}” now`) }]
+      ? [{ label: "Share with workspace", icon: "link" as const, onSelect: () => change(source, () => shareSavedSource(source.id, true), { access: "shared" }, `Everyone in the workspace can use “${source.name}” now`) }]
       : []),
     ...(source.mine && source.access === "shared"
       ? [{ label: "Stop sharing", icon: "lock" as const, onSelect: () => (source.reports.length > 0 ? setConfirming({ kind: "unshare", source }) : unshare(source)) }]
@@ -95,12 +96,12 @@ export function DataPage({ initial, showSignOut }: { initial: SavedSourceView[];
                     key={source.id}
                     name={source.name}
                     label="Data source name"
-                    busy={row.isRunning(source.id)}
+                    busy={row.running}
                     onCancel={() => setRenamingId(null)}
-                    onCommit={(name) => change(source, () => renameSavedSource(source.id, name), `Renamed to “${name}”`)}
+                    onCommit={(name) => change(source, () => renameSavedSource(source.id, name), { name }, `Renamed to “${name}”`)}
                   />
                 ) : (
-                  <SavedSourceRow key={source.id} source={source} busy={row.isRunning(source.id)} actions={actionsFor(source)} />
+                  <SavedSourceRow key={source.id} source={source} busy={row.isRunning(source.id)} disabled={row.running} actions={actionsFor(source)} />
                 ),
               )}
             </ul>
@@ -114,7 +115,7 @@ export function DataPage({ initial, showSignOut }: { initial: SavedSourceView[];
           confirmLabel="Delete"
           busyLabel="Deleting…"
           busy={row.running}
-          onConfirm={() => change(confirming.source, () => deleteSavedSource(confirming.source.id), `Deleted “${confirming.source.name}”`)}
+          onConfirm={() => change(confirming.source, () => deleteSavedSource(confirming.source.id), null, `Deleted “${confirming.source.name}”`)}
           onCancel={() => setConfirming(null)}
         >
           <p>
@@ -159,7 +160,7 @@ function LosingData({ reports }: { reports: SavedSourceView["reports"] }) {
 
 const ACCESS_LABELS: Record<SavedSourceView["access"], string | null> = { everyone: null, shared: "Shared with workspace", private: "Only you" };
 
-function SavedSourceRow({ source, busy, actions }: { source: SavedSourceView; busy: boolean; actions: RowAction[] }) {
+function SavedSourceRow({ source, busy, disabled, actions }: { source: SavedSourceView; busy: boolean; disabled: boolean; actions: RowAction[] }) {
   const connector = connectorOf(source.kind);
   const access = source.owner ? `Shared by ${source.owner}` : ACCESS_LABELS[source.access];
   const details = [connector.live ? connector.name : source.fileName, source.rowCount !== undefined && `${source.rowCount.toLocaleString()} rows`, reportsUsing(source.reports.length)];
@@ -187,7 +188,7 @@ function SavedSourceRow({ source, busy, actions }: { source: SavedSourceView; bu
         </span>
       </a>
       <div className="shrink-0 pr-3">
-        <RowMenu name={source.name} busy={busy} actions={actions} />
+        <RowMenu name={source.name} busy={busy} disabled={disabled} actions={actions} />
       </div>
     </li>
   );
