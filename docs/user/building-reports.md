@@ -158,8 +158,9 @@ on a local source and 2.68 on PostgreSQL. With digits, `round` works on x × 10^
 15 significant figures can be off in its last digit, as in 4.183550000000001 for `round(4.18355, 15)`. Where
 x × 10^digits passes about 10^308, the result is empty, or stops the chart on PostgreSQL tables.
 
-On PostgreSQL tables, when the start or length of `substring` comes from an aggregate such as `count()`, a negative
-start is a position before the first character, and a negative length stops the chart with an error.
+On PostgreSQL tables, `substring` differs when its text, start or length comes from an aggregate such as `count()`. A
+negative start is then a position before the first character, unless it is a number written in the formula. A negative
+length stops the chart with an error, unless the start and length are both negative numbers written in the formula.
 On BigQuery tables, a start of 0, or one that counts back past the first character, starts at the first character, so
 `substring("EMEA", 0, 2)` is `EM` where other sources give `E`.
 
@@ -179,8 +180,9 @@ On MySQL tables:
   `0.0000001` where a local source gives `1e-07`.
 - `round` with digits from a field can give 2.68 for 2.675, as on PostgreSQL. Where the number, or x × 10^digits, passes
   10^48, `round` gives a wrong one.
-- `left` and `right` give empty text for a negative length that comes from a field. `substring` does for a start of 0
-  that comes from a field, and for a negative length unless the start is a negative number written in the formula.
+- `left` and `right` give empty text for a negative length that comes from a field. `substring` does for a start
+  that comes from a field and is 0 or counts back past the first character, and for a negative length unless the start
+  is a negative number written in the formula.
 - The group of `regexExtract` has to be a number written in the formula, from 0 to 99.
 
 `date` reads text the way each source's database does. Only plain dates and times, such as `2024-01-31` or
