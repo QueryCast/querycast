@@ -159,6 +159,23 @@ describe("edits from two places", () => {
     expect(pagesOf((await reports.get(stored.id))?.report)).toEqual(["mine", "theirs"]);
   });
 
+  it("doesn't undo what was taken in while a save waited its turn", async () => {
+    const { session, reports, stored, elsewhere, shown, edit } = await editor();
+    await elsewhere((r) => withPage(r, "theirs"));
+    const get = reports.get;
+    let save: ReturnType<typeof session.save> | undefined;
+    reports.get = async (id) => {
+      reports.get = get;
+      const newer = await get(id);
+      save = session.save(edit((r) => withPage(r, "mine")));
+      return newer;
+    };
+    await session.sync();
+    expect(await save).toEqual({ ok: true });
+    expect(pagesOf(shown())).toEqual(["mine", "theirs"]);
+    expect(pagesOf((await reports.get(stored.id))?.report)).toEqual(["mine", "theirs"]);
+  });
+
   it.each([["local", "Mine"], ["remote", "Theirs"]] as const)("settles a clash with %s and keeps the rest of both", async (prefer, name) => {
     const { session, reports, stored, elsewhere, edit } = await editor();
     await elsewhere((r) => ({ ...withPage(r, "theirs"), name: "Theirs" }));

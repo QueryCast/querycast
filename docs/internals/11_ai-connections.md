@@ -50,6 +50,10 @@ A change waits as a proposal when the report has a share link in force or the pe
 made meanwhile can't publish an unapproved change. A proposal is a row in `ai_changes`, seen only by the person whose tool
 made it. Applying one is an ordinary edit in their editor, merged into the report as it is by then.
 
+A tool's later edits join its waiting proposal. They are refused once the person has changed the same thing, because
+carrying the proposal forward would drop that part of it unseen. A proposal is replaced only if it is still the one the
+edit was built on, so two edits at once both count, and one turned down meanwhile stays turned down.
+
 `ai_changes` keeps the documents on both sides of a change and holds references to their blobs, and gc drops rows after its
 grace, when a removed source's binding is gone as well. The files a proposal alone uses are left out of the report's file
 list, because an opening editor deletes listed files that its document doesn't use.

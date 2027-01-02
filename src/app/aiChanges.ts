@@ -53,7 +53,7 @@ export function dismissAiChanges(): void {
 const guard = createInFlightGuard();
 
 /** Merges a change into the open report, or back out of it, as one undo step. Where the person changed the same thing, theirs stays. */
-async function mergeIntoReport(change: AiChange, sides: (found: AiChangeReports) => { from: Report; to: Report }): Promise<string[]> {
+async function mergeIntoReport(change: AiChange, done: string, sides: (found: AiChangeReports) => { from: Report; to: Report }): Promise<string> {
   const found = await reportRepository.getAiChange(change.reportId, change.id);
   if (!found) {
     drop(change.id);
@@ -64,18 +64,23 @@ async function mergeIntoReport(change: AiChange, sides: (found: AiChangeReports)
   const { report, conflicts } = mergeReports(from, mine, { ...to, id: mine.id });
   useDocumentStore.getState().replaceReport({ ...report, id: mine.id });
   const saved = await reportSession.save(useDocumentStore.getState().report);
+  const retried = !saved.ok && saved.reason === "error" && saved.retryable !== false;
+  if (!saved.ok && !retried) throw new Error(saved.error);
   // Unsaved, it is an edit like any other, kept and retried. The server goes on offering the change until it is saved.
   if (saved.ok) {
     await reportRepository.settleAiChange(change.reportId, change.id).catch(() => undefined);
     drop(change.id);
   }
-  return describeConflicts(conflicts, [mine, from, to]);
+  const clashes = describeConflicts(conflicts, [mine, from, to]);
+  return [
+    done,
+    ...(retried ? ["It isn't saved yet, and QueryCast keeps trying."] : []),
+    ...(clashes.length > 0 ? [`What you had changed yourself stayed as it is: ${clashes.join(", ")}.`] : []),
+  ].join(" ");
 }
 
-const kept = (done: string, clashes: readonly string[]) => (clashes.length === 0 ? done : `${done} What you had changed yourself stayed as it is: ${clashes.join(", ")}.`);
-
 export function undoAiChange(change: AiChange): Promise<string> {
-  return guard.run(change.id, async () => kept("Change undone.", await mergeIntoReport(change, ({ before, after }) => ({ from: after, to: before }))));
+  return guard.run(change.id, () => mergeIntoReport(change, "Change undone.", ({ before, after }) => ({ from: after, to: before })));
 }
 
 export function discardAiChange(change: AiChange): Promise<void> {
@@ -105,5 +110,5 @@ export async function applySentChange(reportId: string): Promise<string | null> 
   if (id === null) return null;
   store("sessionStorage", APPLY_KEY, null);
   const change: AiChange = { id, reportId, tool: "", status: "proposed", summary: "", createdAt: "", revAfter: null };
-  return guard.run(id, async () => kept("Change applied.", await mergeIntoReport(change, ({ before, after }) => ({ from: before, to: after }))));
+  return guard.run(id, () => mergeIntoReport(change, "Change applied.", ({ before, after }) => ({ from: before, to: after })));
 }

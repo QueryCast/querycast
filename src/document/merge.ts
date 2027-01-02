@@ -53,10 +53,11 @@ export function mergeReports(base: Report, local: Report, remote: Report, prefer
     r: readonly T[] | undefined,
     conflictOf: (id: string) => MergeConflict,
     both: (b: T, l: T, r: T) => T = (bb, ll, rr) => pick(bb, ll, rr, conflictOf(ll.id)),
+    orderClash?: () => void,
   ): T[] {
     const [bases, locals, remotes] = [byId(b), byId(l), byId(r)];
     const out: T[] = [];
-    for (const id of mergeOrder([...bases.keys()], [...locals.keys()], [...remotes.keys()])) {
+    for (const id of mergeOrder([...bases.keys()], [...locals.keys()], [...remotes.keys()], prefer, orderClash)) {
       const [bb, ll, rr] = [bases.get(id), locals.get(id), remotes.get(id)];
       const merged = bb && ll && rr ? both(bb, ll, rr) : pick(bb, ll, rr, conflictOf(id));
       if (merged) out.push(merged);
@@ -96,7 +97,7 @@ export function mergeReports(base: Report, local: Report, remote: Report, prefer
     const page = { ...pickKeys(b, l, r, ["widgets", "filterIds"], () => ({ kind: "page", id: l.id })), widgets: [] };
     const ids = mergeSet(b.filterIds, l.filterIds, r.filterIds);
     return ids.length > 0 ? { ...page, filterIds: ids } : page;
-  }).map((page): Page => ({ ...page, widgets: [] }));
+  }, () => clash(setting("pageOrder"))).map((page): Page => ({ ...page, widgets: [] }));
 
   // Widgets are matched across the whole report, so one moved to another page is the same widget there.
   const [baseWidgets, localWidgets, remoteWidgets] = [placedWidgets(base), placedWidgets(local), placedWidgets(remote)];
@@ -110,7 +111,7 @@ export function mergeReports(base: Report, local: Report, remote: Report, prefer
     }
   }
   const arrived = new Set<string>();
-  for (const id of mergeOrder([...baseWidgets.keys()], [...localWidgets.keys()], [...remoteWidgets.keys()])) {
+  for (const id of mergeOrder([...baseWidgets.keys()], [...localWidgets.keys()], [...remoteWidgets.keys()], prefer)) {
     const [b, l, r] = [baseWidgets.get(id), localWidgets.get(id), remoteWidgets.get(id)];
     const conflict: MergeConflict = { kind: "widget", id };
     let merged: Placed | undefined;
@@ -142,12 +143,17 @@ function placedWidgets(report: Report): Map<string, Placed> {
   return new Map(report.pages.flatMap((page) => page.widgets.map((widget) => [widget.id, { pageId: page.id, widget }] as const)));
 }
 
-/** The order of the side that reordered, with what the other side added after the item it followed there. */
-function mergeOrder(base: readonly string[], local: readonly string[], remote: readonly string[]): string[] {
-  const inBoth = (ids: readonly string[], other: ReadonlySet<string>) => ids.filter((id) => other.has(id));
-  const baseIds = new Set(base);
-  const localMoved = !sameValue(inBoth(local, baseIds), inBoth(base, new Set(local)));
-  const [first, second] = localMoved ? [local, remote] : [remote, local];
+/**
+ * The order of the side that reordered, or the preferred one when both did, with what the other side added after the item
+ * it followed there.
+ */
+function mergeOrder(base: readonly string[], local: readonly string[], remote: readonly string[], prefer: Prefer, onClash?: () => void): string[] {
+  const shared = new Set(base.filter((id) => local.includes(id) && remote.includes(id)));
+  const [b, l, r] = [base, local, remote].map((ids) => ids.filter((id) => shared.has(id)));
+  const localMoved = !sameValue(b, l);
+  const bothMoved = localMoved && !sameValue(b, r) && !sameValue(l, r);
+  if (bothMoved) onClash?.();
+  const [first, second] = (bothMoved ? prefer === "local" : localMoved) ? [local, remote] : [remote, local];
   const out = [...first];
   second.forEach((id, i) => {
     if (out.includes(id)) return;

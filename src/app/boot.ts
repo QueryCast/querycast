@@ -112,7 +112,7 @@ async function syncReport(): Promise<boolean> {
 function applySent(reportId: string): void {
   void applySentChange(reportId).then(
     (message) => message && toastOutcome({ kind: "success", message }),
-    (error: unknown) => toastOutcome({ kind: "error", message: error instanceof Error ? error.message : "Could not apply the change." }),
+    (error: unknown) => toastOutcome({ kind: "error", message: `Could not apply it: ${error instanceof Error ? error.message : String(error)}` }),
   );
 }
 
