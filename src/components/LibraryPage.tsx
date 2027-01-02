@@ -5,7 +5,7 @@ import { googleConnectOffered, hasPersonalWorkspace, hasSignIn, isShareViewSessi
 import { useAsyncAction } from "../hooks/useAsyncAction";
 import { LimitError } from "../persistence/httpRepositories";
 import type { ReportSummary, SharedReportSummary } from "../persistence/repositories";
-import { OUTCOME, toastOutcome, UNTIL_DISMISSED, type ToastLook } from "../ui/toasts";
+import { OUTCOME, toastOutcome, UNHURRIED, type ToastLook } from "../ui/toasts";
 import { Button, IconButton } from "./ui/Button";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { AccountMenu } from "./AccountMenu";
@@ -278,7 +278,7 @@ function usageSummary(count: number, usage: WorkspaceUsage | null | undefined): 
 }
 
 const toastCopied = (message: string, copyId: string) =>
-  void toast.success(message, { id: OUTCOME, duration: 10_000, action: { label: "Open", href: `/r/${encodeURIComponent(copyId)}` } });
+  void toast.success(message, { id: OUTCOME, ...UNHURRIED, action: { label: "Open", href: `/r/${encodeURIComponent(copyId)}` } });
 
 const toastError = (message: string) => toastOutcome({ kind: "error", message });
 
@@ -297,7 +297,7 @@ function toastFailure(err: unknown, fallback: string): void {
   const { message, upgradeUrl } = err;
   if (!upgradeUrl) return toastError(message);
   const look: ToastLook = { pending: "Opening…" };
-  toast.error(message, { id: OUTCOME, ...UNTIL_DISMISSED, action: { label: "Upgrade", onAction: () => openPlan(upgradeUrl) }, data: look });
+  toast.error(message, { id: OUTCOME, ...UNHURRIED, action: { label: "Upgrade", onAction: () => openPlan(upgradeUrl) }, data: look });
 }
 
 export function LibraryPage({ reports, shared = [], showSignOut, onCreate, onCreateSample, onRename, onDuplicate, onDelete, onSaveCopy, usage }: LibraryPageProps) {
