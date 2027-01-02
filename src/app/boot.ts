@@ -141,16 +141,20 @@ export function reloadChangedReport(): Promise<void> {
   });
 }
 
+/** Stops autosave, and saves an edit it still held, had handed over or had failed to save. */
+async function finishSaving(): Promise<{ ok: true } | { ok: false; error: string }> {
+  const unsaved = (stopAutosave?.hasUnsaved() ?? false) || reportSession.status() !== "saved";
+  stopAutosave?.();
+  return unsaved ? reportSession.save(doc().report) : { ok: true };
+}
+
 /**
- * Saves first while an edit is unsaved (held by autosave, or handed over but failed), and stops if that save fails, so the
- * restore never drops one. Then opens the restored report as Reload does: the undo history starts again, and restoring the
+ * Stops if an unsaved edit can't be saved first, so the restore never drops one. Then opens the restored report as Reload does: the undo history starts again, and restoring the
  * version listed before the restore undoes it.
  */
 export function restoreReportVersion(versionId: string): Promise<{ ok: true } | { ok: false; error: string }> {
   return actionGuard.run("restore-version", async () => {
-    const unsaved = (stopAutosave?.hasUnsaved() ?? false) || reportSession.status() !== "saved";
-    stopAutosave?.();
-    const saved = unsaved ? await reportSession.save(doc().report) : { ok: true as const };
+    const saved = await finishSaving();
     const restored = saved.ok ? await reportSession.restore(versionId) : saved;
     if (restored.ok && "stored" in restored) {
       useBoundSources.getState().reset(restored.stored.bindings);
@@ -253,7 +257,8 @@ export function openReport(report: Report, bundleFiles?: BundleFile[]): Promise<
     } catch (err) {
       failure = err instanceof Error && err.message ? err.message : "Could not add the report to the server.";
     }
-    stopAutosave?.();
+    // One that fails stays on this device, and comes back when that report is opened again.
+    await finishSaving();
     activate(stored);
     doc().loadReport(stored?.report ?? report);
     stopAutosave = autosave();

@@ -200,6 +200,25 @@ describe("edits from two places", () => {
     expect(pagesOf((await env.reports.get(env.stored.id))?.report)).toEqual(["offline", "theirs"]);
   });
 
+  it("never saves one report's edit to another opened while it waited", async () => {
+    const { session, reports, stored } = await editor();
+    const other = await reports.create(createEmptyReport("Other"));
+    const saves = [session.save(withPage(stored.report, "first")), session.save(withPage(stored.report, "second"))];
+    session.activate(other);
+    expect((await Promise.all(saves)).map(({ ok }) => ok)).toEqual([true, false]);
+    expect((await reports.get(other.id))?.report).toEqual(other.report);
+  });
+
+  it("doesn't bring back an edit that failed to save and was then undone", async () => {
+    const { session, reports, stored } = await editor();
+    const save = vi.spyOn(reports, "save").mockResolvedValue({ ok: false, reason: "error", error: "offline" });
+    expect((await session.save(withPage(stored.report, "undone"))).ok).toBe(false);
+    save.mockRestore();
+    expect(await session.recover(stored)).not.toBeNull();
+    expect(await session.save(stored.report)).toEqual({ ok: true });
+    expect(await session.recover(stored)).toBeNull();
+  });
+
   it("keeps the copy of a newer edit when an older save finishes", async () => {
     const { session, reports, buffer, stored, edit } = await editor();
     const save = reports.save;

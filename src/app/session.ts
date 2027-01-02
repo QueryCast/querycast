@@ -57,6 +57,7 @@ export type ReportSession = {
 };
 
 const CONFLICT_MESSAGE = "This report was changed elsewhere.";
+const CLOSED_MESSAGE = "Another report was opened before this one was saved.";
 const MISSING_MESSAGE = "This report no longer exists: it was deleted in another tab. Export it to keep a copy.";
 
 function saveError(result: Extract<SaveResult, { ok: false }>): string {
@@ -93,6 +94,8 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
   let canManage = true;
   let epoch = 0;
   let pending = 0;
+  /** This session's entry in the unsaved buffer, until what is saved catches up with the report. */
+  let unsavedKey: string | undefined;
   /** How many times `bringIn` changed the report on screen. */
   let takenIn = 0;
   let tail: Promise<unknown> = Promise.resolve();
@@ -174,16 +177,23 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
   async function commit(reportId: string, given: Report, started: number, heldKey?: string): Promise<SessionSaveResult> {
     let report = given;
     let key = heldKey;
+    const clearBuffered = async () => {
+      const held = key ?? (started === epoch ? unsavedKey : undefined);
+      if (held === undefined) return;
+      await buffer.delete(reportId, held).catch(() => undefined);
+      if (unsavedKey === held) unsavedKey = undefined;
+    };
     try {
       for (let attempt = 1; ; attempt++) {
         if (conflict === null && base !== null && sameValue(base, report)) {
           settled(report);
-          if (key !== undefined) await buffer.delete(reportId, key).catch(() => undefined);
+          await clearBuffered();
           return { ok: true };
         }
         setStatus("saving");
         // First thing, and synchronously started: a save from `pagehide` has to reach IndexedDB before the page goes.
         if (attempt > 1 || key === undefined) key = await buffer.put(reportId, report, rev, base).catch(() => undefined);
+        if (started === epoch) unsavedKey = key;
         let result = await reports.save(reportId, report, rev);
         if (!result.ok && result.reason === "conflict") {
           const current = await reports.get(reportId).catch(() => null);
@@ -204,7 +214,7 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
             settled(report);
           }
           // Only the edit just saved: a newer one may have taken its place while this was on its way.
-          if (key !== undefined) await buffer.delete(reportId, key).catch(() => undefined);
+          await clearBuffered();
           return { ok: true };
         }
         if (started !== epoch) return { ok: false, error: saveError(result), reason: result.reason };
@@ -297,6 +307,7 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
     if (!current) return null;
     await buffer.delete(reportId).catch(() => undefined);
     epoch++;
+    unsavedKey = undefined;
     cancelRetry();
     rev = current.rev;
     base = current.report;
@@ -324,6 +335,7 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
   return {
     activate(stored) {
       epoch++;
+      unsavedKey = undefined;
       cancelRetry();
       id = stored?.id ?? null;
       rev = stored?.rev ?? 0;
@@ -338,9 +350,10 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
     activeId: () => id,
 
     save(given) {
+      const started = epoch;
       const mine = latest(given);
       return enqueue(async () => {
-        const started = epoch;
+        if (started !== epoch) return { ok: false, error: CLOSED_MESSAGE };
         const report = mine();
         if (id !== null) return commit(id, report, started);
         setStatus("saving");
