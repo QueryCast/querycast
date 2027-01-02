@@ -14,7 +14,7 @@ import { downloadReport, readReportFile } from "../persistence/fileIO";
 import { buildUrlWithPresets } from "../query/urlPresets";
 import { isShortcut } from "../ui/shortcuts";
 import { useUiStore } from "../ui/store";
-import { OUTCOME, toastOutcome, UNTIL_DISMISSED } from "../ui/toasts";
+import { OUTCOME, toastOutcome, UNHURRIED } from "../ui/toasts";
 import { AccountMenu } from "./AccountMenu";
 import { CommandPalette } from "./CommandPalette";
 import { ReportName } from "./ReportName";
@@ -91,7 +91,7 @@ export function TopBar() {
         const copy = await saveCopyOfOpenReport(reportId);
         toast.success(`Saved a copy to your library as “${copy.name}”`, {
           id: OUTCOME,
-          duration: 10_000,
+          ...UNHURRIED,
           action: { label: "Open copy", href: `/r/${encodeURIComponent(copy.id)}` },
         });
       },
@@ -148,7 +148,7 @@ export function TopBar() {
           toast.warning(`Exported without the data of ${missing.join(", ")}`, {
             id: OUTCOME,
             description: "It was not loaded or stored, so opening the bundle will ask for the file again.",
-            ...UNTIL_DISMISSED,
+            ...UNHURRIED,
           });
           return null;
         }
