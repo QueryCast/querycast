@@ -525,12 +525,7 @@ export function rewriteComparisonTable(sql: string, opts: CoalesceOptions = {}):
     }
   }
 
-  let rewrittenOuter = outerSelectRaw;
-  for (const d of dims) rewrittenOuter = rewrittenOuter.replaceAll(`__cur.${d.alias}`, d.alias);
-  for (const m of metrics) {
-    rewrittenOuter = rewrittenOuter.replaceAll(`__prev.${m.alias}`, `${m.alias}_prev`);
-    rewrittenOuter = rewrittenOuter.replaceAll(`__cur.${m.alias}`, m.alias);
-  }
+  let rewrittenOuter = outerSelectRaw.replace(/__cur\.([dm]\d+)\b/g, "$1").replace(/__prev\.(m\d+)\b/g, "$1_prev");
   if (hasRowCount) rewrittenOuter = rewrittenOuter.replaceAll("__cur.__rows", "COUNT(*) OVER ()");
   if (rewrittenOuter.includes("__cur.") || rewrittenOuter.includes("__prev.")) return null;
 
