@@ -2,6 +2,7 @@ import { typedTableSql } from "../data/cast";
 import { quoteIdent, quoteLiteral, rawTableFor, tableFor } from "../data/tables";
 import { isDataWidget } from "../document/selectors";
 import type { Report, ParameterState, ScalarValue } from "../document/types";
+import { booleanColumns, readBooleans } from "../query/booleans";
 import type { ComparisonStatus } from "../query/comparisonSpec";
 import { resolveCalendar } from "../query/calendar";
 import { filtersFromDefaults } from "../query/interaction";
@@ -84,9 +85,10 @@ export async function runPlannedWidget(
   const resolved = plan.kind === "anchor" ? plan.resolve((await query(plan.anchorQuery)).rows[0]) : plan;
   if (resolved.kind === "error") throw new Error(resolved.message);
   if (resolved.kind === "none") throw new Error(`Widget ${widgetId} has no queryable fields`);
-  if (resolved.kind === "options") return { options: await query(resolved.sql) };
+  if (resolved.kind === "options") return { options: readBooleans(await query(resolved.sql), booleanColumns(widget.query.dimensions, runSource)) };
+  const booleans = booleanColumns(resolved.spec.dimensions, runSource);
   return {
-    ...(await runChartQueryBundle(resolved.queries, query)),
+    ...(await runChartQueryBundle(resolved.queries, async (sql) => readBooleans(await query(sql), booleans))),
     comparisonStatus: resolved.comparisonStatus,
     ...(resolved.sparklineMeta && { sparklineMeta: resolved.sparklineMeta }),
   };

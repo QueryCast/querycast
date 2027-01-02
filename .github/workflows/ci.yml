@@ -36,6 +36,22 @@ jobs:
     name: Server tests (SQLite)
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: throwaway-secret
+          MYSQL_DATABASE: querycast_test
+        ports:
+          - 3306:3306
+        # Over TCP, which the image's own setup server doesn't answer.
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -pthrowaway-secret"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      TEST_MYSQL_URL: mysql://root:throwaway-secret@127.0.0.1:3306/querycast_test
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7

@@ -74,7 +74,7 @@ _Avoid_: Snapshot source, offline source, extract
 
 **Live source**:
 A data source queried where the data lives, through the server, which runs the shared query plan in the source's own SQL
-dialect and caches results (BigQuery, PostgreSQL and ClickHouse today). Its rows never reach the browser, only query results. `isLiveSource()`.
+dialect and caches results (BigQuery, PostgreSQL, ClickHouse and MySQL today). Its rows never reach the browser, only query results. `isLiveSource()`.
 _Avoid_: Warehouse source, remote source, direct query
 
 **Sheet tab**:

@@ -3,6 +3,7 @@ import { FILE_FORMATS } from "../../data/fileFormats";
 import type { DataSource, LiveSourceKind } from "../../document/types";
 import { BigQueryConnectDialog } from "../BigQueryConnectDialog";
 import { ClickHouseConnectDialog } from "../ClickHouseConnectDialog";
+import { MysqlConnectDialog } from "../MysqlConnectDialog";
 import { PostgresConnectDialog } from "../PostgresConnectDialog";
 import type { IconName } from "../ui/Icon";
 import { SampleDataDialog } from "./SampleDataDialog";
@@ -75,6 +76,17 @@ export const CONNECTORS: readonly Connector[] = [
     featured: 3,
     unavailable: (env) => (env.offers("postgres") ? null : NOT_SET_UP),
     start: { kind: "dialog", Dialog: PostgresConnectDialog },
+  },
+  {
+    id: "mysql",
+    name: "MySQL",
+    description: "Tables and views",
+    category: "databases",
+    icon: "server",
+    live: true,
+    keywords: "mysql sql database",
+    unavailable: (env) => (env.offers("mysql") ? null : NOT_SET_UP),
+    start: { kind: "dialog", Dialog: MysqlConnectDialog },
   },
   {
     id: "bigquery",

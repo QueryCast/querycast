@@ -1,7 +1,7 @@
 /** Golden GoogleSQL, plus each known GoogleSQL gap. The same plans in DuckDB are covered by the other tests, unchanged. */
 import { describe, expect, it } from "vitest";
 import type { DataWidget, Field, FilterState, QuerySpec, SavedFilter } from "../document/types";
-import { bigqueryDialect, duckdbDialect } from "./dialect";
+import { bigqueryDialect, duckdbDialect, type SqlDialect } from "./dialect";
 import { compileFormula } from "./formula";
 import { buildHeatmapQuery } from "./heatmapQuery";
 import { buildControlOptionsQuery, buildOptionsSearchQuery } from "./options";
@@ -61,10 +61,11 @@ describe("BigQuery dialect primitives", () => {
   });
 
   it("builds GROUPING bit masks from one-argument GROUPING calls", () => {
-    expect(bigqueryDialect.grouping(["a"])).toBe("GROUPING(a)");
-    expect(bigqueryDialect.grouping(["a", "b"])).toBe("(GROUPING(a) * 2 + GROUPING(b))");
-    expect(bigqueryDialect.grouping(["a", "b", "c"])).toBe("(GROUPING(a) * 4 + GROUPING(b) * 2 + GROUPING(c))");
-    expect(duckdbDialect.grouping(["a", "b"])).toBe("GROUPING(a, b)");
+    const sets = (dialect: SqlDialect, exprs: string[]) => dialect.groupingSets(exprs, [exprs, []], (column, gid) => `SELECT ${exprs.map(column).join(", ")}, ${gid} FROM t`);
+    expect(sets(bigqueryDialect, ["a"])).toBe("SELECT a, GROUPING(a) FROM t GROUP BY GROUPING SETS ((a), ())");
+    expect(sets(bigqueryDialect, ["a", "b"])).toBe("SELECT a, b, (GROUPING(a) * 2 + GROUPING(b)) FROM t GROUP BY GROUPING SETS ((a, b), ())");
+    expect(sets(bigqueryDialect, ["a", "b", "c"])).toContain("(GROUPING(a) * 4 + GROUPING(b) * 2 + GROUPING(c))");
+    expect(sets(duckdbDialect, ["a", "b"])).toContain("GROUPING(a, b)");
   });
 
   it("writes date literals of the column's own type, with whole-day upper bounds as the next day", () => {

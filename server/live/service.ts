@@ -25,6 +25,7 @@ import type {
 import { drillLevels } from "../../src/query/effectiveSpec";
 import { isIsoDate, resolveCalendar, todayIso, toIsoDate } from "../../src/query/calendar";
 import type { ComparisonStatus } from "../../src/query/comparisonSpec";
+import { booleanColumns, readBooleans } from "../../src/query/booleans";
 import type { SqlDialect } from "../../src/query/dialect";
 import { DialectError } from "../../src/query/dialectError";
 import { rawValueSlot } from "../../src/query/histogramQuery";
@@ -256,6 +257,8 @@ type PendingJob = {
   /** To re-check the owner still edits before the row-count fallback starts a query. */
   workspaceId: string;
   hasRowCountColumn: boolean;
+  /** Result columns to read as true or false. */
+  booleans: readonly string[];
   expiresAtMs: number;
   lastPolledAtMs: number;
   /** Polls and the row-count start run one at a time per job. */
@@ -635,10 +638,12 @@ type CompiledPlan =
       /** Resolves sparkline bounds server-side so a viewer can't force a finer bucket size with fake anchors. */
       anchorSql?: string;
       hasRowCountColumn: boolean;
+      booleans: readonly string[];
     }
   | {
       kind: "single";
       sql: string | null;
+      booleans: readonly string[];
     };
 
 type CompileOptions = {
@@ -739,6 +744,7 @@ function compileRequest(
     };
 
     const bundle = buildChartQueryBundle(widget, source, interaction, anchors, savedFilterPreds, download);
+    const booleans = booleanColumns(bundle.spec.dimensions, source);
     if (!bundle.queries) {
       return {
         kind: "widget",
@@ -746,10 +752,11 @@ function compileRequest(
         comparisonStatus: bundle.comparisonStatus,
         ...(bundle.sparklineMeta && { sparklineMeta: bundle.sparklineMeta }),
         hasRowCountColumn: false,
+        booleans,
       };
     }
     if (download) {
-      return { kind: "widget", queries: { main: bundle.queries.main }, comparisonStatus: bundle.comparisonStatus, hasRowCountColumn: false };
+      return { kind: "widget", queries: { main: bundle.queries.main }, comparisonStatus: bundle.comparisonStatus, hasRowCountColumn: false, booleans };
     }
 
     // Must be byte-for-byte identical to the viewer's `kind: "range"` query for this scorecard, so it reuses the
@@ -790,6 +797,7 @@ function compileRequest(
       ...(rowCountSql && { rowCountSql }),
       ...(anchorSql && { anchorSql }),
       hasRowCountColumn,
+      booleans,
     };
   }
 
@@ -822,6 +830,7 @@ function compileRequest(
     return {
       kind: "single",
       sql: planControlQuery(widget, source, filters, savedFilterPreds),
+      booleans: booleanColumns(widget.query.dimensions, source),
     };
   }
 
@@ -867,20 +876,23 @@ function compileRequest(
   const dynamicClauses = allowDynamicFilters ? sanitizeFilterClauses(request.filters, mayFilter) : [];
   const predicates: FilterPredicate[] = [...basePredicates, ...dynamicClauses];
 
+  const booleans = booleanColumns([dim], source);
   if (request.kind === "range") {
-    return { kind: "single", sql: buildRangeQuery(dim, source, predicates) };
+    return { kind: "single", sql: buildRangeQuery(dim, source, predicates), booleans };
   }
   if (request.kind === "optionsSearch") {
     if (typeof request.search !== "string") throw new SpecError("search must be a string.", 400, "invalid_spec");
     return {
       kind: "single",
       sql: buildOptionsSearchQuery(dim, source, request.search, clampLimit(request.limit), predicates),
+      booleans,
     };
   }
   if (request.kind === "distinctValues") {
     return {
       kind: "single",
       sql: buildDistinctValuesQuery(dim, source, predicates, clampLimit(request.limit, isEditor ? EDITOR_VALUES_LIMIT : OPTION_LIMIT)),
+      booleans,
     };
   }
   throw new SpecError("Unsupported query kind.", 400, "invalid_spec");
@@ -1547,7 +1559,7 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
     await Promise.all(tasks);
   }
 
-  function buildReadyResponse(job: Pick<PendingJob, "kind" | "comparisonStatus" | "sparklineMeta" | "hasRowCountColumn" | "slots">): LiveServiceResponse {
+  function buildReadyResponse(job: Pick<PendingJob, "kind" | "comparisonStatus" | "sparklineMeta" | "hasRowCountColumn" | "booleans" | "slots">): LiveServiceResponse {
     let allCached = true;
     for (const slot of job.slots.values()) {
       if (slot.status !== "ready") throw new Error("buildReadyResponse called with pending slot");
@@ -1560,7 +1572,7 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
         status: 200,
         body: {
           status: "ready",
-          result: slot?.result ?? { columns: [], rows: [] },
+          result: slot ? readBooleans(slot.result, job.booleans) : { columns: [], rows: [] },
           cached: allCached,
         },
       };
@@ -1568,13 +1580,13 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
 
     const results: Partial<ChartQueryBundle<QueryResult>> = {};
     for (const [key, slot] of job.slots) {
-      const ready = slot as ReadySlot;
+      const result = readBooleans((slot as ReadySlot).result, job.booleans);
       if (key === "main" && job.hasRowCountColumn) {
-        const split = splitRowCount(ready.result);
+        const split = splitRowCount(result);
         results.main = split.main;
         if (split.rowCount && !job.slots.has("rowCount")) results.rowCount = split.rowCount;
       } else {
-        results[key as ChartQueryKey] = ready.result;
+        results[key as ChartQueryKey] = result;
       }
     }
 
@@ -2131,6 +2143,7 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
                   comparisonStatus: item.plan.kind === "widget" ? item.plan.comparisonStatus : undefined,
                   sparklineMeta: item.plan.kind === "widget" ? item.plan.sparklineMeta : undefined,
                   hasRowCountColumn: item.plan.kind === "widget" ? item.plan.hasRowCountColumn : false,
+                  booleans: item.plan.booleans,
                   slots,
                   ...(item.boundsKey && { boundsKey: item.boundsKey }),
                 }),
@@ -2158,6 +2171,7 @@ export function createLiveService(deps: LiveServiceDeps): LiveService {
               ...(item.boundsKey && { boundsKey: item.boundsKey }),
               workspaceId: reportRow.workspace_id,
               hasRowCountColumn: item.plan.kind === "widget" ? item.plan.hasRowCountColumn : false,
+              booleans: item.plan.booleans,
               expiresAtMs: nowFn().getTime() + JOB_TTL_MS,
               lastPolledAtMs: nowFn().getTime(),
               busy: false,

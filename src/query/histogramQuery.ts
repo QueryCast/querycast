@@ -81,6 +81,7 @@ export function buildHistogramQuery(
   const capBi = `CAST(${MAX_HISTOGRAM_COMPUTED_BINS + 1} AS ${bi})`;
   const clampBins = (expr: string) => `GREATEST(CAST(1 AS ${bi}), CAST(LEAST(${expr}, ${capDbl}) AS ${bi}))`;
 
+  const once = dialect.oneRowSuffix ?? "";
   const ctes: string[] = [
     `hist_stats AS (SELECT MIN(__x) AS __min, MAX(__x) AS __max, COUNT(__x) AS __n, COUNT(*) - COUNT(__x) AS __nulls, ` +
       `CASE WHEN COUNT(__x) > 0 AND MAX(ABS(__x - ROUND(__x))) = 0 THEN 1 ELSE 0 END AS __whole ` +
@@ -98,7 +99,7 @@ export function buildHistogramQuery(
         `CASE WHEN __n = 0 THEN CAST(0 AS ${bi}) WHEN __max <= __min THEN CAST(1 AS ${bi}) WHEN ${tooMany} THEN ${capBi} ` +
         (options.binWidth === 1 ? `WHEN __whole = 1 THEN ${clampBins(`FLOOR(__max - ${originExpr}) + 1.0`)} ` : "") +
         `ELSE ${clampBins(`CEIL(LEAST((__max - ${originExpr}) / ${stepLit} - 1e-12, ${capDbl}))`)} END AS __bins ` +
-        `FROM hist_stats)`,
+        `FROM hist_stats${once})`,
     );
   } else if (options.binCount !== undefined) {
     const k = options.binCount;
@@ -113,7 +114,7 @@ export function buildHistogramQuery(
         `WHEN __whole = 1 AND __step = 1.0 THEN ${clampBins(`FLOOR(__max - __min) + 1.0`)} ` +
         `WHEN __whole = 1 THEN ${clampBins(`CEIL(LEAST((__max - __min) / NULLIF(__step, 0) - 1e-12, ${capDbl}))`)} ` +
         `ELSE CAST(${k} AS ${bi}) END AS __bins ` +
-        `FROM hist_step)`,
+        `FROM hist_step${once})`,
     );
   } else {
     const target = `LEAST(CAST(20.0 AS ${dbl}), GREATEST(CAST(5.0 AS ${dbl}), CEIL(LOG10(CAST(GREATEST(__n, 1) AS ${dbl})) / LOG10(CAST(2.0 AS ${dbl})) + 1.0)))`;
@@ -132,7 +133,7 @@ export function buildHistogramQuery(
         `CASE WHEN __n = 0 THEN CAST(0 AS ${bi}) WHEN __max <= __min THEN CAST(1 AS ${bi}) ` +
         `WHEN __whole = 1 AND __step = 1.0 THEN ${clampBins(`FLOOR((__max - ${originExpr}) / NULLIF(__step, 0)) + 1.0`)} ` +
         `ELSE ${clampBins(`CEIL(LEAST((__max - ${originExpr}) / NULLIF(__step, 0) - 1e-12, ${capDbl}))`)} END AS __bins ` +
-        `FROM hist_step)`,
+        `FROM hist_step${once})`,
     );
   }
 
@@ -189,15 +190,15 @@ export function buildHistogramQuery(
     dialect.materializedCte(
       "hist_top",
       dialect.qualify(
-        `SELECT __d1, ROW_NUMBER() OVER (ORDER BY __v DESC NULLS LAST, __d1 ASC NULLS LAST) AS __brk ` +
-          `FROM (SELECT __d1, CAST(SUM(__m0) AS ${bi}) AS __v FROM hist_g GROUP BY __d1)`,
+        `SELECT __d1, ROW_NUMBER() OVER (ORDER BY ${dialect.orderTerm("__v", "DESC NULLS LAST")}, ${dialect.orderTerm("__d1", "ASC NULLS LAST")}) AS __brk ` +
+          `FROM ${dialect.subquery(`SELECT __d1, CAST(SUM(__m0) AS ${bi}) AS __v FROM hist_g GROUP BY __d1`)}`,
         `__brk <= ${topN}`,
       ),
     ),
     `hist_out AS (SELECT hist_g.__bin AS __bin, hist_g.__bins AS __bins, hist_top.__brk AS __brk, ANY_VALUE(hist_top.__d1) AS __d1, ` +
       `CAST(SUM(hist_g.__m0) AS ${bi}) AS __m0` +
       (others ? `, ${dialect.asBoolean?.("hist_top.__brk IS NULL") ?? "hist_top.__brk IS NULL"} AS __other` : "") +
-      ` FROM hist_g ${others ? "LEFT JOIN" : "JOIN"} hist_top ON hist_g.__d1 IS NOT DISTINCT FROM hist_top.__d1 ` +
+      ` FROM hist_g ${others ? "LEFT JOIN" : "JOIN"} hist_top ON ${dialect.notDistinct("hist_g.__d1", "hist_top.__d1")} ` +
       `WHERE hist_g.__bin < ${MAX_HISTOGRAM_BINS} ` +
       `GROUP BY hist_g.__bin, hist_g.__bins, hist_top.__brk)`,
   );
@@ -218,6 +219,6 @@ export function buildHistogramQuery(
     `hist_params.__max AS ${HISTOGRAM_MAX_COLUMN}, ` +
     `hist_params.__whole AS ${HISTOGRAM_WHOLE_COLUMN} ` +
     `FROM hist_params LEFT JOIN hist_out ON hist_out.__bins = hist_params.__bins ` +
-    `ORDER BY hist_out.__bin ASC, hist_out.__brk ASC NULLS LAST`
+    `ORDER BY hist_out.__bin ASC, ${dialect.orderTerm("hist_out.__brk", "ASC NULLS LAST")}`
   );
 }
