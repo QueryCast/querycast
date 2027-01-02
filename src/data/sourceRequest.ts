@@ -9,7 +9,7 @@ import {
 import { isBaseColumn } from "../query/sql";
 import { sendsDraftQueries, type useUiStore } from "../ui/store";
 
-export type Viewing = Pick<ReturnType<typeof useUiStore.getState>, "shareViewOnly" | "versionPreview" | "parameters">;
+export type Viewing = Pick<ReturnType<typeof useUiStore.getState>, "shareViewOnly" | "preview" | "parameters">;
 
 type SourcePart = Pick<LiveRequestBase, "dataSourceId" | "sourceRevision" | "parameters" | "fields" | "sourceParameters" | "snapshot" | "versionId">;
 
@@ -59,6 +59,6 @@ export function withSource<Q extends object>(whole: DataSource, viewing: Viewing
     fields: projectFieldsForQuery(ds.fields),
     ...(sourceParameters && { sourceParameters }),
     ...(!isLiveSource(ds) && ds.snapshot && { snapshot: ds.snapshot.hash }),
-    ...(viewing.versionPreview && { versionId: viewing.versionPreview.id }),
+    ...(viewing.preview && viewing.preview.kind !== "proposal" && { versionId: viewing.preview.id }),
   };
 }

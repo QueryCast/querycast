@@ -448,6 +448,7 @@ describe("Save as copy after a conflict, for someone with an edit link", () => {
     await session.cacheFile(report, "img_new", new File(["pixels"], "logo.png", { type: "image/png" }));
     const draft: Report = {
       ...report,
+      name: "Bea's",
       dataSources: [{ id: "ds_new", name: "New", kind: "csv", fileName: "new.csv", fields: [], snapshot: { hash, rowCount: 1, createdAt: "2026-01-01T00:00:00.000Z" } }],
       pages: [{ ...report.pages[0]!, widgets: [{ id: "w_img", kind: "image", layout: { x: 0, y: 0, w: 4, h: 4 }, image: { fileId: "img_new", fit: "fit", alt: "" } }] }],
     };

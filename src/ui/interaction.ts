@@ -173,7 +173,6 @@ export function startInteractionSync(): () => void {
           selectedWidgetIds: [],
           clipboardWidgets: [],
           copiedStyle: null,
-          canvasNotice: null,
           viewDataWidgetId: null,
         };
       }

@@ -208,6 +208,19 @@ Outside the allow-list it is what lets the account sign in at all, and only whil
 came through expires, it opens nothing. Removing the person, or revoking or resetting their link, removes it.
 _Avoid_: Permission, collaborator, invite
 
+**AI connection**:
+An AI tool someone let act for them, by signing in from the tool or with an access token. It can do less than the person,
+never more.
+_Avoid_: Integration, bot, API key
+
+**AI change**:
+One save made by an AI connection. Anyone editing the report can undo it as a whole while it is listed.
+_Avoid_: AI edit session, revision
+
+**Proposal**:
+An AI change to a shared or someone else's report that waits for the person whose tool made it to apply or discard it.
+_Avoid_: Draft, suggestion, pending version
+
 **Save a copy**:
 Copying a report the user can open (typically one shared with them) into their own workspace as "Copy of …", with its
 files and data snapshots, so it is theirs and keeps its data whatever happens to the original. Unlike Duplicate, which

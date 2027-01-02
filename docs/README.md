@@ -6,6 +6,7 @@
 - [Adding data](user/adding-data.md): files, Google Sheets, BigQuery, PostgreSQL, ClickHouse, MySQL, and keeping data up to date
 - [Building a report](user/building-reports.md): pages, charts, formulas, comparisons, controls and filters
 - [Sharing](user/sharing.md): share links, workspaces, links with filters, and copies
+- [AI tools](user/ai-tools.md): let Claude, ChatGPT and others build and edit your reports
 - [Self-hosting](user/self-hosting.md): running the server for other people
 
 ## Working on QueryCast
@@ -29,6 +30,7 @@ explain. Most code changes don't need an internal doc change.
 - [08 · Editor UI](internals/08_editor-ui.md)
 - [09 · Performance](internals/09_performance.md)
 - [10 · Widgets and layout](internals/10_widgets-and-layout.md)
+- [11 · AI connections](internals/11_ai-connections.md)
 
 ### Operations
 

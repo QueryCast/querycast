@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { useDocumentStore } from "../document/store";
 import type { ActiveFilter, FilterState, ScalarValue, SortSpec, Widget } from "../document/types";
-import type { ReportVersion } from "../persistence/repositories";
+import type { ReportPreview } from "../persistence/repositories";
 import { isViewMode } from "../persistence/viewLink";
 import { transitionInteraction, type InteractionAction, type InteractionState, type Mode } from "../query/interaction";
 import type { CopiedStyle } from "../widgets/canvasTools";
@@ -10,8 +10,8 @@ import { loadPanelPrefs, savePanelPrefs } from "./panelPrefs";
 export type { Mode } from "../query/interaction";
 export type RightPanelTab = "setup" | "style";
 
-/** Signed-in editors send unsaved field and parameter edits with live queries; a version preview is one. */
-export const sendsDraftQueries = (s: Pick<UiState, "shareViewOnly" | "versionPreview">): boolean => !s.shareViewOnly || s.versionPreview !== null;
+/** Signed-in editors send unsaved field and parameter edits with live queries; a preview is one. */
+export const sendsDraftQueries = (s: Pick<UiState, "shareViewOnly" | "preview">): boolean => !s.shareViewOnly || s.preview !== null;
 
 type UiState = InteractionState & {
   sparklineTooSmall: Record<string, true>;
@@ -23,7 +23,6 @@ type UiState = InteractionState & {
   selectedWidgetIds: string[];
   clipboardWidgets: Widget[];
   copiedStyle: CopiedStyle | null;
-  canvasNotice: { id: number; message: string } | null;
   activePageId: string | null;
   rightPanelTab: RightPanelTab;
   activeDataSourceId: string | null;
@@ -39,18 +38,18 @@ type UiState = InteractionState & {
   draftLoading: boolean;
   autosaveError: string | null;
   saveStatus: "saved" | "saving" | "offline" | "error";
-  saveConflict: boolean;
-  imageError: string | null;
+  /** What clashes with a save made elsewhere (`SaveConflict` of the session), while the person has to choose. */
+  saveConflict: { clashes: string[] | null } | null;
   shareViewOnly: boolean;
-  /** An editor previewing an earlier version: read-only like a view link, with `shareViewOnly` set too. */
-  versionPreview: ReportVersion | null;
+  /** An editor previewing an earlier version or a proposed change: read-only like a view link, with `shareViewOnly` set too. */
+  preview: ReportPreview | null;
   /** False on an edit-share link; rename and share links are owner-only (enforced server-side too). */
   canManage: boolean;
   /** The chart whose View data dialog is open. */
   viewDataWidgetId: string | null;
 
   setMode: (mode: Mode) => void;
-  setVersionPreview: (version: ReportVersion | null) => void;
+  setPreview: (preview: ReportPreview | null) => void;
   setShareViewOnly: (shareViewOnly: boolean) => void;
   setCanManage: (canManage: boolean) => void;
   setViewDataWidget: (id: string | null) => void;
@@ -59,8 +58,6 @@ type UiState = InteractionState & {
   toggleWidgetSelection: (id: string) => void;
   setClipboardWidgets: (widgets: Widget[]) => void;
   setCopiedStyle: (style: CopiedStyle | null) => void;
-  showCanvasNotice: (message: string) => void;
-  clearCanvasNotice: (id?: number) => void;
   setActivePage: (id: string | null) => void;
   setRightPanelTab: (tab: RightPanelTab) => void;
   toggleDataPanel: () => void;
@@ -72,8 +69,7 @@ type UiState = InteractionState & {
   setDraftLoading: (loading: boolean) => void;
   setAutosaveError: (error: string | null) => void;
   setSaveStatus: (status: UiState["saveStatus"]) => void;
-  setSaveConflict: (conflict: boolean) => void;
-  setImageError: (error: string | null) => void;
+  setSaveConflict: (conflict: UiState["saveConflict"]) => void;
   openDataSource: (id: string, section?: "fields" | "parameters") => void;
   closeDataSource: () => void;
 
@@ -102,7 +98,6 @@ type UiState = InteractionState & {
 };
 
 const savedPanels = loadPanelPrefs();
-let noticeSeq = 0;
 
 function sameIds(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((id, i) => id === b[i]);
@@ -165,7 +160,6 @@ export const useUiStore = create<UiState>()((set) => ({
   selectedWidgetIds: [],
   clipboardWidgets: [],
   copiedStyle: null,
-  canvasNotice: null,
   activePageId: null,
   rightPanelTab: "setup",
   activeDataSourceId: null,
@@ -179,10 +173,9 @@ export const useUiStore = create<UiState>()((set) => ({
   draftLoading: false,
   autosaveError: null,
   saveStatus: "saved",
-  saveConflict: false,
-  imageError: null,
+  saveConflict: null,
   shareViewOnly: false,
-  versionPreview: null,
+  preview: null,
   canManage: true,
   viewDataWidgetId: null,
   filters: {},
@@ -220,7 +213,7 @@ export const useUiStore = create<UiState>()((set) => ({
       };
     }),
   setCanManage: (canManage) => set((s) => (s.canManage === canManage ? s : { canManage })),
-  setVersionPreview: (versionPreview) => set({ versionPreview, viewDataWidgetId: null }),
+  setPreview: (preview) => set({ preview, viewDataWidgetId: null }),
   setViewDataWidget: (viewDataWidgetId) => set({ viewDataWidgetId }),
   selectWidget: (selectedWidgetId) => set((s) => applySelection(s, selectedWidgetId === null ? [] : [selectedWidgetId], selectedWidgetId)),
   selectWidgets: (ids, primaryId) => set((s) => applySelection(s, ids, primaryId)),
@@ -237,9 +230,6 @@ export const useUiStore = create<UiState>()((set) => ({
     }),
   setClipboardWidgets: (clipboardWidgets) => set({ clipboardWidgets }),
   setCopiedStyle: (copiedStyle) => set({ copiedStyle }),
-  showCanvasNotice: (message) => set({ canvasNotice: { id: ++noticeSeq, message } }),
-  clearCanvasNotice: (id) =>
-    set((s) => (!s.canvasNotice || (id !== undefined && s.canvasNotice.id !== id) ? s : { canvasNotice: null })),
   setActivePage: (activePageId) => set({ activePageId, selectedWidgetId: null, selectedWidgetIds: [], inspectorOverlay: false, viewDataWidgetId: null }),
   setRightPanelTab: (rightPanelTab) => set({ rightPanelTab }),
   toggleDataPanel: () =>
@@ -266,7 +256,6 @@ export const useUiStore = create<UiState>()((set) => ({
   setAutosaveError: (autosaveError) => set((s) => (s.autosaveError === autosaveError ? s : { autosaveError })),
   setSaveConflict: (saveConflict) => set((s) => (s.saveConflict === saveConflict ? s : { saveConflict })),
   setSaveStatus: (saveStatus) => set((s) => (s.saveStatus === saveStatus ? s : { saveStatus })),
-  setImageError: (imageError) => set((s) => (s.imageError === imageError ? s : { imageError })),
   openDataSource: (activeDataSourceId, section = "fields") => set({ activeDataSourceId, activeDataSourceSection: section }),
   closeDataSource: () => set({ activeDataSourceId: null, activeDataSourceSection: "fields" }),
 

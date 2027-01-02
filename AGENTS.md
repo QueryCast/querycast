@@ -153,6 +153,7 @@ Read the matching doc before changing code in that area.
 | Editor UI primitives, focus, styling | [08_editor-ui.md](docs/internals/08_editor-ui.md) |
 | Performance budgets, caches, rate limits | [09_performance.md](docs/internals/09_performance.md) |
 | Adding chart types, responsive layout, RGL | [10_widgets-and-layout.md](docs/internals/10_widgets-and-layout.md) |
+| AI tools (`/mcp`), merging, proposals | [11_ai-connections.md](docs/internals/11_ai-connections.md) |
 
 ## Taste
 

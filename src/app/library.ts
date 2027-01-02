@@ -1,10 +1,11 @@
 import { setPickerTokenSource, setRuntimeGoogleConfig } from "../data/googleDrive";
+import { useDocumentStore } from "../document/store";
 import type { LiveSourceKind, Report } from "../document/types";
 import { createHttpFileRepository, createHttpReportRepository } from "../persistence/httpRepositories";
 import { takeEarlyFetch } from "../persistence/earlyFetch";
 import { createIdbStore } from "../persistence/kvStore";
 import { UNSAVED_STORE } from "../persistence/idb";
-import type { ReportSummary, SharedReportSummary } from "../persistence/repositories";
+import type { ReportSummary, SharedReportSummary, StoredReport } from "../persistence/repositories";
 import { createUnsavedBuffer, type UnsavedRecord } from "../persistence/unsavedBuffer";
 import { useUiStore } from "../ui/store";
 import { deleteAccount, openAccountUrl, takeAccountDeletedNotice } from "./account";
@@ -182,10 +183,28 @@ export const reportRepository = createHttpReportRepository(repositoryOptions);
 
 export const unsavedBuffer = createUnsavedBuffer(createIdbStore<UnsavedRecord>(UNSAVED_STORE));
 
+let takenInHandler: ((remote: StoredReport, before: Report) => void) | null = null;
+
+/** Called once a save made elsewhere is in the open report, for what is kept beside the document. */
+export function registerTakenIn(fn: (remote: StoredReport, before: Report) => void): void {
+  takenInHandler = fn;
+}
+
+/** As `registerTakenIn`, for what an AI tool's change brought in. */
+export const tookIn = (remote: StoredReport, before: Report): void => takenInHandler?.(remote, before);
+
 export const reportSession = createReportSession({
   reports: reportRepository,
   files: fileRepository,
   buffer: unsavedBuffer,
+  open: {
+    current: () => useDocumentStore.getState().report,
+    takeIn: (base, remote, merged) => {
+      const before = useDocumentStore.getState().report;
+      useDocumentStore.getState().takeInRemote(base, remote.report, merged);
+      takenInHandler?.(remote, before);
+    },
+  },
   // A retry after an outage has no caller to tell; offline just keeps retrying quietly. "Changed elsewhere" is the
   // session's pending conflict (the dialog), not a toast.
   onBackgroundResult: (result) => {

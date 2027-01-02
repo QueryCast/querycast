@@ -51,6 +51,53 @@ export async function cardinalitiesOf(engine: SnapshotEngine, snapshot: Snapshot
   return Object.fromEntries(counted.map((field, i) => [field.id, Number(rows[0]?.[i] ?? 0)]));
 }
 
+/** `distinct` is a number when it was counted, and "about N" when it is DuckDB's estimate. `values`: all of them, when few. */
+export type FieldFacts = { filled: number; distinct: number | string; values?: string[]; min?: unknown; max?: unknown };
+
+/** Counting distinct values exactly costs memory with the size of the data. */
+const COUNTED_ROWS = 200_000;
+const LISTED_VALUES = 20;
+const LISTED_LENGTH = 80;
+const SEPARATOR = "\u001f";
+const cutShort = (value: string) => (value.length > LISTED_LENGTH ? `${value.slice(0, LISTED_LENGTH)}…` : value);
+
+/** What an AI tool needs to pick charts and filters by: how full and how varied each column is, and what it spans. */
+export async function fieldFactsOf(engine: SnapshotEngine, snapshot: Snapshot, fields: readonly Field[]): Promise<Record<string, FieldFacts>> {
+  const physical = fields.filter((field) => !isCalculatedField(field));
+  if (physical.length === 0) return {};
+  const table = typedTableOf(snapshot, fields);
+  const spans = (field: Field) => field.type === "number" || field.type === "date";
+  const facts = physical.flatMap((field) => {
+    const column = quoteIdent(field.id);
+    return [`count(${column})`, `approx_count_distinct(${column})`, ...(spans(field) ? [`min(${column})`, `max(${column})`] : [])];
+  });
+  const { rows } = await engine.query(table, `SELECT count(*), ${facts.join(", ")} FROM ${TYPED}`).result;
+  const [total, ...values] = [...(rows[0] ?? [])];
+  const found = physical.map((field) => {
+    const [filled, estimate] = values.splice(0, 2).map((value) => Number(value ?? 0)) as [number, number];
+    const [min, max] = spans(field) ? values.splice(0, 2) : [];
+    return { field, filled, estimate, span: spans(field) ? { min, max } : {} };
+  });
+
+  const few = ({ estimate }: (typeof found)[number]) => estimate <= LISTED_VALUES * 2;
+  const counted = found.filter((fact) => Number(total) <= COUNTED_ROWS || few(fact));
+  const listed = counted.filter((fact) => fact.field.type === "text" && few(fact));
+  const exact = [
+    ...counted.map(({ field }) => `count(DISTINCT ${quoteIdent(field.id)})`),
+    ...listed.map(({ field }) => `string_agg(DISTINCT left(${quoteIdent(field.id)}, ${LISTED_LENGTH + 1}), chr(${SEPARATOR.charCodeAt(0)}))`),
+  ];
+  const second = exact.length > 0 ? ((await engine.query(table, `SELECT ${exact.join(", ")} FROM ${TYPED}`).result).rows[0] ?? []) : [];
+  return Object.fromEntries(
+    found.map((fact) => {
+      const at = counted.indexOf(fact);
+      const distinct = at >= 0 ? Number(second[at] ?? 0) : `about ${Math.min(fact.estimate, fact.filled)}`;
+      const list = second[counted.length + listed.indexOf(fact)];
+      const names = listed.includes(fact) && typeof list === "string" && Number(distinct) <= LISTED_VALUES ? list.split(SEPARATOR).map(cutShort).sort() : null;
+      return [fact.field.id, { filled: fact.filled, distinct, ...(names && { values: names }), ...fact.span }];
+    }),
+  );
+}
+
 /** Evenly spread over the whole file, so a format that first differs late in it still shows. */
 async function sampleColumns(query: RawQuery, columns: readonly string[], rowCount: number): Promise<(string | null)[][]> {
   if (columns.length === 0) return [];

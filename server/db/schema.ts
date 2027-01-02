@@ -91,7 +91,7 @@ export interface PendingUploadsTable {
  */
 export interface BlobRefsTable {
   workspace_id: string;
-  owner_kind: "report" | "version";
+  owner_kind: "report" | "version" | "ai_change";
   owner_id: string;
   sha256: string;
 }
@@ -104,6 +104,7 @@ export interface UsersTable {
   id: string;
   name: string;
   email: string;
+  email_verified: number | boolean;
 }
 
 export type MembershipRole = "owner" | "editor";
@@ -210,6 +211,8 @@ export interface SheetBindingsTable {
   last_failure_at: string | null;
   created_at: string;
   updated_at: string;
+  /** When a save last took the source out of the report. */
+  removed_at: string | null;
 }
 
 /** A server someone connected with their own login. Its address, user and password are sealed in `secret`. */
@@ -241,6 +244,8 @@ export interface LiveBindingsTable {
   last_error_at: string | null;
   created_at: string;
   updated_at: string;
+  /** When a save last took the source out of the report. */
+  removed_at: string | null;
 }
 
 export interface LiveQueryCacheTable {
@@ -252,6 +257,62 @@ export interface LiveQueryCacheTable {
   bytes_processed: number | null;
   created_at: string;
   expires_at: string;
+}
+
+/**
+ * Better Auth's table, as are the other `oauth_*` ones: an AI tool a person let in. Only `last_used_at` is ours.
+ * Without a row here a tool's token opens nothing.
+ */
+export interface OauthConsentsTable {
+  id: string;
+  client_id: string;
+  user_id: string;
+  /** A `Date` on Postgres. */
+  created_at: string | Date;
+  last_used_at: string | null;
+}
+
+export interface OauthClientsTable {
+  client_id: string;
+  name: string | null;
+}
+
+export interface OauthTokensTable {
+  client_id: string;
+  user_id: string;
+}
+
+/** For tools that take a key rather than signing in. `owner`: the user id, or `server` with `none`. */
+export interface AiTokensTable {
+  id: string;
+  owner: string;
+  name: string;
+  token_hash: string;
+  created_at: string;
+  expires_at: string;
+  last_used_at: string | null;
+}
+
+/**
+ * What an AI tool changed in a report. `applied` rows let an editor undo it; the one `proposed` row each person may have
+ * per report waits for them to apply it.
+ */
+export interface AiChangesTable {
+  id: string;
+  workspace_id: string;
+  report_id: string;
+  owner: string;
+  tool: string;
+  /** Of what was asked for, so a tool that retries after losing the answer changes nothing twice. */
+  request_hash: string;
+  status: "applied" | "proposed";
+  summary: string;
+  rev_before: number;
+  rev_after: number | null;
+  /** `null`: the tool made the report. */
+  before_json: string | null;
+  after_json: string;
+  created_at: string;
 }
 
 export interface GcScheduleTable {
@@ -278,6 +339,12 @@ export interface Schema {
   live_connections: LiveConnectionsTable;
   live_bindings: LiveBindingsTable;
   live_query_cache: LiveQueryCacheTable;
+  oauth_consents: OauthConsentsTable;
+  oauth_clients: OauthClientsTable;
+  oauth_refresh_tokens: OauthTokensTable;
+  oauth_access_tokens: OauthTokensTable;
+  ai_tokens: AiTokensTable;
+  ai_changes: AiChangesTable;
   gc_schedule: GcScheduleTable;
   suspensions: SuspensionsTable;
 }

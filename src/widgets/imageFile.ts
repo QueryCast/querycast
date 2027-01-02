@@ -1,11 +1,12 @@
 // Kept apart from `actions.ts` because it needs a canvas.
+import { toast } from "@ui-sdk/core/toast";
 import { primeImageUrl } from "../app/imageUrls";
 import { reportSession } from "../app/library";
 import { newId } from "../document/ids";
 import { dataUrlToFile, DEFAULT_IMAGE_FIT, encodeUnderCap, type EncodeFormat } from "../document/images";
 import { findWidget, isDecoration } from "../document/selectors";
 import { useDocumentStore } from "../document/store";
-import { useUiStore } from "../ui/store";
+import { UNHURRIED } from "../ui/toasts";
 import { insertImage } from "./actions";
 
 // Upload rasterises SVG, so a saved report never embeds SVG (parsing rejects it, see `document/images.ts`).
@@ -63,10 +64,11 @@ export async function prepareImage(file: Blob): Promise<{ src: string; width: nu
   }
 }
 
+const IMAGE_ERROR = "image-error";
+
 // Replacing allocates a fresh `fileId` so undo restores the previous picture.
 export async function addImageFile(file: Blob, replaceId?: string): Promise<void> {
-  const ui = useUiStore.getState();
-  ui.setImageError(null);
+  toast.dismiss(IMAGE_ERROR);
   const initialReportId = useDocumentStore.getState().report.id;
   try {
     const { src, width, height } = await prepareImage(file);
@@ -88,6 +90,6 @@ export async function addImageFile(file: Blob, replaceId?: string): Promise<void
       insertImage({ fileId, fit: DEFAULT_IMAGE_FIT, alt: "" }, { width, height });
     }
   } catch (e) {
-    ui.setImageError(e instanceof Error ? e.message : "That image could not be added.");
+    toast.error("Could not add image", { id: IMAGE_ERROR, description: e instanceof Error ? e.message : "That image could not be added.", ...UNHURRIED });
   }
 }

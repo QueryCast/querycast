@@ -130,7 +130,7 @@ export function buildChartQueryBundle(
     } else if (calculationPaused) {
       comparisonStatus = { state: "suppressed", ...calculationPaused };
     } else if (widget.type === "table") {
-      const status: ComparisonStatus = { state: "on", offset: plan.offset, dateFieldId: plan.dateFieldId };
+      const status: ComparisonStatus = { state: "on", offset: plan.offset, dateFieldId: plan.dateFieldId, current: plan.current, previous: plan.previous };
       if (spec.metrics.length === 0) {
         return {
           spec,
@@ -188,7 +188,7 @@ export function buildChartQueryBundle(
           comparison = buildQuery({ ...plan.spec, limit: undefined }, source, prevFilters);
           if (comparison && dim && alignment) comparison = onComparisonAxis(comparison, main, dim, alignment, source);
         }
-        comparisonStatus = { state: "on", offset: plan.offset, dateFieldId: plan.dateFieldId };
+        comparisonStatus = { state: "on", offset: plan.offset, dateFieldId: plan.dateFieldId, current: plan.current, previous: plan.previous };
       }
     }
   }

@@ -77,7 +77,7 @@ describe("report session", () => {
 
     await local.save(opened.id, { ...opened.report, name: "Other tab" }, 4);
     expect((await session.restore("v1")).ok).toBe(false);
-    expect(session.conflict()).toEqual({ currentRev: 5 });
+    expect(session.conflict()).toEqual({ currentRev: 5, clashes: null });
   });
 
   it("continues from the opened report's rev", async () => {

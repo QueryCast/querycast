@@ -5,7 +5,7 @@ import type { ReportSummary, SaveResult } from "../../src/persistence/repositori
 import type { BlobStore } from "../blobs/blobStore";
 import { blobKindOf } from "../blobs/kind";
 import { deleteReportRefs, heldBlobs, holdBlobs, referencesOf, registered, writeRefs } from "../blobs/refs";
-import { bindingsOfReport, dropRemovedSourceBindings, withBindingSnapshots } from "../bindings/store";
+import { bindingsOfReport, keepRemovedSourceBindings, withBindingSnapshots } from "../bindings/store";
 import { DEFAULT_WORKSPACE_ID, type BlobKind, type Db, type ReportsTable } from "../db/schema";
 import { holdWorkspace } from "../db/workspaceLock";
 import { uuidv7 } from "../ids";
@@ -19,6 +19,8 @@ export type StoredFile = { name: string; type: string; size: number; sha256: str
 export type PutFileResult = "ok" | "no-report" | "no-blob";
 
 export type ReportStore = ReturnType<typeof createReportStore>;
+
+export type SavedRevision = { rev: number; previousJson: string; json: string };
 
 export type StoredReportRow = ReportSummary & { report: Report };
 
@@ -62,7 +64,7 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
     return inWorkspace(db.selectFrom("reports").selectAll()).where("id", "=", id).executeTakeFirst();
   }
 
-  async function insert(report: Report, id: string, timestamp: string): Promise<ReportsTable | null> {
+  async function insert(report: Report, id: string, timestamp: string, by: string | null): Promise<ReportsTable | null> {
     const document: Report = { ...report, id };
     const values: ReportsTable = {
       id,
@@ -72,6 +74,7 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
       rev: 1,
       created_at: timestamp,
       updated_at: timestamp,
+      updated_by: by,
       json: serializeReport(document),
     };
     return guarded(async (trx) => {
@@ -110,21 +113,21 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
       return found ? { ...summaryOf(found), report: readReport(found) } : null;
     },
 
-    async create(report: Report): Promise<StoredReportRow> {
+    async create(report: Report, by: string | null = null): Promise<StoredReportRow> {
       const timestamp = now().toISOString();
       let id = report.id || uuidv7();
       for (;;) {
-        const inserted = await insert(report, id, timestamp);
+        const inserted = await insert(report, id, timestamp, by);
         if (inserted) return { ...summaryOf(inserted), report: readReport(inserted) };
         id = uuidv7();
       }
     },
 
     /**
-     * One compare-and-set UPDATE: of two saves from the same `baseRev`, exactly one matches the row. `restore`: the save
-     * restores a version, so bindings of sources it removes wait out gc's grace.
+     * One compare-and-set UPDATE: of two saves from the same `baseRev`, exactly one matches the row. `within` runs in
+     * the same transaction once the row is written, and stops the save by throwing.
      */
-    async save(id: string, report: Report, baseRev: number, by: string | null = null, opts: { restore?: boolean } = {}): Promise<SaveResult> {
+    async save(id: string, report: Report, baseRev: number, by: string | null = null, within?: (trx: Db, saved: SavedRevision) => Promise<void>): Promise<SaveResult> {
       const document: Report = { ...report, id };
       const nextJson = serializeReport(document);
       const at = now().toISOString();
@@ -141,7 +144,8 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
           .executeTakeFirst();
         if (saved) {
           await writeRefs(trx, workspaceId, id, { kind: "report", id }, nextJson);
-          await dropRemovedSourceBindings(trx, id, previous?.json ?? "{}", nextJson, opts.restore ? at : undefined);
+          await keepRemovedSourceBindings(trx, id, previous!.json, nextJson, at);
+          await within?.(trx, { rev: Number(saved.rev), previousJson: previous!.json, json: nextJson });
         }
         return saved;
       });
@@ -382,9 +386,12 @@ export function createReportStore(db: Db, options: ReportStoreOptions) {
       await db.deleteFrom("report_files").where("workspace_id", "=", workspaceId).where("report_id", "=", reportId).where("file_id", "=", fileId).execute();
     },
 
+    /** An editor deletes the listed files its report doesn't name, so one that only an AI change names is left out. */
     async listFiles(reportId: string): Promise<string[]> {
       const rows = await db.selectFrom("report_files").select("file_id").where("workspace_id", "=", workspaceId).where("report_id", "=", reportId).execute();
-      return rows.map((r) => r.file_id);
+      const changes = await db.selectFrom("ai_changes").select(["before_json", "after_json"]).where("report_id", "=", reportId).execute();
+      const kept = new Set(changes.flatMap((change) => [change.before_json, change.after_json]).flatMap((json) => (json ? referencesOf(json).fileIds : [])));
+      return rows.map((r) => r.file_id).filter((fileId) => !kept.has(fileId));
     },
   };
 }

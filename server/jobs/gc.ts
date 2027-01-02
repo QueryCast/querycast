@@ -1,4 +1,5 @@
 import type { BlobStore } from "../blobs/blobStore";
+import { pruneAiRecords } from "../ai/changes";
 import { createBlobStore } from "../blobs/selectBlobStore";
 import { isReferenced } from "../blobs/refs";
 import { pruneExpiredLiveCache } from "../live/cache";
@@ -24,7 +25,9 @@ export async function collectGarbage(db: Db, blobs: BlobStore, now = Date.now(),
   if (signal?.aborted) return 0;
   await pruneVersions(db, now);
   if (signal?.aborted) return 0;
-  // A binding whose source no saved revision holds (bound, then undone before saving) stops keeping its snapshot.
+  await pruneAiRecords(db, new Date(cutoff));
+  if (signal?.aborted) return 0;
+  // A binding whose source no saved revision holds (removed, or bound and undone before saving) stops keeping its snapshot.
   await dropOrphanBindings(db, new Date(cutoff));
   if (signal?.aborted) return 0;
   let deleted = 0;

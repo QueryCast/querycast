@@ -3,6 +3,7 @@ import { signOut as leave } from "../app/authClient";
 import { accountEmail, deleteSignedInAccount, googleConnectOffered, openPlanUrl, workspaceManageUrl } from "../app/library";
 import { useAsyncAction } from "../hooks/useAsyncAction";
 import { Button } from "./ui/Button";
+import { AiConnectionsDialog } from "./AiConnectionsDialog";
 import { GoogleConnectionDialog } from "./GoogleConnectionDialog";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { Icon } from "./ui/Icon";
@@ -25,6 +26,7 @@ export function AccountMenu({ showDeleteAccount = false, compact = false, report
   const [open, setOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [googleOpen, setGoogleOpen] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
   const email = accountEmail();
   const manageUrl = workspaceManageUrl();
   const menuRef = useRef<HTMLDivElement>(null);
@@ -137,6 +139,19 @@ export function AccountMenu({ showDeleteAccount = false, compact = false, report
               Google connection…
             </button>
           )}
+          <button
+            type="button"
+            role="menuitem"
+            className={ITEM_CLASS}
+            disabled={busy}
+            onClick={() => {
+              setOpen(false);
+              setAiOpen(true);
+            }}
+          >
+            <Icon name="sparkle" size={14} className="shrink-0 text-muted-foreground" />
+            AI connections…
+          </button>
           {manageUrl && (
             <button
               type="button"
@@ -212,6 +227,7 @@ export function AccountMenu({ showDeleteAccount = false, compact = false, report
         </div>
       </Popover>
 
+      {aiOpen && <AiConnectionsDialog onClose={() => setAiOpen(false)} />}
       {googleOpen && <GoogleConnectionDialog onClose={() => setGoogleOpen(false)} />}
 
       {showDeleteAccount && confirming && (

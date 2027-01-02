@@ -20,54 +20,61 @@ async function rename(page: Page, name: string) {
   await page.getByLabel("Report name").blur();
 }
 
-async function twoTabs(page: Page) {
+/** Both tabs change the name while `other` can't reach the server, so they meet when it can again. */
+async function conflict(page: Page) {
   const id = await newReport(page);
   const other = await page.context().newPage();
   await other.goto(page.url());
   await expect(other.getByLabel("Report name")).toBeVisible();
+  await other.route("**/api/reports/**", (route) => route.abort());
   const theirs = `Theirs ${Date.now()}`;
   await rename(page, theirs);
-  await expect(status(page)).toHaveText("Saved");
   await expect.poll(() => serverName(page, id)).toBe(theirs);
-  return { id, other, theirs };
-}
-
-async function conflict(other: Page): Promise<string> {
   const mine = `Mine ${Date.now()}`;
   await rename(other, mine);
-  await expect(dialog(other)).toBeVisible({ timeout: 10_000 });
-  return mine;
+  await expect(status(other)).toHaveText(/Offline/);
+  await other.unroute("**/api/reports/**");
+  await expect(dialog(other)).toBeVisible({ timeout: 15_000 });
+  return { id, other, theirs, mine };
 }
 
-test("two tabs editing one report get the conflict dialog (no Overwrite, Escape blocked), and Reload drops this tab's change", async ({ page }) => {
-  const { id, other, theirs } = await twoTabs(page);
-  await conflict(other);
-  await expect(dialog(other).getByRole("button", { name: "Reload" })).toBeVisible();
-  await expect(dialog(other).getByRole("button", { name: "Overwrite" })).toHaveCount(0);
-  await expect(dialog(other).getByRole("button", { name: "Save as copy" })).toBeVisible();
-  await expect(other.getByText("Could not save draft")).toHaveCount(0);
+test("a change made in one tab appears in the other, which keeps saving", async ({ page }) => {
+  const id = await newReport(page);
+  const other = await page.context().newPage();
+  await other.goto(page.url());
+  await expect(other.getByLabel("Report name")).toBeVisible();
+  await rename(page, "From the first tab");
+  await other.bringToFront();
+  await expect(other.getByLabel("Report name")).toHaveValue("From the first tab", { timeout: 15_000 });
+  await rename(other, "From the second tab");
+  await expect.poll(() => serverName(page, id)).toBe("From the second tab");
+  await expect(dialog(other)).toHaveCount(0);
+});
+
+test("two tabs that changed the same thing ask which to keep (Escape blocked), and Use theirs drops this tab's change", async ({ page }) => {
+  const { id, other, theirs } = await conflict(page);
+  await expect(dialog(other)).toContainText("The report's name");
   await expect(status(other)).toHaveText("Not saved");
   expect(await serverName(page, id)).toBe(theirs);
   await other.keyboard.press("Escape");
   await expect(dialog(other)).toBeVisible();
 
-  await dialog(other).getByRole("button", { name: "Reload" }).click();
+  await dialog(other).getByRole("button", { name: "Use theirs" }).click();
   await expect(dialog(other)).toHaveCount(0);
   await expect(other.getByLabel("Report name")).toHaveValue(theirs);
   await expect(status(other)).toHaveText("Saved");
   expect(await serverName(page, id)).toBe(theirs);
+});
 
-  const next = `After reload ${Date.now()}`;
-  await rename(other, next);
-  await expect.poll(() => serverName(page, id)).toBe(next);
+test("Keep mine saves this tab's version", async ({ page }) => {
+  const { id, other, mine } = await conflict(page);
+  await dialog(other).getByRole("button", { name: "Keep mine" }).click();
   await expect(dialog(other)).toHaveCount(0);
-  await other.reload();
-  await expect(other.getByLabel("Report name")).toHaveValue(next);
+  await expect.poll(() => serverName(page, id)).toBe(mine);
 });
 
 test("Save as copy keeps both: the other change stays, this tab's version opens as a new report", async ({ page }) => {
-  const { id, other, theirs } = await twoTabs(page);
-  const mine = await conflict(other);
+  const { id, other, theirs, mine } = await conflict(page);
   await dialog(other).getByRole("button", { name: "Save as copy" }).click();
   await expect(other).toHaveURL((url) => url.pathname.startsWith("/r/") && decodeURIComponent(url.pathname.slice(3)) !== id);
   await expect(other.getByLabel("Report name")).toHaveValue(`${mine} (copy)`);

@@ -8,6 +8,7 @@ import type { ChartType, ControlType, DataWidget, Field, ImageContent, Page, Wid
 import { isControlType } from "../query/interaction";
 import { disambiguateUrlName, takenUrlNames, uniqueUrlName, urlNameOnFieldChange } from "../query/urlNames";
 import { useUiStore } from "../ui/store";
+import { toastCanvas } from "../ui/toasts";
 import { copyableStyle, moveGroup, validateGrouping } from "./canvasTools";
 import { defaultControlField, defaultSpecFor, specForDroppedField, type Cardinality, type DefaultSpec } from "./defaults";
 import { canBeReportControl, CHART_META, CONTROL_META, GRID_COLS, isChartType } from "./meta";
@@ -368,12 +369,12 @@ export function nudgeWidgets(ids: readonly string[], dx: number, dy: number): vo
   const selected = all.filter((w) => unique.includes(w.id));
   if (selected.length === 0) return;
   if (selected.some((w) => w.locked)) {
-    ui().showCanvasNotice("Unlock selected widgets to move them");
+    toastCanvas("Unlock selected widgets to move them");
     return;
   }
   const moved = moveGroup(all, unique, dx, dy, GRID_COLS);
   if (!moved) {
-    ui().showCanvasNotice("Can't move there: it would overlap another chart or control");
+    toastCanvas("Can't move there: it would overlap another chart or control");
     return;
   }
   doc().applyLayouts(page.id, moved, { coalesceKey: `nudge:${[...unique].sort().join(",")}` });
@@ -409,7 +410,7 @@ export function copyWidgetStyle(widgetId?: string | null): boolean {
   if (!widget) return false;
   const style = copyableStyle(widget);
   if (!style) {
-    ui().showCanvasNotice("This widget has no copyable style");
+    toastCanvas("This widget has no copyable style");
     return false;
   }
   ui().setCopiedStyle(style);
@@ -422,7 +423,7 @@ export function pasteStyleToWidgets(targetIds?: readonly string[]): boolean {
   if (!copied || ids.length === 0) return false;
   const applied = doc().pasteStyle(copied, ids);
   if (!applied) {
-    ui().showCanvasNotice(ids.length > 1 ? "Copied style isn't compatible with the selected widgets" : "Copied style isn't compatible with this widget");
+    toastCanvas(ids.length > 1 ? "Copied style isn't compatible with the selected widgets" : "Copied style isn't compatible with this widget");
   }
   return applied;
 }
@@ -432,7 +433,7 @@ export function groupSelection(ids?: readonly string[]): string | null {
   if (targetIds.length < 2) return null;
   const check = validateGrouping(doc().report.pages, targetIds);
   if (!check.ok) {
-    ui().showCanvasNotice(check.reason);
+    toastCanvas(check.reason);
     return null;
   }
   return doc().groupWidgets(targetIds);

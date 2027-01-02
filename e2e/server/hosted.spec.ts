@@ -151,7 +151,7 @@ test("user B joins through an edit link, later opens the report from Shared with
     await expect(bea.page).toHaveURL(`${appUrl}/r/${encodeURIComponent(reportId)}`);
     await expectInDataPanel(bea.page, "2 rows");
     await bea.page.getByRole("button", { name: "Save a copy" }).click();
-    const saved = bea.page.getByRole("status").filter({ hasText: "Saved a copy to your library as “Copy of Client plan”" });
+    const saved = bea.page.getByRole("region", { name: "Notifications" }).getByRole("listitem").filter({ hasText: "Saved a copy to your library as “Copy of Client plan”" });
     await expect(saved).toBeVisible();
     await saved.getByRole("link", { name: "Open copy" }).click();
     await expect(bea.page).toHaveURL(/\/r\//);

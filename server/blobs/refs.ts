@@ -1,5 +1,5 @@
 /**
- * Written with every report or version row, so gc reads rows, never report JSON. File ids are resolved to their sha256
+ * Written with every report, version or AI change row, so gc reads rows, never report JSON. File ids are resolved to their sha256
  * at write time: `report_files` holds only the current mapping, so a version naming a since-replaced image would
  * otherwise lose its bytes.
  */
@@ -7,7 +7,7 @@
 import type { Db } from "../db/schema";
 import { SHA256_PATTERN } from "./blobStore";
 
-export type RefOwner = { kind: "report" | "version"; id: string };
+export type RefOwner = { kind: "report" | "version" | "ai_change"; id: string };
 
 /** A malformed row names nothing. */
 export function referencesOf(json: string): {
@@ -123,6 +123,8 @@ export async function writeRefs(db: Db, workspaceId: string, reportId: string, o
 export async function deleteReportRefs(db: Db, workspaceId: string, reportId: string): Promise<void> {
   const versions = db.selectFrom("report_versions").select("id").where("workspace_id", "=", workspaceId).where("report_id", "=", reportId);
   await db.deleteFrom("blob_refs").where("workspace_id", "=", workspaceId).where("owner_kind", "=", "version").where("owner_id", "in", versions).execute();
+  const changes = db.selectFrom("ai_changes").select("id").where("workspace_id", "=", workspaceId).where("report_id", "=", reportId);
+  await db.deleteFrom("blob_refs").where("workspace_id", "=", workspaceId).where("owner_kind", "=", "ai_change").where("owner_id", "in", changes).execute();
   await db.deleteFrom("blob_refs").where("workspace_id", "=", workspaceId).where("owner_kind", "=", "report").where("owner_id", "=", reportId).execute();
 }
 

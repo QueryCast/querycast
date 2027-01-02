@@ -1,6 +1,6 @@
 import { useEffectEvent, useLayoutEffect } from "react";
 import { bootApp } from "../app/boot";
-import { isEmbedRoute, parseShareRouteToken, parseVersionRoute, type InitialReportLoad } from "../app/earlyStart";
+import { isEmbedRoute, parseProposalRoute, parseShareRouteToken, parseVersionRoute, type InitialReportLoad } from "../app/earlyStart";
 import { viewLinkBaseUrl } from "../app/shareLinks";
 import { useHistoryShortcuts } from "../hooks/useHistoryShortcuts";
 import { useImagePaste } from "../hooks/useImagePaste";
@@ -177,9 +177,10 @@ const BONE = "animate-pulse rounded-md motion-reduce:animate-none";
 export function ReportLoadingShell() {
   const { pathname } = window.location;
   const view =
-    useUiStore((s) => s.mode === "view" || s.shareViewOnly || s.versionPreview !== null) ||
+    useUiStore((s) => s.mode === "view" || s.shareViewOnly || s.preview !== null) ||
     parseShareRouteToken(pathname) !== null ||
-    parseVersionRoute(pathname) !== null;
+    parseVersionRoute(pathname) !== null ||
+    parseProposalRoute(pathname) !== null;
   return (
     <div className="flex h-full flex-col" aria-busy="true">
       <span className="sr-only">Loading report</span>

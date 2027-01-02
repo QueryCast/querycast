@@ -213,6 +213,14 @@ Each entry is an origin: `https://` or `http://`, a host (`*.` allows every subd
 
 The list says where reports may appear, not who can see them: anyone who can see a page with an embed can read the link from it and open the report.
 
+### AI tools
+
+People can connect AI tools that build and edit their reports (see [AI tools](ai-tools.md)). There is nothing to turn on: tools connect at `/mcp` on the server's address.
+
+- **Signing in from a tool** needs `QUERYCAST_AUTH=accounts` and an `https://` `QUERYCAST_BASE_URL` (or `localhost`). Elsewhere, people use access tokens.
+- **Tools that run on the web**, such as Claude or ChatGPT in the browser, call the server from the internet, so it must be reachable from there. A proxy must pass `/mcp` and `/.well-known/` through, `Authorization` header included.
+- **Suspending or removing a person** stops their tools too. Changing `QUERYCAST_AUTH_SECRET` makes tools that signed in connect again; access tokens keep working, including after restoring a backup.
+
 ### Private Google Sheets
 
 Public and published Google Sheets work out of the box with no configuration. To let report authors sign in with Google and pick private spreadsheets, configure a Google Cloud project and give its client ID and API key to the server:
@@ -338,7 +346,7 @@ How uploads are checked: each signed upload link is for exactly one file size an
 
 ### Cleaning up stored files (gc)
 
-Data snapshots and images are stored once per distinct file. When a report is deleted, or a snapshot or image is replaced, the old file stays stored (on disk or in the bucket) until nothing uses it: no report, no saved version of a report, no current image. Garbage collection deletes such files once they are also more than 7 days old. It also thins each report's version history: every version from the last 30 days stays, and older ones keep only the last version of each day. A report keeps at most 50 versions and about 10 MB of them: past that, the newest 20 and then the last version of each day are kept first. One server per database runs garbage collection in the background about once a day. You can also run it immediately with this command.
+Data snapshots and images are stored once per distinct file. When a report is deleted, or a snapshot or image is replaced, the old file stays stored (on disk or in the bucket) until nothing uses it: no report, no saved version of a report, no current image. Garbage collection deletes such files once they are also more than 7 days old. It also drops AI changes and unanswered proposals older than that, so they can no longer be undone or applied. It thins each report's version history: every version from the last 30 days stays, and older ones keep only the last version of each day. A report keeps at most 50 versions and about 10 MB of them: past that, the newest 20 and then the last version of each day are kept first. One server per database runs garbage collection in the background about once a day. You can also run it immediately with this command.
 
 ```bash
 querycast job gc

@@ -5,6 +5,7 @@ import { applyBoundSources, readBoundSources } from "./boundSources";
 import { takeEarlyFetch } from "./earlyFetch";
 import { sha256Hex } from "./sha256";
 import type {
+  AiChange,
   FileRepository,
   ReportRepository,
   ReportSummary,
@@ -202,6 +203,30 @@ export function createHttpReportRepository(options: HttpRepositoryOptions = {}):
       } catch (err) {
         return { ok: false, reason: "error", error: formatSaveError(err) };
       }
+    },
+
+    async sync(id) {
+      try {
+        const res = await request(`/api/reports/${enc(id)}/sync`);
+        return res.ok ? ((await res.json()) as { rev: number; changes: AiChange[] }) : null;
+      } catch {
+        return null;
+      }
+    },
+
+    async getAiChange(id, changeId) {
+      const res = await request(`/api/reports/${enc(id)}/ai-changes/${enc(changeId)}`);
+      if (res.status === 404) return null;
+      if (!res.ok) throw await failure(res, "Loading the change");
+      const body = (await res.json()) as { change: AiChange; before: unknown; after: unknown };
+      const [before, after] = [parseReport(JSON.stringify(body.before)), parseReport(JSON.stringify(body.after))];
+      if (!before.ok || !after.ok) throw new Error("This change could not be read.");
+      return { change: body.change, before: before.report, after: after.report };
+    },
+
+    async settleAiChange(id, changeId) {
+      const res = await request(`/api/reports/${enc(id)}/ai-changes/${enc(changeId)}`, { method: "DELETE" });
+      if (!res.ok) throw await failure(res, "Closing the change");
     },
   };
 }

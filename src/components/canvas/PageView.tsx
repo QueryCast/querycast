@@ -11,6 +11,7 @@ import { useDocumentStore } from "../../document/store";
 import type { DataWidget, DecorationWidget, Page, Widget, WidgetLayout } from "../../document/types";
 import { useBoxWidth } from "../../hooks/useBoxWidth";
 import { useUiStore } from "../../ui/store";
+import { toastCanvas } from "../../ui/toasts";
 import { DEVICE_WIDTH, useViewportStore } from "../../ui/viewport";
 import { insertChart } from "../../widgets/actions";
 import { alignmentGuides, decorationPaintOrder, moveGroup } from "../../widgets/canvasTools";
@@ -377,7 +378,7 @@ export function PageView() {
 
     if (gd.hasLocked) {
       setRevert(next);
-      useUiStore.getState().showCanvasNotice("Unlock all selected widgets to move them together");
+      toastCanvas("Unlock all selected widgets to move them together");
       return;
     }
 
@@ -387,11 +388,7 @@ export function PageView() {
       const outOfBounds = allWidgets
         .filter((w) => gd.memberIds.includes(w.id))
         .some((w) => w.layout.x + dx < 0 || w.layout.x + dx + w.layout.w > cols || w.layout.y + dy < 0);
-      useUiStore
-        .getState()
-        .showCanvasNotice(
-          outOfBounds ? "Can't move outside the page grid" : "Can't move here: it would overlap another chart or control",
-        );
+      toastCanvas(outOfBounds ? "Can't move outside the page grid" : "Can't move here: it would overlap another chart or control");
       return;
     }
 

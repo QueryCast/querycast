@@ -1,12 +1,13 @@
 import { Fragment, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { formatExactTime, formatLastEdited } from "../app/formatTime";
-import { googleConnectOffered, hasPersonalWorkspace, hasSignIn, openPlanUrl, warmGoogleConnect, type WorkspaceUsage } from "../app/library";
+import { googleConnectOffered, hasPersonalWorkspace, hasSignIn, isShareViewSession, openPlanUrl, serverAuthMode, warmGoogleConnect, type WorkspaceUsage } from "../app/library";
 import { useAsyncAction } from "../hooks/useAsyncAction";
 import { LimitError } from "../persistence/httpRepositories";
 import type { ReportSummary, SharedReportSummary } from "../persistence/repositories";
 import { Button, IconButton } from "./ui/Button";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { AccountMenu } from "./AccountMenu";
+import { AiConnectionsDialog } from "./AiConnectionsDialog";
 import { GoogleConnectionDialog } from "./GoogleConnectionDialog";
 import { ReplaceGoogleAccountPrompt } from "./ReplaceGoogleAccountPrompt";
 import { Icon, type IconName } from "./ui/Icon";
@@ -19,9 +20,26 @@ function GoogleConnectionButton() {
     <>
       <Button variant="ghost" size="lg-sm" onClick={() => setOpen(true)}>
         <Icon name="link" size={14} className="shrink-0" />
-        Google connection
+        <span>
+          Google<span className="hidden sm:inline"> connection</span>
+        </span>
       </Button>
       {open && <GoogleConnectionDialog onClose={() => setOpen(false)} />}
+    </>
+  );
+}
+
+function AiConnectionsButton() {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <Button variant="ghost" size="lg-sm" onClick={() => setOpen(true)}>
+        <Icon name="sparkle" size={14} className="shrink-0" />
+        <span>
+          AI<span className="hidden sm:inline"> connections</span>
+        </span>
+      </Button>
+      {open && <AiConnectionsDialog onClose={() => setOpen(false)} />}
     </>
   );
 }
@@ -41,6 +59,7 @@ function LibraryShell({ showSignOut = false, children }: { showSignOut?: boolean
           </a>
           <div className="flex min-w-0 items-center gap-1">
             {!hasSignIn() && googleConnectOffered() && <GoogleConnectionButton />}
+            {serverAuthMode() === "none" && !isShareViewSession() && <AiConnectionsButton />}
             {showSignOut && <AccountMenu showDeleteAccount={hasPersonalWorkspace()} />}
           </div>
         </div>

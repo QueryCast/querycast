@@ -12,12 +12,15 @@ import { isViewMode, setViewModeHash } from "../persistence/viewLink";
 import { filtersFromUrlPresets, presetParamsFromLocation } from "../query/urlPresets";
 import { startInteractionSync } from "../ui/interaction";
 import { useUiStore, type Mode } from "../ui/store";
+import { toastOutcome } from "../ui/toasts";
 import { preloadECharts } from "../widgets/charts/EChart";
 import { reportHasECharts, resolveBootReport, type InitialReportLoad } from "./earlyStart";
 import { releaseImageUrlsExcept } from "./imageUrls";
 import { createInFlightGuard } from "./inFlight";
-import { bindingStatusDeps, fileRepository, notifyReportClosed, readCachedFile, registerAutosaveFlush, reportRepository, reportSession, warmGoogleConnect } from "./library";
+import { applySentChange, showAiChanges } from "./aiChanges";
+import { bindingStatusDeps, fileRepository, notifyReportClosed, readCachedFile, registerAutosaveFlush, registerTakenIn, reportRepository, reportSession, warmGoogleConnect } from "./library";
 import { loadLiveBindingsFor, useLiveBindings } from "./liveBindings";
+import { startReportSync } from "./reportSync";
 import { startUrlPresetSync } from "./urlPresetSync";
 import { startBoundPolling } from "./boundPolling";
 import { isBoundSource, useBoundSources } from "./sheetBindings";
@@ -88,6 +91,32 @@ function autosave(): AutosaveHandle {
   return handle;
 }
 
+// Sources can come and go with a save made elsewhere. What the browser keeps beside them is loaded again only then,
+// since doing so also restarts their polling.
+function followSources(remote: StoredReport, before: Report): void {
+  const known = new Map(before.dataSources.map((ds) => [ds.id, ds]));
+  const report = doc().report;
+  const added = report.dataSources.filter((ds) => !known.has(ds.id));
+  const gotData = report.dataSources.filter((ds) => ds.snapshot && known.has(ds.id) && !known.get(ds.id)!.snapshot);
+  markSourcesReady({ dataSources: [...added, ...gotData] });
+  if (added.length === 0 && report.dataSources.length === known.size) return;
+  useBoundSources.getState().reset(remote.bindings);
+  loadLiveBindingsOf({ ...remote, report });
+}
+
+async function syncReport(): Promise<boolean> {
+  const changes = await reportSession.sync();
+  if (changes) showAiChanges(changes);
+  return changes !== null;
+}
+
+function applySent(reportId: string): void {
+  void applySentChange(reportId).then(
+    (message) => message && toastOutcome({ kind: "success", message }),
+    (error: unknown) => toastOutcome({ kind: "error", message: `Could not apply it: ${error instanceof Error ? error.message : String(error)}` }),
+  );
+}
+
 function replayUnsaved(): void {
   void reportSession.replay().then((result) => {
     if (!result) return;
@@ -113,16 +142,26 @@ export function reloadChangedReport(): Promise<void> {
   });
 }
 
+/** Stops autosave, and saves an edit it still held, had handed over or had failed to save. */
+async function finishSaving(): Promise<{ ok: true } | { ok: false; error: string }> {
+  const unsaved = (stopAutosave?.hasUnsaved() ?? false) || reportSession.status() !== "saved";
+  stopAutosave?.();
+  if (!unsaved) return { ok: true };
+  for (;;) {
+    const report = doc().report;
+    const saved = await reportSession.save(report);
+    // Still editable meanwhile, with no autosave to notice.
+    if (doc().report === report) return saved;
+  }
+}
+
 /**
- * Saves first while an edit is unsaved (held by autosave, or handed over but failed), and stops if that save fails, so the
- * restore never drops one. Then opens the restored report as Reload does: the undo history starts again, and restoring the
+ * Stops if an unsaved edit can't be saved first, so the restore never drops one. Then opens the restored report as Reload does: the undo history starts again, and restoring the
  * version listed before the restore undoes it.
  */
 export function restoreReportVersion(versionId: string): Promise<{ ok: true } | { ok: false; error: string }> {
   return actionGuard.run("restore-version", async () => {
-    const unsaved = (stopAutosave?.hasUnsaved() ?? false) || reportSession.status() !== "saved";
-    stopAutosave?.();
-    const saved = unsaved ? await reportSession.save(doc().report) : { ok: true as const };
+    const saved = await finishSaving();
     const restored = saved.ok ? await reportSession.restore(versionId) : saved;
     if (restored.ok && "stored" in restored) {
       useBoundSources.getState().reset(restored.stored.bindings);
@@ -134,6 +173,14 @@ export function restoreReportVersion(versionId: string): Promise<{ ok: true } | 
     if (!restored.ok) return { ok: false, error: restored.error };
     showOpenedReport(doc().report);
     return { ok: true };
+  });
+}
+
+export function settleConflict(prefer: "local" | "remote"): Promise<void> {
+  return actionGuard.run("conflict", async () => {
+    const saved = await reportSession.resolveConflict(prefer);
+    ui().setAutosaveError(saved.ok || saved.reason === "conflict" || reportSession.status() === "offline" ? null : saved.error);
+    if (!saved.ok && reportSession.conflict()) throw new Error(saved.error);
   });
 }
 
@@ -217,7 +264,8 @@ export function openReport(report: Report, bundleFiles?: BundleFile[]): Promise<
     } catch (err) {
       failure = err instanceof Error && err.message ? err.message : "Could not add the report to the server.";
     }
-    stopAutosave?.();
+    // One that fails stays on this device, and comes back when that report is opened again.
+    await finishSaving();
     activate(stored);
     doc().loadReport(stored?.report ?? report);
     stopAutosave = autosave();
@@ -249,7 +297,8 @@ export function bootApp(preloaded?: InitialReportLoad, opts: { shareViewOnly?: b
     ui().setShareViewOnly(true);
   } else {
     reportSession.subscribeStatus((status) => ui().setSaveStatus(status));
-    reportSession.subscribeConflict((conflict) => ui().setSaveConflict(conflict !== null));
+    reportSession.subscribeConflict((conflict) => ui().setSaveConflict(conflict));
+    registerTakenIn(followSources);
     window.addEventListener("online", replayUnsaved);
     window.addEventListener("pagehide", () => {
       const id = reportSession.activeId();
@@ -315,6 +364,8 @@ export function bootApp(preloaded?: InitialReportLoad, opts: { shareViewOnly?: b
       startUrlPresetSync();
       stopAutosave = autosave();
       if (hasUnsaved) replayUnsaved();
+      if (stored) applySent(stored.id);
+      void startReportSync({ sync: syncReport }).now();
       const report = doc().report;
       resetSources(report);
       openLinkedSource(report);

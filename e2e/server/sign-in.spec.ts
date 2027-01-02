@@ -48,14 +48,14 @@ test("an added account sets its password from the link, signs in with it, and is
 
   await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
   await signInWithPassword(page, "lin@team.example", "wrong password");
-  await expect(page.getByRole("alert")).toContainText("That email and password don't match an account here.");
+  await expect(page.getByRole("alert").filter({ hasText: "That email and password don't match an account here." })).toBeVisible();
   await signInWithPassword(page, "lin@team.example", "correct horse battery");
   await expect(page.getByRole("heading", { name: "Create your first report" })).toBeVisible();
 
   await page.goto(link);
   await page.getByLabel("New password").fill("another password");
   await page.getByRole("button", { name: "Set password" }).click();
-  await expect(page.getByRole("alert")).toContainText("This link has been used or has expired.");
+  await expect(page.getByRole("alert").filter({ hasText: "This link has been used or has expired." })).toBeVisible();
 });
 
 test("an allowed email signs in, comes back to the page that asked, uses the library and signs out", async ({ page }) => {

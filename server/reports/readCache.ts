@@ -11,8 +11,8 @@ export type ReportRead = { summary: ReportSummary; reportJson: string };
 export type ReportReadCache = ReturnType<typeof createReportReadCache>;
 
 /**
- * Spares validating a large report again for each person who opens it. Keyed by the stored JSON itself, not `rev`:
- * unlinking a sheet writes its last data into the report without a new `rev`, sometimes from another process.
+ * Spares validating a large report again for each person who opens it. Keyed by the stored JSON itself, so nothing
+ * has to say when it changed.
  */
 export function createReportReadCache() {
   const entries = new Map<string, { json: string; bytes: number }>();

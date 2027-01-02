@@ -47,7 +47,7 @@ function usePaletteState() {
         clipboardWidgets: s.clipboardWidgets,
         dataPanelOpen: s.dataPanelOpen,
         panelOpen: inspectorShown(s),
-        versionPreview: s.versionPreview,
+        preview: s.preview,
         shareViewOnly: s.shareViewOnly,
       })),
     ),
@@ -89,7 +89,7 @@ function viewCommands({ doc, ui, actions, showShortcuts }: PaletteInput): Comman
   const navigable = (report.layout?.navigation ?? "tabs") !== "hidden" && visible.length > 1;
   const active = resolvePage(report.pages, ui.activePageId);
   const commands: CommandEntry[] = navigable ? pageCommands(visible, active) : [];
-  if (!ui.versionPreview) {
+  if (!ui.preview) {
     commands.push(
       jobCommand(actions.running, { id: "copy-link", label: "Copy link", group: "Report", icon: "copy", run: () => actions.copyLink(false) }),
       jobCommand(actions.running, {

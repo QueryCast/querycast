@@ -7,10 +7,8 @@ import { useDataStatus, type SourceStatus } from "../data/status";
 import type { DataSource } from "../document/types";
 import { useUiStore } from "../ui/store";
 import { VIEW_THRESHOLDS } from "../widgets/responsive";
-import { CanvasNoticePill } from "./canvas/CanvasNoticePill";
 import { CanvasToolbar } from "./canvas/CanvasToolbar";
 import { FilterBar } from "./canvas/FilterBar";
-import { NewDataPill } from "./canvas/NewDataPill";
 import { PageTabs } from "./canvas/PageTabs";
 import { PageView } from "./canvas/PageView";
 import { DropZone } from "./DropZone";
@@ -161,8 +159,6 @@ export function Canvas({ embedBar }: { embedBar?: ReactNode }) {
         {!editing && viewNav === "left" && <PageTabs placement="left" />}
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
           <PageView />
-          <NewDataPill />
-          <CanvasNoticePill />
         </div>
       </div>
       {(editing || viewNav === "tabs") && <PageTabs placement="bottom" trailing={embedBar} />}

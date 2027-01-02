@@ -20,12 +20,17 @@ export type StoredReport = ReportSummary & {
   /** `manage` is false for shared-with-me editors. */
   access?: { role: "view" | "edit"; manage: boolean };
   bindings?: BoundSources;
+  /** For an edit brought back from this device: the saved report it was made on, or `null` when that isn't known. */
+  editedFrom?: Report | null;
 };
 
 export type SharedReportSummary = ReportSummary & { owner: string | null };
 
 /** A saved earlier state of a report. `by`: who saved it, when the server knows. */
 export type ReportVersion = { id: string; rev: number; kind: "edit" | "close" | "restore"; createdAt: string; by: string | null };
+
+/** What a read-only page shows instead of the saved report. */
+export type ReportPreview = ReportVersion | { kind: "proposal"; change: AiChange };
 
 export type ReportVersionList = { currentRev: number; versions: ReportVersion[] };
 
@@ -34,6 +39,11 @@ export type SaveResult =
   | { ok: false; reason: "conflict"; currentRev: number }
   | { ok: false; reason: "not-found" }
   | { ok: false; reason: "error"; error: string; retryable?: boolean };
+
+/** What an AI tool changed in a report, or wants to change (`proposed`). */
+export type AiChange = { id: string; reportId: string; tool: string; status: "applied" | "proposed"; summary: string; createdAt: string; revAfter: number | null };
+
+export type AiChangeReports = { change: AiChange; before: Report; after: Report };
 
 export type SaveOptions = {
   keepalive?: boolean;
@@ -56,6 +66,11 @@ export interface ReportRepository {
   getVersion(id: string, versionId: string): Promise<(StoredReport & { version: ReportVersion }) | null>;
   /** Saves the version's content (under the current name) as the newest revision, optimistic-locked by `baseRev`. */
   restoreVersion(id: string, versionId: string, baseRev: number): Promise<SaveResult>;
+  /** For editors: the saved revision and what AI tools did, without the document. `null` when the server can't say. */
+  sync(id: string): Promise<{ rev: number; changes: AiChange[] } | null>;
+  /** `null` once it was applied, undone or turned down. */
+  getAiChange(id: string, changeId: string): Promise<AiChangeReports | null>;
+  settleAiChange(id: string, changeId: string): Promise<void>;
 }
 
 export interface FileRepository {

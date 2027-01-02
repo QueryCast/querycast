@@ -133,24 +133,57 @@ export async function liveBindingsOfReport(db: Db, reportId: string): Promise<Bi
 }
 
 /**
- * Run in the save's transaction. Only sources the replaced revision held and the saved one dropped count as removed: a
- * binding for a source just added in another browser, whose save has not landed yet, is in neither, and a co-editor's
- * save in that gap must not delete it. A restore (`restoredAt`) leaves them to gc's grace instead, so restoring back
- * finds the sources still bound; meanwhile they refresh nothing.
+ * Run in the save's transaction. The bindings of a source someone removed wait out gc's grace, so undo, or restoring a
+ * version, finds the source still connected; meanwhile nothing refreshes them by itself. `dropDetachedBindings` ends the wait.
  */
-export async function dropRemovedSourceBindings(trx: Db, reportId: string, previousJson: string, json: string, restoredAt?: string): Promise<number> {
+export async function keepRemovedSourceBindings(trx: Db, reportId: string, previousJson: string, json: string, at: string): Promise<void> {
   const kept = dataSourceIdsOf(json);
   const removed = [...dataSourceIdsOf(previousJson)].filter((id) => !kept.has(id));
-  if (removed.length === 0) return 0;
-  if (restoredAt !== undefined) {
-    for (const table of ["sheet_bindings", "live_bindings"] as const) {
-      await trx.updateTable(table).set({ updated_at: restoredAt }).where("report_id", "=", reportId).where("data_source_id", "in", removed).execute();
-    }
-    return 0;
+  if (removed.length === 0) return;
+  for (const table of ["sheet_bindings", "live_bindings"] as const) {
+    await trx.updateTable(table).set({ removed_at: at, updated_at: at }).where("report_id", "=", reportId).where("data_source_id", "in", removed).execute();
   }
-  const delSheets = trx.deleteFrom("sheet_bindings").where("report_id", "=", reportId).where("data_source_id", "in", removed);
-  const delLive = trx.deleteFrom("live_bindings").where("report_id", "=", reportId).where("data_source_id", "in", removed);
-  return Number((await delSheets.executeTakeFirst()).numDeletedRows) + Number((await delLive.executeTakeFirst()).numDeletedRows);
+}
+
+/**
+ * Before someone new can edit the report, so they can't bring back a source that was removed first and query it on its
+ * owner's account. A binding no save has removed belongs to a source whose first save hasn't landed yet.
+ */
+export async function dropDetachedBindings(trx: Db, reportId: string): Promise<void> {
+  const report = await trx.selectFrom("reports").select("json").where("id", "=", reportId).executeTakeFirst();
+  if (!report) return;
+  const kept = [...dataSourceIdsOf(report.json)];
+  for (const table of ["sheet_bindings", "live_bindings"] as const) {
+    await trx
+      .deleteFrom(table)
+      .where("report_id", "=", reportId)
+      .where("removed_at", "is not", null)
+      .$if(kept.length > 0, (query) => query.where("data_source_id", "not in", kept))
+      .execute();
+  }
+}
+
+/** As `dropDetachedBindings`, for someone who can now edit every report in the workspace. */
+export async function dropDetachedBindingsIn(trx: Db, workspaceId: string): Promise<void> {
+  const reports = await trx
+    .selectFrom("reports")
+    .select("id")
+    .where("workspace_id", "=", workspaceId)
+    .where((eb) =>
+      eb.or(
+        (["sheet_bindings", "live_bindings"] as const).map((table) =>
+          eb.exists(eb.selectFrom(table).select(`${table}.report_id`).whereRef(`${table}.report_id`, "=", "reports.id").where(`${table}.removed_at`, "is not", null)),
+        ),
+      ),
+    )
+    .execute();
+  for (const { id } of reports) await dropDetachedBindings(trx, id);
+}
+
+/** An AI tool's change can bring back a source it added or removed for as long as the change is kept. */
+async function inSomeChange(db: Db, { reportId, dataSourceId }: { reportId: string; dataSourceId: string }): Promise<boolean> {
+  const changes = await db.selectFrom("ai_changes").select(["before_json", "after_json"]).where("report_id", "=", reportId).execute();
+  return changes.some((change) => [change.before_json, change.after_json].some((json) => json && dataSourceIdsOf(json).has(dataSourceId)));
 }
 
 export async function bindingFor(db: Db, reportId: string, dataSourceId: string): Promise<Binding | null> {
@@ -308,10 +341,11 @@ export async function dropOrphanBindings(db: Db, before: Date): Promise<number> 
   const sheetRows = await db
     .selectFrom("sheet_bindings")
     .innerJoin("reports", "reports.id", "sheet_bindings.report_id")
-    .select(["sheet_bindings.id as id", "sheet_bindings.data_source_id as dataSourceId", "reports.json as json"])
+    .select(["sheet_bindings.id as id", "sheet_bindings.report_id as reportId", "sheet_bindings.data_source_id as dataSourceId", "reports.json as json"])
     .where("sheet_bindings.updated_at", "<", cutoff)
     .execute();
-  const sheetOrphans = sheetRows.filter((row) => !dataSourceIdsOf(row.json).has(row.dataSourceId)).map((row) => row.id);
+  const sheetOrphans: string[] = [];
+  for (const row of sheetRows) if (!dataSourceIdsOf(row.json).has(row.dataSourceId) && !(await inSomeChange(db, row))) sheetOrphans.push(row.id);
   let deleted = 0;
   if (sheetOrphans.length > 0) {
     // Still untouched: a rebind or save since the read keeps it.
@@ -326,6 +360,7 @@ export async function dropOrphanBindings(db: Db, before: Date): Promise<number> 
     .where("live_bindings.updated_at", "<", cutoff)
     .execute();
   for (const orphan of liveRows.filter((row) => !dataSourceIdsOf(row.json).has(row.dataSourceId))) {
+    if (await inSomeChange(db, orphan)) continue;
     const del = await db
       .deleteFrom("live_bindings")
       .where("report_id", "=", orphan.reportId)
@@ -513,7 +548,7 @@ export async function preserveBindingSnapshots(trx: Db, bindings: readonly Bindi
     const next = withBindingSnapshots(parsed.report, reportBindings);
     const nextJson = serializeReport(next);
     if (nextJson !== row.json) {
-      await trx.updateTable("reports").set({ json: nextJson }).where("id", "=", reportId).execute();
+      await trx.updateTable("reports").set((eb) => ({ json: nextJson, rev: eb("rev", "+", 1) })).where("id", "=", reportId).execute();
     }
     await writeRefs(trx, row.workspace_id, reportId, { kind: "report", id: reportId }, nextJson);
   }

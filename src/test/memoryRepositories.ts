@@ -83,6 +83,12 @@ export function createMemoryRepositories() {
     listVersions: missing("listVersions"),
     getVersion: missing("getVersion"),
     restoreVersion: missing("restoreVersion"),
+    async sync(id) {
+      const record = reportStore.get(id);
+      return record ? { rev: record.rev, changes: [] } : null;
+    },
+    getAiChange: missing("getAiChange"),
+    settleAiChange: missing("settleAiChange"),
   };
 
   return { reports, files, reportStore, fileStore };
