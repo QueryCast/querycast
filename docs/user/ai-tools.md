@@ -28,7 +28,8 @@ A connected tool acts as you. It can:
 - ask questions of the data in them, and use a data source from one report in another
 
 It can't share or delete reports, connect new data, write SQL, or add links and images. It can use a BigQuery,
-PostgreSQL or ClickHouse source, or a private Google Sheet, in another report only if you are the person who connected it.
+PostgreSQL, ClickHouse or MySQL source, or a private Google Sheet, in another report only if you are the person who
+connected it.
 
 What a tool reads, including rows of your data, is sent to the company that runs it. Connect only tools you trust with
 that data. Text inside your data can also try to give an AI instructions, so check what it made before you rely on it.
