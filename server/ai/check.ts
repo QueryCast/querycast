@@ -8,7 +8,7 @@ import { appliedFilters } from "../../src/query/savedFilters";
 import { resolveCalendar, todayIso, type ClosedDateRange } from "../../src/query/calendar";
 import { COMPARISON_SERIES_SUFFIX, type ComparisonStatus } from "../../src/query/comparisonSpec";
 import { filtersFromDefaults, isControlType } from "../../src/query/interaction";
-import { liveQuerySchemaSignature, MAX_LIVE_BATCH_ITEMS, projectFieldsForQuery, projectParametersForQuery, scopeControlFilters, type LiveQueryRequest } from "../../src/query/liveProtocol";
+import { liveQuerySchemaSignature, MAX_LIVE_BATCH_ITEMS, projectFieldsForQuery, projectParametersForQuery, scopeControlFilters, scopeFiltersForWidget, type LiveQueryRequest } from "../../src/query/liveProtocol";
 import type { QueryResult } from "../../src/query/result";
 import { isLiveSource, type DataSource, type DataWidget, type FilterState, type Report } from "../../src/document/types";
 import { autoTitle, metricDisplayName } from "../../src/widgets/title";
@@ -103,7 +103,7 @@ function requestFor(report: Report, pageId: string, widget: DataWidget, ds: Data
     calendar,
   };
   if (!isControlType(widget.type)) {
-    return { ...base, kind: "widget", widget, interaction: { filters: active, drill: {} }, today, ...(report.namedPeriods?.length && { namedPeriods: report.namedPeriods }) };
+    return { ...base, kind: "widget", widget, interaction: { filters: scopeFiltersForWidget(widget, active), drill: {} }, today, ...(report.namedPeriods?.length && { namedPeriods: report.namedPeriods }) };
   }
   const dimension = widget.query.dimensions[0];
   if (widget.type === "dropdown" || widget.type === "multiselect" || widget.type === "fixedlist") return { ...base, kind: "controlOptions", widget, filters: scopeControlFilters(widget, active) };

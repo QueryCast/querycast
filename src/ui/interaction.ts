@@ -115,9 +115,16 @@ export function clearCrossFilter(widgetId: string): void {
   ui().clearFilter(crossFilterKey(widgetId));
 }
 
-export function setControlFilter(widget: Pick<DataWidget, "id" | "dataSourceId">, clause: FilterClause | null): void {
+export function setControlFilter(widget: Pick<DataWidget, "id" | "dataSourceId" | "targetWidgetIds">, clause: FilterClause | null): void {
   if (clause === null) ui().clearFilter(widget.id);
-  else ui().setFilter(widget.id, { dataSourceId: widget.dataSourceId, sourceWidgetId: widget.id, clause });
+  else {
+    ui().setFilter(widget.id, {
+      dataSourceId: widget.dataSourceId,
+      sourceWidgetId: widget.id,
+      ...(widget.targetWidgetIds !== undefined && { targetWidgetIds: [...widget.targetWidgetIds] }),
+      clause,
+    });
+  }
 }
 
 export function saveControlDefault(widgetId: string): void {

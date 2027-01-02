@@ -4,6 +4,7 @@
  * viewer cannot alter queries; editors may send drafts. Imported by the server: no browser, React or DuckDB imports.
  */
 import type {
+  ActiveFilter,
   BigQueryTableRef,
   CalendarSettings,
   DataSource,
@@ -21,6 +22,7 @@ import type {
 import { semanticOf } from "../document/fieldSemantics";
 import { sha256HexFallback } from "../persistence/sha256";
 import type { ComparisonStatus } from "./comparisonSpec";
+import { filterAppliesToWidget } from "./effectiveSpec";
 import { resolveParameterValue } from "./parameters";
 import type { QueryResult } from "./result";
 import type { WidgetQueryInteraction } from "./widgetData";
@@ -481,7 +483,7 @@ export function mergeLiveWidgetResults(
   return incoming.main ? (incoming as ChartQueryBundle<QueryResult>) : null;
 }
 
-/** Unrelated filters (other sources, the widget's own cross-filter) must not change the request or bust the cache. */
+/** Unrelated filters (other sources, the widget's own cross-filter, controls targeting other widgets) must not change the request or bust the cache. */
 export function scopeFiltersForWidget(
   widget: Pick<DataWidget, "id" | "dataSourceId">,
   filters: FilterState,
@@ -489,8 +491,13 @@ export function scopeFiltersForWidget(
   const out: FilterState = {};
   for (const key of Object.keys(filters).sort()) {
     const entry = filters[key];
-    if (!entry || entry.dataSourceId !== widget.dataSourceId || entry.sourceWidgetId === widget.id) continue;
-    out[key] = entry;
+    if (!entry || !filterAppliesToWidget(entry, widget)) continue;
+    if (entry.targetWidgetIds !== undefined) {
+      const { targetWidgetIds: _targets, ...scoped } = entry;
+      out[key] = scoped as ActiveFilter;
+    } else {
+      out[key] = entry;
+    }
   }
   return out;
 }

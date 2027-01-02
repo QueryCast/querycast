@@ -35,11 +35,19 @@ function describe(clause: FilterClause, source: DataSource | undefined, fiscalYe
 }
 
 export function describeFilters(filters: FilterState, sources: DataSource[], fiscalStart: number | undefined) {
-  const out: { key: string; parts: ChipPart[] }[] = [];
+  const out: { key: string; parts: ChipPart[]; scope?: string }[] = [];
   for (const [key, f] of Object.entries(filters)) {
     const source = sources.find((d) => d.id === f.dataSourceId);
     const parts = (f.clauses ?? [f.clause]).map((clause) => describe(clause, source, fiscalStart)).filter((part) => part !== null);
-    if (parts.length) out.push({ key, parts });
+    if (parts.length) {
+      const scope =
+        f.targetWidgetIds === undefined
+          ? undefined
+          : f.targetWidgetIds.length === 1
+            ? "1 chart"
+            : `${f.targetWidgetIds.length} charts`;
+      out.push({ key, parts, ...(scope !== undefined && { scope }) });
+    }
   }
   return out;
 }
@@ -64,7 +72,7 @@ export function FilterBar() {
             {chips.map((c) => (
               <li
                 key={c.key}
-                title={c.parts.map((part) => `${part.field}: ${part.full}`).join(" · ")}
+                title={`${c.parts.map((part) => `${part.field}: ${part.full}`).join(" · ")}${c.scope ? ` (${c.scope})` : ""}`}
                 data-filter-chip={c.key}
                 className="flex h-6 max-w-64 shrink-0 items-center gap-1 rounded-md border pl-2 pr-0.5 text-xs text-[var(--qc-text)]"
               >
@@ -77,6 +85,7 @@ export function FilterBar() {
                       {part.text}
                     </span>
                   ))}
+                  {c.scope && <span className="text-[var(--qc-muted)]"> · {c.scope}</span>}
                 </span>
                 <button
                   type="button"

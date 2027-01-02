@@ -2245,6 +2245,57 @@ describe("canvas tools document fields", () => {
       ok: false,
       error: expect.stringContaining('unknown page "page_nope"'),
     });
+
+    // targetWidgetIds validation
+    expect(parseMut((d) => { ((d.pages as { widgets: Record<string, unknown>[] }[])[0]!.widgets[0]!).targetWidgetIds = []; })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("only allowed on a filtering control"),
+    });
+    expect(parseMut((d) => { dropdownOf(d).targetWidgetIds = ["w_dropdown"]; })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("cannot target itself"),
+    });
+    expect(parseMut((d) => { dropdownOf(d).targetWidgetIds = ["w_missing"]; })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('unknown widget "w_missing"'),
+    });
+    expect(parseMut((d) => { dropdownOf(d).targetWidgetIds = ["w_bar", "w_bar"]; })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("duplicate widget id"),
+    });
+    expect(
+      parseMut((d) => {
+        ((d.pages as { widgets: Record<string, unknown>[] }[])[0]!.widgets).push({
+          id: "w_deco",
+          kind: "shape",
+          layout: { x: 0, y: 0, w: 4, h: 4 },
+        });
+        dropdownOf(d).targetWidgetIds = ["w_deco"];
+      }),
+    ).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("cannot be filtered by a control"),
+    });
+  });
+
+  it("round-trips targetWidgetIds on filtering controls (including empty arrays) without a version bump", () => {
+    const report = makeRichReport();
+    const dd = report.pages[1]!.widgets.find((w) => w.id === "w_dropdown")!;
+    if (!("type" in dd)) throw new Error("expected data widget");
+    const chartId = report.pages[0]!.widgets[0]!.id;
+    dd.targetWidgetIds = [chartId];
+    const parsed = parseReport(serializeReport(report));
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) throw new Error("expected valid report");
+    const out = parsed.report.pages[1]!.widgets.find((w) => w.id === "w_dropdown");
+    expect(out && "type" in out ? out.targetWidgetIds : undefined).toEqual([chartId]);
+
+    dd.targetWidgetIds = [];
+    const emptyParsed = parseReport(serializeReport(report));
+    expect(emptyParsed.ok).toBe(true);
+    if (!emptyParsed.ok) throw new Error("expected valid report");
+    const emptyOut = emptyParsed.report.pages[1]!.widgets.find((w) => w.id === "w_dropdown");
+    expect(emptyOut && "type" in emptyOut ? emptyOut.targetWidgetIds : undefined).toEqual([]);
   });
 
   it("preserves Field.nativeType and rejects invalid nativeType values", () => {

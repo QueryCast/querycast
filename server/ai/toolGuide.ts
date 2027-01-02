@@ -45,7 +45,7 @@ Beside query, not inside it:
 - conditionalFormatting (tables): [{"kind": "metric", "target": "cell" or "row", "field": {"fieldId", "agg"}, "condition": {"op": gt|gte|lt|lte|eq|between|empty, "value", "end"?}, "background"?: "#fee2e2", "text"?: "#991b1b"}]. For a dimension: "kind": "dimension", "field": {"fieldId"}, op equals|contains|startsWith|empty.
 Chart types:
 ${charts}
-Control: {"type", "dataSourceId", "query": {"dimensions": [{"fieldId"}]}}. dropdown, multiselect and fixedlist for values, daterange for a date, slider for a number, input for text search, checkbox for true/false, parameter (with parameterId). A control filters every widget on its page that uses the same data source; reportControl: true shows it on every page. defaultDateRange takes a relative dateRange.
+Control: {"type", "dataSourceId", "query": {"dimensions": [{"fieldId"}]}}. dropdown, multiselect and fixedlist for values, daterange for a date, slider for a number, input for text search, checkbox for true/false, parameter (with parameterId). By default a control filters every widget on its data source; set targetWidgetIds to a list of widget ids on the same data source to limit it to only those charts (and any list controls whose options it should narrow). reportControl: true shows it on every page. defaultDateRange takes a relative dateRange.
 layout {"x", "y", "w", "h"} is on a grid ${GRID_COLS} columns wide; leave it out to have the widget placed, or give only w and h. A table of n rows needs h of about 1.5n + 4, and 2 more for totals, so give a short table an h.
 Give a widget your own short id if you will refer to it later.`;
 

@@ -197,4 +197,23 @@ describe("date range controls and the chart's date range dimension", () => {
     expect(result.main.rows).toEqual([[4]]);
     expect(result.comparison?.rows).toEqual([[2]]);
   });
+
+  it("shifts comparison only on charts targeted by a scoped date range control, leaving untargeted charts on their own date range", async () => {
+    const monthCard = card({ id: "month_card", dateRange: { kind: "fixed", from: "2024-03-01", to: "2024-03-31" } });
+    const ytdCard = card({ id: "ytd_card", dateRange: { kind: "fixed", from: "2024-03-01", to: "2024-03-31" } });
+    const scopedFilters = {
+      ctl: {
+        ...control("ordered", "2024-02-01", "2024-02-29").ctl,
+        targetWidgetIds: ["month_card"],
+      },
+    };
+    const monthResult = await runWith(monthCard, scopedFilters);
+    const ytdResult = await runWith(ytdCard, scopedFilters);
+    // Month card follows the control (Feb 2024 = 1+2 = 3; prev period Jan 2024 has no rows -> null).
+    expect(monthResult.main.rows).toEqual([[3]]);
+    expect(monthResult.comparison?.rows).toEqual([[null]]);
+    // YTD card ignores the control and keeps its own Mar 2024 range (4+8 = 12) and Feb 2024 comparison (1+2 = 3).
+    expect(ytdResult.main.rows).toEqual([[12]]);
+    expect(ytdResult.comparison?.rows).toEqual([[3]]);
+  });
 });

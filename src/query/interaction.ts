@@ -89,7 +89,12 @@ export function filtersFromDefaults(report: Report, today?: string): FilterState
           : relativeDateClause(def.range, def.dimension, today, calendar)
         : w.defaultFilter;
       if (!clause) continue;
-      out[w.id] = { dataSourceId: w.dataSourceId, sourceWidgetId: w.id, clause: structuredClone(clause) };
+      out[w.id] = {
+        dataSourceId: w.dataSourceId,
+        sourceWidgetId: w.id,
+        ...(w.targetWidgetIds !== undefined && { targetWidgetIds: [...w.targetWidgetIds] }),
+        clause: structuredClone(clause),
+      };
     }
   }
   return out;
@@ -467,6 +472,8 @@ const metricsSig = (metrics: readonly MetricRef[] = []) =>
 const querySig = (w: DataWidget) => JSON.stringify([w.dataSourceId, { ...queryWithoutLabels(w.query), metrics: metricsSig(w.query.metrics) }, w.drill ?? null]);
 const fieldSig = (w: DataWidget) => JSON.stringify([w.dataSourceId, queryWithoutLabels(w.query).dimensions[0] ?? null, w.drill ?? null]);
 const controlSig = (w: DataWidget) => JSON.stringify([w.dataSourceId, w.query.dimensions[0] ?? null]);
+const sameIdList = (a: readonly string[] | undefined, b: readonly string[] | undefined) =>
+  a === b || (a !== undefined && b !== undefined && a.length === b.length && a.every((v, i) => v === b[i]));
 
 function resetWidgetInteraction(state: InteractionState, widgetId: string): InteractionState {
   return clearTablePage(clearTableSort(resetDrill(state, widgetId), widgetId), widgetId);
@@ -489,7 +496,20 @@ export function reconcileInteraction(state: InteractionState, before: Report, af
     const old = oldWidgets.get(id);
     if (!old || old === widget) continue;
     if (isControlType(widget.type)) {
-      if (widget.type !== "parameter" && controlSig(widget) !== controlSig(old)) drop.push(id);
+      if (widget.type !== "parameter") {
+        if (controlSig(widget) !== controlSig(old)) {
+          drop.push(id);
+        } else {
+          const active = next.filters[id];
+          if (active && !sameIdList(active.targetWidgetIds, widget.targetWidgetIds)) {
+            const { targetWidgetIds: _prev, ...rest } = active;
+            const updated = (widget.targetWidgetIds !== undefined
+              ? { ...rest, targetWidgetIds: [...widget.targetWidgetIds] }
+              : rest) as ActiveFilter;
+            next = setFilter(next, id, updated);
+          }
+        }
+      }
       next = clearMetricChoice(next, id);
       continue;
     }

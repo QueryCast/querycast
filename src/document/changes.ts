@@ -1,6 +1,7 @@
 // Changes to a report that touch more than the thing changed. The editor's store and the server's AI edits share them.
 import { mapFormulaReferences, parseFormula } from "../query/formula/parser";
 import { fieldsReferencingParameter } from "../query/parameters";
+import { canReceiveControlFilter, isFilteringControl } from "../widgets/meta";
 import { isDataWidget, isReportControl } from "./selectors";
 import { newId } from "./ids";
 import type { DataSource, DataWidget, Page, Report } from "./types";
@@ -39,6 +40,42 @@ export function tidyReportControl(w: DataWidget): void {
   if (w.pageLayouts && Object.keys(w.pageLayouts).length === 0) delete w.pageLayouts;
 }
 
+export function removeTargetWidgetIds(r: Report, toRemove: ReadonlySet<string>): void {
+  if (toRemove.size === 0) return;
+  for (const page of r.pages) {
+    for (const w of page.widgets) {
+      if (!isDataWidget(w) || w.targetWidgetIds === undefined) continue;
+      const next = w.targetWidgetIds.filter((id) => !toRemove.has(id));
+      if (next.length !== w.targetWidgetIds.length) w.targetWidgetIds = next;
+    }
+  }
+}
+
+export function isValidControlTarget(
+  control: Pick<DataWidget, "id" | "dataSourceId">,
+  target: Pick<DataWidget, "id" | "dataSourceId" | "type"> | undefined,
+): boolean {
+  return target !== undefined && target.id !== control.id && target.dataSourceId === control.dataSourceId && canReceiveControlFilter(target.type);
+}
+
+export function pruneInvalidControlTargets(r: Report): void {
+  const byId = new Map<string, DataWidget>();
+  for (const page of r.pages) {
+    for (const w of page.widgets) if (isDataWidget(w)) byId.set(w.id, w);
+  }
+  for (const page of r.pages) {
+    for (const w of page.widgets) {
+      if (!isDataWidget(w) || w.targetWidgetIds === undefined) continue;
+      if (!isFilteringControl(w.type)) {
+        delete w.targetWidgetIds;
+        continue;
+      }
+      const next = w.targetWidgetIds.filter((id) => isValidControlTarget(w, byId.get(id)));
+      if (next.length !== w.targetWidgetIds.length) w.targetWidgetIds = next;
+    }
+  }
+}
+
 export function removeDataSource(r: Report, id: string): void {
   r.dataSources = r.dataSources.filter((d) => d.id !== id);
   for (const page of r.pages) {
@@ -62,11 +99,13 @@ export function removePage(r: Report, pageId: string): void {
   if (!removed) return;
   // Report controls belong to the whole report: deleting the page they are stored on keeps them on every other page.
   const keptControls = removed.widgets.filter(isReportControl);
+  const removedWidgetIds = new Set(removed.widgets.filter((w) => !isReportControl(w)).map((w) => w.id));
   r.pages = r.pages.filter((p) => p.id !== pageId);
   const first = r.pages[0]!;
   if (keptControls.length > 0) {
     first.widgets.push(...keptControls);
   }
+  removeTargetWidgetIds(r, removedWidgetIds);
   for (const p of r.pages) {
     for (const w of p.widgets) {
       if (!isDataWidget(w) || !w.reportControl) continue;
@@ -89,6 +128,7 @@ export function removeWidgets(r: Report, widgetIds: readonly string[]): void {
     page.widgets = page.widgets.filter((w) => !targetIds.has(w.id));
     if (page.widgets.length !== before) pruneSingletonGroups(page);
   }
+  removeTargetWidgetIds(r, targetIds);
 }
 
 export function removeParameter(r: Report, dsId: string, parameterId: string): void {

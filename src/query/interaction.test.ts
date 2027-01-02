@@ -655,4 +655,49 @@ describe("named period reconciliation", () => {
     renamed.pages = before.pages;
     expect(reconcileInteraction(base, before, renamed).filters).toBe(base.filters);
   });
+
+  it("propagates targetWidgetIds from defaults and updates active filter targetWidgetIds in place on reconcile", () => {
+    const baseReport = makeReport([periodA]);
+    const bar: DataWidget = {
+      id: "bar1",
+      type: "bar",
+      dataSourceId: "ds",
+      layout: { x: 0, y: 4, w: 12, h: 8 },
+      query: { dimensions: [{ fieldId: "d_date" }], metrics: [], filters: [], sort: [] },
+      style: {},
+    };
+    const scopedBefore = {
+      ...baseReport,
+      pages: [{
+        ...baseReport.pages[0]!,
+        widgets: [
+          { ...(baseReport.pages[0]!.widgets[0] as DataWidget), targetWidgetIds: ["bar1"] },
+          bar,
+        ],
+      }],
+    };
+    const initial = initializeInteraction(
+      { mode: "edit", filters: {}, drill: {}, drillMode: new Set(), tableSort: {}, tablePage: {}, parameters: {}, metricChoice: {} },
+      scopedBefore,
+    );
+    expect(initial.filters.dr_promo?.targetWidgetIds).toEqual(["bar1"]);
+
+    const widened = {
+      ...scopedBefore,
+      pages: [{
+        ...scopedBefore.pages[0]!,
+        widgets: [
+          { ...(baseReport.pages[0]!.widgets[0] as DataWidget) },
+          bar,
+        ],
+      }],
+    };
+    const reconciled = reconcileInteraction(initial, scopedBefore, widened);
+    expect(reconciled.filters.dr_promo?.clause).toEqual(initial.filters.dr_promo?.clause);
+    expect(reconciled.filters.dr_promo?.targetWidgetIds).toBeUndefined();
+
+    const narrowed = reconcileInteraction(reconciled, widened, scopedBefore);
+    expect(narrowed.filters.dr_promo?.clause).toEqual(initial.filters.dr_promo?.clause);
+    expect(narrowed.filters.dr_promo?.targetWidgetIds).toEqual(["bar1"]);
+  });
 });

@@ -67,6 +67,16 @@ describe("the date range control that replaces a widget date range", () => {
     const found = activeDateRangeControl(widget, withShipped, { z: on("z", "ordered"), b: early, a: on("a", "shipped") });
     expect(found).toMatchObject({ from: "2024-01-01" });
   });
+
+  it("ignores a date range control whose targetWidgetIds omits the widget", () => {
+    const scoped: FilterState = {
+      picker: { ...on("picker", "ordered"), targetWidgetIds: ["other"] },
+    };
+    expect(activeDateRangeControl(widget, withShipped, scoped)).toBeUndefined();
+    expect(hasCurrentPeriod(widget, withShipped, scoped)).toBe(false);
+    expect(activeDateRangeControl({ ...widget, id: "other" }, withShipped, scoped)).toMatchObject({ from: "2024-03-01" });
+    expect(hasCurrentPeriod({ ...widget, id: "other" }, withShipped, scoped)).toBe(true);
+  });
 });
 
 describe("named period resolution in widgetDateClause", () => {

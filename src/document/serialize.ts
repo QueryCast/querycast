@@ -1,4 +1,4 @@
-import { canBeReportControl, CHART_TYPES, chartMeta, CONTROL_TYPES_LIST, isChartType, supportsMetricCalculations } from "../widgets/meta";
+import { canBeReportControl, canReceiveControlFilter, CHART_TYPES, chartMeta, CONTROL_TYPES_LIST, isChartType, isFilteringControl, supportsMetricCalculations } from "../widgets/meta";
 import { axisRangeIssue, MAX_CHART_METRICS, MAX_COMBO_SERIES, MAX_REFERENCE_LABEL, MAX_REFERENCE_LINES } from "./chartStyle";
 import { isColorRef } from "./colors";
 import { FIELD_SEMANTICS, MAX_DESCRIPTION_LENGTH, SEMANTIC_TYPE } from "./fieldSemantics";
@@ -1332,6 +1332,16 @@ function validateWidget(
   if (obj.cascadeOptions !== undefined) {
     widget.cascadeOptions = expectBoolean(obj.cascadeOptions, `${path}.cascadeOptions`);
   }
+  if (obj.targetWidgetIds !== undefined) {
+    if (!isFilteringControl(widget.type)) {
+      fail(`${path}.targetWidgetIds`, "only allowed on a filtering control");
+    }
+    const ids = expectArray(obj.targetWidgetIds, `${path}.targetWidgetIds`).map((v, i) =>
+      expectString(v, `${path}.targetWidgetIds[${i}]`, true),
+    );
+    if (new Set(ids).size !== ids.length) fail(`${path}.targetWidgetIds`, "duplicate widget id");
+    widget.targetWidgetIds = ids;
+  }
   if (obj.defaultFilter !== undefined) {
     widget.defaultFilter = validateFilterClause(obj.defaultFilter, `${path}.defaultFilter`);
   }
@@ -1411,6 +1421,26 @@ function validateReportControlPages(pages: Page[]): void {
       for (const id of w.hiddenPageIds ?? []) if (!pageIds.has(id)) fail(`${path}.hiddenPageIds`, `unknown page "${id}"`);
       for (const id of Object.keys(w.pageLayouts ?? {})) if (!pageIds.has(id)) fail(`${path}.pageLayouts`, `unknown page "${id}"`);
       if ((w.hiddenPageIds?.length ?? 0) >= pageIds.size) fail(`${path}.hiddenPageIds`, "a report control must show on at least one page");
+    }),
+  );
+}
+
+function validateControlTargets(pages: Page[]): void {
+  const widgetsById = new Map<string, Widget>();
+  for (const page of pages) {
+    for (const w of page.widgets) widgetsById.set(w.id, w);
+  }
+  pages.forEach((page, pi) =>
+    page.widgets.forEach((w, wi) => {
+      if (!("type" in w) || w.targetWidgetIds === undefined) return;
+      const path = `pages[${pi}].widgets[${wi}].targetWidgetIds`;
+      for (const id of w.targetWidgetIds) {
+        if (id === w.id) fail(path, "a control cannot target itself");
+        const target = widgetsById.get(id);
+        if (!target) fail(path, `unknown widget "${id}"`);
+        if (!("type" in target) || !canReceiveControlFilter(target.type)) fail(path, `widget "${id}" cannot be filtered by a control`);
+        if (target.dataSourceId !== w.dataSourceId) fail(path, `widget "${id}" uses a different data source`);
+      }
     }),
   );
 }
@@ -1533,6 +1563,7 @@ export function parseReport(json: string): ParseReportResult {
     const knownPeriodIds = new Set(namedPeriods?.map((p) => p.id) ?? []);
     const pages = pagesRaw.map((p, i) => validatePage(p, `pages[${i}]`, knownFilterIds, parameterIdsBySource, knownPeriodIds));
     validateReportControlPages(pages);
+    validateControlTargets(pages);
     const theme =
       migrated.theme === undefined
         ? cloneDefaultTheme()

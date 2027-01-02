@@ -79,6 +79,11 @@
   border-color: var(--ring);
   box-shadow: 0 0 0 1px var(--ring), 0 4px 14px -4px color-mix(in srgb, var(--ring) 30%, transparent);
 }
+/* Widgets targeted by the currently selected scoped control in edit mode. */
+.qc-cell[data-filter-target] .qc-card {
+  outline: 1.5px dashed color-mix(in srgb, var(--ring) 80%, transparent);
+  outline-offset: 2px;
+}
 .qc-card-title {
   flex-shrink: 0;
   padding: 11px 14px 0;
@@ -180,6 +185,21 @@
   opacity: 0.75;
 }
 .qc-cell[data-selected] .qc-shared-badge { opacity: 1; }
+.qc-scope-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 9999px;
+  background: var(--primary-subtle);
+  border: 1px solid color-mix(in srgb, var(--ring) 35%, transparent);
+  color: var(--primary-strong);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
 /* A report control viewers don't see on this page (nothing here uses its data source). */
 .qc-cell[data-dimmed] > :not(.qc-cell-badges):not(.qc-handle) { opacity: 0.5; }
 .qc-lock-badge {

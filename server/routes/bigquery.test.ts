@@ -1342,6 +1342,80 @@ describe("BigQuery live queries: viewer scope, sharing, job races, cache upkeep"
     expect((await firstColumn(cascadingSearch)).sort()).toEqual(["AMER", "EMEA"]);
   });
 
+  it("enforces saved control targetWidgetIds for viewers on charts and cascading controls, ignoring client-sent targets", async () => {
+    const ctx = await setupServer({ accounts: true });
+    await bind(ctx, { freshnessSeconds: 0 });
+    const viewer = await viewLink(ctx);
+    const febBar: DataWidget = { ...ctx.barWidget, dateRange: { kind: "fixed", from: "2026-02-01", to: "2026-02-28" } };
+    const scopedDates: DataWidget = { ...dateRangeControl, targetWidgetIds: [ctx.scorecardWidget.id] };
+    await saveWidgets(ctx, [febBar, ctx.scorecardWidget, ctx.dropdownWidget, scopedDates]);
+
+    const allTime = { kind: "range", dimension: { fieldId: "order_date" }, from: "1900-01-01" };
+    // Targeted scorecard can use the scoped date range control.
+    const onTarget = await query(
+      ctx,
+      {
+        kind: "widget",
+        widgetId: ctx.scorecardWidget.id,
+        interaction: { filters: { [scopedDates.id]: { dataSourceId: "ds_bq", sourceWidgetId: scopedDates.id, clause: allTime } }, drill: {} },
+      },
+      viewer,
+    );
+    expect(onTarget.status).toBe(200);
+
+    // Untargeted bar chart rejects the scoped control even if the caller forges targetWidgetIds or omits sourceWidgetId.
+    ctx.bq.resetLogs();
+    const forgedTargets = await query(
+      ctx,
+      {
+        kind: "widget",
+        widgetId: febBar.id,
+        interaction: {
+          filters: {
+            [scopedDates.id]: { dataSourceId: "ds_bq", sourceWidgetId: scopedDates.id, targetWidgetIds: [febBar.id], clause: allTime },
+          },
+          drill: {},
+        },
+      },
+      viewer,
+    );
+    expect(forgedTargets.status).toBe(400);
+    const omittedSource = await query(
+      ctx,
+      {
+        kind: "widget",
+        widgetId: febBar.id,
+        interaction: { filters: { anon: { dataSourceId: "ds_bq", clause: allTime } }, drill: {} },
+      },
+      viewer,
+    );
+    expect(omittedSource.status).toBe(400);
+    // Untargeted dropdown cannot be narrowed by the scoped date range control via controlOptions or optionsSearch.
+    const untargetedOptions = await query(
+      ctx,
+      {
+        kind: "controlOptions",
+        widgetId: ctx.dropdownWidget.id,
+        filters: { [scopedDates.id]: { dataSourceId: "ds_bq", sourceWidgetId: scopedDates.id, clause: allTime } },
+      },
+      viewer,
+    );
+    expect(untargetedOptions.status).toBe(400);
+    const untargetedSearch = await query(
+      ctx,
+      {
+        kind: "optionsSearch",
+        widgetId: ctx.dropdownWidget.id,
+        dimension: { fieldId: "region" },
+        search: "",
+        filters: [allTime],
+      },
+      viewer,
+    );
+    expect(untargetedSearch.status).toBe(400);
+    expect(ctx.bq.queries).toHaveLength(0);
+  });
+
   it("a viewer can't force a finer sparkline with fake anchor dates; server resolves them (and hits cache)", async () => {
     const limiter = createBigQueryRateLimiter();
     const ctx = await setupServer({ accounts: true, rateLimiter: limiter });

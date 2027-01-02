@@ -113,7 +113,10 @@ export function PagesSection({ widget }: { widget: DataWidget }) {
       )}
       {on && pages.length > 1 && (
         <p className="text-xs leading-snug text-zinc-500">
-          Shown on {pages.length - hiddenCount} of {pages.length} pages. Its value filters every page either way.
+          Shown on {pages.length - hiddenCount} of {pages.length} pages.{" "}
+          {widget.targetWidgetIds !== undefined
+            ? "Its value still applies to its selected charts on other pages."
+            : "Its value filters every page either way."}
         </p>
       )}
       {note && <p className="text-xs leading-snug text-zinc-500">{note}</p>}

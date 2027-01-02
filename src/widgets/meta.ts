@@ -552,6 +552,13 @@ export const REPORT_CONTROL_TYPES: readonly ControlType[] = CONTROL_TYPES_LIST.f
 
 export const canBeReportControl = (type: WidgetType): boolean => (REPORT_CONTROL_TYPES as readonly string[]).includes(type);
 
+export const isFilteringControl = (type: WidgetType): boolean => !isChartType(type) && type !== "parameter";
+
+const isOptionListControl = (type: WidgetType): boolean =>
+  type === "dropdown" || type === "multiselect" || type === "fixedlist";
+
+export const canReceiveControlFilter = (type: WidgetType): boolean => isChartType(type) || isOptionListControl(type);
+
 /** Controls are compact: 3 grid rows (60px) is enough for a label and the field. */
 export const CONTROL_META: Record<ControlType, ControlMeta> = {
   dropdown: { label: "Dropdown", icon: "dropdown", hint: "Pick one value", size: { w: 12, h: 3 }, min: { w: 6, h: 3 } },

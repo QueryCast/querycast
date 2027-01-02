@@ -148,6 +148,12 @@ describe("applyReportEdits", () => {
       { op: "add_widget", pageId: "p1", widget: { id: "pick", type: "dropdown", query: { dimensions: [{ fieldId: "region" }] }, defaultFilter: { kind: "in", dimension: { fieldId: "region" }, values: ["North"] } } },
     ]);
     expect(starting.changedWidgetIds.sort()).toEqual(["b", "c", "pick"]);
+
+    const scoped = applyReportEdits(starting.report, [
+      { op: "update_widget", widgetId: "pick", patch: { targetWidgetIds: ["b"] } },
+    ]);
+    expect(scoped.changedWidgetIds.sort()).toEqual(["c", "pick"]);
+    expect(problems(scoped.report, { op: "update_widget", widgetId: "pick", patch: { targetWidgetIds: ["missing"] } })).toContain('unknown widget "missing"');
   });
 
   it("places a widget past one that is absurdly far down, and adds none there", () => {

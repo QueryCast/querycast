@@ -4,7 +4,7 @@ import { newId } from "./ids";
 import { canvasWidgets, isDataWidget, isDecoration } from "./selectors";
 import type { CalendarSettings, DataSnapshot, DataSource, DataWidget, DecorationWidget, Field, NamedPeriod, Page, PageNavigation, PageWidth, Parameter, Report, SavedFilter, TextContent, Theme, Widget, WidgetLayout, WidgetStyle } from "./types";
 import { canRedo, canUndo, createHistory, pushState, redo, sameValue, undo, type History } from "./history";
-import { pruneSingletonGroups, removeDataSource, removeFilterIds, removeNamedPeriod, removePage, removeParameter, removeSavedFilter, removeWidgets, tidyReportControl } from "./changes";
+import { pruneInvalidControlTargets, pruneSingletonGroups, removeDataSource, removeFilterIds, removeNamedPeriod, removePage, removeParameter, removeSavedFilter, removeTargetWidgetIds, removeWidgets, tidyReportControl } from "./changes";
 import { createEmptyReport, createPage } from "./factory";
 import { mergeReports } from "./merge";
 import { resolveCalendar } from "../query/calendar";
@@ -352,7 +352,16 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
       (r) => {
         for (const page of r.pages) {
           const w = page.widgets.find((x) => x.id === widgetId);
-          if (w) return isDataWidget(w) ? recipe(w) : undefined;
+          if (w) {
+            if (!isDataWidget(w)) return;
+            const prevDs = w.dataSourceId;
+            recipe(w);
+            if (w.dataSourceId !== prevDs) {
+              delete w.targetWidgetIds;
+              removeTargetWidgetIds(r, new Set([w.id]));
+            }
+            return;
+          }
         }
       },
       coalesceKey ? { coalesceKey: `widget:${widgetId}:${coalesceKey}` } : undefined,
@@ -545,6 +554,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
         if (isDataWidget(w)) pruneUnknownNamedPeriods(w, r.namedPeriods);
       }
       r.pages.find((p) => p.id === pageId)?.widgets.push(...created);
+      pruneInvalidControlTargets(r);
     });
     return created.map((w) => w.id);
   },

@@ -22,7 +22,7 @@ import type {
   SavedFilter,
   ScalarValue,
 } from "../../src/document/types";
-import { drillLevels } from "../../src/query/effectiveSpec";
+import { drillLevels, filterAppliesToWidget } from "../../src/query/effectiveSpec";
 import { isIsoDate, resolveCalendar, todayIso, toIsoDate } from "../../src/query/calendar";
 import type { ComparisonStatus } from "../../src/query/comparisonSpec";
 import { booleanColumns, readBooleans } from "../../src/query/booleans";
@@ -374,19 +374,33 @@ export function checkedFields(raw: unknown): Field[] | undefined | null {
 
 type MayFilter = (clause: FilterClause) => boolean;
 
+function controlAppliesToWidget(control: DataWidget, target: Pick<DataWidget, "id" | "dataSourceId">): boolean {
+  if (control.type === "parameter") return false;
+  return filterAppliesToWidget(
+    { dataSourceId: control.dataSourceId, sourceWidgetId: control.id, targetWidgetIds: control.targetWidgetIds },
+    target,
+  );
+}
+
 /**
  * Only the filters the viewer UI can send: values at a date level a chart, control or drill level uses, text from an
  * input, and ranges from a range control. Anything finer would let a view link split up what the report only shows
  * aggregated (one day of a yearly total, each salary behind a SUM). A histogram's or box plot's value field is raw
- * values, so it only counts when another widget shows it.
+ * values, so it only counts when another widget shows it. Controls limited to other widgets never contribute.
  */
-function viewerFilters(report: Report, dataSourceId: string, fields: readonly Field[]): MayFilter {
+function viewerFilters(
+  report: Report,
+  dataSourceId: string,
+  fields: readonly Field[],
+  target: Pick<DataWidget, "id" | "dataSourceId">,
+): MayFilter {
   const types = new Map(fields.map((f) => [f.id, f.type]));
   const level = (dim: DimensionRef) => `${(types.get(dim.fieldId) === "date" && dim.granularity) || ""}:${dim.fieldId}`;
   const allowed: Record<FilterClause["kind"], Set<string>> = { in: new Set(), contains: new Set(), range: new Set() };
   for (const page of report.pages) {
     for (const widget of page.widgets) {
       if (!isDataWidget(widget) || widget.dataSourceId !== dataSourceId) continue;
+      if (isControlType(widget.type) && !controlAppliesToWidget(widget, target)) continue;
       const [first] = widget.query.dimensions;
       if (first && RANGE_CONTROL_TYPES.has(widget.type)) allowed.range.add(first.fieldId);
       else if (first && widget.type === "input") allowed.contains.add(first.fieldId);
@@ -402,11 +416,22 @@ function viewerFilters(report: Report, dataSourceId: string, fields: readonly Fi
 
 /**
  * A range keyed by its own source widget acts as a date-range control and replaces a chart's saved date range, so it
- * must come from a saved date-range or slider control on that field.
+ * must come from a saved date-range or slider control on that field. A saved control limited to other widgets can never
+ * filter this target.
  */
-function viewerSourceWidgetOk(report: Report, dataSourceId: string, key: string, sourceWidgetId: string, clauses: readonly FilterClause[]): boolean {
+function viewerSourceWidgetOk(
+  report: Report,
+  dataSourceId: string,
+  key: string,
+  sourceWidgetId: string,
+  clauses: readonly FilterClause[],
+  target: Pick<DataWidget, "id" | "dataSourceId">,
+): boolean {
   const found = findDataWidget(report, sourceWidgetId);
   if (!found || found.widget.dataSourceId !== dataSourceId) return false;
+  if (isControlType(found.widget.type) && found.widget.id !== target.id && !controlAppliesToWidget(found.widget, target)) {
+    return false;
+  }
   const [only] = clauses;
   if (key !== sourceWidgetId || clauses.length !== 1 || only?.kind !== "range") return true;
   return RANGE_CONTROL_TYPES.has(found.widget.type) && found.widget.query.dimensions[0]?.fieldId === only.dimension.fieldId;
@@ -505,12 +530,13 @@ function sanitizeFilterClauses(clauses: readonly FilterClause[] | undefined, may
   return out;
 }
 
-/** A viewer's made-up "date-range control" must not replace a chart's saved date range and widen what it shows. */
+/** A viewer's made-up "date-range control" or out-of-scope control must not filter or widen what a chart shows. */
 function sanitizeFilterState(
   filters: FilterState | undefined,
   dataSourceId: string,
   mayFilter: MayFilter,
   viewerReport: Report | null,
+  target: Pick<DataWidget, "id" | "dataSourceId">,
 ): FilterState {
   if (!filters || typeof filters !== "object") return {};
   const out: FilterState = {};
@@ -526,7 +552,7 @@ function sanitizeFilterState(
         : [];
     if (clean.length === 0) continue;
     const sourceWidgetId = entry.sourceWidgetId;
-    if (viewerReport && sourceWidgetId !== undefined && !viewerSourceWidgetOk(viewerReport, dataSourceId, key, sourceWidgetId, clean)) {
+    if (viewerReport && sourceWidgetId !== undefined && !viewerSourceWidgetOk(viewerReport, dataSourceId, key, sourceWidgetId, clean, target)) {
       throw new SpecError("Invalid filter.", 400, "invalid_spec");
     }
     out[key] = entry.clause
@@ -563,7 +589,7 @@ function sanitizeInteraction(
     throw new SpecError("Invalid metric choice.", 400, "invalid_spec");
   }
   return {
-    filters: sanitizeFilterState(input.filters, dataSourceId, mayFilter, viewerReport),
+    filters: sanitizeFilterState(input.filters, dataSourceId, mayFilter, viewerReport, { id: widgetId, dataSourceId }),
     drill: drillPath && drillPath.length > 0 ? { [widgetId]: drillPath } : {},
     ...(sort !== undefined && { tableSort: { [widgetId]: sort.map((s) => ({ column: s.column, dir: s.dir })) } }),
     ...(input.tablePage !== undefined && { tablePage: input.tablePage }),
@@ -695,9 +721,8 @@ function compileRequest(
     ...(paramBindings.length > 0 && { parameters: paramBindings }),
   };
   const validFieldIds = new Set(fields.map((f) => f.id));
-  const mayFilter: MayFilter = isEditor
-    ? (clause) => validFieldIds.has(clause.dimension.fieldId)
-    : viewerFilters(report, binding.dataSourceId, fields);
+  const mayFilterFor = (target: Pick<DataWidget, "id" | "dataSourceId">): MayFilter =>
+    isEditor ? (clause) => validFieldIds.has(clause.dimension.fieldId) : viewerFilters(report, binding.dataSourceId, fields, target);
 
   if (request.kind === "widget") {
     let widget: DataWidget;
@@ -726,7 +751,7 @@ function compileRequest(
     const download = request.download === true;
     if (download) widget = widgetForDownload(widget);
 
-    const interaction = sanitizeInteraction(request.interaction, widget.id, binding.dataSourceId, mayFilter, isEditor ? null : report);
+    const interaction = sanitizeInteraction(request.interaction, widget.id, binding.dataSourceId, mayFilterFor(widget), isEditor ? null : report);
 
     // A browser-sent "today" would let a viewer slide a saved "last 7 days" to any week in the past.
     const today = isEditor && typeof request.today === "string" && isIsoDate(request.today)
@@ -826,7 +851,7 @@ function compileRequest(
       savedFilterPreds = savedFilterPredicates(rawSaved);
     }
 
-    const filters = sanitizeFilterState(request.filters, binding.dataSourceId, mayFilter, isEditor ? null : report);
+    const filters = sanitizeFilterState(request.filters, binding.dataSourceId, mayFilterFor(widget), isEditor ? null : report, widget);
     return {
       kind: "single",
       sql: planControlQuery(widget, source, filters, savedFilterPreds),
@@ -841,6 +866,7 @@ function compileRequest(
 
   let basePredicates: FilterPredicate[];
   let allowDynamicFilters = true;
+  let targetForFilters: Pick<DataWidget, "id" | "dataSourceId"> = { id: "", dataSourceId: binding.dataSourceId };
   if (!isEditor) {
     if (request.kind === "distinctValues") {
       throw new SpecError("Not available on a view link.", 403, "no_access");
@@ -853,6 +879,7 @@ function compileRequest(
     if (!found || found.widget.dataSourceId !== binding.dataSourceId) {
       throw new SpecError("Widget not found.", 404, "invalid_spec");
     }
+    targetForFilters = found.widget;
     const allowed = viewerDimensionOf(found.widget, savedDs!, request.kind);
     if (!allowed || allowed.fieldId !== dim.fieldId) {
       throw new SpecError("Field is not referenced by this widget.", 403, "no_access");
@@ -873,7 +900,7 @@ function compileRequest(
     basePredicates = savedFilterPredicates(rawSaved);
   }
 
-  const dynamicClauses = allowDynamicFilters ? sanitizeFilterClauses(request.filters, mayFilter) : [];
+  const dynamicClauses = allowDynamicFilters ? sanitizeFilterClauses(request.filters, mayFilterFor(targetForFilters)) : [];
   const predicates: FilterPredicate[] = [...basePredicates, ...dynamicClauses];
 
   const booleans = booleanColumns([dim], source);
