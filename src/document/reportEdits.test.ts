@@ -161,6 +161,7 @@ describe("applyReportEdits", () => {
     const blocks: TextBlock[] = [
       { type: "paragraph", runs: [{ text: "Up", italic: true }, { text: "20%", bold: true }, { text: " on order_id, 2 ** 3 * [a](b) __x__ \\*" }] },
       { type: "paragraph", runs: [{ text: "1. Not a list" }] },
+      { type: "paragraph", runs: [{ text: "path\\" }, { text: "name", bold: true }, { text: " [" }, { text: "source", bold: true }, { text: "](docs) part" }, { text: "ial", italic: true }, { text: "ly" }] },
       { type: "listItem", runs: [{ text: "# Not a heading" }] },
     ];
     expect(blocksFromMarkdown(markdownFromBlocks(blocks))).toEqual(blocks);

@@ -1,4 +1,5 @@
 // Changes to a report that touch more than the thing changed. The editor's store and the server's AI edits share them.
+import { mapFormulaReferences, parseFormula } from "../query/formula/parser";
 import { fieldsReferencingParameter } from "../query/parameters";
 import { isDataWidget, isReportControl } from "./selectors";
 import type { DataWidget, Page, Report } from "./types";
@@ -103,6 +104,15 @@ export function removeParameter(r: Report, dsId: string, parameterId: string): v
         delete w.parameterId;
       }
     }
+  }
+}
+
+/** A formula with the parameters it names called by their new ids. */
+export function withParameterIds(formula: string, renamed: ReadonlyMap<string, string>): string {
+  try {
+    return mapFormulaReferences(formula, parseFormula(formula), (field) => field.name, ({ name }) => renamed.get(name) ?? name);
+  } catch {
+    return formula;
   }
 }
 

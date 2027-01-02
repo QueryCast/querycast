@@ -233,8 +233,14 @@ describe("edits from two places", () => {
       if (!options?.keepalive) session.flushOnUnload(edit((r) => withPage(r, "newer")));
       return options?.keepalive ? { ok: false, reason: "error", error: "gone" } : save(id, report, rev);
     };
-    await session.save(edit((r) => withPage(r, "older")));
+    const older = edit((r) => withPage(r, "older"));
+    await session.save(older);
     expect(pagesOf((await buffer.get(stored.id))?.report)).toEqual(["newer", "older"]);
+    // The page stayed open, and the newer edit was undone.
+    reports.save = save;
+    expect(await session.save(edit(() => older))).toEqual({ ok: true });
+    expect(pagesOf((await reports.get(stored.id))?.report)).toEqual(["older"]);
+    expect(await session.recover(stored)).toBeNull();
   });
 });
 

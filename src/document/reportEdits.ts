@@ -449,7 +449,7 @@ function validated(report: Report): Report {
   const parsed = parseReport(serializeReport(report));
   if (!parsed.ok) return refuse(readable(parsed.error, report));
   const asked: unknown = JSON.parse(serializeReport(report));
-  const ignored = droppedPaths(asked, parsed.report).filter((keys) => !(isEmpty(valueAt(asked, keys)) && isReadAt(asked, keys)));
+  const ignored = unreadPaths(asked, droppedPaths(asked, parsed.report));
   if (ignored.length > 0) refuse(`these settings don't exist: ${list(ignored.map((keys) => readable(pathOf(keys), report)))}`);
   const ids = parsed.report.pages.flatMap((page) => page.widgets.map((widget) => widget.id));
   if (new Set(ids).size !== ids.length) refuse("two widgets have the same id");
@@ -485,6 +485,21 @@ function isReadAt(asked: unknown, keys: Keys): boolean {
   (valueAt(probe, keys.slice(0, -1)) as Json)[keys.at(-1)!] = true;
   const parsed = parseReport(JSON.stringify(probe));
   return !parsed.ok || valueAt(parsed.report, keys) !== undefined;
+}
+
+const MAX_IGNORED_LISTED = 5;
+
+/** Asking about one reads the whole report, so each setting of a kind of widget is asked about once, and a few unknown ones are enough to say. */
+function unreadPaths(asked: unknown, dropped: readonly Keys[]): Keys[] {
+  const read = new Set<string>();
+  const ignored: Keys[] = [];
+  for (const keys of dropped) {
+    const widget = keys[0] === "pages" && keys[2] === "widgets" ? (valueAt(asked, keys.slice(0, 4)) as Json | undefined) : undefined;
+    const setting = JSON.stringify([widget?.type, widget?.kind, keys.map((key) => (typeof key === "number" ? 0 : key))]);
+    if (isEmpty(valueAt(asked, keys)) && (read.has(setting) || isReadAt(asked, keys))) read.add(setting);
+    else if (ignored.push(keys) === MAX_IGNORED_LISTED) break;
+  }
+  return ignored;
 }
 
 function labelOf(widget: Widget): string {

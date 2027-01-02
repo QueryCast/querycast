@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { MAX_NAMED_PERIODS } from "../query/namedPeriods";
 import { createEmptyReport } from "./factory";
 import { mergeReports } from "./merge";
 import { parseReport, serializeReport } from "./serialize";
@@ -160,6 +161,18 @@ describe("a merged report", () => {
       expect(report.dataSources[0]!.fields.map((field) => field.id)).toContain("margin");
       expect(report.namedPeriods!.map((p) => p.name)).toEqual(expect.arrayContaining([mine.namedPeriods![0]!.name]));
     }
+  });
+
+  it("keeps the dates of a period that no longer fits once both sides added some", () => {
+    const full = edit((r) => void (r.namedPeriods = Array.from({ length: MAX_NAMED_PERIODS - 1 }, (_, i) => ({ ...period(`p${i}`), name: `P${i}` }))));
+    const using = (id: string, widgetId: string) => edit((r) => {
+      r.namedPeriods!.push(period(id));
+      widget(r, widgetId)!.dateRange = { kind: "named", periodId: id };
+    }, full);
+    const { report, conflicts } = mergeReports(full, using("mine", "a"), using("theirs", "b"));
+    expect(parseReport(serializeReport(report)).ok).toBe(true);
+    expect(conflicts).toEqual([{ kind: "setting", id: "namedPeriods" }]);
+    expect([widget(report, "a")!.dateRange, widget(report, "b")!.dateRange]).toEqual([{ kind: "named", periodId: "mine" }, { kind: "fixed", from: "2026-01-01", to: "2026-01-31" }]);
   });
 });
 

@@ -99,7 +99,7 @@ export function flowWidgets(report: Pick<Report, "pages">, page: Page, unplaced:
     return;
   }
   const layouts = new Map<string, WidgetLayout>();
-  let y = settled.reduce((bottom, w) => Math.max(bottom, w.layout.y + w.layout.h), 0);
+  let y = Math.ceil(settled.reduce((bottom, w) => Math.max(bottom, w.layout.y + w.layout.h), 0));
   for (let i = 0; i < items.length; ) {
     const band = bandOf(items[i]!.widget);
     let end = i;
@@ -107,7 +107,7 @@ export function flowWidgets(report: Pick<Report, "pages">, page: Page, unplaced:
     for (const row of rowsOf(band, items.slice(i, end).map(({ item }) => item))) {
       const sizes = stretch(band, row);
       const strip = { x: 0, y, w: GRID_COLS, h: Math.max(...sizes.map((size) => size.h)) };
-      for (let hit; (hit = occupied.filter((layout) => overlaps(strip, layout))).length > 0; ) strip.y = Math.max(...hit.map((layout) => layout.y + layout.h));
+      for (let hit; (hit = occupied.filter((layout) => overlaps(strip, layout))).length > 0; ) strip.y = Math.ceil(Math.max(...hit.map((layout) => layout.y + layout.h)));
       let x = 0;
       row.forEach((item, at) => {
         layouts.set(item.id, { x, y: strip.y, ...sizes[at]! });

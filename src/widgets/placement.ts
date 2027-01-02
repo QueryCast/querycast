@@ -8,7 +8,8 @@ export function overlaps(a: WidgetLayout, b: WidgetLayout): boolean {
   return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 }
 
-// A row can only free up where a widget above it ends, so those are the only rows to try: a layout may be any size.
+// A row can only free up where a widget above it ends, so those are the only rows to try, with the row after the first,
+// which is searched from `from.x` on: a layout may be any size.
 export function findFreeSpot(
   existing: WidgetLayout[],
   size: Size,
@@ -20,7 +21,7 @@ export function findFreeSpot(
   const startX = Math.max(0, opts.from?.x ?? 0);
   const bottom = existing.reduce((m, l) => Math.max(m, l.y + l.h), 0);
   const ends = existing.map((l) => startY + Math.ceil(l.y + l.h - startY)).filter((y) => y > startY);
-  for (const y of [startY, ...ends.sort((a, b) => a - b)]) {
+  for (const y of [startY, startY + 1, ...ends.sort((a, b) => a - b)]) {
     for (let x = y === startY ? Math.min(startX, cols - w) : 0; x + w <= cols; x++) {
       const candidate = { x, y, w, h: size.h };
       if (!existing.some((l) => overlaps(candidate, l))) return candidate;

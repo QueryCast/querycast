@@ -4,6 +4,7 @@
  * the report names it, and an editor who could name it could query it.
  */
 import { randomBytes } from "node:crypto";
+import { withParameterIds } from "../../src/document/changes";
 import type { ReportEdit } from "../../src/document/reportEdits";
 import { isLiveSource, type DataSource, type Field, type Parameter, type Report } from "../../src/document/types";
 import { PARQUET_TYPE } from "../blobs/kind";
@@ -64,11 +65,10 @@ export async function copySource(db: Db, origin: OpenedReport, sourceId: string,
 function withFreeParameters(ds: DataSource, taken: ReadonlySet<string>): DataSource {
   const renamed = new Map((ds.parameters ?? []).filter((p) => taken.has(p.id)).map((p) => [p.id, `param_${randomBytes(5).toString("hex")}`]));
   if (renamed.size === 0) return ds;
-  const formula = (text: string) => [...renamed].reduce((out, [from, to]) => out.replaceAll(`[@${from}]`, `[@${to}]`), text);
   return {
     ...ds,
     parameters: ds.parameters!.map((p): Parameter => ({ ...p, id: renamed.get(p.id) ?? p.id })),
-    fields: ds.fields.map((f): Field => (f.formula === undefined ? f : { ...f, formula: formula(f.formula) })),
+    fields: ds.fields.map((f): Field => (f.formula === undefined ? f : { ...f, formula: withParameterIds(f.formula, renamed) })),
   };
 }
 
@@ -89,7 +89,7 @@ export function withRealSourceIds(edits: readonly ReportEdit[], realIds: Readonl
     if (typeof value === "string") {
       if (key === "dataSourceId" || key === "sourceId") return realIds.get(value)?.id ?? value;
       if (key === "parameterId") return parameterIds?.get(value) ?? value;
-      return key === "formula" ? value.replace(/\[@([^\]]+)\]/g, (all, id: string) => (parameterIds?.has(id) ? `[@${parameterIds.get(id)}]` : all)) : value;
+      return key === "formula" && parameterIds ? withParameterIds(value, parameterIds) : value;
     }
     if (Array.isArray(value)) return value.map((item) => walk(item, undefined, parameterIds));
     if (typeof value !== "object" || value === null) return value;

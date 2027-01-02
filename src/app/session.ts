@@ -175,7 +175,8 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
 
   function settled(report: Report) {
     base = report;
-    unconfirmed = [];
+    // One sent since, as the page was closing, may still land.
+    unconfirmed = unconfirmed.slice(unconfirmed.indexOf(report) + 1);
     confirmedFileIds = referencedFileIds(report);
     for (const fileId of confirmedFileIds) addedImages.delete(fileId);
     cancelRetry();
@@ -553,7 +554,13 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
       const reportId = id;
       const baseRev = rev;
       // Bypass the queue so an in-flight upload or slow save cannot block writing to IndexedDB before unload.
-      void buffer.put(reportId, report, baseRev, madeOn(report)).catch(() => undefined);
+      const started = epoch;
+      void buffer.put(reportId, report, baseRev, madeOn(report)).then(
+        (key) => {
+          if (started === epoch) unsavedKey = key;
+        },
+        () => undefined,
+      );
       unconfirmed = [...unconfirmed, report];
       void reports.save(reportId, report, baseRev, { keepalive: true }).catch(() => undefined);
     },
