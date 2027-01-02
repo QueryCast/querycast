@@ -4,6 +4,7 @@
  * widget's own spec object is returned as-is whenever nothing changes.
  */
 import type {
+  ActiveFilter,
   DimensionRef,
   DrillState,
   FilterClause,
@@ -87,6 +88,14 @@ export function currentDimension(widget: DataWidget, path: ScalarValue[] | undef
 const sameDimension = (a: DimensionRef | undefined, b: DimensionRef | undefined) =>
   a === b || (!!a && !!b && a.fieldId === b.fieldId && a.granularity === b.granularity);
 
+export function filterAppliesToWidget(
+  filter: Pick<ActiveFilter, "dataSourceId" | "sourceWidgetId" | "targetWidgetIds">,
+  widget: Pick<DataWidget, "id" | "dataSourceId">,
+): boolean {
+  if (filter.dataSourceId !== widget.dataSourceId || filter.sourceWidgetId === widget.id) return false;
+  return filter.targetWidgetIds === undefined || filter.targetWidgetIds.includes(widget.id);
+}
+
 export function filtersFromOtherWidgets(widget: Pick<DataWidget, "id" | "dataSourceId">, filters: FilterState): FilterClause[] {
   const extra: FilterClause[] = [];
 
@@ -95,7 +104,7 @@ export function filtersFromOtherWidgets(widget: Pick<DataWidget, "id" | "dataSou
   if (keys.length > 1) keys.sort();
   for (const key of keys) {
     const f = filters[key]!;
-    if (f.dataSourceId !== widget.dataSourceId || f.sourceWidgetId === widget.id) continue;
+    if (!filterAppliesToWidget(f, widget)) continue;
     for (const candidate of f.clauses ?? [f.clause]) {
       const clause = canonicalClause(candidate);
       if (clause) extra.push(clause);

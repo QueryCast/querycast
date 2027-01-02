@@ -64,6 +64,19 @@ describe("effectiveSpec: cross-filters and controls", () => {
     expect(forCtl1).toEqual([{ kind: "in", dimension: { fieldId: "region" }, values: ["EMEA"] }]);
   });
 
+  it("applies a scoped control only to its targeted widgets (including cascading list controls)", () => {
+    const ctl: ActiveFilter = { ...control("ctl1", "country", ["DE"]), targetWidgetIds: ["w1", "dd2"] };
+    const emptyScoped: ActiveFilter = { ...control("ctl_empty", "region", ["EMEA"]), targetWidgetIds: [] };
+    const dd1: DataWidget = { ...bar, id: "dd1", type: "dropdown", query: { ...bar.query, dimensions: [{ fieldId: "region" }], metrics: [] } };
+    const dd2: DataWidget = { ...dd1, id: "dd2" };
+    const filters: FilterState = { ctl1: ctl, ctl_empty: emptyScoped };
+
+    expect(effectiveSpec(bar, filters, {}).extraFilters).toEqual([ctl.clause]);
+    expect(effectiveSpec(other, filters, {}).extraFilters).toEqual([]);
+    expect(effectiveSpec(dd1, filters, {}).extraFilters).toEqual([]);
+    expect(effectiveSpec(dd2, filters, {}).extraFilters).toEqual([ctl.clause]);
+  });
+
   it("applies date range clauses and drops empty clauses", () => {
     const filters: FilterState = {
       dates: { dataSourceId: "ds", sourceWidgetId: "dates", clause: { kind: "range", dimension: { fieldId: "date" }, from: "2024-01-01", to: "2024-03-31" } },

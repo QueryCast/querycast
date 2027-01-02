@@ -18,6 +18,7 @@ import type { ListOption } from "../ui/ListPopover";
 import { Select } from "../ui/Select";
 import { FieldPicker } from "./FieldPicker";
 import { Section, TextInput, ToggleRow } from "./controls";
+import { AppliesToSection } from "./AppliesToSection";
 import { PagesSection } from "./PagesSection";
 
 export function controlFields(type: DataWidget["type"], fields: Field[]): Field[] {
@@ -162,7 +163,6 @@ export function ControlTab({ widget }: { widget: DataWidget }) {
           ariaLabel="Data source"
           options={sources.map((d) => ({ value: d.id, label: d.name, icon: <Icon name="table" size={14} className="text-zinc-500" /> }))}
         />
-        <p className="text-xs leading-snug text-zinc-500">Filters every widget on this data source.</p>
       </Section>
 
       <Section title={widget.type === "daterange" ? "Date field" : "Control field"}>
@@ -188,6 +188,8 @@ export function ControlTab({ widget }: { widget: DataWidget }) {
           </p>
         )}
       </Section>
+
+      <AppliesToSection widget={widget} ds={ds} />
 
       <Section title="Default value">
         {widget.type === "daterange" && (

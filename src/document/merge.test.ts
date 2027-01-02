@@ -174,6 +174,21 @@ describe("a merged report", () => {
     expect(conflicts).toEqual([{ kind: "setting", id: "namedPeriods" }]);
     expect([widget(report, "a")!.dateRange, widget(report, "b")!.dateRange]).toEqual([{ kind: "named", periodId: "mine" }, { kind: "fixed", from: "2026-01-01", to: "2026-01-31" }]);
   });
+
+  it("prunes deleted targets from a control's targetWidgetIds during merge", () => {
+    const withCtl = edit((r) => {
+      r.pages[0]!.widgets.push(control("pick", { targetWidgetIds: ["a", "b"] }));
+    });
+    const local = edit((r) => {
+      r.pages[0]!.widgets = r.pages[0]!.widgets.filter((w) => w.id !== "b");
+    }, withCtl);
+    const remote = edit((r) => {
+      widget(r, "pick")!.style.title = "Region filter";
+    }, withCtl);
+    const { report } = mergeReports(withCtl, local, remote);
+    expect(parseReport(serializeReport(report)).ok).toBe(true);
+    expect(widget(report, "pick")!.targetWidgetIds).toEqual(["a"]);
+  });
 });
 
 describe("taking in another save", () => {

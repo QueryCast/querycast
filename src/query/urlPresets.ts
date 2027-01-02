@@ -344,6 +344,7 @@ export function filtersFromUrlPresets(
       filters[widget.id] = {
         dataSourceId: widget.dataSourceId,
         sourceWidgetId: widget.id,
+        ...(widget.targetWidgetIds !== undefined && { targetWidgetIds: [...widget.targetWidgetIds] }),
         clause: parsed.clause,
       };
     }

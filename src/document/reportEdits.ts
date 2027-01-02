@@ -13,7 +13,7 @@ import { flowWidgets } from "../widgets/flow";
 import { allowedAggregations, CHART_META, chartMeta, GRID_COLS, isChartType, minSizeFor } from "../widgets/meta";
 import { overlaps } from "../widgets/placement";
 import { specIssue } from "../widgets/spec";
-import { removeDataSource, removeNamedPeriod, removePage, removeParameter, removeSavedFilter, removeWidgets } from "./changes";
+import { removeDataSource, removeNamedPeriod, removePage, removeParameter, removeSavedFilter, removeTargetWidgetIds, removeWidgets } from "./changes";
 import { DEFAULT_LINE, DEFAULT_SHAPE } from "./decorations";
 import { calculatedFieldFits, semanticOf } from "./fieldSemantics";
 import { sameValue } from "./history";
@@ -165,6 +165,10 @@ function applyEdit(report: Report, edit: ReportEdit, index: number, work: Work):
         completeMetrics(report, next);
         const asksForLegend = isObject(patch.style) && "showLegend" in patch.style;
         if (patch.comparison && !asksForLegend && needsLegend(next)) next.style = { ...next.style, showLegend: true };
+        if (isDataWidget(target) && next.dataSourceId !== target.dataSourceId) {
+          if (patch.targetWidgetIds === undefined) delete next.targetWidgetIds;
+          removeTargetWidgetIds(report, new Set([next.id]));
+        }
       }
       home.widgets[home.widgets.indexOf(target)] = next;
       if (edit.pageId !== undefined && edit.pageId !== home.id) {

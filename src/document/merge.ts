@@ -5,10 +5,11 @@
 import { MAX_NAMED_PERIODS } from "../query/namedPeriods";
 import { fieldsReferencingParameter } from "../query/parameters";
 import { findFreeSpot, overlaps } from "../widgets/placement";
-import { removeNamedPeriod, tidyReportControl } from "./changes";
+import { isFilteringControl } from "../widgets/meta";
+import { isValidControlTarget, removeNamedPeriod, tidyReportControl } from "./changes";
 import { sameValue } from "./history";
 import { canvasWidgets, isDataWidget } from "./selectors";
-import type { DataSource, Page, Report, Widget } from "./types";
+import type { DataSource, DataWidget, Page, Report, Widget } from "./types";
 
 /** Something both sides changed differently, or one changed and the other removed. */
 export type MergeConflict = { kind: "widget" | "page" | "source" | "setting"; id: string };
@@ -146,7 +147,11 @@ export function mergeReports(base: Report, local: Report, remote: Report, prefer
   );
   const over = (report.namedPeriods?.length ?? 0) - MAX_NAMED_PERIODS;
   const pageIds = new Set(pages.map((page) => page.id));
-  report.pages = report.pages.map((page) => ({ ...page, widgets: page.widgets.map((widget) => onKnownPages(widget, pageIds)) }));
+  const dataWidgetsById = new Map(report.pages.flatMap((page) => page.widgets.filter(isDataWidget).map((w) => [w.id, w] as const)));
+  report.pages = report.pages.map((page) => ({
+    ...page,
+    widgets: page.widgets.map((widget) => withKnownTargets(onKnownPages(widget, pageIds), dataWidgetsById)),
+  }));
   if (over <= 0) return { report, conflicts };
   // Both added some. What used one that doesn't fit keeps its dates.
   clash(setting("namedPeriods"));
@@ -209,6 +214,17 @@ function onKnownPages(widget: Widget, pages: ReadonlySet<string>): Widget {
   if (next.pageLayouts) next.pageLayouts = Object.fromEntries(Object.entries(next.pageLayouts).filter(([id]) => pages.has(id)));
   tidyReportControl(next);
   return next;
+}
+
+/** One side may have removed or repointed a widget that the other side's control targeted. */
+function withKnownTargets(widget: Widget, dataWidgetsById: ReadonlyMap<string, DataWidget>): Widget {
+  if (!isDataWidget(widget) || widget.targetWidgetIds === undefined) return widget;
+  if (!isFilteringControl(widget.type)) {
+    const { targetWidgetIds: _drop, ...rest } = widget;
+    return rest;
+  }
+  const kept = widget.targetWidgetIds.filter((id) => isValidControlTarget(widget, dataWidgetsById.get(id)));
+  return kept.length === widget.targetWidgetIds.length ? widget : { ...widget, targetWidgetIds: kept };
 }
 
 function tidyGroups(widgets: Widget[]): Widget[] {

@@ -337,6 +337,8 @@ export type DataWidget = {
   drill?: DrillConfig;
   crossFilter?: boolean;
   cascadeOptions?: boolean;
+  /** Filtering controls only. Absent means all widgets on the data source; present means only those widget ids. */
+  targetWidgetIds?: string[];
   dateRangeDimension?: string;
   dateRange?: WidgetDateRange;
   comparison?: ComparisonMode;
@@ -507,6 +509,7 @@ export type CalendarSettings = {
 export type ActiveFilter = {
   dataSourceId: string;
   sourceWidgetId: string;
+  targetWidgetIds?: readonly string[];
 } & (
   | { clause: FilterClause; clauses?: never }
   | { clause?: never; clauses: [FilterClause, ...FilterClause[]] }

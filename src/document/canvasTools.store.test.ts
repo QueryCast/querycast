@@ -407,4 +407,70 @@ describe("canvas tools store actions & undo", () => {
     expect(doc().report.pages[1]!).not.toHaveProperty("hidden");
     expect(doc().report).toStrictEqual(before);
   });
+
+  it("keeps control targetWidgetIds clean across delete, removePage, data-source change, copy/paste, and undo", () => {
+    const ctl: DataWidget = {
+      id: "ctl_scope",
+      type: "dropdown",
+      dataSourceId: "ds1",
+      layout: { x: 0, y: 20, w: 12, h: 3 },
+      query: { dimensions: [{ fieldId: "region" }], metrics: [], filters: [], sort: [] },
+      style: { showTitle: true },
+    };
+    const chartP2: DataWidget = {
+      id: "chart_p2",
+      type: "bar",
+      dataSourceId: "ds1",
+      layout: { x: 0, y: 0, w: 12, h: 8 },
+      query: { dimensions: [{ fieldId: "region" }], metrics: [{ fieldId: "rev", agg: "sum" }], filters: [], sort: [] },
+      style: { showTitle: true },
+    };
+    doc().addWidget(page1Id, ctl);
+    doc().addWidget(page2Id, chartP2);
+
+    const beforeScope = doc().history.past.length;
+    doc().updateWidget(ctl.id, (w) => {
+      w.targetWidgetIds = ["c1", "c2", "chart_p2"];
+    });
+    expect(doc().history.past.length).toBe(beforeScope + 1);
+
+    // Deleting a targeted chart removes only that id; undo restores it.
+    doc().removeWidgets(["c2"]);
+    expect((doc().report.pages[0]!.widgets.find((w) => w.id === ctl.id) as DataWidget).targetWidgetIds).toEqual(["c1", "chart_p2"]);
+    doc().undo();
+    expect((doc().report.pages[0]!.widgets.find((w) => w.id === ctl.id) as DataWidget).targetWidgetIds).toEqual(["c1", "c2", "chart_p2"]);
+
+    // Deleting a page prunes targets that lived on that page.
+    doc().removePage(page2Id);
+    expect((doc().report.pages[0]!.widgets.find((w) => w.id === ctl.id) as DataWidget).targetWidgetIds).toEqual(["c1", "c2"]);
+
+    // Copying control + targeted chart together remaps the pasted control to the pasted chart.
+    const copiedCtl = structuredClone(doc().report.pages[0]!.widgets.find((w) => w.id === ctl.id)!);
+    const copiedBar = structuredClone(doc().report.pages[0]!.widgets.find((w) => w.id === "c1")!);
+    const pastedIds = doc().pasteWidgets(page1Id, [copiedCtl, copiedBar]);
+    const pastedCtl = doc().report.pages[0]!.widgets.find((w) => w.id === pastedIds[0]) as DataWidget;
+    expect(pastedCtl.targetWidgetIds).toEqual([pastedIds[1], "c2"]);
+
+    // Deleting a target then pasting a stale clipboard snapshot prunes the missing target id.
+    doc().removeWidgets(["c2"]);
+    const pastedSolo = doc().pasteWidgets(page1Id, [copiedCtl]);
+    const soloCtl = doc().report.pages[0]!.widgets.find((w) => w.id === pastedSolo[0]) as DataWidget;
+    expect(soloCtl.targetWidgetIds).toEqual(["c1"]);
+
+    // Deleting the last target keeps targetWidgetIds as [] (does not silently widen to all charts).
+    doc().removeWidgets(["c1"]);
+    expect((doc().report.pages[0]!.widgets.find((w) => w.id === ctl.id) as DataWidget).targetWidgetIds).toEqual([]);
+
+    // Changing a chart's data source prunes it from controls on the old source; changing the control's clears its own.
+    doc().undo(); // restore c1
+    doc().updateWidget("c1", (w) => {
+      w.dataSourceId = "ds_other";
+    });
+    expect((doc().report.pages[0]!.widgets.find((w) => w.id === ctl.id) as DataWidget).targetWidgetIds).toEqual([]);
+    doc().undo();
+    doc().updateWidget(ctl.id, (w) => {
+      w.dataSourceId = "ds_other";
+    });
+    expect((doc().report.pages[0]!.widgets.find((w) => w.id === ctl.id) as DataWidget).targetWidgetIds).toBeUndefined();
+  });
 });

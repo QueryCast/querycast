@@ -200,7 +200,7 @@ A **parameter control** lets viewers change it, for example to try a different d
 
 Charts on a data source with a date field have a **Widget date range**: All time, a preset such as **Last 28 days** or
 **This quarter**, a named period, or fixed dates. A [date range control](#controls) on the same data source takes over
-from it.
+from it on every chart it applies to.
 
 **Comparison** shows each value next to the same metric for an earlier period:
 
@@ -221,9 +221,13 @@ right-click a value and choose **Drill into**. The trail under the title goes ba
 
 ## Controls
 
-A control filters every widget on its data source, on every page. Choose its field in the panel and, under **Default
-value**, what it starts at when the report opens. With **Cascading options** (on by default), dropdowns and lists offer
-only the values the other filters leave.
+A control filters every widget on its data source, on every page, by default. Choose its field in the panel and, under
+**Default value**, what it starts at when the report opens. With **Cascading options** (on by default), dropdowns and
+lists offer only the values the other filters leave.
+
+Under **Applies to**, switch from **All charts on this data source** to **Only selected charts** to limit a control to
+specific charts (and any dropdown or list controls whose cascading options it should narrow). Selecting the control on
+the canvas outlines the charts it applies to. Charts added later aren't included until you select them.
 
 **Show on every page** turns a control into a report control: it appears at the same spot on every page, so viewers can
 change it wherever they are. You can hide it on pages where it doesn't fit.

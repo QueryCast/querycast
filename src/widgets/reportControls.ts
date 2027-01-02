@@ -52,8 +52,12 @@ export function visibleSelection(pages: Page[], activePageId: string | null, sel
   return selectedIds.map((id) => visible.get(id)).filter((w): w is Widget => w !== undefined);
 }
 
-// A report control only shows where it can filter something: a page with a chart or control on its data source.
+// A report control only shows where it can filter something: a page with a chart or control it applies to.
 export function reportControlHiddenReason(control: DataWidget, page: Page): string | null {
+  if (control.targetWidgetIds !== undefined) {
+    const hasTarget = canvasWidgets(page).some((w) => isDataWidget(w) && control.targetWidgetIds!.includes(w.id));
+    return hasTarget ? null : "None of this control's selected charts are on this page, so viewers don't see it here";
+  }
   const onSource = canvasWidgets(page).some((w) => isDataWidget(w) && w.dataSourceId === control.dataSourceId);
   return onSource ? null : "Nothing on this page uses this control's data source, so viewers don't see it here";
 }

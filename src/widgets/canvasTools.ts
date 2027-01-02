@@ -364,14 +364,22 @@ export function pasteWidgets(
     if (count >= 2) groupRemap.set(oldId, makeGroupId());
   }
 
+  const idRemap = new Map<string, string>();
+  for (const src of clipboard) idRemap.set(src.id, makeId());
+
   const occupiedData: WidgetLayout[] = targetPageWidgets.filter(isDataWidget).map((w) => w.layout);
   const takenNames = opts.takenUrlNames ? new Set(opts.takenUrlNames) : null;
   const pasted: Widget[] = [];
 
   for (const src of clipboard) {
     const copy: Widget = structuredClone(src);
-    copy.id = makeId();
-    if (isDataWidget(copy)) delete copy.reportControl;
+    copy.id = idRemap.get(src.id)!;
+    if (isDataWidget(copy)) {
+      delete copy.reportControl;
+      if (copy.targetWidgetIds !== undefined) {
+        copy.targetWidgetIds = [...new Set(copy.targetWidgetIds.map((id) => idRemap.get(id) ?? id))];
+      }
+    }
     if (copy.groupId) {
       const remapped = groupRemap.get(copy.groupId);
       if (remapped) copy.groupId = remapped;

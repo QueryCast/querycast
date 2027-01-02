@@ -1,5 +1,6 @@
 import type { CalendarSettings, DataWidget, DimensionRef, Field, FilterClause, FilterState, NamedDateRange, NamedPeriod, WidgetDateRange } from "../document/types";
 import { presetRange, todayIso } from "./calendar";
+import { filterAppliesToWidget } from "./effectiveSpec";
 import { resolveNamedPeriod } from "./namedPeriods";
 
 export function dateRangeField(widget: DataWidget, fields: Field[]): Field | undefined {
@@ -16,7 +17,7 @@ export function activeDateRangeControl(widget: DataWidget, fields: Field[], filt
   if (dimensionId === undefined) return;
   for (const key of Object.keys(filters).sort()) {
     const filter = filters[key];
-    if (!filter || key !== filter.sourceWidgetId || filter.sourceWidgetId === widget.id || filter.dataSourceId !== widget.dataSourceId) continue;
+    if (!filter || key !== filter.sourceWidgetId || !filterAppliesToWidget(filter, widget)) continue;
     const clause = filter.clause;
     if (clause?.kind !== "range" || (clause.from === undefined && clause.to === undefined)) continue;
     if (clause.dimension.fieldId === dimensionId) return clause;
