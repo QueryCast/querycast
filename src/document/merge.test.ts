@@ -70,6 +70,16 @@ describe("mergeReports", () => {
     }
   });
 
+  it("asks when both sides put the pages in a different order, and keeps the preferred one", () => {
+    const three = edit((r) => void r.pages.push({ id: "p3", name: "Three", widgets: [] }));
+    const ordered = (...ids: string[]) => edit((r) => void (r.pages = ids.map((id) => r.pages.find((page) => page.id === id)!)), three);
+    const [local, remote] = [ordered("p2", "p1", "p3"), ordered("p1", "p3", "p2")];
+    const orderOf = (prefer: "local" | "remote") => mergeReports(three, local, remote, prefer).report.pages.map((page) => page.id);
+    expect(mergeReports(three, local, remote).conflicts).toEqual([{ kind: "setting", id: "pageOrder" }]);
+    expect([orderOf("local"), orderOf("remote")]).toEqual([["p2", "p1", "p3"], ["p1", "p3", "p2"]]);
+    expect(mergeReports(three, three, remote).conflicts).toEqual([]);
+  });
+
   it("asks when one side removed what the other edited", () => {
     const removed = edit((r) => void r.pages[0]!.widgets.shift());
     expect(mergeReports(base, removed, edit(titled("a", "Theirs")))).toMatchObject({ conflicts: [{ kind: "widget", id: "a" }] });

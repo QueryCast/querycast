@@ -4,7 +4,7 @@
  * once its charts have run. See docs/internals/11_ai-connections.md.
  */
 import { createHash } from "node:crypto";
-import { describeChange } from "../../src/document/describeChange";
+import { describeChange, describeConflicts } from "../../src/document/describeChange";
 import { createEmptyReport } from "../../src/document/factory";
 import { mergeReports } from "../../src/document/merge";
 import { applyReportEdits, ReportEditError, type ReportEdit } from "../../src/document/reportEdits";
@@ -26,7 +26,7 @@ import { withSavedData } from "../sources/links";
 import { SavedSourceRefusal, savedSourcesOf } from "../sources/saved";
 import type { ReportWrites } from "../reports/writes";
 import { approvalReason } from "./approval";
-import { changeOfRequest, proposalOf, recordChange, type AiChangeDocuments } from "./changes";
+import { changeOfRequest, proposalOf, ProposalMoved, recordChange, type AiChangeDocuments } from "./changes";
 import { checkWidgets, type CheckTarget, type WidgetCheck } from "./check";
 import { reportView, sourceView } from "./describe";
 import { AiRefusal } from "./refusal";
@@ -46,7 +46,7 @@ export type AiCaller = {
 type Opened = OpenedReport & { access: Access; rev: number };
 
 /** `added`: saved data that only the pending change has, so the report can't read it yet. */
-type Draft = { report: Report; pending: AiChangeDocuments | null; added: AddedSource[] };
+type Draft = { report: Report; pending: AiChangeDocuments | null; added: AddedSource[]; clashes: string[] };
 
 const LISTED = 100;
 const SAVE_ATTEMPTS = 3;
@@ -99,14 +99,15 @@ export function createAiReports(deps: Pick<AppDeps, "db" | "blobs" | "authorise"
 
   /**
    * The report as the tool left it: with its change that waits for approval, if there is one, on top of what is saved.
-   * Where the person has since changed the same thing, theirs stands.
+   * Where the person has since changed the same thing, theirs stands, and `clashes` names it.
    */
   async function draftOf(caller: AiCaller, opened: Opened): Promise<Draft> {
     const pending = await proposalOf(db, opened.reportId, caller.owner);
-    if (!pending?.before) return { report: opened.report, pending: null, added: [] };
+    if (!pending?.before) return { report: opened.report, pending: null, added: [], clashes: [] };
     const [before, after] = [parseReport(pending.before), parseReport(pending.after)];
-    if (!before.ok || !after.ok) return { report: opened.report, pending: null, added: [] };
-    const report = { ...mergeReports(before.report, opened.report, after.report).report, id: opened.reportId };
+    if (!before.ok || !after.ok) throw new AiRefusal("Your earlier change to this report, which is still waiting, can't be read. Ask the person to open the report and discard it.");
+    const { report: merged, conflicts } = mergeReports(before.report, opened.report, after.report);
+    const report = { ...merged, id: opened.reportId };
     const added: AddedSource[] = [];
     for (const source of report.dataSources) {
       const savedId = pending.sources[source.id];
@@ -114,7 +115,7 @@ export function createAiReports(deps: Pick<AppDeps, "db" | "blobs" | "authorise"
       const saved = await find(caller, savedId, "data");
       if (saved) added.push({ source, saved });
     }
-    return { report, pending, added };
+    return { report, pending, added, clashes: describeConflicts(conflicts, [opened.report, after.report, before.report]) };
   }
 
   const checker = (caller: AiCaller) => ({
@@ -167,7 +168,7 @@ export function createAiReports(deps: Pick<AppDeps, "db" | "blobs" | "authorise"
 
   const sourceIds = ({ ids }: { ids: Record<string, string> }) => (Object.keys(ids).length > 0 ? { sourceIds: ids } : {});
 
-  async function propose(caller: AiCaller, opened: Opened, { report, added }: { report: Report; added: readonly AddedSource[] }, requestHash: string, reason: string) {
+  async function propose(caller: AiCaller, opened: Opened, { report, added }: { report: Report; added: readonly AddedSource[] }, builtOn: string | null, requestHash: string, reason: string) {
     const sources = Object.fromEntries(added.filter(({ source }) => report.dataSources.some((ds) => ds.id === source.id)).map(({ source, saved }) => [source.id, saved.reportId]));
     await db.transaction().execute(async (trx) => {
       if (!(await holdWorkspace(trx, opened.workspaceId))) throw new WorkspaceGone();
@@ -186,6 +187,7 @@ export function createAiReports(deps: Pick<AppDeps, "db" | "blobs" | "authorise"
         at: now(),
         status: "proposed",
         sources,
+        builtOn,
       });
     });
     return waiting(caller, opened.reportId, reason);
@@ -316,7 +318,10 @@ export function createAiReports(deps: Pick<AppDeps, "db" | "blobs" | "authorise"
       const prepared = await withSources(caller, changes, { workspaceId: opened.workspaceId, report: (await draftOf(caller, opened)).report });
       for (let attempt = 0; attempt < SAVE_ATTEMPTS; attempt++) {
         if (attempt > 0) opened = await open(caller, reportId);
-        const { report: draft, pending, added: waitingSources } = await draftOf(caller, opened);
+        const { report: draft, pending, added: waitingSources, clashes } = await draftOf(caller, opened);
+        if (clashes.length > 0) {
+          throw new AiRefusal(`Your earlier change is still waiting, and the report has since been changed in the same place: ${clashes.join(", ")}. Nothing was added to it. Ask the person to open the report and apply or discard that change first.`);
+        }
         const { report, changedWidgetIds } = applied(draft, prepared);
         const refused =
           report.name !== opened.report.name && !allows(opened.access, "manage")
@@ -328,7 +333,14 @@ export function createAiReports(deps: Pick<AppDeps, "db" | "blobs" | "authorise"
 
         // A change still waiting goes on waiting with this one, even if the report stopped being shared.
         const reason = (await approvalReason(db, reportId, opened.access, now())) ?? (pending ? "an earlier change of yours is still waiting" : null);
-        if (reason) return { ...(await propose(caller, opened, { report, added }, requestHash, reason)), ...sourceIds(prepared), checks };
+        if (reason) {
+          const proposed = await propose(caller, opened, { report, added }, pending?.change.id ?? null, requestHash, reason).catch((error: unknown) => {
+            if (error instanceof ProposalMoved) return null;
+            throw error;
+          });
+          if (proposed) return { ...proposed, ...sourceIds(prepared), checks };
+          continue;
+        }
 
         await writes.versionsIn(opened.workspaceId).recordBeforeAi(reportId);
         const { access, workspaceId, rev } = opened;

@@ -288,6 +288,19 @@ describe("what a tool may touch", () => {
     await send("DELETE", `/api/reports/${id}/ai-changes/${changes[0].id}`, undefined, ada);
     expect((await call("read_report", { reportId: id })).pages[0].widgets).toEqual([]);
 
+    // Two at once: neither takes the other's place.
+    await Promise.all(["d", "e"].map((widget) => call("edit_report", { reportId: id, changes: [bar(widget)] })));
+    expect((await call("read_report", { reportId: id })).pages[0].widgets.map((w: { id: string }) => w.id).sort()).toEqual(["d", "e"]);
+
+    // Once the person has changed the same thing, adding to it would drop what it proposed.
+    const renamed = (name: string) => ({ op: "update_page", pageId: "p", patch: { name } });
+    expect((await call("edit_report", { reportId: id, changes: [renamed("Robot's")] })).status).toBe("waiting for approval");
+    const current = await stored(id, ada);
+    await send("PUT", `/api/reports/${id}?baseRev=${current.rev}`, { ...current.report, pages: [{ ...current.report.pages[0]!, name: "Ada's" }] }, ada);
+    expect((await call("edit_report", { reportId: id, changes: [bar("f")] })).error).toContain("changed in the same place");
+    const waiting = (await send("GET", `/api/reports/${id}/sync`, undefined, ada)).body.changes[0].id;
+    expect((await send("GET", `/api/reports/${id}/ai-changes/${waiting}`, undefined, ada)).body.after.pages[0].name).toBe("Robot's");
+
     // Grace edits someone else's report, so hers waits too.
     const hers = await connect(grace);
     expect((await hers.call("edit_report", { reportId: id, changes: [bar("c")] })).status).toBe("waiting for approval");
@@ -314,6 +327,17 @@ describe("what a tool may touch", () => {
     const named = { ...report, dataSources: proposal.after.dataSources };
     expect((await send("PUT", `/api/reports/${id}?baseRev=1`, named, ada)).status).toBe(200);
     expect(await links()).toEqual([]);
+  });
+
+  it("only data the server recorded for a report, whatever its document names", async () => {
+    const { connect, reportWithData, stored, send, server } = await serve();
+    const secret = (await stored(await reportWithData())).report.dataSources[0]!;
+    const { id } = (await send("POST", "/api/reports", reportNamed("Other"))).body;
+    const named: DataSource = { ...secret, sheet: { id: "s", gid: "0", published: false, private: true } };
+    await server.database.db.updateTable("reports").set({ json: JSON.stringify(reportNamed("Other", [named])) }).where("id", "=", id).execute();
+    const explored = await (await connect()).call("explore_data", { reportId: id, sourceId: "orders" });
+    expect(explored.name).toBe("Orders");
+    expect(explored.sampleRows).toBeUndefined();
   });
 
   it("a database someone else connected only once they share it", async () => {

@@ -49,6 +49,7 @@ const SETTINGS: Record<string, string> = {
   theme: "The report's theme",
   layout: "The report's layout",
   calendar: "The report's calendar",
+  pageOrder: "The order of the pages",
   filters: "A saved filter",
   namedPeriods: "A named period",
 };

@@ -93,6 +93,8 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
   let canManage = true;
   let epoch = 0;
   let pending = 0;
+  /** How many times `bringIn` changed the report on screen. */
+  let takenIn = 0;
   let tail: Promise<unknown> = Promise.resolve();
   let status: SaveStatus = "saved";
   const listeners = new Set<(status: SaveStatus) => void>();
@@ -151,6 +153,7 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
       return null;
     }
     const before = base;
+    takenIn++;
     base = theirs;
     rev = remote.rev;
     if (remote.access !== undefined) canManage = remote.access.manage;
@@ -267,6 +270,12 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
     });
   }
 
+  /** For a queued save: `report`, or what is on screen once something was taken in that `report` is too old to have. */
+  function latest(report: Report): () => Report {
+    const had = takenIn;
+    return () => (takenIn === had ? report : (deps.open?.current() ?? report));
+  }
+
   // Starts synchronously when idle so a pagehide save reaches IndexedDB before unload.
   function enqueue<T>(op: () => Promise<T>): Promise<T> {
     const run = pending === 0 ? op() : tail.then(op);
@@ -328,9 +337,11 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
 
     activeId: () => id,
 
-    save(report) {
+    save(given) {
+      const mine = latest(given);
       return enqueue(async () => {
         const started = epoch;
+        const report = mine();
         if (id !== null) return commit(id, report, started);
         setStatus("saving");
         try {
@@ -469,10 +480,12 @@ export function createReportSession(deps: ReportSessionDeps): ReportSession {
       });
     },
 
-    cacheFile(report, fileId, file) {
+    cacheFile(given, fileId, file) {
       const requestedIn = epoch;
+      const mine = latest(given);
       return enqueue(async () => {
         if (requestedIn !== epoch) return;
+        const report = mine();
         if (file.type.startsWith("image/")) addedImages.set(fileId, file);
         const reportId = await ensureStored(report);
         // Ensure the document referencing this file is buffered before the file is registered on the server,

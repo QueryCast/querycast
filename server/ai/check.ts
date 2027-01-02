@@ -64,7 +64,7 @@ export async function checkWidgets(checker: Checker, home: OpenedReport, report:
   const answers = new Map<string, LiveServiceResponse>();
   for (const { origin, items } of groups.values()) {
     for (let i = 0; i < items.length; i += MAX_LIVE_BATCH_ITEMS) {
-      await live.executeBatch(origin.reportId, items.slice(i, i + MAX_LIVE_BATCH_ITEMS), caller, (id, response) => answers.set(id, response), checker.signal, { workspaceId: origin.workspaceId, json: origin.json });
+      await live.executeBatch(origin.reportId, items.slice(i, i + MAX_LIVE_BATCH_ITEMS), caller, (id, response) => answers.set(id, response), signal, { workspaceId: origin.workspaceId, json: origin.json });
     }
     await Promise.all(items.map(async ({ id }) => answers.set(id, await settled(live, origin.reportId, answers.get(id), caller, signal))));
   }
@@ -117,7 +117,7 @@ function described(report: Report, widget: DataWidget, answer: LiveServiceRespon
   const check: WidgetCheck = { widgetId: widget.id, title: widget.style.title || autoTitle(widget, fields), type: widget.type };
   if (!answer) return check;
   if (answer.body.status === "error") return { ...check, error: answer.body.error };
-  if (answer.body.status === "pending") return { ...check, notes: ["Still running after 45 seconds, so its result is unknown. Fewer rows or a narrower date range would make it faster."] };
+  if (answer.body.status === "pending") return { ...check, error: "Still running after 45 seconds, so it was stopped and its result is unknown. Fewer rows or a narrower date range would make it faster." };
   const result = "results" in answer.body ? answer.body.results.main : answer.body.result;
   if (!result) return { ...check, notes: ["This has nothing to show yet."] };
   const total = "results" in answer.body ? Number(answer.body.results.rowCount?.rows[0]?.[0] ?? result.rows.length) : result.rows.length;

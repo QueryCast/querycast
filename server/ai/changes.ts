@@ -3,6 +3,7 @@
  */
 import { writeRefs } from "../blobs/refs";
 import type { AiChangesTable, Db } from "../db/schema";
+import { holdWorkspace } from "../db/workspaceLock";
 import { uuidv7 } from "../ids";
 
 const APPLIED_PER_REPORT = 20;
@@ -60,7 +61,10 @@ export type NewAiChange = {
   before: string | null;
   after: string;
   at: Date;
-} & ({ status: "applied"; revAfter: number } | { status: "proposed"; sources: ProposedSources });
+} & ({ status: "applied"; revAfter: number } | { status: "proposed"; builtOn: string | null; sources: ProposedSources });
+
+/** The proposal a new one was built on was replaced, applied or discarded meanwhile, so saving it would undo that. */
+export class ProposalMoved extends Error {}
 
 /** Inside the workspace lock, with the save it records. A proposal takes the place of the same person's earlier one. */
 export async function recordChange(trx: Db, change: NewAiChange): Promise<string> {
@@ -75,6 +79,7 @@ export async function recordChange(trx: Db, change: NewAiChange): Promise<string
     .orderBy("created_at", "desc")
     .orderBy("id", "desc")
     .execute();
+  if (change.status === "proposed" && (earlier[0]?.id ?? null) !== change.builtOn) throw new ProposalMoved();
   await forget(trx, earlier.slice(change.status === "proposed" ? 0 : APPLIED_PER_REPORT - 1).map((row) => row.id));
   await trx
     .insertInto("ai_changes")
@@ -148,7 +153,12 @@ export async function changeDocuments(db: Db, reportId: string, id: string, owne
 /** Undone, applied by a person, or turned down: there is nothing left to do with it. */
 export async function settleChange(db: Db, reportId: string, id: string, owner: string): Promise<void> {
   if (!(await changeDocuments(db, reportId, id, owner))) return;
-  await db.transaction().execute((trx) => forget(trx, [id]));
+  await db.transaction().execute(async (trx) => {
+    const row = await trx.selectFrom("ai_changes").select("workspace_id").where("id", "=", id).executeTakeFirst();
+    // The lock `recordChange` runs in, so a tool can't build on a proposal while it is being turned down.
+    if (!row || !(await holdWorkspace(trx, row.workspace_id))) return;
+    await forget(trx, [id]);
+  });
 }
 
 export async function deleteChangesOf(trx: Db, owner: string, workspaceId?: string): Promise<void> {

@@ -54,6 +54,10 @@ Saved data that a proposal adds isn't linked to the report until it is applied: 
 query it from then on. The proposal records which saved sources it wants, and its preview and the tool's own checks read
 them through the saved source, which only people who may use it can open.
 
+A tool's later edits join its waiting proposal. They are refused once the person has changed the same thing, because
+carrying the proposal forward would drop that part of it unseen. A proposal is replaced only if it is still the one the
+edit was built on, so two edits at once both count, and one turned down meanwhile stays turned down.
+
 `ai_changes` keeps the documents on both sides of a change and holds references to their blobs, and gc drops rows after its
 grace, when a removed source's binding is gone as well. The files a proposal alone uses are left out of the report's file
 list, because an opening editor deletes listed files that its document doesn't use.
