@@ -26,13 +26,18 @@ function errorMessage(err: unknown, formatError: ((err: unknown) => string) | un
   return err instanceof Error && err.message ? err.message : String(err);
 }
 
-export function useAsyncAction<K extends string = "default">(options: { successMs?: number } = {}) {
+export function useAsyncAction<K extends string = "default">(
+  options: { successMs?: number; onOutcome?: (outcome: AsyncOutcome | null) => void } = {},
+) {
   const successMs = options.successMs ?? 3500;
   const guardRef = useRef(createInFlightGuard());
   const mountedRef = useRef(true);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [runningKey, setRunningKey] = useState<K | null>(null);
   const [outcome, setOutcomeState] = useState<AsyncOutcome | null>(null);
+
+  // Shown by the caller, as a toast is, or kept here to be drawn in place.
+  const showOutcome = options.onOutcome ?? setOutcomeState;
 
   const clearTimer = () => {
     if (timerRef.current !== null) {
@@ -53,8 +58,8 @@ export function useAsyncAction<K extends string = "default">(options: { successM
   const setOutcome = (next: AsyncOutcome | null) => {
     clearTimer();
     if (!mountedRef.current) return;
-    setOutcomeState(next);
-    if (next?.kind === "success" && successMs > 0) {
+    showOutcome(next);
+    if (next?.kind === "success" && successMs > 0 && !options.onOutcome) {
       timerRef.current = setTimeout(() => {
         timerRef.current = null;
         if (mountedRef.current) setOutcomeState(null);
@@ -74,7 +79,7 @@ export function useAsyncAction<K extends string = "default">(options: { successM
       clearTimer();
       if (mountedRef.current) {
         setRunningKey(key);
-        setOutcomeState(null);
+        showOutcome(null);
       }
       const settled = await settle(async () => {
         const value = await fn();

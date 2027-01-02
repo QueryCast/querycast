@@ -12,6 +12,7 @@ import { isViewMode, setViewModeHash } from "../persistence/viewLink";
 import { filtersFromUrlPresets, presetParamsFromLocation } from "../query/urlPresets";
 import { startInteractionSync } from "../ui/interaction";
 import { useUiStore, type Mode } from "../ui/store";
+import { toastOutcome } from "../ui/toasts";
 import { preloadECharts } from "../widgets/charts/EChart";
 import { parseSavedSourceRouteId, reportHasECharts, resolveBootReport, type InitialReportLoad } from "./earlyStart";
 import { releaseImageUrlsExcept } from "./imageUrls";
@@ -110,8 +111,8 @@ async function syncReport(): Promise<boolean> {
 
 function applySent(reportId: string): void {
   void applySentChange(reportId).then(
-    (message) => message && ui().showCanvasNotice(message, true),
-    (error: unknown) => ui().showCanvasNotice(error instanceof Error ? error.message : "Could not apply the change."),
+    (message) => message && toastOutcome({ kind: "success", message }),
+    (error: unknown) => toastOutcome({ kind: "error", message: error instanceof Error ? error.message : "Could not apply the change." }),
   );
 }
 

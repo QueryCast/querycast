@@ -23,7 +23,6 @@ type UiState = InteractionState & {
   selectedWidgetIds: string[];
   clipboardWidgets: Widget[];
   copiedStyle: CopiedStyle | null;
-  canvasNotice: { id: number; message: string; done?: boolean } | null;
   activePageId: string | null;
   rightPanelTab: RightPanelTab;
   activeDataSourceId: string | null;
@@ -41,7 +40,6 @@ type UiState = InteractionState & {
   saveStatus: "saved" | "saving" | "offline" | "error";
   /** What clashes with a save made elsewhere (`SaveConflict` of the session), while the person has to choose. */
   saveConflict: { clashes: string[] | null } | null;
-  imageError: string | null;
   shareViewOnly: boolean;
   /** An editor previewing an earlier version or a proposed change: read-only like a view link, with `shareViewOnly` set too. */
   preview: ReportPreview | null;
@@ -60,9 +58,6 @@ type UiState = InteractionState & {
   toggleWidgetSelection: (id: string) => void;
   setClipboardWidgets: (widgets: Widget[]) => void;
   setCopiedStyle: (style: CopiedStyle | null) => void;
-  /** `done`: something worked, rather than couldn't be done. */
-  showCanvasNotice: (message: string, done?: boolean) => void;
-  clearCanvasNotice: (id?: number) => void;
   setActivePage: (id: string | null) => void;
   setRightPanelTab: (tab: RightPanelTab) => void;
   toggleDataPanel: () => void;
@@ -75,7 +70,6 @@ type UiState = InteractionState & {
   setAutosaveError: (error: string | null) => void;
   setSaveStatus: (status: UiState["saveStatus"]) => void;
   setSaveConflict: (conflict: UiState["saveConflict"]) => void;
-  setImageError: (error: string | null) => void;
   openDataSource: (id: string, section?: "fields" | "parameters") => void;
   closeDataSource: () => void;
 
@@ -104,7 +98,6 @@ type UiState = InteractionState & {
 };
 
 const savedPanels = loadPanelPrefs();
-let noticeSeq = 0;
 
 function sameIds(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((id, i) => id === b[i]);
@@ -167,7 +160,6 @@ export const useUiStore = create<UiState>()((set) => ({
   selectedWidgetIds: [],
   clipboardWidgets: [],
   copiedStyle: null,
-  canvasNotice: null,
   activePageId: null,
   rightPanelTab: "setup",
   activeDataSourceId: null,
@@ -182,7 +174,6 @@ export const useUiStore = create<UiState>()((set) => ({
   autosaveError: null,
   saveStatus: "saved",
   saveConflict: null,
-  imageError: null,
   shareViewOnly: false,
   preview: null,
   canManage: true,
@@ -239,9 +230,6 @@ export const useUiStore = create<UiState>()((set) => ({
     }),
   setClipboardWidgets: (clipboardWidgets) => set({ clipboardWidgets }),
   setCopiedStyle: (copiedStyle) => set({ copiedStyle }),
-  showCanvasNotice: (message, done = false) => set({ canvasNotice: { id: ++noticeSeq, message, done } }),
-  clearCanvasNotice: (id) =>
-    set((s) => (!s.canvasNotice || (id !== undefined && s.canvasNotice.id !== id) ? s : { canvasNotice: null })),
   setActivePage: (activePageId) => set({ activePageId, selectedWidgetId: null, selectedWidgetIds: [], inspectorOverlay: false, viewDataWidgetId: null }),
   setRightPanelTab: (rightPanelTab) => set({ rightPanelTab }),
   toggleDataPanel: () =>
@@ -268,7 +256,6 @@ export const useUiStore = create<UiState>()((set) => ({
   setAutosaveError: (autosaveError) => set((s) => (s.autosaveError === autosaveError ? s : { autosaveError })),
   setSaveConflict: (saveConflict) => set((s) => (s.saveConflict === saveConflict ? s : { saveConflict })),
   setSaveStatus: (saveStatus) => set((s) => (s.saveStatus === saveStatus ? s : { saveStatus })),
-  setImageError: (imageError) => set((s) => (s.imageError === imageError ? s : { imageError })),
   openDataSource: (activeDataSourceId, section = "fields") => set({ activeDataSourceId, activeDataSourceSection: section }),
   closeDataSource: () => set({ activeDataSourceId: null, activeDataSourceSection: "fields" }),
 

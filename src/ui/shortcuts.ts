@@ -23,6 +23,7 @@ const SHORTCUTS = {
   shortcuts: { keys: "?", label: "Show keyboard shortcuts", group: "General", view: true },
   print: { keys: "mod+p", label: "Print or save as PDF", group: "General", view: true },
   escape: { keys: "escape", label: "Clear the selection or cross-filters", group: "General", view: true },
+  notifications: { keys: "f6", label: "Go to notifications and back", group: "General", view: true },
   undo: { keys: "mod+z", label: "Undo", group: "Editing" },
   redo: { keys: "mod+shift+z ctrl+y", label: "Redo", group: "Editing" },
   dataPanel: { keys: "mod+\\", label: "Show or hide data sources", group: "Editing" },
@@ -72,6 +73,9 @@ function shortcutAlternatives(id: ShortcutId) {
   const { text, keys } = entry(id);
   return text ? [text] : keys.split(" ").map((one) => plain(formatShortcut(one)));
 }
+
+/** For a UI SDK part that listens for the keys itself. */
+export const shortcutKeys = (id: ShortcutId) => entry(id).keys;
 
 export const shortcutText = (id: ShortcutId) => shortcutAlternatives(id)[0]!;
 

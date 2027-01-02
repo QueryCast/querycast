@@ -43,9 +43,10 @@ export const useAiChanges = create<{ changes: AiChange[]; dismissed: string[] }>
 
 const drop = (id: string) => useAiChanges.setState((state) => ({ changes: state.changes.filter((change) => change.id !== id) }));
 
-/** Only hides the notice here. The change stays, and Version history can still go back to before it. */
-export function dismissAiChange(id: string): void {
-  const dismissed = [...dismissedIds().filter((other) => other !== id), id].slice(-DISMISSED_KEPT);
+/** Only hides what was made so far, here. The changes stay, and Version history can still go back to before them. */
+export function dismissAiChanges(): void {
+  const made = useAiChanges.getState().changes.flatMap(({ id, status }) => (status === "proposed" ? [] : [id]));
+  const dismissed = [...dismissedIds().filter((id) => !made.includes(id)), ...made].slice(-DISMISSED_KEPT);
   store("localStorage", DISMISSED_KEY, JSON.stringify(dismissed));
   useAiChanges.setState({ dismissed });
 }

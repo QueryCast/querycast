@@ -98,9 +98,9 @@ test("a report file exports byte-identically, and imported where its data is mis
   expect(await document(page)).toEqual(sameDocument(before));
 
   await importer.setInputFiles({ name: "broken.json", mimeType: "application/json", buffer: Buffer.from("{") });
-  const error = page.getByRole("alert");
+  const error = page.getByRole("region", { name: "Notifications" }).getByRole("listitem");
   await expect(error).toContainText("Invalid JSON");
-  await error.getByRole("button", { name: "Dismiss import error" }).click();
+  await error.getByRole("button", { name: "Dismiss" }).click();
   await expect(error).toHaveCount(0);
 
   await importer.setInputFiles({ name: "elsewhere.querycast.json", mimeType: "application/json", buffer: Buffer.from(elsewhere) });

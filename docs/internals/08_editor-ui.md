@@ -19,6 +19,9 @@ it works alone and breaks beside the others.
   clicks the trigger and reopens the list.
 - Confirmations use `ConfirmDialog`. Don't call `window.confirm`, `alert` or `prompt`: they block the thread, can't
   show a busy or error state, and look foreign to the app. `querycast/no-browser-dialogs` fails lint on them.
+- News that belongs to no one place on the page is a toast: how a job ended, what an AI tool changed, a failed save. Call
+  UI SDK's `toast` (`toastOutcome` for how a job ended), which [`Toast.tsx`](../../src/components/ui/Toast.tsx) draws on
+  every page. Never place a notice over the page by hand. What belongs to a dialog or panel stays in it, as a `Notice`.
 - Element sizes come from `useElementSize` or `useBoxWidth`, not a new `ResizeObserver`.
   `querycast/no-raw-resize-observer` enforces this.
 - Components, hooks and widgets never call `fetch`. Network calls live in `src/app` action modules, `src/persistence`
