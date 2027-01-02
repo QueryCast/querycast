@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
+import { TableNode, sql } from "kysely";
 import { afterEach, describe, expect, it } from "vitest";
 import { createEmptyReport } from "../../src/document/factory";
 import type { Report } from "../../src/document/types";
 import { DEFAULT_WORKSPACE_ID } from "../db/schema";
-import { stageBlobs } from "../limits";
+import { stageBlobs, unstageBlobs } from "../limits";
+import { createReportStore } from "../reports/store";
 import { startTestServer, type TestServer } from "../test/harness";
 import { collectGarbage, collectIfDue } from "./gc";
 
@@ -218,6 +220,144 @@ describe("gc", () => {
     await collectGarbage(server.database.db, server.blobs, nowMs);
     const remaining = await server.database.db.selectFrom("live_query_cache").select("sql_hash").execute();
     expect(remaining.map((r) => r.sql_hash)).toEqual(["2".repeat(64)]);
+  });
+
+  it("does not hold a database transaction during blob-store delete or head, and refuses registration while deleting", async () => {
+    const server = await start();
+    const created = await server.reports.create(createEmptyReport("SlowS3"));
+    const file = png(101);
+    const hash = await hashOf(file);
+    await server.files.put(created.id, "img_old", file);
+    await server.files.delete(created.id, "img_old");
+
+    // Pause gc's blob delete: DB reads still answer, while registering or requesting the same hash is refused.
+    const deleteEntered = Promise.withResolvers<void>();
+    const deleteRelease = Promise.withResolvers<void>();
+    const slowDeleteBlobs = {
+      ...server.blobs,
+      async delete(key: Parameters<typeof server.blobs.delete>[0]) {
+        deleteEntered.resolve();
+        await deleteRelease.promise;
+        return server.blobs.delete(key);
+      },
+    };
+    const gcPromise = collectGarbage(server.database.db, slowDeleteBlobs, later());
+    await deleteEntered.promise;
+
+    expect((await server.request("/healthz")).status).toBe(200);
+    expect((await server.request("/api/blobs/uploads", { method: "POST", body: JSON.stringify({ sha256: hash, size: file.size }) })).status).toBe(409);
+    const regDuringGc = await server.request(`/api/reports/${created.id}/files/img_race`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ sha256: hash, name: "p.png", type: "image/png" }),
+    });
+    expect(regDuringGc.status).toBe(409);
+
+    deleteRelease.resolve();
+    expect(await gcPromise).toBe(1);
+    expect(await held(server)).toEqual([]);
+    expect(await server.database.db.selectFrom("pending_uploads").selectAll().execute()).toEqual([]);
+
+    // Pause unstageBlobs's blob delete: DB reads still answer and the lock clears afterward.
+    const stagedBytes = new Uint8Array([1, 2, 3, 4]);
+    const stagedHash = sha256(stagedBytes);
+    const staged = (await stageBlobs(server.database.db, DEFAULT_WORKSPACE_ID, [{ sha256: stagedHash, size: stagedBytes.byteLength }]))!;
+    await server.blobs.put({ workspaceId: DEFAULT_WORKSPACE_ID, sha256: stagedHash }, stagedBytes);
+    const unstageEntered = Promise.withResolvers<void>();
+    const unstageRelease = Promise.withResolvers<void>();
+    const unstagePromise = unstageBlobs(
+      server.database.db,
+      {
+        async delete(key) {
+          unstageEntered.resolve();
+          await unstageRelease.promise;
+          return server.blobs.delete(key);
+        },
+      },
+      DEFAULT_WORKSPACE_ID,
+      staged,
+    );
+    await unstageEntered.promise;
+    expect((await server.request("/healthz")).status).toBe(200);
+    unstageRelease.resolve();
+    await unstagePromise;
+    expect(await held(server)).toEqual([]);
+    expect(await server.database.db.selectFrom("pending_uploads").selectAll().execute()).toEqual([]);
+
+    // Pause putFile's blob head: DB reads still answer while the store check is in flight.
+    const putBytes = new Uint8Array([9, 8, 7, 6]);
+    const putHash = sha256(putBytes);
+    await server.blobs.put({ workspaceId: DEFAULT_WORKSPACE_ID, sha256: putHash }, putBytes);
+    const headEntered = Promise.withResolvers<void>();
+    const headRelease = Promise.withResolvers<void>();
+    const slowHeadStore = createReportStore(server.database.db, {
+      blobs: {
+        ...server.blobs,
+        async head(key) {
+          headEntered.resolve();
+          await headRelease.promise;
+          return server.blobs.head(key);
+        },
+      },
+    });
+    const putPromise = slowHeadStore.putFile(created.id, "f_slow", { name: "f.bin", type: "application/octet-stream", sha256: putHash });
+    await headEntered.promise;
+    expect((await server.request("/healthz")).status).toBe(200);
+    headRelease.resolve();
+    expect(await putPromise).toBe("ok");
+    expect(await server.database.db.selectFrom("pending_uploads").selectAll().execute()).toEqual([]);
+  });
+
+  it.skipIf(!process.env.TEST_DATABASE_URL)("holds the workspace lock on Postgres while deleting report refs and rows", async () => {
+    const server = await start();
+    const db = server.database.db;
+    const created = await server.reports.create(createEmptyReport("Race"));
+    const snapshot = new File(["PAR1-race"], "orders.parquet", { type: "application/vnd.apache.parquet" });
+    const hash = await hashOf(snapshot);
+    await server.files.put(created.id, "ds_orders", snapshot);
+    const withSnap: Report = {
+      ...structuredClone(created.report),
+      dataSources: [{ id: "ds_orders", name: "orders", kind: "csv", fileName: "orders.csv", rowCount: 1, fields: [], snapshot: { hash, rowCount: 1, createdAt: "2026-01-01T00:00:00Z" } }],
+    };
+    expect((await server.reports.save(created.id, withSnap, created.rev)).ok).toBe(true);
+
+    let refDeletes = 0;
+    const onDeleteRefs = Promise.withResolvers<void>();
+    const resumeDelete = Promise.withResolvers<void>();
+    const observedDb = db.withPlugin({
+      transformQuery({ node }) {
+        if (node.kind === "DeleteQueryNode" && node.from.froms.some((f) => TableNode.is(f) && f.table.identifier.name === "blob_refs")) {
+          refDeletes++;
+        }
+        return node;
+      },
+      async transformResult({ result }) {
+        if (refDeletes === 1) {
+          onDeleteRefs.resolve();
+          await resumeDelete.promise;
+        }
+        return result;
+      },
+    });
+
+    const store = createReportStore(observedDb, { blobs: server.blobs });
+    const deleting = store.delete(created.id);
+    let lockError: unknown = null;
+    try {
+      await onDeleteRefs.promise;
+      await sql`select id from workspaces where id = ${DEFAULT_WORKSPACE_ID} for no key update nowait`
+        .execute(db)
+        .catch((error) => {
+          lockError = error;
+        });
+    } finally {
+      resumeDelete.resolve();
+    }
+    await deleting;
+
+    expect(lockError).toBeTruthy();
+    expect(await db.selectFrom("reports").select("id").where("id", "=", created.id).execute()).toEqual([]);
+    expect(await db.selectFrom("blob_refs").selectAll().where("owner_id", "=", created.id).execute()).toEqual([]);
   });
 });
 

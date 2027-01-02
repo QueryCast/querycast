@@ -10,13 +10,22 @@ import { holdWorkspace } from "../db/workspaceLock";
 
 export type GrantMember = { userId: string; email: string; joinedAt: string };
 
-/** A grant lasts only while its edit link has not expired; an expired link keeps its rows but they open nothing. */
+/** A grant lasts only while its edit link is unexpired and the report (and its workspace owner) is not removed. */
 function liveGrants(db: Db, now: Date) {
   const at = now.toISOString();
   return db
     .selectFrom("report_grants")
     .innerJoin("share_links", "share_links.id", "report_grants.link_id")
-    .where((eb) => eb.or([eb("share_links.expires_at", "is", null), eb("share_links.expires_at", ">", at)]));
+    .innerJoin("reports", "reports.id", "report_grants.report_id")
+    .where((eb) => eb.or([eb("share_links.expires_at", "is", null), eb("share_links.expires_at", ">", at)]))
+    .where("reports.taken_down_at", "is", null)
+    .where((eb) =>
+      eb.not(
+        eb.exists(
+          eb.selectFrom("suspensions").select("suspensions.user_id").whereRef("suspensions.user_id", "=", "reports.workspace_id"),
+        ),
+      ),
+    );
 }
 
 export async function hasGrant(db: Db, userId: string, reportId: string, now: Date): Promise<boolean> {
@@ -43,7 +52,6 @@ export async function grantReferencesBlob(
   reportId?: string,
 ): Promise<boolean> {
   let query = liveGrants(db, now)
-    .innerJoin("reports", "reports.id", "report_grants.report_id")
     .select("reports.id")
     .where("report_grants.user_id", "=", userId)
     .where("reports.workspace_id", "=", workspaceId);
@@ -109,12 +117,9 @@ export type SharedReport = { id: string; name: string; rev: number; createdAt: s
 
 export async function sharedWith(db: Db, userId: string, now: Date): Promise<SharedReport[]> {
   const rows = await liveGrants(db, now)
-    .innerJoin("reports", "reports.id", "report_grants.report_id")
     .leftJoin("users", "users.id", "share_links.created_by")
     .select(["reports.id", "reports.name", "reports.rev", "reports.created_at", "reports.updated_at", "users.email"])
     .where("report_grants.user_id", "=", userId)
-    .where("reports.taken_down_at", "is", null)
-    .where((eb) => eb.not(eb.exists(eb.selectFrom("suspensions").select("suspensions.user_id").whereRef("suspensions.user_id", "=", "reports.workspace_id"))))
     .orderBy("reports.updated_at", "desc")
     .orderBy("reports.created_at", "desc")
     .orderBy("reports.id", "asc")

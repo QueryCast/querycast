@@ -98,8 +98,9 @@ export interface ReportBlobsTable {
 }
 
 /**
- * Client upload reservations (`upload:<ws>:<sha>`, counted by `storageUsed`) and server-side in-flight stages
- * (`stage:<uuid>`, which protect concurrent writers during cleanup without inflating guard baselines).
+ * Client upload reservations (`upload:<ws>:<sha>`, counted by `storageUsed`), server-side in-flight stages
+ * (`stage:<uuid>`, protecting writers without inflating guard baselines), and short-lived deletion locks
+ * (`deleting:<ws>:<sha>`, keeping blob-store deletes out of DB transactions without racing concurrent uploads).
  */
 export interface PendingUploadsTable {
   id: string;

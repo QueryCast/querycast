@@ -242,11 +242,11 @@ export function createRefresher(deps: RefresherDeps) {
       if (changed) await put({ workspaceId: binding.workspaceId, sha256: next.hash });
       rejected = await publish(binding, { ...next, checkedAt, changed }, staged);
     } catch (error) {
-      await unstageBlobs(db, blobs, binding.workspaceId, staged).catch(() => undefined);
+      await unstageBlobs(db, blobs, binding.workspaceId, staged, now).catch(() => undefined);
       throw error;
     }
     if (rejected) {
-      await unstageBlobs(db, blobs, binding.workspaceId, staged).catch(() => undefined);
+      await unstageBlobs(db, blobs, binding.workspaceId, staged, now).catch(() => undefined);
       return { outcome: "rejected", reason: rejected };
     }
     return { outcome: changed ? "updated" : "unchanged", hash: next.hash, rowCount: next.rowCount, checkedAt };

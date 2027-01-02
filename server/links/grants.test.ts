@@ -2,6 +2,7 @@
 
 import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
+import { takeDownReport, restoreReport } from "../abuseCommands";
 import { createReportSession } from "../../src/app/session";
 import { createEmptyReport } from "../../src/document/factory";
 import { serializeReport } from "../../src/document/serialize";
@@ -342,6 +343,20 @@ describe("edit links with accounts", () => {
     const second = await createReport(server, ada, createEmptyReport("Second"));
     await joined(server, (await createLink(server, ada, second.id, { label: "Second", role: "edit" })).token, bea);
     expect((await server.request(`/api/blobs/${shared}?report=${second.id}`, { headers: bea })).status).toBe(404);
+    expect((await server.request(`/api/blobs/${shared}`, { headers: bea })).status).toBe(200);
+
+    // Taking down a report cuts off its blobs even when the caller omits `?report=` (and keeps another grant).
+    await takeDownReport(server.database.db, report.id, new Date());
+    expect((await server.request(`/api/blobs/${shared}`, { headers: bea })).status).toBe(404);
+    expect((await server.request(`/api/blobs/${shared}?report=${report.id}`, { headers: bea })).status).toBe(404);
+
+    // When every report a grantee has is taken down, an outsider is refused at sign-in too.
+    await takeDownReport(server.database.db, second.id, new Date());
+    expect((await server.request("/api/me", { headers: bea })).status).toBe(403);
+    expect((await server.request(`/api/blobs/${shared}`, { headers: bea })).status).toBe(403);
+
+    await restoreReport(server.database.db, report.id);
+    expect((await server.request("/api/me", { headers: bea })).status).toBe(200);
     expect((await server.request(`/api/blobs/${shared}`, { headers: bea })).status).toBe(200);
   });
 
