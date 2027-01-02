@@ -6,6 +6,7 @@ import { bigqueryDialect, postgresDialect, postgresTablePath, type SqlDialect } 
 import { mysqlDialect, mysqlTablePath } from "../query/mysqlDialect";
 import { bigQueryTablePath } from "../query/liveProtocol";
 import { parameterBindings } from "../query/parameters";
+import { snowflakeDialect, snowflakeTablePath } from "../query/snowflakeDialect";
 import type { SqlSource } from "../query/sql";
 import { useUiStore } from "../ui/store";
 
@@ -17,6 +18,7 @@ function liveTarget(ds: DataSource): { table: string; dialect: SqlDialect } | nu
   if (ds.postgres) return { table: postgresTablePath(ds.postgres.schema, ds.postgres.table), dialect: postgresDialect };
   if (ds.kind === "clickhouse" && ds.liveTable) return { table: clickhouseTablePath(ds.liveTable.schema, ds.liveTable.table), dialect: clickhouseDialect };
   if (ds.kind === "mysql" && ds.liveTable) return { table: mysqlTablePath(ds.liveTable.schema, ds.liveTable.table), dialect: mysqlDialect };
+  if (ds.kind === "snowflake" && ds.liveTable) return { table: snowflakeTablePath(ds.liveTable), dialect: snowflakeDialect };
   return null;
 }
 

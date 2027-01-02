@@ -6,6 +6,7 @@ import { ClickHouseConnectDialog } from "../ClickHouseConnectDialog";
 import { MysqlConnectDialog } from "../MysqlConnectDialog";
 import { PostgresConnectDialog } from "../PostgresConnectDialog";
 import type { IconName } from "../ui/Icon";
+import { SnowflakeConnectDialog } from "../SnowflakeConnectDialog";
 import { SampleDataDialog } from "./SampleDataDialog";
 import { SheetConnectDialog } from "./SheetConnectDialog";
 
@@ -110,6 +111,17 @@ export const CONNECTORS: readonly Connector[] = [
     keywords: "clickhouse click house warehouse olap sql database",
     unavailable: (env) => (env.offers("clickhouse") ? null : NOT_SET_UP),
     start: { kind: "dialog", Dialog: ClickHouseConnectDialog },
+  },
+  {
+    id: "snowflake",
+    name: "Snowflake",
+    description: "Tables and views in a warehouse",
+    category: "databases",
+    icon: "database",
+    live: true,
+    keywords: "snowflake warehouse sql database",
+    unavailable: (env) => (env.offers("snowflake") ? null : NOT_SET_UP),
+    start: { kind: "dialog", Dialog: SnowflakeConnectDialog },
   },
   {
     id: "sample",

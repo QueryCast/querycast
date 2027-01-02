@@ -104,7 +104,7 @@ const scalarFunctions: Record<string, CompileCall> = {
 };
 
 /** An aggregate cannot feed another aggregate. Counts return DOUBLE so that ratios divide as numbers. */
-function aggregate(
+export function aggregate(
   required: readonly (FieldType | "any")[],
   sql: (args: string[], node: Call, dialect: SqlDialect) => string,
   optional: readonly (FieldType | "any")[] = [],

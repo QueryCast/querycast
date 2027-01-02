@@ -21,8 +21,8 @@ and write every sheet users picked (`drive.file` has no read-only variant) and q
 Not the rest of their Drive.
 
 Saved database connections (`server/live/connections.ts`) are sealed with the same key, with the owner and connection id as
-associated data. They hold a database password rather than a token, so there is no client secret to rotate: after a
-leak, change the passwords of the database users people connected.
+associated data. They hold a database password or a Snowflake private key rather than a token, so there is no client
+secret to rotate: after a leak, change those passwords and replace those users' public keys.
 
 ## Bindings: nothing the server acts on comes from report JSON
 

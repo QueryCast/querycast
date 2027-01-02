@@ -10,6 +10,7 @@ import { BigQuerySettings } from "../datasource/BigQuerySettings";
 import { ClickHouseConnectDialog } from "../ClickHouseConnectDialog";
 import { MysqlConnectDialog } from "../MysqlConnectDialog";
 import { PostgresConnectDialog } from "../PostgresConnectDialog";
+import { SnowflakeConnectDialog } from "../SnowflakeConnectDialog";
 import type { IconName } from "../ui/Icon";
 
 /** What the editor shows about one kind of live source. The settings panel, sidebar and preview are shared. */
@@ -132,6 +133,23 @@ const LIVE_SOURCES: Record<LiveSourceKind, LiveSourceUi> = {
       label: "Connect again",
       fixesOwn: false,
       Dialog: ({ ds, onClose }) => <MysqlConnectDialog onClose={onClose} {...(ds.liveTable && { rebind: { dataSourceId: ds.id, table: ds.liveTable } })} />,
+    },
+  },
+  snowflake: {
+    kind: "snowflake",
+    name: "Snowflake",
+    badge: "SF",
+    icon: "database",
+    path: (ds) => (ds.liveTable ? liveRelationPath({ ...ds.liveTable, name: ds.liveTable.table }) : ds.name),
+    tag: connectionTag,
+    credential: "Snowflake user",
+    failureText: databaseFailureText,
+    unboundText: "This table isn't connected on the server. Connect it again with one of your connections.",
+    reconnect: {
+      kind: "dialog",
+      label: "Connect again",
+      fixesOwn: false,
+      Dialog: ({ ds, onClose }) => <SnowflakeConnectDialog onClose={onClose} {...(ds.liveTable && { rebind: { dataSourceId: ds.id, table: ds.liveTable } })} />,
     },
   },
 };

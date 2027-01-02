@@ -23,7 +23,7 @@ export type IntervalUnit = "DAY" | "MONTH";
 export type SortOrder = "ASC NULLS LAST" | "DESC NULLS LAST" | "ASC NULLS FIRST" | "NULLS LAST" | "NULLS FIRST";
 
 export type SqlDialect = {
-  readonly id: "duckdb" | "bigquery" | "postgres" | "clickhouse" | "mysql";
+  readonly id: "duckdb" | "bigquery" | "postgres" | "clickhouse" | "mysql" | "snowflake";
   /** For messages: "BigQuery sources can't…". */
   readonly label: string;
   readonly types: { readonly double: string; readonly bigint: string; readonly integer: string; readonly text: string; readonly timestamp: string; readonly boolean: string };
@@ -61,6 +61,8 @@ export type SqlDialect = {
   dateBucket(granularity: Granularity, col: string, calendar: Partial<CalendarSettings> | undefined, kind: DateKind): string;
   /** `expr <op> <date literal>`. `value` is an ISO date or date-time string. */
   dateCompare(expr: string, op: DateComparison, value: string, kind: DateKind): string;
+  /** A date in an IN list, where the account's settings would decide how text compared with a date is read. Absent = the text itself. */
+  dateLiteral?(value: string, kind: DateKind): string;
   /** `expr` moved by `n` days or months, keeping its date type. */
   addInterval(expr: string, n: number, unit: IntervalUnit, kind: DateKind): string;
   /** A date column as the formula compiler's date type (`types.timestamp`). */
@@ -107,6 +109,8 @@ export type SqlDialect = {
   groupingKey?(expr: string): string;
   /** Joins days a whole number of months apart: the same day of the month, or both NULL. Absent = that condition with an OR. */
   sameDayJoin?(current: string, previous: string, shiftedPrevious: string): string;
+  /** Absent = `LOG10(expr)`. */
+  log10?(expr: string): string;
   /** `select` sorted by its output columns, for an engine whose own ORDER BY wouldn't do that. Absent = `select ORDER BY …`. */
   ordered?(select: string, orderBy: string): string;
 };

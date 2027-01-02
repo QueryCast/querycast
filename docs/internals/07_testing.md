@@ -62,6 +62,9 @@ Interfaces with more than one implementation share one test suite that every imp
 - With no local Postgres, use a PGlite wire server. Install `@electric-sql/pglite` and `@electric-sql/pglite-socket` in a
   scratch directory outside the repo, run `bunx pglite-server -p <port> -m 20` there, then
   `TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:<port>/postgres bun test ./server/<path>`.
+- Snowflake's client and routes run against a fake SQL API (`server/test/fakeSnowflake.ts`). Its dialect parity needs a real
+  account, so CI skips it: set the `TEST_SNOWFLAKE_*` variables that `server/snowflake/dialectParity.test.ts` lists, and run
+  it after any change to the Snowflake dialect.
 - The S3 blob store tests need a bucket, named by the `TEST_S3_*` variables (CI starts MinIO).
 
 ## External services

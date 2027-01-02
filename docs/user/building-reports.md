@@ -131,6 +131,7 @@ Date units include `"year"`, `"quarter"`, `"month"`, `"week"`, `"day"`, `"hour"`
 `dateDiff` counts the unit boundaries between two dates, so Sunday to Monday is one week.
 `regexMatch` and `regexExtract` patterns use RE2 syntax, PostgreSQL's own on PostgreSQL tables, or ICU's on
 MySQL tables.
+On Snowflake tables they can't use lazy repeats such as `*?`, or groups that start with `(?`, except `(?i)` at the start.
 
 Functions give the same answer whichever kind of data source a report uses:
 
@@ -144,11 +145,11 @@ Functions give the same answer whichever kind of data source a report uses:
 - On PostgreSQL tables, arithmetic on `numeric` and whole-number columns uses the same floating-point numbers as other
   sources, so a long decimal, or a whole number past 2^53 (about 9 × 10^15), can lose its last digits. The column
   itself, and its `text`, stay exact. `round` with digits given as
-  a number or a parameter does the same on PostgreSQL and BigQuery tables, so a stored 1.005 rounds to 1, as above.
+  a number or a parameter does the same on PostgreSQL, Snowflake and BigQuery tables, so a stored 1.005 rounds to 1, as above.
 
 Some things still differ. On a local source, `power`, `sqrt`, `ln` and `log10` of a value they can't take, such as
 `power(0, -1)` or `ln(0)`, give an empty value. On PostgreSQL tables they stop the chart with an error, as `sqrt`, `ln`
-and `log10` do on BigQuery tables; so does a `power` result too large or too small to hold. On PostgreSQL tables,
+and `log10` do on BigQuery and Snowflake tables; so does a `power` result too large or too small to hold. On PostgreSQL tables,
 `text` writes numbers from 10^15 up to 10^16 with an exponent, such as `1.5e+15`, and `%` works in decimals, so
 `1 % 0.001` is 0 where a local source gives 0.0009999999999999792. ClickHouse tables work as local sources do here,
 except that `%` loses digits when the first number is many times the second: past about 10^15 times, none are right.
@@ -183,6 +184,10 @@ On MySQL tables:
 - `left` and `right` give empty text for a negative length that comes from a field. `substring` does for a start of 0
   that comes from a field, and for a negative length unless the start is a negative number written in the formula.
 - The group of `regexExtract` has to be a number written in the formula, from 0 to 99.
+
+On Snowflake tables, `left`, `right` and `substring` give empty text for a negative length that comes from a field. When
+the start of `substring` comes from a field, 0 starts at the first character, and a start that counts back past the first
+character gives empty text.
 
 `date` reads text the way each source's database does. Only plain dates and times, such as `2024-01-31` or
 `2024-01-31 09:30:00`, read the same everywhere.
