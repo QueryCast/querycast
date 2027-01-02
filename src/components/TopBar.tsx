@@ -1,4 +1,5 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { toast } from "@ui-sdk/react/toast";
 import { applyInEditor, discardAiChange } from "../app/aiChanges";
 import { changeMode, openReport } from "../app/boot";
 import { formatExactTime } from "../app/formatTime";
@@ -13,16 +14,16 @@ import { downloadReport, readReportFile } from "../persistence/fileIO";
 import { buildUrlWithPresets } from "../query/urlPresets";
 import { isShortcut } from "../ui/shortcuts";
 import { useUiStore } from "../ui/store";
+import { OUTCOME, toastOutcome, UNTIL_DISMISSED } from "../ui/toasts";
 import { AccountMenu } from "./AccountMenu";
-import { AiChangeNotice, useAiNotice } from "./AiChangeNotice";
 import { CommandPalette } from "./CommandPalette";
 import { ReportName } from "./ReportName";
 import { ShareDialog } from "./ShareDialog";
 import { VersionHistoryDialog } from "./VersionHistoryDialog";
 import { UndoRedoButtons } from "./UndoRedoButtons";
 import { PanelToggle } from "./PanelToggle";
-import { RefreshFailureBanner, useCantRefreshSources } from "./RefreshFailureBanner";
 import { ReportColumn } from "./ReportColumn";
+import { useAiChangeToast, useRefreshFailureToast, useSaveErrorToast } from "./reportToasts";
 import type { AiChange, ReportVersion } from "../persistence/repositories";
 import { Button, IconButton, buttonVariants } from "./ui/Button";
 import { Icon } from "./ui/Icon";
@@ -36,27 +37,21 @@ const SHARE_AUTH_NONE_MESSAGE = "Turn on sign-in to share.";
 export function TopBar() {
   const mode = useUiStore((s) => s.mode);
   const shareViewOnly = useUiStore((s) => s.shareViewOnly);
-  const cantRefresh = useCantRefreshSources();
-  const aiChange = useAiNotice();
+  useAiChangeToast();
+  useRefreshFailureToast();
+  useSaveErrorToast();
   // Share links are the owner's: someone editing a report shared with them gets no Share button.
   const canManage = useUiStore((s) => s.canManage);
-  const autosaveError = useUiStore((s) => s.autosaveError);
-  const setAutosaveError = useUiStore((s) => s.setAutosaveError);
-  const imageError = useUiStore((s) => s.imageError);
-  const setImageError = useUiStore((s) => s.setImageError);
   const reportId = useDocumentStore((s) => s.report.id);
   const name = useDocumentStore((s) => s.report.name);
   const importInput = useRef<HTMLInputElement>(null);
-  const [importError, setImportError] = useState<string>();
-  const [exportNotice, setExportNotice] = useState<string>();
   const [shareOpen, setShareOpen] = useState(false);
   const [shareNoticeAnchor, setShareNoticeAnchor] = useState<HTMLElement | null>(null);
   const [shareNoticeOpen, setShareNoticeOpen] = useState(false);
   const [copiedViewKind, setCopiedViewKind] = useState<"plain" | "filters" | null>(null);
-  const [savedCopy, setSavedCopy] = useState<{ id: string; name: string } | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const preview = useUiStore((s) => s.preview);
-  const job = useAsyncAction<TopBarJob>();
+  const job = useAsyncAction<TopBarJob>({ onOutcome: toastOutcome });
   const authMode = serverAuthMode();
   const sharingDisabledOnNone = authMode === "none";
   const showAccountMenu = authMode === "accounts" && !shareViewOnly;
@@ -92,9 +87,12 @@ export function TopBar() {
   const saveCopy = () =>
     void job.run(
       async () => {
-        setSavedCopy(null);
         const copy = await saveCopyOfOpenReport(reportId);
-        setSavedCopy({ id: copy.id, name: copy.name });
+        toast.success(`Saved a copy to your library as “${copy.name}”`, {
+          id: OUTCOME,
+          duration: 10_000,
+          action: { label: "Open copy", href: `/r/${encodeURIComponent(copy.id)}` },
+        });
       },
       {
         key: "save-copy",
@@ -129,16 +127,14 @@ export function TopBar() {
   const importFile = (file: File) =>
     void job.run(
       async () => {
-        setImportError(undefined);
         if (isBundleFile(file)) {
           const bundle = await readBundle(new Uint8Array(await file.arrayBuffer()).slice());
-          if (bundle.ok) await openReport(bundle.report, bundle.files);
-          else setImportError(bundle.error);
-          return;
+          if (!bundle.ok) throw new Error(bundle.error);
+          return openReport(bundle.report, bundle.files);
         }
         const result = await readReportFile(file);
-        if (result.ok) await openReport(result.report);
-        else setImportError(result.error);
+        if (!result.ok) throw new Error(result.error);
+        await openReport(result.report);
       },
       { key: "import" },
     );
@@ -146,12 +142,13 @@ export function TopBar() {
   const exportWithData = () =>
     void job.run(
       async () => {
-        setExportNotice(undefined);
         const missing = await exportReportWithData(useDocumentStore.getState().report);
         if (missing.length > 0) {
-          setExportNotice(
-            `Exported without the data of ${missing.join(", ")}: it was not loaded or stored, so opening the bundle will ask for the file again.`,
-          );
+          toast.warning(`Exported without the data of ${missing.join(", ")}`, {
+            id: OUTCOME,
+            description: "It was not loaded or stored, so opening the bundle will ask for the file again.",
+            ...UNTIL_DISMISSED,
+          });
           return null;
         }
         return "Exported report with data";
@@ -166,7 +163,6 @@ export function TopBar() {
   const exportCurrent = () =>
     void job.run(
       async () => {
-        setExportNotice(undefined);
         const report = useDocumentStore.getState().report;
         await downloadReport(report, (fileId) => readCachedFile(report, fileId));
       },
@@ -415,90 +411,6 @@ export function TopBar() {
           </ReportColumn>
           {!shareViewOnly && hidden}
         </header>
-      )}
-      {(importError || exportNotice || job.outcome || autosaveError || imageError || savedCopy || aiChange || cantRefresh.length > 0) && (
-        <div className="fixed left-3 right-3 top-14 z-50 flex flex-col gap-2 sm:left-auto sm:max-w-md">
-          <RefreshFailureBanner sources={cantRefresh} />
-          {aiChange && <AiChangeNotice key={aiChange.id} change={aiChange} onDone={(message) => job.setOutcome({ kind: "success", message })} />}
-          {savedCopy && (
-            <div role="status" aria-live="polite" className="flex items-start gap-2 rounded-md border border-zinc-200 bg-white px-3 py-2 text-[13px] text-zinc-700 shadow-sm">
-              <Icon name="check" size={16} className="mt-1.5 shrink-0 text-emerald-600" />
-              <div className="min-w-0 flex-1 break-words py-1">Saved a copy to your library as “{savedCopy.name}”</div>
-              <a
-                href={`/r/${encodeURIComponent(savedCopy.id)}`}
-                className="mt-0.5 shrink-0 rounded-md px-2 py-1 text-xs font-semibold text-indigo-600 transition-colors duration-200 hover:bg-indigo-50 hover:text-indigo-700"
-              >
-                Open copy
-              </a>
-              <IconButton label="Dismiss notice" className="shrink-0" onClick={() => setSavedCopy(null)}>
-                <Icon name="x" size={14} />
-              </IconButton>
-            </div>
-          )}
-          {job.outcome && (
-            <div
-              role={job.outcome.kind === "error" ? "alert" : "status"}
-              aria-live="polite"
-              className={`flex items-start gap-2 rounded-md border px-3 py-2 text-[13px] shadow-sm ${
-                job.outcome.kind === "error"
-                  ? "border-red-200 bg-red-50 text-red-800"
-                  : "border-zinc-200 bg-white text-zinc-700"
-              }`}
-            >
-              <Icon
-                name={job.outcome.kind === "error" ? "warning" : "check"}
-                size={16}
-                className={`mt-1.5 shrink-0 ${job.outcome.kind === "error" ? "text-red-600" : "text-emerald-600"}`}
-              />
-              <div className="min-w-0 flex-1 break-words py-1">{job.outcome.message}</div>
-              <IconButton label="Dismiss notice" className="shrink-0" onClick={job.clearOutcome}>
-                <Icon name="x" size={14} />
-              </IconButton>
-            </div>
-          )}
-          {importError && (
-            <div role="alert" className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-[13px] text-red-800 shadow-sm">
-              <Icon name="warning" size={16} className="mt-1.5 shrink-0" />
-              <div className="min-w-0 flex-1 break-words py-1">{importError}</div>
-              <IconButton label="Dismiss import error" className="shrink-0" onClick={() => setImportError(undefined)}>
-                <Icon name="x" size={14} />
-              </IconButton>
-            </div>
-          )}
-          {exportNotice && (
-            <div role="alert" className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[13px] text-amber-900 shadow-sm">
-              <Icon name="warning" size={16} className="mt-1.5 shrink-0" />
-              <div className="min-w-0 flex-1 break-words py-1">{exportNotice}</div>
-              <IconButton label="Dismiss export notice" className="shrink-0" onClick={() => setExportNotice(undefined)}>
-                <Icon name="x" size={14} />
-              </IconButton>
-            </div>
-          )}
-          {imageError && (
-            <div role="alert" className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-[13px] text-red-800 shadow-sm">
-              <Icon name="warning" size={16} className="mt-1.5 shrink-0" />
-              <div className="min-w-0 flex-1 break-words py-1">
-                <div className="font-medium">Could not add image</div>
-                <div className="mt-0.5 text-xs text-red-700">{imageError}</div>
-              </div>
-              <IconButton label="Dismiss image error" className="shrink-0" onClick={() => setImageError(null)}>
-                <Icon name="x" size={14} />
-              </IconButton>
-            </div>
-          )}
-          {autosaveError && (
-            <div role="alert" className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-[13px] text-red-800 shadow-sm">
-              <Icon name="warning" size={16} className="mt-1.5 shrink-0" />
-              <div className="min-w-0 flex-1 break-words py-1">
-                <div className="font-medium">Could not save draft</div>
-                <div className="mt-0.5 text-xs text-red-700">{autosaveError}</div>
-              </div>
-              <IconButton label="Dismiss save error" className="shrink-0" onClick={() => setAutosaveError(null)}>
-                <Icon name="x" size={14} />
-              </IconButton>
-            </div>
-          )}
-        </div>
       )}
     </>
   );

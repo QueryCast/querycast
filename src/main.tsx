@@ -5,6 +5,7 @@ import { initLibrary } from "./app/library";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { AppErrorPage } from "./components/LibraryPage";
 import { Routes } from "./components/Routes";
+import { Toaster } from "./components/ui/Toast";
 
 const GalleryRoot = window.location.hash.startsWith("#gallery-charts")
   ? lazy(() => import("./widgets/charts/gallery/ChartGallery"))
@@ -25,6 +26,7 @@ createRoot(document.getElementById("root")!).render(
     ) : (
       <ErrorBoundary fallback={() => <AppErrorPage />}>
         <Routes />
+        <Toaster />
       </ErrorBoundary>
     )}
   </StrictMode>,

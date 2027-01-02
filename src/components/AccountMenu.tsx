@@ -149,7 +149,7 @@ export function AccountMenu({ showDeleteAccount = false, compact = false, report
               setAiOpen(true);
             }}
           >
-            <Icon name="sparkle" size={14} className="shrink-0 text-zinc-500" />
+            <Icon name="sparkle" size={14} className="shrink-0 text-muted-foreground" />
             AI connections…
           </button>
           {manageUrl && (

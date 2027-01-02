@@ -202,5 +202,5 @@ test("pasting an oversized image downscales it under the size cap and stores it 
   };
   const storedBytes = await (await request.get(meta.download.url)).body();
   expect(storedBytes.byteLength).toBeLessThanOrEqual(500 * 1024);
-  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Notifications" })).toHaveCount(0);
 });

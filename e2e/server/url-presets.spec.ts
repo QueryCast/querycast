@@ -76,7 +76,7 @@ test("URL presets work on /r/<id>?...#view, normalize #view?..., follow filter e
     expect(await view.evaluate(() => history.length)).toBe(historyLength);
 
     await view.getByRole("button", { name: "Copy link with current filters" }).click();
-    await expect(view.getByRole("status")).toContainText("Link copied");
+    await expect(view.getByRole("region", { name: "Notifications" })).toContainText("Link copied");
     const copiedUrl = await view.evaluate(() => navigator.clipboard.readText());
     expect(copiedUrl).toBe(view.url());
 

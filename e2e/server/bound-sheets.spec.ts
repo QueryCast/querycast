@@ -249,7 +249,7 @@ test("an expired connection shows the failure banner and lets the owner Reconnec
   const browserGoogle = await installGoogleBrowser(page, ada);
   await signIn(page, ada, `/r/${encodeURIComponent(id)}`);
   await expectInDataPanel(page, "2 rows");
-  const banner = page.getByTestId("refresh-failure-banner");
+  const banner = page.getByRole("region", { name: "Notifications" });
   await expect(banner).toContainText("1 data source can't refresh");
   await banner.getByRole("button", { name: /^Open / }).click();
 
