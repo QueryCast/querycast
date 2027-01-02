@@ -1,4 +1,4 @@
-import { builtin, dateUnit, extract, functionsByName, numberFrom, roundHalfAway, scalar, textOf, type FormulaDialect } from "./calls";
+import { builtin, dateUnit, extract, functionsByName, numberFrom, roundHalfAway, scalar, textOf, truncate, type FormulaDialect } from "./calls";
 
 /**
  * A Postgres number in a type that holds its negation: integers as NUMERIC, which stays exact and has no minimum to
@@ -100,6 +100,7 @@ export const postgresFormula: FormulaDialect = {
   // Postgres works integers out as integers: a division truncates and a SMALLINT product fails past 32,767. Widening the
   // operator, not the column, keeps a column's own type for aggregates and index use.
   leftOperand: (value) => `CAST(${value} AS DOUBLE PRECISION)`,
+  truncate,
   // Postgres has `%` for whole and NUMERIC values only.
   remainder: (left, right) => `CAST((CAST(${left} AS NUMERIC) % NULLIF(CAST(${right} AS NUMERIC), 0)) AS DOUBLE PRECISION)`,
 };

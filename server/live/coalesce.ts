@@ -7,6 +7,8 @@ import type { QueryResult } from "../../src/query/result";
 export type CoalesceOptions = {
   /** True for GoogleSQL and ClickHouse (backslash escapes in single-quoted strings); false for standard SQL / PostgreSQL. */
   backslashEscapes?: boolean;
+  /** True where a backslash inside backticks is an ordinary character (MySQL); GoogleSQL escapes with it. */
+  plainBackticks?: boolean;
 };
 
 export type CoalescedPlan = {
@@ -37,9 +39,9 @@ const DISTINCT_PREFIX_RE = /^DISTINCT\s+([\s\S]+)$/i;
 const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /** Advances from an opening quote at `start` to the index of its closing quote (respecting dialect escape rules). */
-function skipQuoted(sql: string, start: number, backslashEscapes: boolean): number {
+function skipQuoted(sql: string, start: number, quoting: CoalesceOptions): number {
   const quote = sql[start]!;
-  const allowBackslash = quote === "`" || (quote === "'" && backslashEscapes);
+  const allowBackslash = quote === "`" ? !quoting.plainBackticks : quote === "'" && quoting.backslashEscapes === true;
   let i = start + 1;
   while (i < sql.length) {
     const c = sql[i]!;
@@ -60,12 +62,12 @@ function skipQuoted(sql: string, start: number, backslashEscapes: boolean): numb
 }
 
 /** Scans SQL at paren depth 0, skipping quoted literals/identifiers, invoking `visit` on unquoted characters. */
-function scanTopLevel(sql: string, backslashEscapes: boolean, visit: (index: number, ch: string) => boolean | void): void {
+function scanTopLevel(sql: string, quoting: CoalesceOptions, visit: (index: number, ch: string) => boolean | void): void {
   let depth = 0;
   for (let i = 0; i < sql.length; i++) {
     const ch = sql[i]!;
     if (ch === "'" || ch === '"' || ch === "`") {
-      i = skipQuoted(sql, i, backslashEscapes);
+      i = skipQuoted(sql, i, quoting);
       continue;
     }
     if (ch === "(") {
@@ -80,13 +82,13 @@ function scanTopLevel(sql: string, backslashEscapes: boolean, visit: (index: num
   }
 }
 
-function findMatchingParen(sql: string, openIdx: number, backslashEscapes: boolean): number {
+function findMatchingParen(sql: string, openIdx: number, quoting: CoalesceOptions): number {
   if (sql[openIdx] !== "(") return -1;
   let depth = 0;
   for (let i = openIdx; i < sql.length; i++) {
     const ch = sql[i]!;
     if (ch === "'" || ch === '"' || ch === "`") {
-      i = skipQuoted(sql, i, backslashEscapes);
+      i = skipQuoted(sql, i, quoting);
       continue;
     }
     if (ch === "(") depth++;
@@ -111,9 +113,9 @@ function matchKeywordAt(sql: string, index: number, keyword: string): boolean {
   return isWordBoundary(sql, index, end);
 }
 
-function findTopLevelKeyword(sql: string, keyword: string, backslashEscapes: boolean): number {
+function findTopLevelKeyword(sql: string, keyword: string, quoting: CoalesceOptions): number {
   let found = -1;
-  scanTopLevel(sql, backslashEscapes, (i, ch) => {
+  scanTopLevel(sql, quoting, (i, ch) => {
     if ((ch === keyword[0] || ch === keyword[0]!.toLowerCase()) && matchKeywordAt(sql, i, keyword)) {
       found = i;
       return true;
@@ -123,12 +125,12 @@ function findTopLevelKeyword(sql: string, keyword: string, backslashEscapes: boo
 }
 
 /** Rejects any nested SELECT subquery (even inside parentheses). */
-function hasSubquery(sql: string, backslashEscapes: boolean): boolean {
+function hasSubquery(sql: string, quoting: CoalesceOptions): boolean {
   let depth = 0;
   for (let i = 0; i < sql.length; i++) {
     const ch = sql[i]!;
     if (ch === "'" || ch === '"' || ch === "`") {
-      i = skipQuoted(sql, i, backslashEscapes);
+      i = skipQuoted(sql, i, quoting);
       continue;
     }
     if (ch === "(") depth++;
@@ -138,10 +140,10 @@ function hasSubquery(sql: string, backslashEscapes: boolean): boolean {
   return false;
 }
 
-function splitTopLevelCommas(text: string, backslashEscapes: boolean): string[] {
+function splitTopLevelCommas(text: string, quoting: CoalesceOptions): string[] {
   const parts: string[] = [];
   let start = 0;
-  scanTopLevel(text, backslashEscapes, (i, ch) => {
+  scanTopLevel(text, quoting, (i, ch) => {
     if (ch === ",") {
       parts.push(text.slice(start, i).trim());
       start = i + 1;
@@ -152,10 +154,10 @@ function splitTopLevelCommas(text: string, backslashEscapes: boolean): string[] 
 }
 
 /** Splits a WHERE expression into top-level AND conjuncts. Never splits inside OR, strings, or parentheses. */
-function splitTopLevelAnd(where: string, backslashEscapes: boolean): string[] | null {
+function splitTopLevelAnd(where: string, quoting: CoalesceOptions): string[] | null {
   let hasTopOr = false;
   const cuts: number[] = [];
-  scanTopLevel(where, backslashEscapes, (i, ch) => {
+  scanTopLevel(where, quoting, (i, ch) => {
     if ((ch === "O" || ch === "o") && matchKeywordAt(where, i, "OR")) {
       hasTopOr = true;
       return true;
@@ -176,9 +178,9 @@ function splitTopLevelAnd(where: string, backslashEscapes: boolean): string[] | 
 }
 
 /** Finds the last top-level ` AS <alias>` in a SELECT projection item. */
-function parseSelectItem(raw: string, backslashEscapes: boolean): SelectItem | null {
+function parseSelectItem(raw: string, quoting: CoalesceOptions): SelectItem | null {
   let asPos = -1;
-  scanTopLevel(raw, backslashEscapes, (i, ch) => {
+  scanTopLevel(raw, quoting, (i, ch) => {
     if ((ch === "A" || ch === "a") && matchKeywordAt(raw, i, "AS")) asPos = i;
   });
   if (asPos < 0) return null;
@@ -207,11 +209,10 @@ const DISALLOWED_KEYWORDS = [
  *   SELECT <expr> AS <alias>, ... FROM <table> [WHERE ...] [GROUP BY ...] [ORDER BY ...]
  */
 export function parseSimpleAggregate(sql: string, opts: CoalesceOptions = {}): SimpleAggregate | null {
-  const bs = opts.backslashEscapes === true;
   const trimmed = sql.trim();
   if (!/^SELECT\b/i.test(trimmed)) return null;
   if (/^SELECT\s+DISTINCT\b/i.test(trimmed)) return null;
-  if (hasSubquery(trimmed, bs)) return null;
+  if (hasSubquery(trimmed, opts)) return null;
 
   let fromPos = -1;
   let wherePos = -1;
@@ -219,7 +220,7 @@ export function parseSimpleAggregate(sql: string, opts: CoalesceOptions = {}): S
   let orderPos = -1;
   let rejected = false;
 
-  scanTopLevel(trimmed, bs, (i, ch) => {
+  scanTopLevel(trimmed, opts, (i, ch) => {
     if (ch === ";") {
       rejected = true;
       return true;
@@ -266,7 +267,7 @@ export function parseSimpleAggregate(sql: string, opts: CoalesceOptions = {}): S
   const selectPart = trimmed.slice(6, fromPos).trim();
   const fromEnd = wherePos >= 0 ? wherePos : groupPos >= 0 ? groupPos : orderPos >= 0 ? orderPos : trimmed.length;
   const from = trimmed.slice(fromPos + 4, fromEnd).trim();
-  if (!from || splitTopLevelCommas(from, bs).length !== 1 || /\s/.test(from)) return null;
+  if (!from || splitTopLevelCommas(from, opts).length !== 1 || /\s/.test(from)) return null;
 
   const whereEnd = groupPos >= 0 ? groupPos : orderPos >= 0 ? orderPos : trimmed.length;
   const where = wherePos >= 0 ? trimmed.slice(wherePos + 5, whereEnd).trim() : null;
@@ -274,7 +275,7 @@ export function parseSimpleAggregate(sql: string, opts: CoalesceOptions = {}): S
   let groupBy: string[] = [];
   if (groupPos >= 0) {
     const groupEnd = orderPos >= 0 ? orderPos : trimmed.length;
-    groupBy = splitTopLevelCommas(trimmed.slice(groupPos, groupEnd).replace(/^GROUP\s+BY\s+/i, ""), bs);
+    groupBy = splitTopLevelCommas(trimmed.slice(groupPos, groupEnd).replace(/^GROUP\s+BY\s+/i, ""), opts);
     if (groupBy.length === 0) return null;
   }
 
@@ -283,11 +284,11 @@ export function parseSimpleAggregate(sql: string, opts: CoalesceOptions = {}): S
     orderBy = trimmed.slice(orderPos).replace(/^ORDER\s+BY\s+/i, "").trim();
   }
 
-  const rawItems = splitTopLevelCommas(selectPart, bs);
+  const rawItems = splitTopLevelCommas(selectPart, opts);
   if (rawItems.length === 0) return null;
   const items: SelectItem[] = [];
   for (const raw of rawItems) {
-    const parsed = parseSelectItem(raw, bs);
+    const parsed = parseSelectItem(raw, opts);
     if (!parsed) return null;
     items.push(parsed);
   }
@@ -305,8 +306,11 @@ export function parseSimpleAggregate(sql: string, opts: CoalesceOptions = {}): S
 
   if (groupBy.length > 0 && orderBy !== null) {
     // Merging selects a repeated dimension under its first alias only.
-    const dimAliases = new Set(groupBy.map((expr) => items.find((it) => it.expr === expr)!.alias));
-    for (const term of splitTopLevelCommas(orderBy, bs)) {
+    const dimAliasOf = new Map(groupBy.map((expr) => [expr, items.find((it) => it.expr === expr)!.alias]));
+    const dimAliases = new Set(dimAliasOf.values());
+    for (const term of splitTopLevelCommas(orderBy, opts)) {
+      // How MySQL's `orderTerm` puts NULLs last.
+      if (term.endsWith(" IS NULL") && dimAliasOf.has(term.slice(0, -" IS NULL".length))) continue;
       const m = /^([A-Za-z_][A-Za-z0-9_]*)(?:\s+(?:ASC|DESC))?(?:\s+NULLS\s+(?:FIRST|LAST))?$/i.exec(term);
       if (!m || !dimAliases.has(m[1]!)) return null;
     }
@@ -319,12 +323,12 @@ type ParsedSimpleAgg =
   | { fn: "SUM" | "AVG" | "MIN" | "MAX" | "COUNT" | "COUNTIF"; distinct: boolean; inner: string };
 
 /** Matches ONLY a standalone aggregate call whose outer `(...)` spans the entire expression (never `SUM(a) + (1)`). */
-function parseStandaloneAggregate(expr: string, backslashEscapes: boolean): ParsedSimpleAgg | null {
+function parseStandaloneAggregate(expr: string, quoting: CoalesceOptions): ParsedSimpleAgg | null {
   const trimmed = expr.trim();
   const m = AGG_HEAD_RE.exec(trimmed);
   if (!m) return null;
   const openIdx = m[0].length - 1;
-  if (findMatchingParen(trimmed, openIdx, backslashEscapes) !== trimmed.length - 1) return null;
+  if (findMatchingParen(trimmed, openIdx, quoting) !== trimmed.length - 1) return null;
   const fn = m[1]!.toUpperCase() as ParsedSimpleAgg["fn"];
   const rawInner = trimmed.slice(openIdx + 1, -1).trim();
   if (!rawInner) return null;
@@ -340,8 +344,8 @@ function hasNestedAggregate(expr: string): boolean {
 }
 
 /** Rewrites a standalone aggregate expression to filter rows with `predicate` inside CASE WHEN. */
-function conditionalizeAggregate(expr: string, predicate: string, backslashEscapes: boolean): string | null {
-  const parsed = parseStandaloneAggregate(expr, backslashEscapes);
+function conditionalizeAggregate(expr: string, predicate: string, quoting: CoalesceOptions): string | null {
+  const parsed = parseStandaloneAggregate(expr, quoting);
   if (!parsed) return null;
   if (parsed.fn === "COUNTIF") {
     return `COUNTIF((${predicate}) AND (${parsed.inner}))`;
@@ -350,7 +354,7 @@ function conditionalizeAggregate(expr: string, predicate: string, backslashEscap
     return parsed.fn === "COUNT" && !parsed.distinct ? `COUNT(CASE WHEN (${predicate}) THEN 1 END)` : null;
   }
   if (hasNestedAggregate(parsed.inner)) return null;
-  if (splitTopLevelCommas(parsed.inner, backslashEscapes).length !== 1) return null;
+  if (splitTopLevelCommas(parsed.inner, quoting).length !== 1) return null;
   if (parsed.distinct) {
     return `COUNT(DISTINCT CASE WHEN (${predicate}) THEN (${parsed.inner}) END)`;
   }
@@ -441,16 +445,15 @@ function emitSameWherePlan(group: SameWhereGroup): CoalescedPlan {
  * BigQuery's non-equi `IS NOT DISTINCT FROM` join across two full table scans.
  */
 export function rewriteComparisonTable(sql: string, opts: CoalesceOptions = {}): string | null {
-  const bs = opts.backslashEscapes === true;
   const trimmed = sql.trim();
   if (!trimmed.startsWith("WITH __cur AS (")) return null;
   const curOpen = "WITH __cur AS ".length;
-  const curEnd = findMatchingParen(trimmed, curOpen, bs);
+  const curEnd = findMatchingParen(trimmed, curOpen, opts);
   if (curEnd < 0) return null;
   const prevPrefix = ", __prev AS (";
   if (!trimmed.slice(curEnd + 1).startsWith(prevPrefix)) return null;
   const prevOpen = curEnd + 1 + prevPrefix.length - 1;
-  const prevEnd = findMatchingParen(trimmed, prevOpen, bs);
+  const prevEnd = findMatchingParen(trimmed, prevOpen, opts);
   if (prevEnd < 0) return null;
 
   const rest = trimmed.slice(prevEnd + 1).trim();
@@ -461,8 +464,8 @@ export function rewriteComparisonTable(sql: string, opts: CoalesceOptions = {}):
 
   const outerSelectRaw = rest.slice("SELECT ".length, joinIdx).trim();
   const afterOn = rest.slice(joinIdx + fromJoinMarker.length);
-  const orderIdx = findTopLevelKeyword(afterOn, "ORDER", bs);
-  const limitIdx = findTopLevelKeyword(afterOn, "LIMIT", bs);
+  const orderIdx = findTopLevelKeyword(afterOn, "ORDER", opts);
+  const limitIdx = findTopLevelKeyword(afterOn, "LIMIT", opts);
   const tailStart =
     orderIdx >= 0 && limitIdx >= 0 ? Math.min(orderIdx, limitIdx) : orderIdx >= 0 ? orderIdx : limitIdx;
   const onClause = (tailStart >= 0 ? afterOn.slice(0, tailStart) : afterOn).trim();
@@ -497,8 +500,8 @@ export function rewriteComparisonTable(sql: string, opts: CoalesceOptions = {}):
   const expectedOn = dims.map((d) => `__cur.${d.alias} IS NOT DISTINCT FROM __prev.${d.alias}`).join(" AND ");
   if (onClause !== expectedOn) return null;
 
-  const curParts = splitTopLevelAnd(cur.where, bs);
-  const prevParts = splitTopLevelAnd(prev.where, bs);
+  const curParts = splitTopLevelAnd(cur.where, opts);
+  const prevParts = splitTopLevelAnd(prev.where, opts);
   if (!curParts || !prevParts || curParts.length === 0 || prevParts.length === 0) return null;
 
   const prevSet = new Set(prevParts);
@@ -513,9 +516,9 @@ export function rewriteComparisonTable(sql: string, opts: CoalesceOptions = {}):
 
   const aggSelects: string[] = dims.map((d) => `${d.expr} AS ${d.alias}`);
   for (const m of metrics) {
-    const parsed = parseStandaloneAggregate(m.expr, bs);
-    const cExpr = conditionalizeAggregate(m.expr, curPred, bs);
-    const pExpr = conditionalizeAggregate(m.expr, prevPred, bs);
+    const parsed = parseStandaloneAggregate(m.expr, opts);
+    const cExpr = conditionalizeAggregate(m.expr, curPred, opts);
+    const pExpr = conditionalizeAggregate(m.expr, prevPred, opts);
     if (!parsed || !cExpr || !pExpr) return null;
     aggSelects.push(`${cExpr} AS ${m.alias}`);
     if (parsed.fn === "COUNT" || parsed.fn === "COUNTIF") {

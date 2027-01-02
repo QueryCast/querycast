@@ -28,9 +28,9 @@ export function postgresBackend(deps: { db: Db; connections: Pick<SavedConnectio
         binding,
         table: postgresTablePath(binding.target.schema, binding.target.table),
         runKey: binding.connectionId ?? "",
-        async run(sql) {
+        async run(sql, signal) {
           const { poolKey, details } = await connections.bound(binding);
-          return startWithin(pools.run(poolKey, details, sql));
+          return startWithin(pools.run(poolKey, details, sql), signal);
         },
       };
     },

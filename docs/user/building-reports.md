@@ -129,7 +129,8 @@ Functions:
 
 Date units include `"year"`, `"quarter"`, `"month"`, `"week"`, `"day"`, `"hour"`, `"minute"` and `"second"`.
 `dateDiff` counts the unit boundaries between two dates, so Sunday to Monday is one week.
-`regexMatch` and `regexExtract` patterns use RE2 syntax, or PostgreSQL's own on PostgreSQL tables.
+`regexMatch` and `regexExtract` patterns use RE2 syntax, PostgreSQL's own on PostgreSQL tables, or ICU's on
+MySQL tables.
 
 Functions give the same answer whichever kind of data source a report uses:
 
@@ -166,6 +167,22 @@ On BigQuery tables, a start of 0, or one that counts back past the first charact
 On ClickHouse tables, a `regexExtract` pattern must be written in the formula or come from a parameter, not from a field.
 A stored NaN makes a sum, an average or a `max` empty. On ClickHouse tables `min` and `max` leave it out instead, though
 before ClickHouse 26.8 they can also be empty.
+
+On MySQL tables:
+
+- `median` and `percentile` aren't available: MySQL has no function for them.
+- Comparing text follows the column's collation, which usually ignores case and accents. So `[Region] = "emea"`,
+  `contains`, `startsWith` and `endsWith` can match `EMEA`, and `countDistinct` counts `Café` and `cafe` once. `regexMatch`
+  and `regexExtract` always mind the case.
+- A `power` that has no answer, or any number too large to hold, stops the chart with an error. `sqrt`, `ln` and `log10`
+  give an empty value, as on a local source.
+- `text` writes numbers from 10^15 up to 10^16 with an exponent, as on PostgreSQL, and small ones without, so it gives
+  `0.0000001` where a local source gives `1e-07`.
+- `round` with digits from a field can give 2.68 for 2.675, as on PostgreSQL. Where the number, or x × 10^digits, passes
+  10^48, `round` gives a wrong one.
+- `left` and `right` give empty text for a negative length that comes from a field. `substring` does for a start of 0
+  that comes from a field, and for a negative length unless the start is a negative number written in the formula.
+- The group of `regexExtract` has to be a number written in the formula, from 0 to 99.
 
 `date` reads text the way each source's database does. Only plain dates and times, such as `2024-01-31` or
 `2024-01-31 09:30:00`, read the same everywhere.

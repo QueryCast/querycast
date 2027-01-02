@@ -9,7 +9,7 @@ import pg from "pg";
 import type { Field, FieldType } from "../../src/document/types";
 import type { LiveRelation, SkippedColumn } from "../../src/data/liveSources";
 import type { PostgresConnectionInput } from "../../src/data/postgres";
-import { LIVE_RESULT_ROWS, finiteOrNull, type QueryResult } from "../../src/query/result";
+import { LIVE_RESULT_ROWS, finiteOrNull, isoDateTime, type QueryResult } from "../../src/query/result";
 import { blockedHostError, ConnectionError } from "../live/connectionError";
 import { BlockedHost, resolveAllowedAddress, type PrivateNetworks, type Resolve } from "../live/network";
 import { createReceiver } from "../live/receiveBudget";
@@ -74,14 +74,6 @@ function mapError(error: unknown): ConnectionError {
 }
 
 const NUMERIC_TYPES = new Set([20, 21, 23, 26, 700, 701, 1700]);
-
-/** `2026-01-02 03:04:05.123456` -> `2026-01-02T03:04:05.123`, the DuckDB result convention. */
-function isoDateTime(text: string): string {
-  const [base, fraction] = text.replace(/([+-]\d{2}(?::?\d{2}){0,2})$/, "").replace(" ", "T").split(".");
-  if (!fraction) return base!;
-  const ms = fraction.slice(0, 3).padEnd(3, "0");
-  return ms === "000" ? base! : `${base}.${ms}`;
-}
 
 /** Values in the shapes DuckDB results have, so charts can't tell the engines apart (`src/data/duckdb.ts`). */
 export function decodePgValue(text: unknown, typeId: number): unknown {
