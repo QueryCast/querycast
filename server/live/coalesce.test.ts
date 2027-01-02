@@ -225,11 +225,11 @@ describe("coalesceLiveSql", () => {
   it("merges MySQL widgets without reading keywords, quotes or comments inside their text and names", () => {
     const awkward = "it's \\' /* FROM */ -- ) ORDER BY `x` \\";
     const name = "region\\";
-    const mysqlSource = { table: "`app`.`events`", fields: fields.map((f) => (f.id === "region" ? { ...f, sourceName: name } : f)), dialect: mysqlDialect };
+    const mysqlSource = { table: "`app`.`events`", fields: fields.map((f) => (f.id === "region" ? { ...f, id: name } : f)), dialect: mysqlDialect };
     const statements = ["revenue", "units"].map((fieldId) =>
       buildChartQueryBundle(
         makeWidget(fieldId, "bar", {
-          dimensions: [{ fieldId: "region" }],
+          dimensions: [{ fieldId: name }],
           metrics: [{ fieldId, agg: "sum" }],
           filters: [{ kind: "in", dimension: { fieldId: "campaign" }, values: [awkward] }],
           sort: [{ column: "d0", dir: "asc" }],

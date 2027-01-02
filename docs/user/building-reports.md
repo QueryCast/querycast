@@ -178,8 +178,10 @@ On MySQL tables:
   give an empty value, as on a local source.
 - `text` writes numbers from 10^15 up to 10^16 with an exponent, as on PostgreSQL, and small ones without, so it gives
   `0.0000001` where a local source gives `1e-07`.
-- `round` with digits from a field can give 2.68 for 2.675, as on PostgreSQL.
-- `substring` gives empty text for a start of 0 that comes from a field, and for a negative length.
+- `round` with digits from a field can give 2.68 for 2.675, as on PostgreSQL. Where the number, or x × 10^digits, passes
+  10^48, `round` gives a wrong one.
+- `left` and `right` give empty text for a negative length that comes from a field. `substring` does for a start of 0
+  that comes from a field, and for a negative length unless the start is a negative number written in the formula.
 - The group of `regexExtract` has to be a number written in the formula, from 0 to 99.
 
 `date` reads text the way each source's database does. Only plain dates and times, such as `2024-01-31` or

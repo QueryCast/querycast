@@ -42,12 +42,10 @@ function truncated(unit: string, value: string): string {
   }
 }
 
-/** A start or length known while compiling keeps the text written once; one from a field writes it twice. */
+/** A negative length written in the formula leaves out that many characters, as in DuckDB. One from a field gives no text. */
 function endOf(side: "LEFT" | "RIGHT", value: string, n: string, known: number | undefined): string {
-  const dropping = (count: string) =>
-    side === "RIGHT" ? `SUBSTRING(${value}, 1 + ${count})` : `REVERSE(SUBSTRING(REVERSE(${value}), 1 + ${count}))`;
-  if (known !== undefined) return known >= 0 ? `${side}(${value}, ${known})` : dropping(String(-known));
-  return `IF(${n} < 0, ${dropping(`ABS(${n})`)}, ${side}(${value}, ${n}))`;
+  if (known === undefined || known >= 0) return `${side}(${value}, ${known ?? n})`;
+  return side === "RIGHT" ? `SUBSTRING(${value}, ${1 - known})` : `REVERSE(SUBSTRING(REVERSE(${value}), ${1 - known}))`;
 }
 
 /** Whole text that is a number, as DuckDB's TRY_CAST reads it. A CAST alone reads "12 apples" as 12. */

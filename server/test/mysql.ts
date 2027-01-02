@@ -5,7 +5,7 @@ import type { DatabaseLogin } from "../../src/data/databaseLogin";
 export const testMysqlUrl = (): string | null => process.env.TEST_MYSQL_URL || null;
 
 export function testMysqlLogin(): DatabaseLogin {
-  const url = new URL(testMysqlUrl()!.replace(/^mysql:/, "http:"));
+  const url = new URL(testMysqlUrl()!);
   return {
     host: url.hostname,
     port: Number(url.port || 3306),
