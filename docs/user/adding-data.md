@@ -180,7 +180,7 @@ up to date for everyone.
 In the data source editor, **Keep data up to date** and **Data freshness** (15 minutes to daily, hourly by default) say
 how old the snapshot may get. There is no background schedule: the first person to open the report after that time sees
 the stored data straight away while the server reads the sheet again. A view link then shows the new data by itself, and
-anyone with the editor open sees **New data available · Update**. Turn **Keep data up to date** off to refresh only when someone uses **Refresh now**.
+anyone with the editor open is told **New data available** and chooses **Update** to show it. Turn **Keep data up to date** off to refresh only when someone uses **Refresh now**.
 
 When a sheet can't refresh (the Google connection expired, or the sheet was moved), the report keeps showing the last
 data and editors see a notice saying which data source needs attention and why.

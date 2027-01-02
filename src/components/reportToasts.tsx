@@ -2,8 +2,9 @@ import { useEffect, useEffectEvent } from "react";
 import { toast } from "@ui-sdk/react/toast";
 import { discardAiChange, dismissAiChanges, undoAiChange, useAiChanges } from "../app/aiChanges";
 import { proposalPreviewPath } from "../app/earlyStart";
-import { formatExactTime, formatRelativeTime } from "../app/formatTime";
+import { formatClockTime, formatExactTime, formatRelativeTime } from "../app/formatTime";
 import { useBoundSources } from "../app/sheetBindings";
+import { applyBoundUpdates } from "../data/actions";
 import { useDocumentStore } from "../document/store";
 import { useNow } from "../hooks/useUntracked";
 import type { AiChange } from "../persistence/repositories";
@@ -74,6 +75,24 @@ export function useAiChangeToast(): void {
     if (id && status && summary !== undefined) show(id);
   }, [id, status, summary]);
   useEffect(() => (id ? () => toast.dismiss(id) : undefined), [id]);
+}
+
+const NEW_DATA = "new-data";
+
+function showNewData(): void {
+  const { updated, asOf } = applyBoundUpdates();
+  if (updated > 0) toastOutcome({ kind: "success", message: asOf ? `Updated to ${formatClockTime(asOf)}` : "Updated" });
+}
+
+/** Offers data the server has read since the report opened. Dismissed, it is offered again once there is newer data. */
+export function useNewDataToast(): void {
+  const pending = useBoundSources((s) => Object.values(s.bound).flatMap((b) => b.pendingUpdate?.hash ?? []).join());
+  useEffect(() => {
+    if (!pending) return;
+    const look: ToastLook = { icon: "refresh" };
+    toast("New data available", { id: NEW_DATA, ...UNTIL_DISMISSED, action: { label: "Update", onAction: showNewData }, data: look });
+    return () => toast.dismiss(NEW_DATA);
+  }, [pending]);
 }
 
 const REFRESH_FAILURE = "refresh-failure";
