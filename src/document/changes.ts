@@ -108,6 +108,15 @@ export function removeParameter(r: Report, dsId: string, parameterId: string): v
   }
 }
 
+/** A formula with the parameters it names called by their new ids. */
+export function withParameterIds(formula: string, renamed: ReadonlyMap<string, string>): string {
+  try {
+    return mapFormulaReferences(formula, parseFormula(formula), (field) => field.name, ({ name }) => renamed.get(name) ?? name);
+  } catch {
+    return formula;
+  }
+}
+
 export function removeSavedFilter(r: Report, id: string): void {
   if (r.filters) {
     const next = r.filters.filter((f) => f.id !== id);
@@ -154,16 +163,9 @@ export function withFreeParameters(ds: DataSource, report: Pick<Report, "dataSou
   const taken = new Set(report.dataSources.flatMap((other) => (other.parameters ?? []).map((p) => p.id)));
   const renamed = new Map((ds.parameters ?? []).filter((p) => taken.has(p.id)).map((p) => [p.id, newId("param")]));
   if (renamed.size === 0) return ds;
-  const formula = (text: string) => {
-    try {
-      return mapFormulaReferences(text, parseFormula(text), (field) => field.name, (parameter) => renamed.get(parameter.name) ?? parameter.name);
-    } catch {
-      return text;
-    }
-  };
   return {
     ...ds,
     parameters: ds.parameters!.map((p) => ({ ...p, id: renamed.get(p.id) ?? p.id })),
-    fields: ds.fields.map((f) => (f.formula === undefined ? f : { ...f, formula: formula(f.formula) })),
+    fields: ds.fields.map((f) => (f.formula === undefined ? f : { ...f, formula: withParameterIds(f.formula, renamed) })),
   };
 }

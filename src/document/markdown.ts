@@ -1,7 +1,7 @@
 import { normalizeRuns } from "./richText";
 import type { HeadingLevel, TextBlock, TextRun } from "./types";
 
-const MARK = /(\*\*\*|___)(?=\S)(.+?)(?<=\S)\1|(\*\*|__)(?=\S)(.+?)(?<=\S)\3|(?<![\w*])(\*)(?=\S)(.+?)(?<=\S)\*(?![\w*])|(?<!\w)_(?=\S)(.+?)(?<=\S)_(?!\w)/;
+const MARK = /(\*\*\*|___)(?=\S)(.+?)(?<=\S)\1|(\*\*|__)(?=\S)(.+?)(?<=\S)\3|(?<!\*)(\*)(?=\S)(.+?)(?:(?<=[^\s*])\*(?!\*(?!\*\S))|(?<=\S\*\*)\*(?!\*))|(?<!\w)_(?=\S)(.+?)(?<=\S)_(?!\w)/;
 
 /** What a backslash keeps as itself. Such a character sits out the parsing as one nobody types. */
 const PLAIN = "\\*_#+•.)[-";
@@ -35,21 +35,21 @@ export function blocksFromMarkdown(markdown: string): TextBlock[] {
   return blocks.length > 0 ? blocks : [{ type: "paragraph", runs: [] }];
 }
 
-const escaped = (text: string) =>
-  text.replace(/\\(?=[\\*_#+•.)[-])|\*|(?<!\w)_|_(?!\w)|__+|\[(?=[^\]]*\]\()/g, (found) => found.replace(/./g, "\\$&"));
+const escaped = (text: string, linky: boolean) =>
+  text.replace(/\\(?=[\\*_#+•.)[-]|$)|\*|(?<!\w)_|_(?!\w)|__+|\[/g, (found) => (found === "[" && !linky ? found : found.replace(/./g, "\\$&")));
 const startsPlain = (line: string) => line.replace(/^(\d*)([#+•.)-])(?=#*\s)/, "$1\\$2");
 
 /** The words of a text widget as `blocksFromMarkdown` reads them back. Links and alignment have no form here. */
 export function markdownFromBlocks(blocks: readonly TextBlock[]): string {
-  const marked = ({ text, bold, italic }: TextRun, at: number, runs: readonly TextRun[]) => {
-    // `*a***b**` would read as something else.
-    const mark = `${bold ? "**" : ""}${italic ? (!bold && runs[at + 1]?.bold ? "_" : "*") : ""}`;
+  const marked = ({ text, bold, italic }: TextRun, linky: boolean) => {
+    const mark = `${bold ? "**" : ""}${italic ? "*" : ""}`;
     const [, before, words, after] = /^(\s*)(.*?)(\s*)$/s.exec(text)!;
-    return mark && words ? `${before}${mark}${escaped(words)}${[...mark].reverse().join("")}${after}` : escaped(text);
+    return mark && words ? `${before}${mark}${escaped(words, linky)}${mark}${after}` : escaped(text, linky);
   };
   return blocks
     .map((block) => {
-      const words = block.runs.map(marked).join("");
+      const linky = block.runs.map(({ text }) => text).join("").includes("](");
+      const words = block.runs.map((run) => marked(run, linky)).join("");
       return block.type === "heading" ? `${"#".repeat(block.level)} ${words}` : block.type === "listItem" ? `- ${words}` : startsPlain(words);
     })
     .join("\n");

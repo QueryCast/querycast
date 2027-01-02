@@ -2,6 +2,7 @@
  * Saved data a tool brings into a report: only what the person it acts for could add themselves. It is read through the
  * saved source until the report is saved with it.
  */
+import { withParameterIds } from "../../src/document/changes";
 import type { ReportEdit } from "../../src/document/reportEdits";
 import type { DataSource, Report } from "../../src/document/types";
 
@@ -30,7 +31,7 @@ export function withRealSourceIds(edits: readonly ReportEdit[], realIds: Readonl
     if (typeof value === "string") {
       if (key === "dataSourceId" || key === "sourceId") return realIds.get(value)?.id ?? value;
       if (key === "parameterId") return parameterIds?.get(value) ?? value;
-      return key === "formula" ? value.replace(/\[@([^\]]+)\]/g, (all, id: string) => (parameterIds?.has(id) ? `[@${parameterIds.get(id)}]` : all)) : value;
+      return key === "formula" && parameterIds ? withParameterIds(value, parameterIds) : value;
     }
     if (Array.isArray(value)) return value.map((item) => walk(item, undefined, parameterIds));
     if (typeof value !== "object" || value === null) return value;

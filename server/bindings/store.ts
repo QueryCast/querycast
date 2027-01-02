@@ -138,7 +138,7 @@ export async function liveBindingsOfReport(db: Db, reportId: string): Promise<Bi
 
 /**
  * Run in the save's transaction. The bindings of a source someone removed wait out gc's grace, so undo, or restoring a
- * version, finds the source still connected; meanwhile they refresh nothing. `dropDetachedBindings` ends the wait.
+ * version, finds the source still connected; meanwhile nothing refreshes them by itself. `dropDetachedBindings` ends the wait.
  */
 export async function keepRemovedSourceBindings(trx: Db, reportId: string, previousJson: string, json: string, at: string): Promise<void> {
   const kept = dataSourceIdsOf(json);

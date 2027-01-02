@@ -2,9 +2,10 @@
  * Three-way merge of reports: what changed from `base` to `remote` is brought into `local`. It takes an AI tool's or
  * another editor's save into an open report, applies a proposed change, and undoes one (from after it to before it).
  */
+import { MAX_NAMED_PERIODS } from "../query/namedPeriods";
 import { fieldsReferencingParameter } from "../query/parameters";
 import { findFreeSpot, overlaps } from "../widgets/placement";
-import { tidyReportControl } from "./changes";
+import { removeNamedPeriod, tidyReportControl } from "./changes";
 import { sameValue } from "./history";
 import { canvasWidgets, isDataWidget } from "./selectors";
 import type { DataSource, Page, Report, Widget } from "./types";
@@ -143,9 +144,16 @@ export function mergeReports(base: Report, local: Report, remote: Report, prefer
   report.dataSources = report.dataSources.map((ds) =>
     ds.parameters ? { ...ds, parameters: distinctNames(ds.parameters, local.dataSources.find((other) => other.id === ds.id)?.parameters) } : ds,
   );
+  const over = (report.namedPeriods?.length ?? 0) - MAX_NAMED_PERIODS;
   const pageIds = new Set(pages.map((page) => page.id));
   report.pages = report.pages.map((page) => ({ ...page, widgets: page.widgets.map((widget) => onKnownPages(widget, pageIds)) }));
-  return { report, conflicts };
+  if (over <= 0) return { report, conflicts };
+  // Both added some. What used one that doesn't fit keeps its dates.
+  clash(setting("namedPeriods"));
+  const fitting = structuredClone(report);
+  const first = byId((prefer === "local" ? local : remote).namedPeriods);
+  for (const { id } of report.namedPeriods!.filter((period) => !first.has(period.id)).slice(-over)) removeNamedPeriod(fitting, id);
+  return { report: fitting, conflicts };
 }
 
 function placedWidgets(report: Report): Map<string, Placed> {
@@ -257,8 +265,8 @@ function keepWhatIsUsed(report: Report, filters: NonNullable<Report["filters"]>,
     const uses = (id: string) => users.includes(JSON.stringify(id)) || fields.some((field) => field.formula?.includes(`[${id.replaceAll("]", "]]")}]`));
     for (let found; (found = [...gone.values()].find((field) => uses(field.id))); gone.delete(found.id)) fields.push(found);
     const parameters = [...(ds.parameters ?? [])];
-    const known = new Set(sides.flatMap((side) => side.parameters ?? []).map((parameter) => parameter.id));
-    const used = [...known].filter((id) => widgets.some((widget) => widget.dataSourceId === ds.id && widget.parameterId === id) || fieldsReferencingParameter(fields, id).length > 0);
+    const missing = new Set(sides.flatMap((side) => side.parameters ?? []).map(({ id }) => id).filter((id) => !parameters.some((kept) => kept.id === id)));
+    const used = [...missing].filter((id) => widgets.some((widget) => widget.dataSourceId === ds.id && widget.parameterId === id) || fieldsReferencingParameter(fields, id).length > 0);
     restore(parameters, used, (side) => side.dataSources.find((other) => other.id === ds.id)?.parameters);
     return { ...ds, fields, ...(parameters.length > 0 && { parameters }) };
   });
