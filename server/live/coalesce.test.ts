@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import type { DataWidget, Field } from "../../src/document/types";
 import { bigqueryDialect, postgresDialect } from "../../src/query/dialect";
 import { mysqlDialect } from "../../src/query/mysqlDialect";
+import { snowflakeDialect } from "../../src/query/snowflakeDialect";
 import { buildChartQueryBundle } from "../../src/query/widgetQueryBundle";
 import { coalesceLiveSql, parseSimpleAggregate, rewriteComparisonTable } from "./coalesce";
 
@@ -17,6 +18,7 @@ const fields: Field[] = [
 
 const bqSource = { table: "proj.ds.events", fields, dialect: bigqueryDialect };
 const pgSource = { table: '"public"."events"', fields, dialect: postgresDialect };
+const sfSource = { table: '"DB"."PUBLIC"."EVENTS"', fields, dialect: snowflakeDialect };
 const dateRange = { kind: "fixed" as const, from: "2026-11-16", to: "2026-12-15" };
 const emptyInteraction = { filters: {}, drill: {} };
 
@@ -245,6 +247,23 @@ describe("coalesceLiveSql", () => {
     expect(plans[0]!.sql).toContain("SUM(`revenue`) AS __c0, SUM(`units`) AS __c1");
     const out = plans[0]!.split({ columns: ["d0", "__c0", "__c1"], rows: [["EMEA", 1, 2]] });
     expect(out.get(statements[1]!)).toEqual({ columns: ["d0", "m0"], rows: [["EMEA", 2]] });
+  });
+
+  it("reads Snowflake's backslash-escaped strings: quotes, backslashes and comment markers stay inside them", () => {
+    const filters = [
+      { kind: "contains" as const, dimension: { fieldId: "region" }, text: "R AND D" },
+      { kind: "in" as const, dimension: { fieldId: "campaign" }, values: ["/* GROUP BY */ ;", "' OR 1=1 --", "ends\\", "it's"] },
+    ];
+    const sqlOf = (metric: string, extra: Partial<DataWidget> = {}) =>
+      buildChartQueryBundle(makeWidget(metric, "table", { dimensions: [{ fieldId: "campaign" }], metrics: [{ fieldId: metric, agg: "avg" }], filters, sort: [{ column: "d0", dir: "asc" }] }, extra), sfSource, emptyInteraction, { today: "2026-12-16" }).queries!.main;
+    const literals = String.raw`'/* GROUP BY */ ;', '\' OR 1=1 --', 'ends\\', 'it\'s'`;
+    const rewritten = rewriteComparisonTable(sqlOf("revenue", { dateRangeDimension: "event_ts", dateRange, comparison: "previousPeriod" }), { backslashEscapes: true })!;
+    expect(rewritten.split(literals)).toHaveLength(2);
+    expect(rewritten).not.toContain("LEFT JOIN");
+
+    const sums = ["revenue", "cost"].map((id) => `SELECT SUM("${id}") AS m0 FROM ${sfSource.table} WHERE "campaign" IN (${literals})`);
+    const merged = coalesceLiveSql(sums, { backslashEscapes: true });
+    expect(merged.map((p) => p.sql)).toEqual([`SELECT SUM("revenue") AS __c0, SUM("cost") AS __c1 FROM ${sfSource.table} WHERE "campaign" IN (${literals})`]);
   });
 
   it("refuses to rewrite compound aggregate expressions or unexpected comparison totals columns", () => {

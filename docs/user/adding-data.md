@@ -1,7 +1,7 @@
 # Adding data
 
 A report reads from one or more data sources: a file (CSV, TSV, Excel, Parquet or JSON), a Google Sheet, or a BigQuery,
-PostgreSQL, ClickHouse or MySQL table. An empty report shows a few sources to start from, and **All connectors** lists every one, with
+PostgreSQL, ClickHouse, MySQL or Snowflake table. An empty report shows a few sources to start from, and **All connectors** lists every one, with
 search. Later, **Add data** in the **Data** menu opens the same list. A source that isn't set up where you run QueryCast
 stays in the list and says why.
 
@@ -13,7 +13,7 @@ Data sources come in two kinds, and the kind decides how fast the report is and 
 
 - **Local sources** (files and Google Sheets) are stored on the server as a **data snapshot**. Every chart, filter and
   drill-down is answered from that copy, which takes a fraction of a second even on a million rows.
-- **Live sources** (BigQuery, PostgreSQL, ClickHouse and MySQL tables) stay where they are. Each chart asks the server, which runs the
+- **Live sources** (BigQuery, PostgreSQL, ClickHouse, MySQL and Snowflake tables) stay where they are. Each chart asks the server, which runs the
   query in the database and caches the result. A table of any size works, but an interaction that isn't
   cached takes a second or more.
 
@@ -130,6 +130,31 @@ and the query limits work the same way too, except that you can't add a CA certi
 - Columns QueryCast can't chart, such as `JSON` and `BLOB`, are left out.
 - `median` and `percentile` [aren't available](building-reports.md#calculated-fields). Box plots are.
 
+## Snowflake
+
+On a server with a [credentials key](self-hosting.md#snowflake-sources) set, choose **Snowflake**. Enter:
+
+- the **account identifier**, such as `myorg-account123`. In Snowflake, open the account menu and choose **View account
+  details**. Pasting the account's whole address works too;
+- the **user**, and its **private key**. QueryCast signs in with a key pair, never a password. Paste the whole key file. If
+  it is encrypted, the form asks for its passphrase, which isn't kept;
+- the **warehouse** that runs the queries;
+- a **role**, if it isn't the user's default, and a **database**, if the user can read many and you want to list only one.
+
+Names work as in Snowflake: `report_reader` means `REPORT_READER`, and a name created in quotes with lower-case letters
+needs its quotes here too.
+
+Then pick a table or view. The connection is saved on the server for your next table, and its key is never sent back to
+a browser. Queries run as the user and role you entered, so every viewer sees what they can read.
+
+**Charts use warehouse credits.** Snowflake bills a warehouse while it runs, and for at least a minute each time it
+starts. Results are cached for as long as **Data freshness** says, so a longer setting starts the warehouse less often.
+Before you share a report widely, [set the warehouse up](self-hosting.md#snowflake-sources) to suspend quickly and to stop at a
+spending limit.
+
+Dates and times are shown in UTC. **Refresh now** re-reads the table's columns and clears cached results. Columns
+QueryCast can't chart, such as `VARIANT`, `ARRAY` and `GEOGRAPHY`, are left out.
+
 ## Fields
 
 The data source editor opens after you add a file, and from **Edit fields** on any data source in the **Data** menu. For
@@ -156,7 +181,7 @@ How fresh a report's data is depends on the source:
 | File | Never: it is the file you added. |
 | Public Google Sheet | Each time the report opens: it shows the last copy at once, then loads the sheet again. **Refresh sheet** in the **Data** menu loads it on demand. |
 | Private Google Sheet | On a server with a Google connection, as often as its **Data freshness** setting says. Otherwise, only when an editor chooses **Refresh sheet** in the **Data** menu. |
-| BigQuery, PostgreSQL, ClickHouse, MySQL | Queries are live; cached results are reused for the source's **Data freshness**. |
+| BigQuery, PostgreSQL, ClickHouse, MySQL, Snowflake | Queries are live; cached results are reused for the source's **Data freshness**. |
 
 ### Private sheets on a server
 

@@ -12,11 +12,11 @@ or server and why, so no add-data button decides that for itself.
 | Where queries run | DuckDB in the server, on the source's data snapshot | Where the data lives, through the server |
 | What reaches the browser | Query results | Query results |
 | Caching | The browser's results; the typed table on the server | The browser's results; a result cache in the server database, per binding |
-| Today | Files (CSV, TSV, Excel, Parquet, JSON), Google Sheets | BigQuery, PostgreSQL, ClickHouse, MySQL |
+| Today | Files (CSV, TSV, Excel, Parquet, JSON), Google Sheets | BigQuery, PostgreSQL, ClickHouse, MySQL, Snowflake |
 
 Both kinds go down one path. The browser sends query specs, never SQL (`src/query/liveProtocol.ts`,
 `src/data/liveQuery.ts`); `server/live/service.ts` works out what the caller may ask, compiles it with the shared planner
-and hands the statements to the source's backend (`server/duckdb/`, `server/bigquery/`, `server/postgres/`, `server/clickhouse/`, `server/mysql/`).
+and hands the statements to the source's backend (`server/duckdb/`, `server/bigquery/`, `server/postgres/`, `server/clickhouse/`, `server/mysql/`, `server/snowflake/`).
 
 - **Editors send drafts.** A signed-in editor's chart, fields, filters and parameters are compiled as sent, saved or not.
   Which table or data snapshot they run on still comes from the server's own rows: a request can pick among the
@@ -51,14 +51,15 @@ only the pieces that differ (quoting, date functions, casts). There is no second
   fixed if the fix writes each argument into the SQL once: calculated fields are written out where they are used, so an
   argument written twice doubles a chain of them at every step until it passes `MAX_SQL_LENGTH`. Where a fix would need
   an argument twice, the engine keeps its own behaviour and the user docs say so, as for `power()` on PostgreSQL,
-  `round` digits that come from a field, and a negative `substring` start from a field on PostgreSQL. `greatest` and `least` on BigQuery and MySQL are the
+  `round` digits that come from a field, a negative `substring` start from a field on PostgreSQL, and a negative
+  `substring` length from a field on Snowflake. `greatest` and `least` on BigQuery and MySQL are the
   exception: they write arguments again so that a blank one doesn't make the result blank. A number known
   while compiling (a written number, a parameter, or arithmetic on them) is folded, so `round` digits and a
   `substring` start given that way get the fixed behaviour. `formula.test.ts` checks that a chain of each function
   the rule touches grows in step with its length on every dialect.
   Each `server/*/dialectParity.test.ts` runs every formula and chart shape on DuckDB and a real server of its engine;
   BigQuery is checked by its SQL. Every `ORDER BY` ends with the dimensions it doesn't already sort on, so a limit keeps the
-  same rows on every engine unless rows tie on text: PostgreSQL and MySQL sort text by its collation, DuckDB and BigQuery by
+  same rows on every engine unless rows tie on text: PostgreSQL and MySQL sort text by its collation, DuckDB, BigQuery and Snowflake by
   code point. Results carry no NaN, Infinity or -0: results travel as JSON, which can't hold them, so every engine's
   decoder turns them into null and 0, and the server reads what the browser gets.
 
@@ -205,6 +206,28 @@ Connections, network checks and byte limits are the ones above. What differs:
   DuckDB.
 - **Missing SQL.** With no `GROUPING SETS`, totals are a `UNION ALL` that scans the table once per set. With no
   percentile, box plots number their rows, and the `median` and `percentile` formulas are refused.
+
+### Snowflake
+
+A Snowflake source points at a stored connection: account, user, private key, warehouse, and optionally a role and a
+database to list. Its table is a `liveTable` whose `catalog` is the database.
+
+- **No driver** (`server/snowflake/client.ts`). Statements go through Snowflake's SQL API over HTTPS. Each request carries a
+  short-lived token signed with the private key, so there is no session to keep, and no setting can be changed by an
+  earlier statement.
+- **One statement per request,** with a server-side timeout. The API can run anything the role may, and unlike PostgreSQL
+  has no read-only transaction, so the client refuses anything but a `SELECT` or `WITH`, and only the planner writes
+  those. A read-only role is the real guard.
+- **Submitted asynchronously,** so the statement's handle is known at once and a cancel stops it in the warehouse. A cancel
+  that arrives before the handle still waits for it: dropping that request would leave the query running and billing.
+- **Only Snowflake's hosts.** The host is built from a validated account identifier and redirects are not followed, so there
+  is no address to check. Answers are still counted against the shared limits as they unpack.
+- **Listing doesn't start the warehouse.** `SHOW` and `DESCRIBE` only read metadata, so neither connecting nor picking a
+  table bills a minute of it. `SHOW` stops at 10,000 rows: past that the dialog asks for a database rather than showing part of the list.
+- **Account settings change what SQL means.** Week starts, date formats and the time zone are account, user or session
+  settings. Statements run in UTC, and the dialect counts weeks from a fixed date and gives every date literal its format.
+  Never use `WEEK`, `DAYOFWEEK`, or text compared with a date.
+- **Numbers are cast to `DOUBLE` before dividing or averaging.** A `NUMBER` division keeps only a few decimals.
 
 Rejected for live sources: copying a table into a local snapshot (only works for tables already summed down), a local
 summary table (distinct counts, medians and percentiles don't roll up), a local cache of control values (can't answer

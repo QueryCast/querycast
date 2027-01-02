@@ -184,7 +184,8 @@ function dateBoundExpr(
   return dialectOf(source).dateCompare(expr, op, value, kind);
 }
 
-function inExpr(expr: string, values: readonly ScalarValue[], source: SqlSource): string {
+/** `dateKind`: only for a date expression. */
+function inExpr(expr: string, values: readonly ScalarValue[], source: SqlSource, dateKind?: DateKind): string {
   if (values.length === 0) {
     return "FALSE";
   }
@@ -198,7 +199,7 @@ function inExpr(expr: string, values: readonly ScalarValue[], source: SqlSource)
     if (v === null) {
       hasNull = true;
     } else {
-      const lit = dialect.literal(v);
+      const lit = dateKind && typeof v === "string" && dialect.dateLiteral ? dialect.dateLiteral(v, dateKind) : dialect.literal(v);
       if (!seenLiterals.has(lit)) {
         seenLiterals.add(lit);
         nonNullLiterals.push(lit);
@@ -243,7 +244,7 @@ function conditionExpr(cond: FilterCondition, filterName: string, source: SqlSou
 
   switch (cond.op) {
     case "equals":
-      return inExpr(expr, cond.values ?? [], source);
+      return inExpr(expr, cond.values ?? [], source, field.type === "date" ? kind : undefined);
     case "contains": {
       if (typeof cond.value !== "string") {
         throw new Error(`Filter “${filterName}” condition "contains" requires a text value`);
@@ -313,7 +314,7 @@ export function filterExpr(clause: FilterPredicate, source: SqlSource): string {
   const expr = dimensionExpr(clause.dimension, source);
 
   if (clause.kind === "in") {
-    return inExpr(expr, clause.values, source);
+    return inExpr(expr, clause.values, source, field.type === "date" ? dimensionDateKind(clause.dimension, field, source) : undefined);
   }
 
   if (clause.kind === "contains") {

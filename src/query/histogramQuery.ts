@@ -117,8 +117,9 @@ export function buildHistogramQuery(
         `FROM hist_step${once})`,
     );
   } else {
-    const target = `LEAST(CAST(20.0 AS ${dbl}), GREATEST(CAST(5.0 AS ${dbl}), CEIL(LOG10(CAST(GREATEST(__n, 1) AS ${dbl})) / LOG10(CAST(2.0 AS ${dbl})) + 1.0)))`;
-    const mag = `POWER(CAST(10.0 AS ${dbl}), FLOOR(LOG10(__raw)))`;
+    const log10 = (expr: string) => dialect.log10?.(expr) ?? `LOG10(${expr})`;
+    const target = `LEAST(CAST(20.0 AS ${dbl}), GREATEST(CAST(5.0 AS ${dbl}), CEIL(${log10(`CAST(GREATEST(__n, 1) AS ${dbl})`)} / ${log10(`CAST(2.0 AS ${dbl})`)} + 1.0)))`;
+    const mag = `POWER(CAST(10.0 AS ${dbl}), FLOOR(${log10("__raw")}))`;
     const nice = `(CASE WHEN __raw / ${mag} <= 1.5 THEN 1.0 WHEN __raw / ${mag} <= 3.0 THEN 2.0 WHEN __raw / ${mag} <= 7.0 THEN 5.0 ELSE 10.0 END) * ${mag}`;
     const originExpr = `FLOOR(__min / NULLIF(__step, 0)) * __step`;
     ctes.push(

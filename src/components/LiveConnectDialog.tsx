@@ -27,6 +27,9 @@ type Step<Details> =
 export const CONNECTION_INPUT =
   "h-8 w-full rounded-md border border-zinc-200 px-2.5 text-xs text-zinc-900 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 disabled:bg-zinc-50 disabled:text-zinc-400";
 
+/** Drawing every table of a large warehouse would freeze the dialog. */
+const MAX_SHOWN_TABLES = 200;
+
 const deps = googleConnectionDeps;
 
 /** What one database's dialog has of its own. */
@@ -259,8 +262,8 @@ export function ConnectionForm<Details>({
   };
 
   return (
-    <form onSubmit={submit} className="flex flex-col">
-      <div className="flex flex-col gap-3.5 px-5 py-4 text-[13px] leading-5 text-zinc-600">
+    <form onSubmit={submit} className="flex min-h-0 flex-col">
+      <div className="flex min-h-0 flex-col gap-3.5 overflow-y-auto px-5 py-4 text-[13px] leading-5 text-zinc-600">
         {notice}
 
         <div className="flex items-center justify-between gap-2">
@@ -330,7 +333,8 @@ function TablePicker({
   const [picked, setPicked] = useState<string | null>(initial && tables.some((t) => liveRelationPath(t) === initial) ? initial : null);
   const add = useAsyncAction({ successMs: 0 });
   const needle = search.trim().toLowerCase();
-  const shown = needle ? tables.filter((t) => liveRelationPath(t).toLowerCase().includes(needle)) : tables;
+  const matching = needle ? tables.filter((t) => liveRelationPath(t).toLowerCase().includes(needle)) : tables;
+  const shown = matching.slice(0, MAX_SHOWN_TABLES);
   const relation = tables.find((t) => liveRelationPath(t) === picked) ?? null;
 
   const submit = (event: FormEvent) => {
@@ -381,6 +385,11 @@ function TablePicker({
                 );
               })}
             </div>
+            {matching.length > shown.length && (
+              <p className="text-[11px] text-zinc-500">
+                Showing {shown.length} of {matching.length.toLocaleString("en")}. Search to find the others.
+              </p>
+            )}
           </>
         )}
         {add.outcome?.kind === "error" && (

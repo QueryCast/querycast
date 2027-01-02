@@ -117,7 +117,7 @@ Run `querycast --help` for current options. Flags take precedence over environme
 | `--google-client-id` | `QUERYCAST_GOOGLE_CLIENT_ID` | unset (private sheets hidden) |
 | `--google-api-key` | `QUERYCAST_GOOGLE_API_KEY` | unset |
 | `--google-client-secret` | `QUERYCAST_GOOGLE_CLIENT_SECRET` | unset (server refresh of private sheets off; see below) |
-| `--credentials-key` | `QUERYCAST_CREDENTIALS_KEY` | unset (server refresh of private sheets, and PostgreSQL, ClickHouse and MySQL sources, off; 32 bytes as base64 or hex, or the path of a file outside the data dir holding them) |
+| `--credentials-key` | `QUERYCAST_CREDENTIALS_KEY` | unset (server refresh of private sheets, and PostgreSQL, ClickHouse, MySQL and Snowflake sources, off; 32 bytes as base64 or hex, or the path of a file outside the data dir holding them) |
 | `--private-networks` | `QUERYCAST_PRIVATE_NETWORKS` | `deny` with `--workspaces personal`, otherwise `allow` (whether data sources such as PostgreSQL may connect to loopback and private network addresses; see [PostgreSQL sources](#postgresql-sources). The variable's earlier name, `QUERYCAST_POSTGRES_PRIVATE_NETWORKS`, still works) |
 | `--oidc-issuer` | `QUERYCAST_OIDC_ISSUER` | unset (sign in with any OpenID Connect provider; exactly as the provider's tokens name it) |
 | `--oidc-client-id` | `QUERYCAST_OIDC_CLIENT_ID` | unset (required with `--oidc-issuer`) |
@@ -285,6 +285,39 @@ MySQL works the same way, with the same credentials key, SSL modes, network rule
 
 - **Use a read-only user**, for example `CREATE USER 'reports'@'%' IDENTIFIED BY '…'` and `GRANT SELECT ON sales.* TO 'reports'@'%'`. It can pick tables from every database it may read, not only the one it connects to.
 - **A stopped query is stopped in MySQL too.** QueryCast opens a second connection as the same user for `KILL QUERY`, which needs no extra privilege. QueryCast runs up to 5 queries at a time on a saved connection, so allow the user a few more connections than that.
+
+### Snowflake sources
+
+With a credentials key set (step 3 above; no Google setup needed), editors can add a Snowflake table or view as a live source. The server signs in with a key pair, so give QueryCast a user of its own, with a role that reads only what reports should show, and a warehouse that can't run up a bill:
+
+```bash
+openssl genrsa 2048 | openssl pkcs8 -topk8 -inform PEM -out querycast_key.p8 -nocrypt   # paste this file into QueryCast
+openssl rsa -in querycast_key.p8 -pubout -out querycast_key.pub                       # this one goes in the SQL below
+```
+
+```sql
+USE ROLE ACCOUNTADMIN;
+
+CREATE WAREHOUSE querycast_wh WAREHOUSE_SIZE = XSMALL AUTO_SUSPEND = 60 AUTO_RESUME = TRUE INITIALLY_SUSPENDED = TRUE;
+CREATE RESOURCE MONITOR querycast_limit WITH CREDIT_QUOTA = 10 FREQUENCY = MONTHLY START_TIMESTAMP = IMMEDIATELY
+  TRIGGERS ON 90 PERCENT DO SUSPEND ON 100 PERCENT DO SUSPEND_IMMEDIATE;
+ALTER WAREHOUSE querycast_wh SET RESOURCE_MONITOR = querycast_limit;
+
+CREATE ROLE querycast_reader;
+GRANT USAGE ON WAREHOUSE querycast_wh TO ROLE querycast_reader;
+GRANT USAGE ON DATABASE analytics TO ROLE querycast_reader;
+GRANT USAGE ON SCHEMA analytics.reporting TO ROLE querycast_reader;
+GRANT SELECT ON ALL TABLES IN SCHEMA analytics.reporting TO ROLE querycast_reader;
+GRANT SELECT ON ALL VIEWS IN SCHEMA analytics.reporting TO ROLE querycast_reader;
+
+CREATE USER querycast TYPE = SERVICE DEFAULT_ROLE = querycast_reader DEFAULT_WAREHOUSE = querycast_wh
+  RSA_PUBLIC_KEY = '<querycast_key.pub without its BEGIN and END lines>';
+GRANT ROLE querycast_reader TO USER querycast;
+```
+
+- **Cost.** A warehouse bills while it runs, and for at least a minute each time it starts. The one above suspends after a minute without queries and stops for the month at 10 credits; charts then show an error until the limit is raised or the month ends. Queries are cancelled after 60 seconds.
+- **The connection stays on the server.** Its key is encrypted with the credentials key, it belongs to the editor who added it, and viewers never see it. To cut QueryCast off, run `ALTER USER querycast UNSET RSA_PUBLIC_KEY`.
+- **Network.** The server connects over HTTPS to the account's own address under `snowflakecomputing.com` and nowhere else. If the account has a network policy, it must allow the server's address.
 
 ### Storing files in a bucket (MinIO, S3, R2)
 

@@ -14,6 +14,7 @@ import { createApp, refresherFor, type AppEnv } from "../app";
 import type { ClickHouseDeps } from "../clickhouse/connector";
 import type { MysqlDeps } from "../mysql/connector";
 import type { PostgresDeps } from "../postgres/connector";
+import type { SnowflakeDeps } from "../snowflake/connector";
 import { createAccessTokenCache } from "../google/tokenCache";
 import type { ServerExtensions } from "../extensions";
 import type { QueryRequestLimits } from "../live/requestLimit";
@@ -103,6 +104,8 @@ export type TestServerOptions = {
   /** Absent: ClickHouse sources are off. The caller closes the servers. */
   clickhouse?: ClickHouseDeps;
   mysql?: MysqlDeps;
+  /** Absent: Snowflake sources are off. */
+  snowflake?: SnowflakeDeps;
   /** Answers for Google's public sheet pages. */
   sheetFetch?: SheetFetch;
   logLines?: string[];
@@ -251,6 +254,7 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
       ...(options.postgres && { postgres: options.postgres }),
       ...(options.clickhouse && { clickhouse: options.clickhouse }),
       ...(options.mysql && { mysql: options.mysql }),
+      ...(options.snowflake && { snowflake: options.snowflake }),
       snapshots,
       importer,
       refresher,
